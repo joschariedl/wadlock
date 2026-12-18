@@ -1,0 +1,264 @@
+# Wadlock — Design
+
+This document explains how Wadlock is put together: the crates, persisted data model, the main pipelines (library, artwork, compatibility, engine, launch, desktop, downloads) and the UI layer. For the security stance see [`SECURITY.md`](SECURITY.md); for the agent quick-start see [`../AGENTS.md`](../AGENTS.md).
+
+## Goals and non-goals
+
+**Goals**
+
+- Native, fast, slim, visually polished Linux launcher for UZDoom; Windows front end later.
+- Local-first: no account, telemetry or web view. A single binary with a GUI-free core library that can be tested headlessly and reused.
+- Make modded Doom approachable: profiles own the whole launch (game WAD, ordered mods, settings, saves, config, artwork, desktop shortcut).
+- Honest, explainable compatibility advice and verified, cancellable downloads from trusted sources only.
+- Steam-like library presentation with automatic artwork extracted from the user's own WAD files.
+
+**Non-goals (for now)**
+
+- Managing GZDoom/Zandronum or other source ports (UZDoom is the target).
+- Downloading commercial game WADs from third-party sites.
+- Executing or fully parsing every mod scripting language; checks are conservative and advisory.
+- Auto-updating itself or the engine without the user pressing a button.
+
+## Workspace layout
+
+| Crate | Kind | Responsibility |
+| --- | --- | --- |
+| `wadlock-core` | library | Paths, persistent model and state, settings validation/translation, WAD/PK3/picture/palette inspection, artwork generation, compatibility heuristics, engine discovery/install, downloads, launch planning/spawning, desktop entry generation, library mutations. No GUI dependencies. |
+| `wadlock-app` | binary `wadlock` | CLI parsing, eframe/egui UI, theme and painted widgets, image texture cache, background job runner, views, onboarding, overlays. |
+
+`wadlock-app` depends on `wadlock-core` by path. Shared dependency versions and the release profile live in the root `Cargo.toml`. Key dependencies: `eframe 0.38.1` (`glow`, `wayland`, `x11`, `system_fonts`, `default_fonts`, `clipboard`, `links`), `rfd 0.18` (native file dialogs), `image 0.25` (PNG/JPEG/WebP), `ureq 3.6` with rustls, `zip 9.10` (deflate via zlib-rs), `sha2`, `serde`/`serde_json`, `shell-words`, `uuid`, `directories`, `env_logger`, `anyhow`.
+
+Fonts (Barlow Regular/Medium/SemiBold and Barlow Condensed SemiBold/Bold, SIL OFL 1.1) are bundled into the binary through `include_bytes!` in `theme.rs`; `assets/fonts/OFL.txt` carries the license.
+
+## Persisted data model (`model.rs`)
+
+The single state file is `state.json` (`STATE_VERSION = 1`). Every optional/new field has a serde default so older files load cleanly.
+
+```text
+AppState
+├─ version, created_at, updated_at
+├─ engine: EngineConfig
+│    kind (auto | flatpak | app_image | system), flatpak_id,
+│    appimage_path, appimage_version, system_path,
+│    last_update_check, auto_update_check
+├─ iwads: Vec<Iwad>
+│    id, name, path, game (GameFamily), source (freedoom | imported | steam | scanned),
+│    version, size, sha256, banner, icon, added_at
+├─ profiles: Vec<Profile>
+│    id (UUID), title, description, iwad_id,
+│    mods: Vec<ModEntry { path, enabled, kind, title, sha256, size, note }>,
+│    banner, icon, artwork_auto, config_mode (global | isolated),
+│    inherit_global_settings, settings: GameSettings, launch: LaunchOptions,
+│    desktop: DesktopIntegration { enabled, desktop_file, icon_file },
+│    favorite, tags, source, created_at, updated_at, last_played, playtime_secs
+├─ global_settings: GameSettings
+├─ library_roots: Vec<PathBuf>        (reserved for future scanning)
+├─ first_run_complete: bool
+└─ ui: UiPrefs { sort, selected_profile }
+```
+
+`GameSettings` stores optional fields (`fullscreen`, `width`, `height`, `vsync`, `max_fps`, `music_volume`, `sfx_volume`, `mouse_sensitivity`, `always_run`, `crosshair`, `dynamic_lights`, `texture_filter`) plus `extra_cvars: Vec<CvarSetting { name, value }>`. `None` means "inherit global" in profile overrides layered on globals, or "default" for global/standalone values. `GameSettings::overlay` merges a profile's `Some` fields over the global settings and appends extra cvars so later entries win.
+
+`ModKind` is derived from the extension: `.wad` → `Wad`; `.pk3/.ipk3/.pke/.zip` → `Archive`; `.pk7` → `Pk7`; `.deh/.bex` → `Dehacked`; everything else → `Other`.
+
+## Filesystem layout (`paths.rs`)
+
+`AppPaths::discover()` builds XDG paths, and `AppPaths::with_root(root)` gives deterministic test paths.
+
+| Field | Default |
+| --- | --- |
+| `config_dir` | `$XDG_CONFIG_HOME/wadlock` (`~/.config/wadlock`) |
+| `state_file` | `<config>/state.json` |
+| `global_config` | `<config>/uzdoom/global.ini` (kept in a subfolder so a Flatpak filesystem override never exposes `state.json`) |
+| `data_dir` | `$XDG_DATA_HOME/wadlock` (`~/.local/share/wadlock`) |
+| `profiles_dir`, `profile_dir(id)` | `<data>/profiles/<id>` |
+| `profile_config(id)` | `<data>/profiles/<id>/uzdoom.ini` |
+| `profile_saves(id)` | `<data>/profiles/<id>/saves` |
+| `wads_dir` | `<data>/wads` (downloaded Freedoom IWADs) |
+| `engines_dir` | `<data>/engines` (verified AppImage) |
+| `artwork_dir` | `<data>/artwork` |
+| `logs_dir`, `log_file` | `<data>/logs`, `<data>/logs/wadlock.log` |
+| `downloads_dir` | `$XDG_CACHE_HOME/wadlock/downloads` |
+| `desktop_dir` | `$XDG_DATA_HOME/applications` |
+| `cache_dir` | `$XDG_CACHE_HOME/wadlock` |
+
+`ensure()` creates the directories needed by the app. `state::save_state` writes atomically and sets mode `0600` on Unix. `util::atomic_write` writes a unique sibling temp file, fsyncs, then renames.
+
+## Core pipelines
+
+### 1. Library mutations (`library.rs`)
+
+`add_iwad` canonicalizes the path, rejects duplicates, calls `wad::inspect_iwad` (must be an `IWAD` header), hashes the file, derives a friendly name from the filename (e.g. `freedoom2.wad` → `Freedoom: Phase 2`, `doom2.wad` → `DOOM II`), generates artwork via `auto_art_for_iwad`, and appends the `Iwad`.
+
+`build_mod_entry` canonicalizes a mod file, checks the extension, rejects WADs whose header is `IWAD`, computes size and SHA-256. `create_profile` resolves the IWAD, builds mod entries (deduping canonical paths), derives a title/description when omitted (e.g. "<IWAD> + <last mod title>" / "N mods on <IWAD>."), and generates initial artwork. `add_mod`, `remove_mod`, `set_mod_enabled`, `move_mod`, `apply_suggested_order`, `set_profile_iwad` and `regenerate_art` all mark the profile as updated and refresh automatic artwork when `artwork_auto` is true. `apply_custom_art` re-encodes custom banner/icon images and sets `artwork_auto = false`. `delete_profile` only removes the state entry; the UI removes any desktop entry first and deliberately leaves saves/artwork on disk.
+
+### 2. WAD / PK3 inspection (`wad.rs`)
+
+Readers are **bounded and read-only**:
+
+- WAD header must be `IWAD` or `PWAD`; lump count ≤ 1,000,000; file ≤ 4 GiB; directory must lie inside the file. Lump names are upper-cased and trimmed at NUL. `read_lump_limited` validates offset/size and the caller's byte limit.
+- Map markers: `E#M#` (4 chars) and `MAP##` (5 chars) at top level (WAD lumps) or as path components in zip entry names (e.g. `maps/map01/things`). `family_from_maps` maps only-episode → Doom 1, only-numeric → Doom 2.
+- `GAMEINFO` (text lump / root `gameinfo` entry) yields `IWAD=` and `GAMENAME=`.
+- `DECORATE`, `ZSCRIPT` and zip `.zs/.zc/.dec/decorate` scripts are read up to an 8 MiB budget and scanned line by line for `actor <name>` / `class <name>` declarations (comments stripped, 5,000-name cap).
+- PK3 archives are opened as read-only zips; entry count ≤ 200,000; art entries are read on demand and size-limited. **PK7 is not inspected.**
+- `decode_picture` decodes Doom patch columns into RGBA with a 256-colour `PLAYPAL` (first 768 bytes of the lump). `read_wad_palette`/`read_zip_palette` feed this. Images are never written to disk by the inspector.
+
+### 3. Automatic artwork (`artwork.rs`)
+
+`auto_art_for_iwad(paths, id, iwad_path)` and `auto_art_for_profile(paths, id, iwad_path, mod_paths)` produce PNG files under `artwork_dir`:
+
+1. Search enabled mod files from **last to first** for the first available title picture (`TITLEPIC`, `TITLE`, `INTERPIC`) and logo (`M_DOOM`, `M_HTIC`, `M_HEXEN`, `M_STRIFE`, `M_CHEX`). A WAD source is read by lump name; a zip source tries root/`graphics/`/`patches/` with optional `.png/.jpg/.jpeg/.webp` extensions. Raw images are decoded by magic bytes; otherwise the bytes are decoded as a Doom picture using that source's palette (falling back to the supplied IWAD palette).
+2. If a mod has no art, fall back to the IWAD's art; if still none, generate deterministic placeholders (ember gradient, hazard stripes, rings for banners; a padlock emblem for icons, seeded by a hash of the profile id/path via FNV-1a).
+3. `render_banner` (1280×720): a blurred darkened cover background from the source image (tiny resize + smooth upscale), the foreground fitted into 1120×640 (nearest-neighbour when upscaling small pixel art, capped at 4×), a gradient darkening the lower part for text readability, and a 3 px ember accent line along the bottom.
+4. `render_icon` (512×512): if the source has alpha, it is composited on a glowing circular ember background with faint hazard rings; otherwise a square centre-crop with a vignette. The generated placeholders use the same background/ rings with a lock + play-triangle glyph.
+5. Custom banner/icon images are decoded (≤ 64 MB, ≤ 16,384 px per side), resized/cropped by the same renderers and written as PNG. The original filename is not retained beyond the resulting PNG in `artwork_dir`.
+
+Artwork refresh is triggered on loadout mutation; the UI image cache detects changed files by mtime + size. The generated banner is what the library card/spotlight/hero show; icons are used in cards, the sidebar, the hero tile, the artwork tab and as the `.desktop` `Icon` path.
+
+### 4. Compatibility checks (`compat.rs`)
+
+`inspect_profile(profile)` returns `CheckedMod` for every entry (including disabled ones): display name, enabled, missing flag, `Option<ModInfo>`, sha256. `check_profile(profile, iwad, iwad_info, checked)` creates a `CompatibilityReport { issues, checked, enabled_count, maps }`:
+
+| Code | Severity | Meaning |
+| --- | --- | --- |
+| `missing-iwad`, `iwad-file-missing`, `iwad-invalid`, `iwad-not-iwad` | Error | A profile cannot start without a readable IWAD whose header is `IWAD`. |
+| `mod-missing`, `mod-invalid` | Error | Enabled mod is gone or unreadable (PK7 is exempt from `mod-invalid`). |
+| `iwad-in-mods` | Error | A PWAD list contains a file with an `IWAD` header. |
+| `pk7-uninspected` | Info | PK7 contents can't be inspected yet but UZDoom can load it. |
+| `unknown-file-type` | Warning | Unsupported extension; UZDoom may ignore it. |
+| `duplicate-path`, `duplicate-content` | Warning | Same path twice or same SHA-256 as another enabled entry. |
+| `map-family-doom2-on-doom1` / `map-family-doom1-on-doom2` | Warning | The mod defines `MAP##` maps on a Doom 1-style IWAD (or `E#M#` on Doom 2), which may miss resources or actors. |
+| `gameinfo-iwad-mismatch` | Warning | `GAMEINFO IWAD=` names a different game family than the profile IWAD. |
+| `multiple-total-conversions` | Warning | Two or more enabled files declare a `GAMENAME`; loading two standalone games together is usually broken. |
+| `actor-collision` | Warning | Two or more enabled files define the same actor/class name (normal for patches; a red flag between gameplay mods). |
+| `resource-overlap` | Warning | Two enabled files share ≥ 8 non-ignored lumps and ≥ 15% of the smaller file's lumps; the later file wins those lumps. |
+| `maps-found` | Info | Lists up to eight detected maps and reminds you about the start-map field. |
+
+The report's `status()` is `Blocked` if any Error exists, `Warnings` if any Warning exists, else `Ready`. Checks are advisory: they never claim a loadout is guaranteed to run. The UI caches reports keyed by profile/IWAD/mod paths, enabled flags, SHA-256s and file mtime/len so the checks run only when something actually changes.
+
+`suggested_order` scores files into buckets: 0 maps pack, 1 other resources, 2 texture/flat/sprite/sound/music packs, 3 actors or total conversions, 4 DeHackEd patches; stable within each bucket. Because DeHackEd patches are emitted with `-deh` separately, the bucket only affects display order for them.
+
+### 5. Settings and cvars (`settings.rs`)
+
+`validate_settings` checks resolution pairs (both or neither, 320..=16,384 px), `max_fps ≤ 1000`, volumes in 0..=1, mouse sensitivity 0.1..=20.0, texture filter in `{0, 2, 3, 4}` and custom cvars (name ASCII letter first, then alphanumeric/`_`/`.`, ≤ 64 chars; value non-empty, ≤ 256 chars, single line, no control characters, not starting with `+`). `to_cvar_args` produces ordered `+name value` pairs: `vid_fullscreen`, `vid_defwidth`, `vid_defheight`, `vid_vsync`, `vid_maxfps`, `snd_musicvolume`, `snd_sfxvolume`, `mouse_sensitivity`, `cl_run`, `crosshair`, `gl_lights`, `gl_texture_filter`, then custom cvars (names lower-cased). Booleans are `1`/`0`; floats are formatted with up to 3 decimals, trailing zeros stripped.
+
+Overlay rule for profiles: if `inherit_global_settings` is true, the effective settings are `global_settings.overlay(profile.settings)`; otherwise only `profile.settings` is used and `None` means the engine's own default.
+
+### 6. Engine discovery and installs (`engine.rs`)
+
+- `find_system_engine(hint)` uses the hint if executable; otherwise searches `PATH` for `uzdoom`, `UZDoom`, `uzdoom.AppImage` (Windows names are prepared with `cfg`).
+- `flatpak_version(id)` tries `flatpak info --user <id>` and then `flatpak info <id>`, parsing the `Version:` line; a missing installation returns `None`.
+- `resolve_engine(cfg)` returns `ResolvedEngine { kind, flatpak_id (if any), program, prefix_args, description }`:
+  - `Flatpak` → `program = "flatpak"`, `prefix_args = ["run", id]` (errors if not installed),
+  - `AppImage` → the configured AppImage file, checked executable,
+  - `System` → detected/hinted binary,
+  - `Auto` → first available of System, AppImage, Flatpak, else a descriptive error.
+- `install_flatpak` requires the `flatpak` binary, adds the user Flathub remote if it is missing (`flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo`), runs `flatpak install --user --noninteractive -y flathub <id>` and confirms the app is visible afterwards. `update_flatpak` uses `flatpak update --noninteractive -y [--user] <id>`.
+- `flatpak_apply_overrides` invokes one `flatpak override --user --filesystem=<path>:ro|rw <id>` with the exact paths needed for a launch: existing IWAD/mod files are treated as paths themselves with `:ro` (so only that file is exposed, not its directory), and config/save folders (created if missing) get `:rw`. Paths containing `:` or newlines are rejected because Flatpak’s filesystem syntax cannot express them. Existing unrelated overrides are not reset.
+- The UI caches probe results in `EngineStatus` (resolved engine, Flatpak binary/version, system hit, AppImage presence, short summary) and refreshes them when entering Engine & WADs, after jobs, after locate/clear actions, and on the Re-detect button.
+
+### 7. Downloads (`download.rs`)
+
+- **UZDoom release:** `GET https://api.github.com/repos/UZDoom/UZDoom/releases/latest` with `Accept: application/vnd.github+json` and a Wadlock user agent. `GITHUB_TOKEN`, if set, is attached only to this host. `UzdoomRelease.version()` strips a leading `v`. `ReleaseAsset::sha256()` parses GitHub's `digest` field (`sha256:<64 hex>`). `linux_appimage_asset` selects the asset named `Linux-UZDoom-Release-x86_64.AppImage` (or a Linux `.AppImage` fallback); `windows_zip_asset` selects the Windows zip excluding `.pdb.zip` for future use.
+- `install_uzdoom_appimage` refuses assets without a digest or with a download URL outside `https://github.com/UZDoom/`, streams the asset to `downloads/UZDoom-<version>.AppImage.part` (size cap from the asset size if known, else 512 MiB) while hashing and reporting progress, verifies SHA-256, moves the verified file to `engines/UZDoom-<version>-x86_64.AppImage`, and sets mode `0755`.
+- **Freedoom:** `fetch_freedoom_catalog()` parses `https://freedoom.github.io/download.json` (map of filename → entry), keeps only safe `.wad` filenames, `https` URLs on `github.com/freedoom/` or `freedoom.github.io`, non-empty versions and valid 64-hex SHA-256s, then sorts Phase 2, Phase 1, FreeDM first. `bundled_freedoom_catalog()` holds the currently verified 0.13.0 entries so the UI works offline and when the live request fails.
+- `install_freedoom` downloads the listing's zip to `downloads/<filename>.zip.part` (≤ 256 MiB), opens it as a zip, finds the requested `.wad` entry by base filename case-insensitively, reads just that entry into memory (≤ 256 MiB), checks the `IWAD`/`PWAD` signature, verifies SHA-256 against the catalog, and atomically writes `wads/<filename>`. No zip entry name is ever used as a filesystem path.
+- Metadata requests use a dedicated `ureq` agent with a 30 s global timeout and 12 s connect timeout; streaming downloads use a 30 min global timeout and 20 s connect timeout. A cancelled or failed download deletes its `.part` file and never moves unverified data into its final location.
+
+### 8. Launch planning (`launch.rs`)
+
+`build_plan(state, profile, paths)` performs all validation before anything is created or spawned:
+
+1. Profile id must satisfy `valid_id`; IWAD must exist in state, exist on disk and pass `inspect_iwad`.
+2. Walk the mods in order, skipping disabled ones; each enabled file must exist. WADs are re-checked for a PWAD header (an `IWAD` header is rejected); `Archive`/`Pk7` go to `-file`; `Dehacked` goes to `-deh`; `Other` is rejected.
+3. Ensure `global_config` exists (create an empty file if not). For `ConfigMode::Global` use it; for `Isolated` copy it to `profile_config(id)` only if that file doesn't exist yet. Reject if the config path is a directory.
+4. Ensure the profile dir and saves dir exist, resolve the engine, and build args: `-iwad <game>`, `-file <files...>` (if any), `-deh <patches...>` (if any), `-config <ini>`, `-savedir <dir>`, optional `-skill <1..=5>`, merged settings as `+cvar value`, mute overrides (`+snd_musicvolume 0` / `+snd_sfxvolume 0`), optional `+map <UPPERCASE>` (validated with `valid_map_name`), and extra arguments parsed shell-style (≤ 64 args, each ≤ 4096 bytes, no NUL; quoting errors fail the launch with a clear message).
+5. For an AppImage whose path lacks `/dev/fuse`, set `APPIMAGE_EXTRACT_AND_RUN=1` in the child env. For the Flatpak engine, apply the scoped filesystem overrides described above.
+6. The returned `LaunchPlan` includes the full argv (engine + args), env, cwd (profile dir), config path, saves dir and log path. `display_command()` renders a shell-quoted string for logs/UI only — it is never executed through a shell.
+
+`spawn_plan` opens the log in append mode, writes a timestamped header and the command, duplicates the handle for stdout/stderr, and spawns the program with stdin null in the profile directory. `validate_extra_args` exposes the parser for live UI validation.
+
+### 9. Desktop entries (`desktop.rs`)
+
+`desktop_file_name(profile)` produces `wadlock-<slug(title)>-<first 8 alphanumerics of id>.desktop` (slug fallback `profile`). `render_desktop_entry` builds a `[Desktop Entry]` with `Type=Application`, `Version=1.0`, `Name`, first line of description as `Comment`, `Exec=<quoted exe> --launch <quoted id>`, `Icon=<absolute icon path>`, `Terminal=false`, `Categories=Game;`, `Keywords=Doom;UZDoom;WAD;Mod;Freedoom;`, `StartupNotify=false`, `StartupWMClass=uzdoom`, `Actions=Configure;`, `X-Wadlock-Managed=true`, `X-Wadlock-Profile=<id>`, and a `[Desktop Action Configure]` section running `<exe> --profile <id>`. `quote_exec_arg` escapes `"`, `` ` ``, `$`, `\`, doubles `%`, and replaces newlines/control characters per the Desktop Entry spec. `desktop_string` escapes backslashes and strips control characters for free-text values.
+
+`install_desktop` canonicalizes the exe and icon paths, writes the entry atomically into `desktop_dir`, validates it with `desktop-file-validate` if that tool is on `PATH` (removing the file and returning the validator's error if it fails), and refreshes the database with `update-desktop-database` if available. The UI's `create_or_update_desktop` calls `library::ensure_profile_icon` (regenerating art if needed), uses `std::env::current_exe()` as the executable, and stores `desktop.enabled`, `desktop_file` and `icon_file` in the profile. `remove_desktop` only deletes `wadlock-*.desktop` files inside `desktop_dir` and refuses anything else. Title/description saves refresh an active entry automatically. Deleting a profile removes its entry first and aborts if that fails.
+
+### 10. Headless launch (`main.rs`)
+
+`wadlock --launch <id>` loads state, finds the profile, builds the plan and spawns it without touching the GUI. Failures print to stderr and call `util::notify_failure` (`notify-send --app-name=Wadlock`) because a desktop shortcut has no terminal; a missing profile explains that the shortcut is stale and should be recreated from the Launch & desktop tab. `wadlock --profile <id>` starts the GUI directly on that profile (used by the shortcut's Configure action).
+
+## UI layer (wadlock-app)
+
+### Frame flow
+
+```
+App::logic (once per pass)                 App::ui
+├─ poll_job(): take finished closure       ├─ onboarding_view  or  main_view
+│    and run it against &mut self          │    ├─ Panel::left sidebar
+├─ expire_toasts()                         │    └─ CentralPanel -> current view method
+└─ flush_save() after 220 ms idle          ├─ overlays: modal, job card, toasts
+                                           └─ if dirty: request repaint after 280 ms
+```
+
+Saving is debounced: `dirty()` marks the state and the timestamp; `App::ui` asks egui to repaint when a save is pending so `flush_save` in `logic` persists after 220 ms even if no further input arrives. Important transitions (launch, desktop create/remove, profile create/delete, job completions, onboarding finish/skip, engine selection) call `save_now()` immediately. Favorite toggles, launch-option/settings edits, sort changes and search selection rely on the debounce.
+
+### Views
+
+| View | Entry point | Highlights |
+| --- | --- | --- |
+| Library | `library_view` (`views/library.rs`) | Header with profile/WAD/mod counts, search box (filters title/description/tags), `+ New profile`. Spotlight card for the selected (or most recent) profile: 16:9 banner with "Continue playing" pill, title, last-played/mod/IWAD line, truncated description, Play / Details / favorite buttons. "All profiles" grid with sort buttons, responsive column count (`min 250 px` cards, 18 px gaps), profile cards (cover banner with scrim, favorite star, play button, icon tile, truncated title + "IWAD · N mods" meta) and action tiles (New profile; Engine & WADs when the grid only has the spotlight). Empty library state with onboarding restart and create actions. A warning callout when no engine resolves. |
+| Profile detail | `detail_view` (`views/detail.rs`) | Full-width hero banner (allocated rect + overlay child UIs for Library back button, favorite button, Play button; icon tile; title, meta line). Tab row (Loadout, Launch & desktop, Settings, Artwork) + status badge. Loadout: two columns — Profile title/description draft with Save, Game WAD combo with details and Open folder, Load order list (reorder arrows, toggle, name/meta, remove) with Suggest order / Add mods, info callout; right column Readiness card (status, counts, issue boxes, Recheck) and Engine mini card. Launch & desktop: Launch options (skill, start map with detected map chips, extra arguments with live validation, mute toggles), Config & saves (Global/Isolated, config/saves paths, open folder buttons), Desktop shortcut card (status badge, launcher preview tile, target path, `wadlock --launch <id>` preview, Create/Update/Remove), How launching works tips, Remove from library card. Settings: Layering toggle card + Profile settings card with Inherit/On/Off controls. Artwork: two columns (Banner preview + file path; Icon preview, sources explanation, icon path, Regenerate and Choose image buttons). |
+| Engine & WADs | `engine_view` (`views/engine.rs`) | Header + Re-detect; Active engine strip; Engine strategy segmented buttons; Flatpak card (availability/version, Install from Flathub / Update / Use); Official AppImage card (installed state, latest GitHub release/update hint, error+Retry, Download / Reinstall / Use); System card (detected path, custom location, Use / Locate / Clear). Registered IWAD cards with thumbnail, game/source/version/size, path, regenerate-art/open-folder/remove icon buttons. Freedoom section with install/new-profile cards. "Other Doom-engine games" guidance card (owned IWADs, Blasphemer). Entering the view auto-runs the release check and Freedoom catalogue refresh (each once, sequential through the single job slot). |
+| Global settings | `settings_view` (`views/settings.rs`) | Centered 940 px column: Default game settings card using the shared settings form; "Settings are launch overrides" info card; Storage & logs card (config/data/cache paths with Open buttons, log path and Open logs folder); About card. |
+| New profile | `create_view` + shared `profile_form` (`views/create.rs`) | Centered 860 px column. If no IWAD exists, a card directs to Engine & WADs or importing an IWAD. Otherwise the shared form: Identity (title, description), Game WAD combo (changing IWAD updates still-default title/description), Mods (add dialog, list, remove, clear), error callout, Back/Cancel and Create profile buttons. |
+| Onboarding | `onboarding_view` (`views/onboarding.rs`) | Top bar with brand and Skip setup; painted four-step stepper; centered content column (≤ 850 px). Welcome (hero, feature rows, Get started / Skip); Engine (status strip + three option cards, Back/Continue); Game WAD (continue-with-existing strip if IWADs exist, Freedoom cards with Install & continue / Use this, Back, later/import actions, note about owned/Blasphemer); Profile (shared form). A successful engine job or Freedoom install advances the step automatically via `after_engine_job` / `finish_freedoom_install`. |
+
+### Theme, fonts, icons
+
+`theme.rs` defines the palette (obsidian `#0A0C11` background, sidebar `#0D1017`, cards `#141823`, elevated `#1D2232`, input `#0E111A`, borders `#252B3C`/`#363E56`, ember accent `#E85D3D`/`#F77654`/`#A03824`, gold `#F2B84B`, success `#57C08A`, warning `#E5B454`, danger `#EF5D5D`, info `#6DA7F5`, text `#F2EFE9`/`#A4A8B6`/`#6C7286`). `install(ctx)` registers the Barlow families (Proportional = Regular/Medium/SemiBold with built-in symbol/emoji fallbacks; named `wadlock-medium`, `wadlock-semibold`, `wadlock-display`, `wadlock-display-bold`), standard text styles (Body 14.5, Button 14.5, Heading 24, Small 12, Monospace 13), spacing (8 px item gap, button padding 14×7, interact size 36×34, floating 7–9 px scrollbar), and dark-mode widget visuals with 8 px corner radii. Styles are set for both dark and light themes though the app pins dark mode.
+
+`widgets.rs` paints all icons (`Icon` enum: Library, Engine, Settings, Plus, Play, Search, Folder, Trash, Refresh, Desktop, Download, Star/StarFilled, Check, Warning, Info, Close, ArrowUp/Down/Left/Right, Lock, Picture) on a normalized square, plus the ember-tile brand logo with padlock/play glyph. `Btn` and `IconBtn` paint their own background, stroke, focus outline and text/icon; kinds map to palettes (Primary ember, Secondary elevated, Ghost transparent, Danger translucent red, DangerSolid solid red). `paint_cover` crops textures to fill rounded rects; `cover_uv` implements centre-crop math. `status_badge` and `pill` are painted compact tags. `progress_bar` supports determinate fill and an indeterminate sliding segment. `toggle` and `favorite_button` are custom-drawn clickable controls.
+
+The window icon is the generated 512×512 ember padlock emblem from `artwork::placeholder_icon("wadlock")`, converted to `egui::IconData` in `main.rs`.
+
+### Image cache (`images.rs`)
+
+`ImageCache` keys textures by `Banner(path, scrim_u8)` / `Icon(path)`; placeholders are cached by seed string. On lookup it stats the file (1 byte..96 MB), returns the cached texture if mtime and length are unchanged, otherwise decodes with `image::ImageReader` (rejecting >16,384 px dimensions), downscales banners to ≤1440 px wide (Lanczos3), applies the scrim if requested for banners, converts to `ColorImage::from_rgba_unmultiplied` and uploads a linear-filtered texture named with the path and a counter. Missing/invalid files transparently map to generated placeholders (`wadlock_core::artwork::placeholder_banner/icon`). Scrim strength 1.0 is used wherever text overlays the banner; 0.0 is used for the Artwork tab's preview and IWAD thumbnails.
+
+### Background jobs (`jobs.rs`)
+
+- `JobProgress` (Arc-shared) holds `done`/`total` atomics, a stage string mutex, the egui `Context`, and a throttled repaint timestamp (≤ one `request_repaint` per 70 ms from progress updates). `fraction()` returns `Some(done/total)` when a total is known; `stage()` returns the latest stage text.
+- `spawn_job(ctx, label, cancellable, work)` creates progress/cancel handles and a one-shot channel, spawns a named thread running `work(progress, cancel) -> A` where `A: FnOnce(&mut WadlockApp) + Send + 'static`, and sends the apply closure when work returns. A panic/lost thread leaves the channel disconnected; `poll_job` reports the lost task with an error toast.
+- The UI shows one `job` card (`job_overlay`) anchored bottom-right above the content, with a spinner, label, stage, a determinate bar for cancellable downloads (percent + human-readable bytes) or an indeterminate bar otherwise, and a Cancel button for cancellable jobs (which sets the atomic flag polled by core download loops). Starting buttons are disabled while a job is active. Completion closures call `finish_*` handlers that update state, refresh probes, persist, toast and conditionally advance onboarding.
+- Onboarding and engine flows share the same job functions: `start_appimage_download`, `start_flatpak_install`, `start_flatpak_update`, `start_freedoom_install`, `start_release_check`, `start_freedoom_catalog_refresh`.
+
+### Overlays & modals
+
+- `modal_overlay` renders `ModalState::{DeleteProfile, RemoveIwad, RemoveFreedoomFile, Alert}` in an `egui::Modal` (420 px wide, card frame, dimmed backdrop) with Cancel/confirm buttons. `should_close()` (Escape/backdrop) dismisses without acting. Confirming dispatches `delete_profile_execute`, `remove_iwad_execute`, `release_downloaded_wad` (deletes a Freedoom-downloaded file only from Wadlock's WAD folder and only when unused) or closes an alert.
+- `toast_overlay` anchors a stack of up to four toasts at top-right (success/info 5 s, error 9 s; duplicates collapse; no manual dismiss). Toasts are used for completions, info and recoverable errors; launch and desktop-entry failures use modal alerts with full error chains.
+- The job card anchors bottom-right, separate from toasts so both can be visible.
+
+## Testing strategy
+
+`wadlock-core` carries unit tests without network or display requirements: WAD header/map parsing and PWAD-as-IWAD rejection; GAMEINFO/actor parsing; PK3 path map detection; PLAYPAL full-lump regression and picture decoding; placeholder sizes and cover crop; compatibility checks (missing IWAD blocks, map family warnings, suggested order); settings ordering/validation/overlay; launch plan construction (arg ordering, config paths, merged cvars, isolated copy-once, missing/bad mods, unsafe ids); desktop exec quoting, entry rendering, state, validation and foreign-file refusal; state roundtrip and corrupt-state backup; download digest parsing, catalogue validity, asset pickers and checksum mismatch wording. The app crate has no unit tests of its own; its views and exports are exercised manually in a headless compositor during development (details and API pitfalls in `AGENTS.md`). Network flows against the live UZDoom release API and Freedoom catalogue were verified manually and should remain manual/opt-in rather than part of the default test run.
+
+## Known limitations and future work
+
+- Windows support is planned but not implemented: the core model and launch planning are mostly portable; desktop entries, Flatpak, XDG paths and the current UI are Linux-specific. `download::windows_zip_asset` is prepared for the Windows installer path.
+- PK7 archives are not inspected (only noted in the UI); 7z-based editing/reading would need another dependency.
+- Compatibility checks are heuristic and static (no engine run, no real script parsing beyond actor/class names). Resource overlap ignores common metadata and only reports heavy overlap.
+- The Flatpak engine accumulates filesystem overrides; there is no cleanup of old paths. A "reset overrides" maintenance action would be a future addition.
+- AppImage updates are manual ("Reinstall / update AppImage" downloads the latest release and replaces the file, verifying the digest again). There is no self-update mechanism for Wadlock itself.
+- Tracking of playtime beyond `last_played` is not implemented yet (`playtime_secs` exists in the model).
+- Load-order reordering uses buttons, not drag and drop.
+- The artwork pipeline depends on Doom picture lumps and common image formats; exotic/modern formats (e.g. ANIMDEFS-driven title pictures or complex UI-defined art) fall back to placeholders.
+- The welcome/onboarding and library initially assume a 1440×900-ish window; layouts are responsive enough for a minimum window of 1060×680, but the hero and multi-column views are tuned for the default size.
+
+## Dependency and asset notes
+
+- `eframe` is built with `glow` (OpenGL) to avoid pulling in wgpu; `default-features = false` plus the explicit features listed in `crates/wadlock-app/Cargo.toml` keeps the binary and dependency graph smaller. `rfd` uses the xdg-desktop-portal backend with a synchronous `pick_file(s)` API.
+- `ureq 3.6` provides HTTPS with rustls (no OpenSSL system dependency) and gzip support.
+- `zip 9.10` uses the pure-Rust zlib-rs deflate backend; `image 0.25` is built only with `png`, `jpeg` and `webp` features.
+- The release profile uses `lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`, `opt-level = 3`.
+- Fonts: Barlow/Barlow Condensed (OFL 1.1), downloaded from the Google Fonts repository and bundled under `crates/wadlock-app/assets/fonts/` with `OFL.txt`. No other third-party assets are bundled; all icons/placeholders are generated in code.

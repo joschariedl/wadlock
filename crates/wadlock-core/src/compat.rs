@@ -1,0 +1,668 @@
+//! Advisory compatibility checks.
+//!
+//! These checks are deliberately explainable and conservative. They never
+//! claim a loadout is guaranteed to work; they surface the problems that can be
+//! detected without running UZDoom or parsing every scripting language.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
+
+use crate::model::{GameFamily, Iwad, ModKind, Profile};
+use crate::wad::{ModInfo, inspect_mod};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    Info,
+    Warning,
+    Error,
+}
+
+impl Severity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Info => "Info",
+            Self::Warning => "Warning",
+            Self::Error => "Error",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Issue {
+    pub severity: Severity,
+    pub code: &'static str,
+    pub title: String,
+    pub detail: String,
+}
+
+impl Issue {
+    fn new(
+        severity: Severity,
+        code: &'static str,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            severity,
+            code,
+            title: title.into(),
+            detail: detail.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CheckedMod {
+    pub index: usize,
+    pub path: PathBuf,
+    pub name: String,
+    pub enabled: bool,
+    pub missing: bool,
+    pub info: Option<ModInfo>,
+    pub sha256: Option<String>,
+}
+
+impl CheckedMod {
+    pub fn maps(&self) -> &[String] {
+        self.info.as_ref().map(|i| i.maps.as_slice()).unwrap_or(&[])
+    }
+
+    pub fn actors(&self) -> &[String] {
+        self.info
+            .as_ref()
+            .map(|i| i.actors.as_slice())
+            .unwrap_or(&[])
+    }
+
+    pub fn kind(&self) -> ModKind {
+        self.info
+            .as_ref()
+            .map(|i| i.kind)
+            .unwrap_or_else(|| ModKind::from_path(&self.path))
+    }
+
+    pub fn map_family(&self) -> GameFamily {
+        self.info
+            .as_ref()
+            .map(|i| i.map_family())
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchStatus {
+    Ready,
+    Warnings,
+    Blocked,
+}
+
+impl LaunchStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ready => "Ready",
+            Self::Warnings => "Check loadout",
+            Self::Blocked => "Cannot launch",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CompatibilityReport {
+    pub issues: Vec<Issue>,
+    pub checked: Vec<CheckedMod>,
+    pub enabled_count: usize,
+    pub maps: Vec<String>,
+}
+
+impl CompatibilityReport {
+    pub fn status(&self) -> LaunchStatus {
+        if self.issues.iter().any(|i| i.severity == Severity::Error) {
+            LaunchStatus::Blocked
+        } else if self.issues.iter().any(|i| i.severity == Severity::Warning) {
+            LaunchStatus::Warnings
+        } else {
+            LaunchStatus::Ready
+        }
+    }
+
+    pub fn errors(&self) -> usize {
+        self.issues
+            .iter()
+            .filter(|i| i.severity == Severity::Error)
+            .count()
+    }
+
+    pub fn warnings(&self) -> usize {
+        self.issues
+            .iter()
+            .filter(|i| i.severity == Severity::Warning)
+            .count()
+    }
+
+    pub fn infos(&self) -> usize {
+        self.issues
+            .iter()
+            .filter(|i| i.severity == Severity::Info)
+            .count()
+    }
+}
+
+/// Inspect every file in a profile. Disabled files are inspected too so the UI
+/// can show what they are, but they do not affect the verdict.
+pub fn inspect_profile(profile: &Profile) -> Vec<CheckedMod> {
+    profile
+        .mods
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let missing = !entry.path.is_file();
+            let info = if missing {
+                None
+            } else {
+                Some(inspect_mod(&entry.path))
+            };
+            CheckedMod {
+                index,
+                path: entry.path.clone(),
+                name: entry.display_name(),
+                enabled: entry.enabled,
+                missing,
+                info,
+                sha256: entry.sha256.clone(),
+            }
+        })
+        .collect()
+}
+
+pub fn check_profile(
+    _profile: &Profile,
+    iwad: Option<&Iwad>,
+    iwad_info: Option<&ModInfo>,
+    checked: &[CheckedMod],
+) -> CompatibilityReport {
+    let mut report = CompatibilityReport {
+        checked: checked.to_vec(),
+        ..Default::default()
+    };
+
+    let enabled: Vec<&CheckedMod> = checked.iter().filter(|m| m.enabled).collect();
+    report.enabled_count = enabled.len();
+
+    let Some(iwad) = iwad else {
+        report.issues.push(Issue::new(
+            Severity::Error,
+            "missing-iwad",
+            "No IWAD selected",
+            "Choose the core game WAD (Freedoom, Doom, Heretic, ...) before launching.",
+        ));
+        return report;
+    };
+
+    if !iwad.path.is_file() {
+        report.issues.push(Issue::new(
+            Severity::Error,
+            "iwad-file-missing",
+            "The selected IWAD is missing",
+            format!("{} no longer exists.", iwad.path.display()),
+        ));
+    }
+
+    let iwad_family = iwad_info
+        .map(|i| i.game)
+        .filter(|g| *g != GameFamily::Unknown)
+        .unwrap_or(iwad.game);
+    if let Some(info) = iwad_info {
+        if let Some(error) = &info.error {
+            report.issues.push(Issue::new(
+                Severity::Error,
+                "iwad-invalid",
+                "The IWAD cannot be read",
+                error.clone(),
+            ));
+        }
+        if info.header != Some(crate::wad::WadKind::Iwad) {
+            report.issues.push(Issue::new(
+                Severity::Error,
+                "iwad-not-iwad",
+                "That file is not an IWAD",
+                "A profile must start from an IWAD. PWADs belong in the mod list.",
+            ));
+        }
+    }
+
+    let mut map_union = BTreeSet::new();
+    for m in &enabled {
+        map_union.extend(m.maps().iter().cloned());
+    }
+    report.maps = map_union.into_iter().collect();
+
+    // Missing and unreadable enabled mods.
+    for m in &enabled {
+        if m.missing {
+            report.issues.push(Issue::new(
+                Severity::Error,
+                "mod-missing",
+                format!("Missing file: {}", m.name),
+                format!(
+                    "{} no longer exists. Remove it or point the entry at the new file.",
+                    m.path.display()
+                ),
+            ));
+            continue;
+        }
+        if let Some(info) = &m.info {
+            if let Some(error) = &info.error
+                && !matches!(info.kind, ModKind::Pk7)
+            {
+                report.issues.push(Issue::new(
+                    Severity::Error,
+                    "mod-invalid",
+                    format!("Unreadable mod: {}", m.name),
+                    error.clone(),
+                ));
+            }
+            if info.header == Some(crate::wad::WadKind::Iwad) {
+                report.issues.push(Issue::new(
+                    Severity::Error,
+                    "iwad-in-mods",
+                    format!("IWAD in the mod list: {}", m.name),
+                    "An IWAD must not be loaded as a mod. Move it to the IWAD slot.",
+                ));
+            }
+            if info.kind == ModKind::Pk7 {
+                report.issues.push(Issue::new(
+                    Severity::Info,
+                    "pk7-uninspected",
+                    format!("PK7 archive: {}", m.name),
+                    "Wadlock cannot inspect 7z-based PK7 contents yet, but UZDoom can load it.",
+                ));
+            }
+        }
+        if m.kind() == ModKind::Other {
+            report.issues.push(Issue::new(
+                Severity::Warning,
+                "unknown-file-type",
+                format!("Unknown file type: {}", m.name),
+                "UZDoom may ignore this file. Supported types are WAD, PK3/IPK3/PKE/ZIP, PK7, DEH and BEX.",
+            ));
+        }
+    }
+
+    // Duplicate paths or identical content.
+    let mut seen_paths: HashMap<&PathBuf, usize> = HashMap::new();
+    let mut seen_hashes: HashMap<&str, usize> = HashMap::new();
+    for m in &enabled {
+        if let Some(previous) = seen_paths.insert(&m.path, m.index) {
+            report.issues.push(Issue::new(
+                Severity::Warning,
+                "duplicate-path",
+                format!("File added twice: {}", m.name),
+                format!("Also entry #{previous}. Duplicate paths waste loading time and can confuse overrides."),
+            ));
+        }
+        if let Some(hash) = m.sha256.as_deref().filter(|h| !h.is_empty())
+            && let Some(previous) = seen_hashes.insert(hash, m.index)
+        {
+            report.issues.push(Issue::new(
+                    Severity::Warning,
+                    "duplicate-content",
+                    format!("Identical file content: {}", m.name),
+                    format!("This file has the same SHA-256 as entry #{previous}. Remove one copy unless you know why both are needed."),
+                ));
+        }
+    }
+
+    // Map family mismatch.
+    let iwad_doom_style = matches!(
+        iwad_family,
+        GameFamily::Doom1 | GameFamily::Doom2 | GameFamily::Chex | GameFamily::Unknown
+    );
+    if iwad_doom_style {
+        let iwad_doom1 = matches!(iwad_family, GameFamily::Doom1 | GameFamily::Chex);
+        let iwad_doom2 = iwad_family == GameFamily::Doom2;
+        for m in &enabled {
+            let family = m.map_family();
+            if m.maps().is_empty() || family == GameFamily::Unknown {
+                continue;
+            }
+            if iwad_doom1 && family == GameFamily::Doom2 {
+                report.issues.push(Issue::new(
+                    Severity::Warning,
+                    "map-family-doom2-on-doom1",
+                    format!("Doom 2 map format in a Doom 1 loadout: {}", m.name),
+                    "This file defines MAP## maps, but the selected IWAD is Doom 1 / Freedoom Phase 1. The maps may load, but Doom 2 resources or actors can be missing.",
+                ));
+            } else if iwad_doom2 && family == GameFamily::Doom1 {
+                report.issues.push(Issue::new(
+                    Severity::Warning,
+                    "map-family-doom1-on-doom2",
+                    format!("Doom 1 map format in a Doom 2 loadout: {}", m.name),
+                    "This file defines E#M# maps, but the selected IWAD is Doom 2 / Freedoom Phase 2. The maps may load, but the intended resources can differ.",
+                ));
+            }
+        }
+    }
+
+    // GAMEINFO IWAD requirements.
+    for m in &enabled {
+        let Some(info) = &m.info else { continue };
+        let Some(required) = &info.gameinfo_iwad else {
+            continue;
+        };
+        let required_family = GameFamily::from_filename(
+            std::path::Path::new(required)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(required),
+        );
+        if required_family != GameFamily::Unknown
+            && iwad_family != GameFamily::Unknown
+            && required_family != iwad_family
+        {
+            report.issues.push(Issue::new(
+                Severity::Warning,
+                "gameinfo-iwad-mismatch",
+                format!("GAMEINFO expects a different game: {}", m.name),
+                format!(
+                    "The mod declares IWAD = \"{required}\", but the profile uses {}. The engine may refuse to start or fall back to another game.",
+                    iwad_family.short()
+                ),
+            ));
+        }
+    }
+
+    // Two standalone/total-conversion candidates.
+    let conversions: Vec<&CheckedMod> = enabled
+        .iter()
+        .copied()
+        .filter(|m| {
+            m.info
+                .as_ref()
+                .and_then(|i| i.gameinfo_name.as_ref())
+                .is_some()
+        })
+        .collect();
+    if conversions.len() >= 2 {
+        report.issues.push(Issue::new(
+            Severity::Warning,
+            "multiple-total-conversions",
+            "Multiple total-conversion candidates",
+            format!(
+                "{} files declare a GAMENAME. Loading two standalone conversions together usually produces a broken or unpredictable game.",
+                conversions.len()
+            ),
+        ));
+    }
+
+    // Actor/class collisions between enabled files.
+    let mut actor_owners: HashMap<&str, Vec<&CheckedMod>> = HashMap::new();
+    for m in &enabled {
+        for actor in m.actors() {
+            actor_owners.entry(actor.as_str()).or_default().push(m);
+        }
+    }
+    let mut collisions: Vec<(&str, Vec<&CheckedMod>)> = actor_owners
+        .into_iter()
+        .filter(|(_, owners)| {
+            let unique: HashSet<usize> = owners.iter().map(|m| m.index).collect();
+            unique.len() >= 2
+        })
+        .collect();
+    collisions.sort_by(|a, b| a.0.cmp(b.0));
+    if !collisions.is_empty() {
+        let names = collisions
+            .iter()
+            .take(8)
+            .map(|(name, _)| name.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let suffix = if collisions.len() > 8 { " …" } else { "" };
+        report.issues.push(Issue::new(
+            Severity::Warning,
+            "actor-collision",
+            format!("{} overlapping actor/class names", collisions.len()),
+            format!(
+                "Two or more enabled files define the same actors/classes: {names}{suffix}. This is normal for a compatibility patch, but a red flag between two gameplay mods."
+            ),
+        ));
+    }
+
+    // Broad resource overlap. Exclude the very common metadata/art lumps so
+    // this stays useful instead of warning on every well-behaved loadout.
+    let ignored: HashSet<&str> = [
+        "PLAYPAL", "COLORMAP", "TITLEPIC", "M_DOOM", "INTERPIC", "ENDOOM", "MAPINFO", "GAMEINFO",
+        "ZSCRIPT", "DECORATE", "KEYCONF", "MENUDEF", "SNDINFO", "ANIMDEFS", "TEXTURES", "LANGUAGE",
+        "CVARINFO", "SECRETS", "DEHACKED", "UDMF", "MAP01", "MAP02", "MAP03", "MAP04", "MAP05",
+        "MAP06", "MAP07", "MAP08", "MAP09", "MAP10", "E1M1", "E1M2", "E1M3",
+    ]
+    .into_iter()
+    .collect();
+    let candidates: Vec<&CheckedMod> = enabled
+        .iter()
+        .copied()
+        .filter(|m| {
+            m.info
+                .as_ref()
+                .map(|i| !i.lumps.is_empty() && !matches!(i.kind, ModKind::Pk7 | ModKind::Dehacked))
+                .unwrap_or(false)
+        })
+        .collect();
+    for i in 0..candidates.len() {
+        for j in i + 1..candidates.len() {
+            let a = &candidates[i];
+            let b = &candidates[j];
+            let (Some(ai), Some(bi)) = (&a.info, &b.info) else {
+                continue;
+            };
+            let aset: BTreeSet<&str> = ai
+                .lumps
+                .iter()
+                .map(String::as_str)
+                .filter(|l| !ignored.contains(l))
+                .collect();
+            let bset: BTreeSet<&str> = bi
+                .lumps
+                .iter()
+                .map(String::as_str)
+                .filter(|l| !ignored.contains(l))
+                .collect();
+            if aset.is_empty() || bset.is_empty() {
+                continue;
+            }
+            let intersection = aset.intersection(&bset).count();
+            let smaller = aset.len().min(bset.len());
+            if intersection >= 8 && intersection * 100 >= smaller * 15 {
+                report.issues.push(Issue::new(
+                    Severity::Warning,
+                    "resource-overlap",
+                    format!("Heavy resource overlap: {} + {}", a.name, b.name),
+                    format!(
+                        "{intersection} shared resource names. The later file wins those lumps; put the file that should take priority last."
+                    ),
+                ));
+            }
+        }
+    }
+
+    if !report.maps.is_empty() {
+        report.issues.push(Issue::new(
+            Severity::Info,
+            "maps-found",
+            format!(
+                "{} map{} detected",
+                report.maps.len(),
+                if report.maps.len() == 1 { "" } else { "s" }
+            ),
+            format!(
+                "First maps: {}. Use the map field to jump straight in, or leave it empty to use the menu.",
+                report.maps.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
+            ),
+        ));
+    }
+
+    report
+}
+
+/// Heuristic, user-triggered ordering: map packs first, then resources, then
+/// gameplay/total conversions, with DeHackEd patches last. The `-deh` flag is
+/// emitted separately by the launch planner, so this only affects `-file` order.
+pub fn suggested_order(checked: &[CheckedMod]) -> Vec<usize> {
+    let mut entries: Vec<(u8, usize)> = checked
+        .iter()
+        .map(|m| {
+            let info = m.info.as_ref();
+            let score = if m.kind() == ModKind::Dehacked {
+                4
+            } else if info.map(|i| !i.maps.is_empty()).unwrap_or(false) {
+                0
+            } else if info
+                .map(|i| !i.actors.is_empty() || i.gameinfo_name.is_some())
+                .unwrap_or(false)
+            {
+                3
+            } else if info
+                .map(|i| {
+                    i.lumps.iter().any(|l| {
+                        l.contains("texture")
+                            || l.contains("flats")
+                            || l.contains("sprites")
+                            || l.contains("sounds")
+                            || l.contains("music")
+                    })
+                })
+                .unwrap_or(false)
+            {
+                2
+            } else {
+                1
+            };
+            (score, m.index)
+        })
+        .collect();
+    entries.sort_by_key(|(score, index)| (*score, *index));
+    entries.into_iter().map(|(_, index)| index).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{IwadSource, ModEntry, ModKind};
+
+    fn iwad(game: GameFamily) -> Iwad {
+        Iwad {
+            id: "iwad".into(),
+            name: "Test".into(),
+            path: PathBuf::from("/tmp/doom2.wad"),
+            game,
+            source: IwadSource::Imported,
+            version: None,
+            size: 1,
+            sha256: None,
+            banner: None,
+            icon: None,
+            added_at: 0,
+        }
+    }
+
+    fn profile(mods: Vec<ModEntry>) -> Profile {
+        Profile {
+            id: "p".into(),
+            title: "P".into(),
+            description: String::new(),
+            iwad_id: Some("iwad".into()),
+            mods,
+            banner: None,
+            icon: None,
+            artwork_auto: true,
+            config_mode: Default::default(),
+            inherit_global_settings: true,
+            settings: Default::default(),
+            launch: Default::default(),
+            desktop: Default::default(),
+            favorite: false,
+            tags: vec![],
+            source: Default::default(),
+            created_at: 0,
+            updated_at: 0,
+            last_played: None,
+            playtime_secs: 0,
+        }
+    }
+
+    #[test]
+    fn missing_iwad_blocks() {
+        let report = check_profile(&profile(vec![]), None, None, &[]);
+        assert_eq!(report.status(), LaunchStatus::Blocked);
+    }
+
+    #[test]
+    fn map_family_warning() {
+        let p = profile(vec![ModEntry {
+            path: PathBuf::from("/tmp/maps.wad"),
+            enabled: true,
+            kind: ModKind::Wad,
+            title: None,
+            sha256: None,
+            size: 1,
+            note: String::new(),
+        }]);
+        let checked = vec![CheckedMod {
+            index: 0,
+            path: PathBuf::from("/tmp/maps.wad"),
+            name: "maps.wad".into(),
+            enabled: true,
+            missing: false,
+            info: Some(ModInfo {
+                kind: ModKind::Wad,
+                maps: vec!["MAP01".into()],
+                game: GameFamily::Doom2,
+                ..Default::default()
+            }),
+            sha256: None,
+        }];
+        let info = ModInfo {
+            kind: ModKind::Wad,
+            game: GameFamily::Doom1,
+            header: Some(crate::wad::WadKind::Iwad),
+            ..Default::default()
+        };
+        let report = check_profile(&p, Some(&iwad(GameFamily::Doom1)), Some(&info), &checked);
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|i| i.code == "map-family-doom2-on-doom1")
+        );
+    }
+
+    #[test]
+    fn suggested_order_puts_maps_before_actors() {
+        let checked = vec![
+            CheckedMod {
+                index: 0,
+                path: "actor.pk3".into(),
+                name: "actor".into(),
+                enabled: true,
+                missing: false,
+                info: Some(ModInfo {
+                    actors: vec!["imp".into()],
+                    ..Default::default()
+                }),
+                sha256: None,
+            },
+            CheckedMod {
+                index: 1,
+                path: "maps.wad".into(),
+                name: "maps".into(),
+                enabled: true,
+                missing: false,
+                info: Some(ModInfo {
+                    maps: vec!["MAP01".into()],
+                    ..Default::default()
+                }),
+                sha256: None,
+            },
+        ];
+        assert_eq!(suggested_order(&checked), vec![1, 0]);
+    }
+}

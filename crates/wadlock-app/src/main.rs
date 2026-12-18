@@ -1,0 +1,207 @@
+//! Wadlock — a native Doom library and launcher for UZDoom.
+//!
+//! `wadlock` opens the library GUI. `.desktop` shortcuts created by Wadlock
+//! call `wadlock --launch <profile-id>`, which builds the launch plan headlessly
+//! and starts UZDoom without opening a window. `--profile <id>` opens the GUI
+//! focused on a profile (used by the shortcut's "Configure" action).
+
+mod app;
+mod images;
+mod jobs;
+mod options;
+mod theme;
+mod views;
+mod widgets;
+
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use eframe::egui;
+use wadlock_core::launch;
+use wadlock_core::paths::AppPaths;
+use wadlock_core::state;
+use wadlock_core::util;
+
+use crate::app::WadlockApp;
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+
+    let mut launch_id: Option<String> = None;
+    let mut profile_id: Option<String> = None;
+    let mut show_version = false;
+    let mut show_help = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--launch" || arg == "--profile" {
+            let Some(value) = args.get(i + 1) else {
+                eprintln!("Wadlock: {arg} needs a profile id.");
+                return ExitCode::from(2);
+            };
+            if arg == "--launch" {
+                launch_id = Some(value.clone());
+            } else {
+                profile_id = Some(value.clone());
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--launch=") {
+            launch_id = Some(value.to_string());
+            i += 1;
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--profile=") {
+            profile_id = Some(value.to_string());
+            i += 1;
+            continue;
+        }
+        match arg.as_str() {
+            "--version" | "-V" => show_version = true,
+            "--help" | "-h" => show_help = true,
+            other => {
+                eprintln!("Wadlock: unknown argument '{other}'. Try `wadlock --help`.");
+                return ExitCode::from(2);
+            }
+        }
+        i += 1;
+    }
+
+    if show_version {
+        println!("wadlock {VERSION}");
+        return ExitCode::SUCCESS;
+    }
+    if show_help {
+        print!("{HELP}");
+        return ExitCode::SUCCESS;
+    }
+
+    let _ = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn"))
+        .try_init();
+
+    let paths = match AppPaths::discover() {
+        Ok(paths) => paths,
+        Err(err) => {
+            eprintln!("Wadlock: {err:#}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    if let Some(id) = launch_id {
+        return ExitCode::from(headless_launch(&paths, &id));
+    }
+
+    let loaded = match state::load_state(&paths) {
+        Ok(loaded) => loaded,
+        Err(err) => {
+            eprintln!("Wadlock: {err:#}");
+            let _ = rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("Wadlock cannot open the library")
+                .set_description(format!("{err:#}"))
+                .show();
+            return ExitCode::FAILURE;
+        }
+    };
+
+    match run_gui(paths, loaded, profile_id) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("Wadlock: {err:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run_gui(
+    paths: AppPaths,
+    loaded: state::LoadedState,
+    initial_profile: Option<String>,
+) -> eframe::Result<()> {
+    // The window icon reuses the same generated emblem as the artwork
+    // pipeline, so it exists even before any user art is generated.
+    let icon_image = wadlock_core::artwork::placeholder_icon("wadlock");
+    let (icon_w, icon_h) = (icon_image.width(), icon_image.height());
+    let icon = egui::IconData {
+        rgba: icon_image.into_raw(),
+        width: icon_w,
+        height: icon_h,
+    };
+
+    let native_options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("Wadlock")
+            .with_app_id("wadlock")
+            .with_inner_size([1440.0, 900.0])
+            .with_min_inner_size([1060.0, 680.0])
+            .with_icon(Arc::new(icon)),
+        renderer: eframe::Renderer::Glow,
+        centered: true,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "Wadlock",
+        native_options,
+        Box::new(move |cc| {
+            Ok(
+                Box::new(WadlockApp::new(cc, paths, loaded, initial_profile))
+                    as Box<dyn eframe::App>,
+            )
+        }),
+    )
+}
+
+/// Headless mode used by desktop shortcuts: load state, build the plan and
+/// spawn UZDoom. Errors are printed and also surfaced as a desktop
+/// notification, because a shortcut launch has no terminal attached.
+fn headless_launch(paths: &AppPaths, id: &str) -> u8 {
+    let fail = |summary: &str, body: String| -> u8 {
+        eprintln!("Wadlock: {body}");
+        util::notify_failure(summary, &body);
+        1
+    };
+
+    let loaded = match state::load_state(paths) {
+        Ok(loaded) => loaded,
+        Err(err) => return fail("Wadlock couldn't launch the game", format!("{err:#}")),
+    };
+    let Some(profile) = loaded.state.profile(id).cloned() else {
+        return fail(
+            "Wadlock couldn't launch the game",
+            "This shortcut points to a profile that is no longer in your library. Open Wadlock and recreate the shortcut from the profile's Launch & desktop tab.".to_string(),
+        );
+    };
+    let plan = match launch::build_plan(&loaded.state, &profile, paths) {
+        Ok(plan) => plan,
+        Err(err) => {
+            return fail(
+                &format!("Couldn't launch {}", profile.title),
+                format!("{err:#}"),
+            );
+        }
+    };
+    match launch::spawn_plan(&plan) {
+        Ok(_child) => 0,
+        Err(err) => fail(
+            &format!("Couldn't launch {}", profile.title),
+            format!("{err:#}"),
+        ),
+    }
+}
+
+const HELP: &str = "\
+Wadlock — a native Doom library and launcher for UZDoom
+
+Usage:
+  wadlock                    Open the library
+  wadlock --profile <ID>     Open the library focused on one profile
+  wadlock --launch <ID>      Launch a profile without opening a window
+  wadlock --version          Print the version
+  wadlock --help             Show this help
+
+Desktop shortcuts created by Wadlock use `wadlock --launch <profile-id>`.
+";

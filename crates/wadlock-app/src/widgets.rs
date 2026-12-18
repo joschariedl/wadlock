@@ -1,0 +1,945 @@
+//! Reusable painted widgets: icons, buttons, pills, cards and gradients.
+//!
+//! Everything here is drawn with egui's painter so the app keeps one visual
+//! language without shipping an icon font. Text glyphs in the UI are limited
+//! to what Barlow and the system fallback cover; symbols are painted.
+
+use std::borrow::Cow;
+
+use eframe::egui::{
+    self, Color32, CornerRadius, CursorIcon, Margin, Mesh, Painter, Pos2, Rect, Response, RichText,
+    Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2,
+};
+use eframe::egui::{Image, Widget};
+
+use crate::theme::{self, *};
+
+pub const R_LG: u8 = 16;
+pub const R_MD: u8 = 12;
+
+// ── Icons ──────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    Library,
+    Engine,
+    Settings,
+    Plus,
+    Play,
+    Search,
+    Folder,
+    Trash,
+    Refresh,
+    Desktop,
+    Download,
+    Star,
+    StarFilled,
+    Check,
+    Warning,
+    Info,
+    Close,
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    Lock,
+    Picture,
+}
+
+fn arc_points(center: Pos2, radius: f32, start_deg: f32, end_deg: f32, steps: usize) -> Vec<Pos2> {
+    (0..=steps)
+        .map(|i| {
+            let t = i as f32 / steps as f32;
+            let angle = (start_deg + (end_deg - start_deg) * t).to_radians();
+            center + vec2(angle.cos() * radius, angle.sin() * radius)
+        })
+        .collect()
+}
+
+/// Fill a star-shaped polygon by fanning triangles from its center.
+fn fill_fan(painter: &Painter, center: Pos2, points: &[Pos2], color: Color32) {
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(center, color);
+    for p in points {
+        mesh.colored_vertex(*p, color);
+    }
+    let n = points.len() as u32;
+    for i in 0..n {
+        let a = 1 + i;
+        let b = 1 + (i + 1) % n;
+        mesh.add_triangle(0, a, b);
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
+    let s = rect.width().min(rect.height()).max(4.0);
+    let rect = Rect::from_center_size(rect.center(), vec2(s, s));
+    let sw = (s * 0.095).clamp(1.25, 2.6);
+    let stroke = Stroke::new(sw, color);
+    let p = |x: f32, y: f32| pos2(rect.min.x + x * s, rect.min.y + y * s);
+    let seg = |a: f32, b: f32, c: f32, d: f32| {
+        painter.line_segment([p(a, b), p(c, d)], stroke);
+    };
+    let path = |pts: &[(f32, f32)], closed: bool| {
+        let v: Vec<Pos2> = pts.iter().map(|&(x, y)| p(x, y)).collect();
+        if closed {
+            painter.add(Shape::closed_line(v, stroke));
+        } else {
+            painter.add(Shape::line(v, stroke));
+        }
+    };
+    let fill_poly = |pts: &[(f32, f32)]| {
+        let v: Vec<Pos2> = pts.iter().map(|&(x, y)| p(x, y)).collect();
+        painter.add(Shape::convex_polygon(v, color, Stroke::NONE));
+    };
+    let dot = |x: f32, y: f32, r: f32| {
+        painter.circle_filled(p(x, y), r * s, color);
+    };
+
+    match icon {
+        Icon::Library => {
+            let r = CornerRadius::same((s * 0.06) as u8);
+            for (x0, y0) in [(0.12, 0.12), (0.56, 0.12), (0.12, 0.56), (0.56, 0.56)] {
+                painter.rect_filled(
+                    Rect::from_min_max(p(x0, y0), p(x0 + 0.32, y0 + 0.32)),
+                    r,
+                    color,
+                );
+            }
+        }
+        Icon::Engine => {
+            // Chip with pins.
+            for v in [0.36, 0.64] {
+                seg(v, 0.10, v, 0.24);
+                seg(v, 0.76, v, 0.90);
+                seg(0.10, v, 0.24, v);
+                seg(0.76, v, 0.90, v);
+            }
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.24, 0.24), p(0.76, 0.76)),
+                CornerRadius::same((s * 0.07) as u8),
+                stroke,
+                StrokeKind::Middle,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(p(0.40, 0.40), p(0.60, 0.60)),
+                CornerRadius::same((s * 0.03) as u8),
+                color,
+            );
+        }
+        Icon::Settings => {
+            for (y, kx) in [(0.24, 0.36), (0.50, 0.64), (0.76, 0.44)] {
+                seg(0.12, y, 0.88, y);
+                dot(kx, y, 0.105);
+            }
+        }
+        Icon::Plus => {
+            seg(0.5, 0.16, 0.5, 0.84);
+            seg(0.16, 0.5, 0.84, 0.5);
+        }
+        Icon::Play => {
+            fill_poly(&[(0.30, 0.16), (0.84, 0.5), (0.30, 0.84)]);
+        }
+        Icon::Search => {
+            painter.circle_stroke(p(0.44, 0.44), 0.26 * s, stroke);
+            seg(0.64, 0.64, 0.86, 0.86);
+        }
+        Icon::Folder => {
+            fill_poly(&[
+                (0.10, 0.24),
+                (0.40, 0.24),
+                (0.49, 0.34),
+                (0.90, 0.34),
+                (0.90, 0.82),
+                (0.10, 0.82),
+            ]);
+        }
+        Icon::Trash => {
+            seg(0.16, 0.26, 0.84, 0.26);
+            path(
+                &[(0.38, 0.26), (0.38, 0.16), (0.62, 0.16), (0.62, 0.26)],
+                false,
+            );
+            path(
+                &[(0.24, 0.30), (0.28, 0.88), (0.72, 0.88), (0.76, 0.30)],
+                false,
+            );
+            seg(0.42, 0.42, 0.42, 0.74);
+            seg(0.58, 0.42, 0.58, 0.74);
+        }
+        Icon::Refresh => {
+            let center = p(0.5, 0.5);
+            let radius = 0.30 * s;
+            let pts = arc_points(center, radius, -50.0, 230.0, 22);
+            painter.add(Shape::line(pts, stroke));
+            let end_angle = 230f32.to_radians();
+            let end = center + vec2(end_angle.cos() * radius, end_angle.sin() * radius);
+            let dir = vec2(-end_angle.sin(), end_angle.cos());
+            let perp = vec2(-dir.y, dir.x);
+            let head = 0.20 * s;
+            painter.line_segment([end, end - dir * head + perp * head], stroke);
+            painter.line_segment([end, end - dir * head - perp * head], stroke);
+        }
+        Icon::Desktop => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.12, 0.16), p(0.88, 0.68)),
+                CornerRadius::same((s * 0.06) as u8),
+                stroke,
+                StrokeKind::Middle,
+            );
+            seg(0.5, 0.68, 0.5, 0.84);
+            seg(0.30, 0.84, 0.70, 0.84);
+        }
+        Icon::Download => {
+            seg(0.5, 0.12, 0.5, 0.62);
+            path(&[(0.28, 0.42), (0.5, 0.64), (0.72, 0.42)], false);
+            path(
+                &[(0.14, 0.70), (0.14, 0.86), (0.86, 0.86), (0.86, 0.70)],
+                false,
+            );
+        }
+        Icon::Star | Icon::StarFilled => {
+            let center = p(0.5, 0.52);
+            let pts: Vec<Pos2> = (0..10)
+                .map(|i| {
+                    let angle = (-90.0 + i as f32 * 36.0).to_radians();
+                    let radius = if i % 2 == 0 { 0.42 } else { 0.18 } * s;
+                    center + vec2(angle.cos() * radius, angle.sin() * radius)
+                })
+                .collect();
+            if icon == Icon::StarFilled {
+                fill_fan(painter, center, &pts, color);
+            } else {
+                painter.add(Shape::closed_line(pts, stroke));
+            }
+        }
+        Icon::Check => {
+            path(&[(0.16, 0.54), (0.40, 0.78), (0.86, 0.24)], false);
+        }
+        Icon::Warning => {
+            path(&[(0.5, 0.12), (0.92, 0.86), (0.08, 0.86)], true);
+            seg(0.5, 0.38, 0.5, 0.60);
+            dot(0.5, 0.72, 0.055);
+        }
+        Icon::Info => {
+            painter.circle_stroke(p(0.5, 0.5), 0.38 * s, stroke);
+            seg(0.5, 0.45, 0.5, 0.68);
+            dot(0.5, 0.32, 0.055);
+        }
+        Icon::Close => {
+            seg(0.20, 0.20, 0.80, 0.80);
+            seg(0.80, 0.20, 0.20, 0.80);
+        }
+        Icon::ArrowUp => {
+            seg(0.5, 0.84, 0.5, 0.18);
+            path(&[(0.26, 0.42), (0.5, 0.18), (0.74, 0.42)], false);
+        }
+        Icon::ArrowDown => {
+            seg(0.5, 0.16, 0.5, 0.82);
+            path(&[(0.26, 0.58), (0.5, 0.82), (0.74, 0.58)], false);
+        }
+        Icon::ArrowLeft => {
+            seg(0.86, 0.5, 0.16, 0.5);
+            path(&[(0.40, 0.26), (0.16, 0.5), (0.40, 0.74)], false);
+        }
+        Icon::ArrowRight => {
+            seg(0.14, 0.5, 0.84, 0.5);
+            path(&[(0.60, 0.26), (0.84, 0.5), (0.60, 0.74)], false);
+        }
+        Icon::Lock => {
+            let center = p(0.5, 0.42);
+            let pts = arc_points(center, 0.18 * s, 180.0, 360.0, 14);
+            painter.add(Shape::line(pts, stroke));
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.24, 0.42), p(0.76, 0.86)),
+                CornerRadius::same((s * 0.08) as u8),
+                stroke,
+                StrokeKind::Middle,
+            );
+            dot(0.5, 0.60, 0.06);
+            seg(0.5, 0.62, 0.5, 0.72);
+        }
+        Icon::Picture => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.12, 0.18), p(0.88, 0.82)),
+                CornerRadius::same((s * 0.08) as u8),
+                stroke,
+                StrokeKind::Middle,
+            );
+            dot(0.34, 0.38, 0.065);
+            path(
+                &[
+                    (0.16, 0.72),
+                    (0.40, 0.48),
+                    (0.54, 0.62),
+                    (0.66, 0.50),
+                    (0.84, 0.70),
+                ],
+                false,
+            );
+        }
+    }
+}
+
+// ── Brand mark ─────────────────────────────────────────────────────────────
+
+/// The Wadlock emblem: an ember tile with a padlock and a play notch.
+pub fn paint_logo(painter: &Painter, rect: Rect) {
+    let s = rect.width().min(rect.height());
+    let rect = Rect::from_center_size(rect.center(), vec2(s, s));
+    let p = |x: f32, y: f32| pos2(rect.min.x + x * s, rect.min.y + y * s);
+    let corner = CornerRadius::same((s * 0.26) as u8);
+
+    painter.rect_filled(rect, corner, ACCENT);
+    painter.rect_stroke(
+        rect.shrink(0.5),
+        corner,
+        Stroke::new(1.0, alpha(ON_ACCENT, 40)),
+        StrokeKind::Inside,
+    );
+    // Soft highlight in the top-left.
+    painter.circle_filled(p(0.28, 0.22), s * 0.30, alpha(ON_ACCENT, 16));
+
+    // Shackle.
+    let shackle_center = p(0.5, 0.42);
+    let pts = arc_points(shackle_center, 0.17 * s, 180.0, 360.0, 18);
+    painter.add(Shape::line(
+        pts,
+        Stroke::new((s * 0.085).max(1.6), ON_ACCENT),
+    ));
+
+    // Lock body.
+    let body = Rect::from_min_max(p(0.27, 0.42), p(0.73, 0.80));
+    painter.rect_filled(body, CornerRadius::same((s * 0.10) as u8), ON_ACCENT);
+
+    // Keyhole shaped like a play triangle.
+    painter.add(Shape::convex_polygon(
+        vec![p(0.44, 0.52), p(0.62, 0.61), p(0.44, 0.70)],
+        ACCENT,
+        Stroke::NONE,
+    ));
+}
+
+// ── Buttons ────────────────────────────────────────────────────────────────
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BtnKind {
+    Primary,
+    Secondary,
+    Ghost,
+    Danger,
+    DangerSolid,
+}
+
+struct BtnPalette {
+    fill: Color32,
+    hover: Color32,
+    active: Color32,
+    fg: Color32,
+    hover_fg: Color32,
+    stroke: Color32,
+    hover_stroke: Color32,
+}
+
+impl BtnKind {
+    fn palette(self) -> BtnPalette {
+        match self {
+            Self::Primary => BtnPalette {
+                fill: ACCENT,
+                hover: ACCENT_HOVER,
+                active: ACCENT_DARK,
+                fg: ON_ACCENT,
+                hover_fg: ON_ACCENT,
+                stroke: Color32::TRANSPARENT,
+                hover_stroke: Color32::TRANSPARENT,
+            },
+            Self::Secondary => BtnPalette {
+                fill: ELEVATED,
+                hover: CARD_HOVER,
+                active: CARD,
+                fg: TEXT,
+                hover_fg: TEXT,
+                stroke: BORDER,
+                hover_stroke: BORDER_STRONG,
+            },
+            Self::Ghost => BtnPalette {
+                fill: Color32::TRANSPARENT,
+                hover: alpha(TEXT, 18),
+                active: alpha(TEXT, 28),
+                fg: TEXT_MUTED,
+                hover_fg: TEXT,
+                stroke: Color32::TRANSPARENT,
+                hover_stroke: Color32::TRANSPARENT,
+            },
+            Self::Danger => BtnPalette {
+                fill: alpha(DANGER, 22),
+                hover: alpha(DANGER, 52),
+                active: alpha(DANGER, 76),
+                fg: DANGER,
+                hover_fg: Color32::from_rgb(255, 160, 160),
+                stroke: alpha(DANGER, 90),
+                hover_stroke: alpha(DANGER, 180),
+            },
+            Self::DangerSolid => BtnPalette {
+                fill: Color32::from_rgb(198, 62, 62),
+                hover: Color32::from_rgb(222, 78, 78),
+                active: Color32::from_rgb(158, 46, 46),
+                fg: ON_ACCENT,
+                hover_fg: ON_ACCENT,
+                stroke: Color32::TRANSPARENT,
+                hover_stroke: Color32::TRANSPARENT,
+            },
+        }
+    }
+}
+
+/// A painted button with optional leading icon. Returns a normal `Response`
+/// so callers can attach tooltips or use it in `ui.add`.
+pub struct Btn<'a> {
+    text: Cow<'a, str>,
+    icon: Option<Icon>,
+    kind: BtnKind,
+    min_width: f32,
+    height: f32,
+    font_size: f32,
+    padding_x: f32,
+    corner: u8,
+}
+
+impl<'a> Btn<'a> {
+    pub fn new(text: impl Into<Cow<'a, str>>) -> Self {
+        Self {
+            text: text.into(),
+            icon: None,
+            kind: BtnKind::Secondary,
+            min_width: 0.0,
+            height: 36.0,
+            font_size: 14.5,
+            padding_x: 14.0,
+            corner: 10,
+        }
+    }
+    pub fn primary(text: impl Into<Cow<'a, str>>) -> Self {
+        Self::new(text).kind(BtnKind::Primary)
+    }
+    pub fn ghost(text: impl Into<Cow<'a, str>>) -> Self {
+        Self::new(text).kind(BtnKind::Ghost)
+    }
+    pub fn danger(text: impl Into<Cow<'a, str>>) -> Self {
+        Self::new(text).kind(BtnKind::Danger)
+    }
+    pub fn danger_solid(text: impl Into<Cow<'a, str>>) -> Self {
+        Self::new(text).kind(BtnKind::DangerSolid)
+    }
+    pub fn kind(mut self, kind: BtnKind) -> Self {
+        self.kind = kind;
+        self
+    }
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+    /// Minimum outer width in points.
+    pub fn width(mut self, width: f32) -> Self {
+        self.min_width = width;
+        self
+    }
+    pub fn fill_width(mut self) -> Self {
+        self.min_width = f32::MAX;
+        self
+    }
+    pub fn height(mut self, height: f32) -> Self {
+        self.height = height;
+        self
+    }
+    pub fn small(mut self) -> Self {
+        self.height = 30.0;
+        self.font_size = 13.0;
+        self.padding_x = 10.0;
+        self.corner = 8;
+        self
+    }
+    pub fn large(mut self) -> Self {
+        self.height = 46.0;
+        self.font_size = 16.5;
+        self.padding_x = 22.0;
+        self
+    }
+    pub fn font_size(mut self, size: f32) -> Self {
+        self.font_size = size;
+        self
+    }
+}
+
+impl Widget for Btn<'_> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let enabled = ui.is_enabled();
+        let pal = self.kind.palette();
+        let font = theme::semibold(self.font_size);
+        let text_str: &str = self.text.as_ref();
+        let has_text = !text_str.is_empty();
+        let icon_size = (self.font_size * 1.05).round();
+        let gap = if self.icon.is_some() && has_text {
+            8.0
+        } else {
+            0.0
+        };
+
+        // First pass to measure: use a neutral color, layout width is identical.
+        let text_w = if has_text {
+            ui.painter()
+                .layout_no_wrap(text_str.to_owned(), font.clone(), TEXT)
+                .size()
+                .x
+        } else {
+            0.0
+        };
+        let content_w = (if self.icon.is_some() { icon_size } else { 0.0 }) + gap + text_w;
+        let pad = if self.icon.is_some() && !has_text {
+            (self.height - icon_size).max(0.0) / 2.0
+        } else {
+            self.padding_x
+        };
+        let natural = content_w + pad * 2.0;
+        let width = if self.min_width == f32::MAX {
+            ui.available_width().max(natural)
+        } else {
+            self.min_width.max(natural)
+        };
+
+        let sense = if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let (rect, response) = ui.allocate_exact_size(vec2(width, self.height), sense);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text_str));
+        if enabled && response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+
+        // Resolve colors for the current interaction state.
+        let pressed = enabled && response.is_pointer_button_down_on();
+        let hovering = enabled && (response.hovered() || response.has_focus());
+        let mut fill = if pressed {
+            pal.active
+        } else if hovering {
+            pal.hover
+        } else {
+            pal.fill
+        };
+        let mut fg = if hovering { pal.hover_fg } else { pal.fg };
+        let mut stroke_col = if hovering {
+            pal.hover_stroke
+        } else {
+            pal.stroke
+        };
+        if !enabled {
+            fill = alpha(fill, (fill.a() as f32 * 0.5) as u8);
+            fg = alpha(pal.fg, 95);
+            stroke_col = alpha(pal.stroke, (pal.stroke.a() as f32 * 0.55) as u8);
+        }
+        if response.has_focus() && enabled && stroke_col == Color32::TRANSPARENT {
+            stroke_col = alpha(ACCENT_HOVER, 150);
+        }
+
+        let painter = ui.painter_at(rect.expand(1.0));
+        let corner = CornerRadius::same(self.corner);
+        if fill.a() > 0 {
+            painter.rect_filled(rect, corner, fill);
+        }
+        if stroke_col.a() > 0 {
+            painter.rect_stroke(
+                rect,
+                corner,
+                Stroke::new(1.0, stroke_col),
+                StrokeKind::Inside,
+            );
+        }
+
+        let center = rect.center();
+        let start_x = center.x - content_w / 2.0;
+        if let Some(icon) = self.icon {
+            let icon_rect = Rect::from_center_size(
+                pos2(start_x + icon_size / 2.0, center.y),
+                vec2(icon_size, icon_size),
+            );
+            paint_icon(&painter, icon_rect, icon, fg);
+        }
+        if has_text {
+            let galley = painter.layout_no_wrap(text_str.to_owned(), font, fg);
+            let pos = pos2(
+                start_x
+                    + (if self.icon.is_some() {
+                        icon_size + gap
+                    } else {
+                        0.0
+                    }),
+                center.y - galley.size().y / 2.0,
+            );
+            painter.galley(pos, galley, fg);
+        }
+
+        response
+    }
+}
+
+/// A square icon-only button. Chain `.on_hover_text` on the response.
+pub struct IconBtn {
+    icon: Icon,
+    kind: BtnKind,
+    size: f32,
+    icon_scale: f32,
+}
+
+impl IconBtn {
+    pub fn new(icon: Icon) -> Self {
+        Self {
+            icon,
+            kind: BtnKind::Secondary,
+            size: 34.0,
+            icon_scale: 0.5,
+        }
+    }
+    pub fn ghost(icon: Icon) -> Self {
+        Self::new(icon).kind(BtnKind::Ghost)
+    }
+    pub fn kind(mut self, kind: BtnKind) -> Self {
+        self.kind = kind;
+        self
+    }
+    pub fn size(mut self, size: f32) -> Self {
+        self.size = size;
+        self
+    }
+    pub fn icon_scale(mut self, scale: f32) -> Self {
+        self.icon_scale = scale;
+        self
+    }
+}
+
+impl Widget for IconBtn {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let enabled = ui.is_enabled();
+        let pal = self.kind.palette();
+        let sense = if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(self.size), sense);
+        if enabled && response.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let pressed = enabled && response.is_pointer_button_down_on();
+        let hovering = enabled && (response.hovered() || response.has_focus());
+        let mut fill = if pressed {
+            pal.active
+        } else if hovering {
+            pal.hover
+        } else {
+            pal.fill
+        };
+        let mut fg = if hovering { pal.hover_fg } else { pal.fg };
+        let mut stroke_col = if hovering {
+            pal.hover_stroke
+        } else {
+            pal.stroke
+        };
+        if !enabled {
+            fill = alpha(fill, (fill.a() as f32 * 0.5) as u8);
+            fg = alpha(pal.fg, 90);
+            stroke_col = alpha(pal.stroke, (pal.stroke.a() as f32 * 0.55) as u8);
+        }
+        if response.has_focus() && enabled && stroke_col == Color32::TRANSPARENT {
+            stroke_col = alpha(ACCENT_HOVER, 150);
+        }
+        let painter = ui.painter_at(rect.expand(1.0));
+        let corner = CornerRadius::same(if self.size >= 40.0 { 12 } else { 9 });
+        if fill.a() > 0 {
+            painter.rect_filled(rect, corner, fill);
+        }
+        if stroke_col.a() > 0 {
+            painter.rect_stroke(
+                rect,
+                corner,
+                Stroke::new(1.0, stroke_col),
+                StrokeKind::Inside,
+            );
+        }
+        let is = self.size * self.icon_scale;
+        paint_icon(
+            &painter,
+            Rect::from_center_size(rect.center(), Vec2::splat(is)),
+            self.icon,
+            fg,
+        );
+        response
+    }
+}
+
+// ── Surfaces & decoration ──────────────────────────────────────────────────
+
+pub fn card_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(CornerRadius::same(R_LG))
+        .inner_margin(Margin::same(18))
+}
+
+pub fn inset_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(INPUT)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(CornerRadius::same(R_MD))
+        .inner_margin(Margin::same(14))
+}
+
+/// Center-cropping UV rectangle so an image covers `target` without distortion.
+pub fn cover_uv(image: Vec2, target: Vec2) -> Rect {
+    if image.x <= 0.0 || image.y <= 0.0 || target.x <= 0.0 || target.y <= 0.0 {
+        return Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    }
+    let image_ratio = image.x / image.y;
+    let target_ratio = target.x / target.y;
+    if image_ratio > target_ratio {
+        let w = target_ratio / image_ratio;
+        Rect::from_min_max(pos2((1.0 - w) / 2.0, 0.0), pos2((1.0 + w) / 2.0, 1.0))
+    } else {
+        let h = image_ratio / target_ratio;
+        Rect::from_min_max(pos2(0.0, (1.0 - h) / 2.0), pos2(1.0, (1.0 + h) / 2.0))
+    }
+}
+
+/// Paint a texture as a center-cropped, rounded cover inside `rect`.
+pub fn paint_cover(ui: &Ui, rect: Rect, texture: &TextureHandle, corner: impl Into<CornerRadius>) {
+    let uv = cover_uv(texture.resolution_vec2(), rect.size());
+    let image = Image::new((texture.id(), texture.resolution_vec2()))
+        .uv(uv)
+        .fit_to_exact_size(rect.size())
+        .maintain_aspect_ratio(false)
+        .corner_radius(corner.into());
+    image.paint_at(ui, rect);
+}
+
+pub fn status_dot(painter: &Painter, center: Pos2, color: Color32) {
+    painter.circle_filled(center, 7.0, alpha(color, 42));
+    painter.circle_filled(center, 3.6, color);
+}
+
+// ── Small components ───────────────────────────────────────────────────────
+
+/// A rounded uppercase tag.
+pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> Response {
+    let font = theme::semibold(11.0);
+    let label = text.to_uppercase();
+    let galley = ui.painter().layout_no_wrap(label, font, fg);
+    let size = vec2(galley.size().x + 16.0, 21.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(6), bg);
+    painter.galley(
+        pos2(
+            rect.center().x - galley.size().x / 2.0,
+            rect.center().y - galley.size().y / 2.0 + 0.5,
+        ),
+        galley,
+        fg,
+    );
+    response
+}
+
+/// A small dot + label used for statuses ("Detected", "Warnings", ...).
+pub fn status_badge(ui: &mut Ui, text: &str, color: Color32) -> Response {
+    let font = theme::semibold(12.0);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, color);
+    let size = vec2(galley.size().x + 30.0, 22.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(7), alpha(color, 30));
+    let dot = pos2(rect.min.x + 12.0, rect.center().y);
+    painter.circle_filled(dot, 3.2, color);
+    painter.galley(
+        pos2(rect.min.x + 21.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    response
+}
+
+/// A horizontal progress bar. `fraction == None` draws a moving busy segment.
+pub fn progress_bar(ui: &mut Ui, fraction: Option<f32>, width: f32, height: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let painter = ui.painter();
+    let corner = CornerRadius::same((height / 2.0).round().clamp(2.0, 8.0) as u8);
+    painter.rect_filled(rect, corner, alpha(TEXT, 20));
+    match fraction {
+        Some(f) => {
+            let f = f.clamp(0.0, 1.0);
+            if f > 0.0 {
+                let fill = Rect::from_min_size(
+                    rect.min,
+                    vec2((rect.width() * f).max(height), rect.height()),
+                );
+                painter.rect_filled(fill, corner, ACCENT);
+            }
+        }
+        None => {
+            let t = (ui.input(|i| i.time) as f32 * 0.9).fract();
+            let seg_w = rect.width() * 0.32;
+            let x = rect.min.x + (rect.width() + seg_w) * t - seg_w;
+            let clip = painter.with_clip_rect(rect.intersect(ui.clip_rect()));
+            let fill = Rect::from_min_size(pos2(x, rect.min.y), vec2(seg_w, rect.height()));
+            clip.rect_filled(fill, corner, ACCENT);
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// Info/warning/error box with an icon, headline and wrapped body text.
+pub fn callout(ui: &mut Ui, color: Color32, icon: Icon, title: &str, body: &str) {
+    egui::Frame::new()
+        .fill(alpha(color, 20))
+        .stroke(Stroke::new(1.0, alpha(color, 70)))
+        .corner_radius(CornerRadius::same(R_MD))
+        .inner_margin(Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                paint_icon(ui.painter(), r, icon, color);
+                ui.add_space(2.0);
+                ui.label(RichText::new(title).font(theme::semibold(14.5)).color(TEXT));
+            });
+            if !body.trim().is_empty() {
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(body.trim())
+                        .font(theme::body(13.5))
+                        .color(TEXT_MUTED),
+                );
+            }
+        });
+}
+
+/// A painted switch. The caller flips its bool when the response is clicked.
+pub fn toggle(ui: &mut Ui, on: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(44.0, 24.0), Sense::click());
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let painter = ui.painter();
+    let corner = CornerRadius::same(12);
+    let track = if on {
+        if response.hovered() {
+            ACCENT_HOVER
+        } else {
+            ACCENT
+        }
+    } else if response.hovered() {
+        ELEVATED
+    } else {
+        INPUT
+    };
+    painter.rect_filled(rect, corner, track);
+    if !on {
+        painter.rect_stroke(
+            rect,
+            corner,
+            Stroke::new(
+                1.0,
+                if response.hovered() {
+                    BORDER_STRONG
+                } else {
+                    BORDER
+                },
+            ),
+            StrokeKind::Inside,
+        );
+    }
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect.expand(2.0),
+            CornerRadius::same(14),
+            Stroke::new(1.0, alpha(ACCENT_HOVER, 140)),
+            StrokeKind::Outside,
+        );
+    }
+    let knob_x = if on {
+        rect.max.x - 12.0
+    } else {
+        rect.min.x + 12.0
+    };
+    painter.circle_filled(
+        pos2(knob_x, rect.center().y),
+        8.5,
+        if on { ON_ACCENT } else { TEXT_MUTED },
+    );
+    response
+}
+
+/// Round star toggle for favourite state; designed to sit over artwork.
+pub fn favorite_button(ui: &mut Ui, favorite: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let painter = ui.painter();
+    let corner = CornerRadius::same(10);
+    let fill = if favorite {
+        alpha(GOLD, 44)
+    } else if response.hovered() {
+        alpha(TEXT, 24)
+    } else {
+        scrim(140)
+    };
+    painter.rect_filled(rect, corner, fill);
+    painter.rect_stroke(
+        rect,
+        corner,
+        Stroke::new(
+            1.0,
+            if response.has_focus() {
+                alpha(ACCENT_HOVER, 200)
+            } else if favorite {
+                alpha(GOLD, 160)
+            } else if response.hovered() {
+                alpha(TEXT, 90)
+            } else {
+                alpha(ON_ACCENT, 46)
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    paint_icon(
+        painter,
+        Rect::from_center_size(rect.center(), Vec2::splat(17.0)),
+        if favorite {
+            Icon::StarFilled
+        } else {
+            Icon::Star
+        },
+        if favorite { GOLD } else { ON_ACCENT },
+    );
+    response
+}
+
+/// Render a path for display, replacing the user's home directory with `~`.
+pub fn pretty_path(path: &std::path::Path) -> String {
+    let text = path.display().to_string();
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+        && let Some(rest) = text.strip_prefix(&home)
+    {
+        return format!("~{rest}");
+    }
+    text
+}
+
+// ── Typography helpers ─────────────────────────────────────────────────────
+
+pub fn h1(ui: &mut Ui, text: &str) -> Response {
+    ui.label(RichText::new(text).font(theme::display(28.0)).color(TEXT))
+}

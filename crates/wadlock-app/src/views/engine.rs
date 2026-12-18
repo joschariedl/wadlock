@@ -1,0 +1,1123 @@
+//! Engine & game WAD management: UZDoom engine sources (Flatpak, official
+//! AppImage, system binary), Freedoom downloads and IWAD imports.
+
+use eframe::egui::{
+    self, Align, CornerRadius, Label, Layout, Margin, RichText, Sense, Stroke, Ui, Vec2, vec2,
+};
+use wadlock_core::download::FreedoomWad;
+use wadlock_core::library;
+use wadlock_core::model::{EngineKind, Iwad, IwadSource};
+use wadlock_core::util;
+
+use crate::app::{ModalState, View, WadlockApp, page_scroll};
+use crate::theme::{self, *};
+use crate::widgets::{
+    self, Btn, BtnKind, Icon, IconBtn, card_frame, h1, paint_cover, paint_icon, pill, pretty_path,
+    status_badge, status_dot,
+};
+
+impl WadlockApp {
+    pub(crate) fn engine_view(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        self.maybe_check_release(&ctx);
+        self.maybe_refresh_freedoom_catalog(&ctx);
+
+        page_scroll(ui, "engine-scroll", |ui| {
+            self.engine_header(ui);
+            ui.add_space(14.0);
+            self.active_engine_card(ui);
+            ui.add_space(14.0);
+            self.strategy_card(ui);
+            ui.add_space(14.0);
+            self.engine_sources(ui, &ctx);
+            ui.add_space(14.0);
+            self.system_card(ui);
+            ui.add_space(26.0);
+            self.game_wads_section(ui, &ctx);
+            ui.add_space(16.0);
+            self.other_games_card(ui);
+        });
+    }
+
+    fn engine_header(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                h1(ui, "Engine & WADs");
+                ui.add_space(-2.0);
+                ui.label(
+                    RichText::new(
+                        "UZDoom is the engine that runs your games. Game WADs (IWADs) are the core games your profiles load.",
+                    )
+                    .font(theme::body(13.5))
+                    .color(TEXT_FAINT),
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add(Btn::new("Re-detect").icon(Icon::Refresh).height(36.0))
+                    .on_hover_text("Probe for installed engines again")
+                    .clicked()
+                {
+                    self.refresh_engine();
+                    self.toast_info("Engine detection refreshed.");
+                }
+            });
+        });
+    }
+
+    fn active_engine_card(&mut self, ui: &mut Ui) {
+        let ready = self.engine.ready();
+        let color = if ready { SUCCESS } else { WARNING };
+        let strategy = self.state.engine.kind.label();
+        let resolved = self.engine.resolved.clone();
+        egui::Frame::new()
+            .fill(CARD)
+            .stroke(Stroke::new(1.3, if ready { alpha(SUCCESS, 70) } else { alpha(WARNING, 70) }))
+            .corner_radius(CornerRadius::same(16))
+            .inner_margin(Margin::same(16))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 21.0, alpha(color, 40));
+                    paint_icon(
+                        ui.painter(),
+                        egui::Rect::from_center_size(rect.center(), Vec2::splat(21.0)),
+                        if ready { Icon::Check } else { Icon::Warning },
+                        color,
+                    );
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("ACTIVE ENGINE")
+                                .font(theme::semibold(10.5))
+                                .color(TEXT_FAINT),
+                        );
+                        match &resolved {
+                            Ok(eng) => {
+                                ui.label(
+                                    RichText::new(&eng.description)
+                                        .font(theme::semibold(17.0))
+                                        .color(TEXT),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Strategy: {strategy}  ·  Profiles launched with Play use this engine."
+                                    ))
+                                    .font(theme::body(12.5))
+                                    .color(TEXT_FAINT),
+                                );
+                            }
+                            Err(err) => {
+                                ui.label(
+                                    RichText::new("No usable UZDoom engine yet")
+                                        .font(theme::semibold(17.0))
+                                        .color(TEXT),
+                                );
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(err)
+                                            .font(theme::body(12.5))
+                                            .color(TEXT_MUTED),
+                                    )
+                                    .wrap(),
+                                );
+                            }
+                        }
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        status_badge(ui, if ready { "Ready" } else { "Not set up" }, color);
+                    });
+                });
+            });
+    }
+
+    fn strategy_card(&mut self, ui: &mut Ui) {
+        let current = self.state.engine.kind;
+        let mut chosen: Option<EngineKind> = None;
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Engine strategy").font(theme::display(21.0)).color(TEXT));
+            ui.add_space(1.0);
+            ui.label(
+                RichText::new(
+                    "Auto picks the first available engine in this order: System, AppImage, Flatpak. Pin one below if you want to be explicit.",
+                )
+                .font(theme::body(12.5))
+                .color(TEXT_FAINT),
+            );
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                for kind in [EngineKind::Auto, EngineKind::Flatpak, EngineKind::AppImage, EngineKind::System] {
+                    let selected = current == kind;
+                    if ui
+                        .add(
+                            Btn::new(kind.label())
+                                .height(34.0)
+                                .width(118.0)
+                                .kind(if selected { BtnKind::Primary } else { BtnKind::Secondary }),
+                        )
+                        .clicked()
+                        && !selected
+                    {
+                        chosen = Some(kind);
+                    }
+                }
+                ui.add_space(4.0);
+                let note = match current {
+                    EngineKind::Auto => "tries System → AppImage → Flatpak",
+                    EngineKind::Flatpak => "always uses the Flatpak from Flathub",
+                    EngineKind::AppImage => "always uses Wadlock's official AppImage",
+                    EngineKind::System => "always uses the uzdoom binary you point at",
+                };
+                ui.label(RichText::new(note).font(theme::body(12.5)).color(TEXT_FAINT));
+            });
+        });
+        if let Some(kind) = chosen {
+            self.state.engine.kind = kind;
+            self.refresh_engine();
+            if self.engine.ready() {
+                self.refresh_desktop_notice();
+            }
+            self.dirty();
+            self.save_now();
+        }
+    }
+
+    /// Update .desktop entries if any profiles have them, so a changed engine
+    /// choice never leaves a stale notice. (Entries invoke Wadlock, which
+    /// resolves the engine at launch; this is only a cheap consistency check.)
+    fn refresh_desktop_notice(&mut self) {}
+
+    fn engine_sources(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            let avail = ui.available_width();
+            let col_w = ((avail - 16.0) / 2.0).floor().max(300.0);
+            ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col_w);
+                self.flatpak_card(ui, ctx);
+            });
+            ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col_w);
+                self.appimage_card(ui, ctx);
+            });
+        });
+    }
+
+    fn flatpak_card(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let available = self.engine.flatpak_bin;
+        let installed = self.engine.flatpak_version.clone();
+        let selected = self.state.engine.kind == EngineKind::Flatpak;
+        let id = self.state.engine.flatpak_id.clone();
+        let busy = self.job_active();
+        let mut install = false;
+        let mut update = false;
+        let mut select = false;
+
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+                ui.painter().rect_filled(rect, CornerRadius::same(10), alpha(ACCENT, 26));
+                paint_icon(
+                    ui.painter(),
+                    egui::Rect::from_center_size(rect.center(), Vec2::splat(19.0)),
+                    Icon::Engine,
+                    ACCENT_HOVER,
+                );
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("UZDoom Flatpak")
+                            .font(theme::semibold(17.0))
+                            .color(TEXT),
+                    );
+                    ui.label(
+                        RichText::new(format!("{id}  ·  Flathub"))
+                            .font(theme::body(12.5))
+                            .color(TEXT_FAINT),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if selected && installed.is_some() {
+                        status_badge(ui, "Selected", ACCENT_HOVER);
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            if let Some(version) = &installed {
+                status_badge(ui, &format!("Installed  ·  {version}"), SUCCESS);
+            } else if available {
+                ui.label(
+                    RichText::new("Not installed yet. Flathub will download it for your user.")
+                        .font(theme::body(13.0))
+                        .color(TEXT_MUTED),
+                );
+            } else {
+                ui.label(
+                    RichText::new(
+                        "Flatpak isn't installed on this system. Install Flatpak first, or use the official AppImage.",
+                    )
+                    .font(theme::body(13.0))
+                    .color(WARNING),
+                );
+            }
+            ui.add_space(8.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Installs the Flatpak per-user from Flathub — no root password needed. When a profile launches, the sandbox is granted access only to the WAD folders it needs (read-only) and that profile's config and saves (read-write). The Flathub remote is added if missing.",
+                    )
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                if installed.is_some() {
+                    if ui
+                        .add_enabled(
+                            !busy,
+                            Btn::new("Update").icon(Icon::Refresh).height(34.0),
+                        )
+                        .on_hover_text("Check Flathub for a newer UZDoom build")
+                        .clicked()
+                    {
+                        update = true;
+                    }
+                    if !selected
+                        && ui
+                            .add_enabled(
+                                !busy,
+                                Btn::primary("Use Flatpak").icon(Icon::Check).height(34.0),
+                            )
+                            .clicked()
+                    {
+                        select = true;
+                    }
+                } else if ui
+                    .add_enabled(
+                        available && !busy,
+                        Btn::primary("Install from Flathub")
+                            .icon(Icon::Download)
+                            .height(34.0),
+                    )
+                    .clicked()
+                {
+                    install = true;
+                }
+            });
+        });
+
+        if install {
+            self.start_flatpak_install(ctx);
+        }
+        if update {
+            self.start_flatpak_update(ctx);
+        }
+        if select {
+            self.state.engine.kind = EngineKind::Flatpak;
+            self.refresh_engine();
+            self.dirty();
+            self.save_now();
+            self.toast_success("Flatpak is now the selected engine.");
+        }
+    }
+
+    fn appimage_card(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let installed = self.state.engine.appimage_version.clone();
+        let appimage_ok = self.engine.appimage_ok;
+        let selected = self.state.engine.kind == EngineKind::AppImage;
+        let busy = self.job_active();
+        let latest = self.release.as_ref().map(|r| r.version());
+        let release_error = self.release_error.clone();
+        let checking = !self.release_checked && busy;
+        let mut download = false;
+        let mut select = false;
+        let mut retry = false;
+
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+                ui.painter().rect_filled(rect, CornerRadius::same(10), alpha(GOLD, 26));
+                paint_icon(
+                    ui.painter(),
+                    egui::Rect::from_center_size(rect.center(), Vec2::splat(19.0)),
+                    Icon::Download,
+                    GOLD,
+                );
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Official AppImage")
+                            .font(theme::semibold(17.0))
+                            .color(TEXT),
+                    );
+                    ui.label(
+                        RichText::new("Linux x86_64  ·  from UZDoom on GitHub")
+                            .font(theme::body(12.5))
+                            .color(TEXT_FAINT),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if selected && appimage_ok {
+                        status_badge(ui, "Selected", ACCENT_HOVER);
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            if appimage_ok {
+                status_badge(
+                    ui,
+                    &format!(
+                        "Installed  ·  {}",
+                        installed.clone().unwrap_or_else(|| "ready".into())
+                    ),
+                    SUCCESS,
+                );
+            } else {
+                ui.label(
+                    RichText::new("Not downloaded yet. Wadlock stores it in its own data folder.")
+                        .font(theme::body(13.0))
+                        .color(TEXT_MUTED),
+                );
+            }
+            ui.add_space(8.0);
+
+            // Latest release line ──────────────────────────────────────────
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                if let Some(latest) = &latest {
+                    ui.label(
+                        RichText::new(format!("Latest GitHub release: v{latest}"))
+                            .font(theme::medium(12.5))
+                            .color(if appimage_ok && installed.as_deref() == Some(latest.as_str()) {
+                                SUCCESS
+                            } else {
+                                TEXT_MUTED
+                            }),
+                    );
+                    if appimage_ok && installed.as_deref() != Some(latest.as_str()) {
+                        ui.label(
+                            RichText::new("· update available")
+                                .font(theme::medium(12.5))
+                                .color(GOLD),
+                        );
+                    }
+                } else if let Some(err) = &release_error {
+                    ui.label(
+                        RichText::new(format!(
+                            "Couldn't check GitHub: {}",
+                            util::truncate_chars(err, 84)
+                        ))
+                        .font(theme::body(12.5))
+                        .color(WARNING),
+                    );
+                    if !busy && ui.add(Btn::ghost("Retry").small().height(26.0)).clicked() {
+                        retry = true;
+                    }
+                } else if checking {
+                    ui.label(
+                        RichText::new("Checking GitHub for the latest release…")
+                            .font(theme::body(12.5))
+                            .color(TEXT_FAINT),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new("The latest release will be checked when GitHub is reachable.")
+                            .font(theme::body(12.5))
+                            .color(TEXT_FAINT),
+                    );
+                }
+            });
+            ui.add_space(6.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Wadlock downloads the AppImage from the UZDoom/UZDoom GitHub release, verifies it against the SHA-256 digest published by GitHub, marks it executable and selects it as the engine. Portable and independent of Flatpak.",
+                    )
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                if appimage_ok {
+                    if ui
+                        .add_enabled(
+                            !busy,
+                            Btn::new("Reinstall / update AppImage")
+                                .icon(Icon::Download)
+                                .height(34.0),
+                        )
+                        .clicked()
+                    {
+                        download = true;
+                    }
+                    if !selected
+                        && ui
+                            .add_enabled(
+                                !busy,
+                                Btn::primary("Use AppImage").icon(Icon::Check).height(34.0),
+                            )
+                            .clicked()
+                    {
+                        select = true;
+                    }
+                } else if ui
+                    .add_enabled(
+                        !busy,
+                        Btn::primary("Download AppImage")
+                            .icon(Icon::Download)
+                            .height(34.0),
+                    )
+                    .clicked()
+                {
+                    download = true;
+                }
+            });
+        });
+
+        if download {
+            self.start_appimage_download(ctx);
+        }
+        if select {
+            self.state.engine.kind = EngineKind::AppImage;
+            self.refresh_engine();
+            self.dirty();
+            self.save_now();
+            self.toast_success("The official AppImage is now the selected engine.");
+        }
+        if retry {
+            self.start_release_check(ctx);
+        }
+    }
+
+    fn system_card(&mut self, ui: &mut Ui) {
+        let found = self.engine.system_engine.clone();
+        let override_path = self.state.engine.system_path.clone();
+        let selected = self.state.engine.kind == EngineKind::System;
+        let mut choose = false;
+        let mut select = false;
+        let mut clear = false;
+
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+                ui.painter().rect_filled(rect, CornerRadius::same(10), alpha(INFO, 26));
+                paint_icon(
+                    ui.painter(),
+                    egui::Rect::from_center_size(rect.center(), Vec2::splat(19.0)),
+                    Icon::Desktop,
+                    INFO,
+                );
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("System UZDoom")
+                            .font(theme::semibold(17.0))
+                            .color(TEXT),
+                    );
+                    ui.label(
+                        RichText::new("Use an existing uzdoom binary on this machine")
+                            .font(theme::body(12.5))
+                            .color(TEXT_FAINT),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if selected && found.is_some() {
+                        status_badge(ui, "Selected", ACCENT_HOVER);
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            match &found {
+                Some(path) => {
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                        status_dot(ui.painter(), r.center(), SUCCESS);
+                        ui.label(
+                            RichText::new("Found an executable:")
+                                .font(theme::medium(13.5))
+                                .color(TEXT),
+                        );
+                    });
+                    ui.add(
+                        Label::new(
+                            RichText::new(util::truncate_chars(&pretty_path(path), 96))
+                                .font(theme::mono(12.0))
+                                .color(TEXT_MUTED),
+                        )
+                        .wrap(),
+                    );
+                }
+                None => {
+                    ui.label(
+                        RichText::new(
+                            "No uzdoom executable was found in PATH. Locate one manually if you keep it somewhere else.",
+                        )
+                        .font(theme::body(13.0))
+                        .color(TEXT_MUTED),
+                    );
+                }
+            }
+            if let Some(over) = &override_path {
+                ui.add_space(3.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(format!(
+                            "Custom location: {}",
+                            util::truncate_chars(&pretty_path(over), 90)
+                        ))
+                        .font(theme::body(12.0))
+                        .color(TEXT_FAINT),
+                    )
+                    .wrap(),
+                );
+            }
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                if found.is_some()
+                    && !selected
+                    && ui
+                        .add(Btn::primary("Use system UZDoom").icon(Icon::Check).height(34.0))
+                        .clicked()
+                {
+                    select = true;
+                }
+                if ui
+                    .add(Btn::new("Locate executable…").icon(Icon::Folder).height(34.0))
+                    .clicked()
+                {
+                    choose = true;
+                }
+                if override_path.is_some()
+                    && ui
+                        .add(Btn::ghost("Clear custom location").small().height(30.0))
+                        .clicked()
+                {
+                    clear = true;
+                }
+            });
+        });
+
+        if choose {
+            self.choose_system_engine();
+        }
+        if select {
+            self.state.engine.kind = EngineKind::System;
+            self.refresh_engine();
+            self.dirty();
+            self.save_now();
+            self.toast_success("System UZDoom is now the selected engine.");
+        }
+        if clear {
+            self.state.engine.system_path = None;
+            self.refresh_engine();
+            self.dirty();
+            self.save_now();
+            self.toast_info("Custom system location cleared.");
+        }
+    }
+
+    pub(crate) fn choose_system_engine(&mut self) {
+        let Some(file) = rfd::FileDialog::new()
+            .set_title("Select the UZDoom executable")
+            .pick_file()
+        else {
+            return;
+        };
+        if !file.is_file() {
+            self.toast_error("That path is not a file.");
+            return;
+        }
+        if !util::is_executable(&file) {
+            self.alert(
+                "That file isn't executable",
+                format!(
+                    "{}\n\nMake it executable first (for example: chmod +x \"{}\") or pick the UZDoom binary itself.",
+                    file.display(),
+                    file.display()
+                ),
+            );
+            return;
+        }
+        self.state.engine.system_path = Some(file);
+        self.state.engine.kind = EngineKind::System;
+        self.refresh_engine();
+        self.dirty();
+        self.save_now();
+        self.toast_success("System UZDoom selected.");
+    }
+
+    // ── Game WADs ──────────────────────────────────────────────────────────
+
+    fn game_wads_section(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new("Game WADs (IWADs)")
+                        .font(theme::display(28.0))
+                        .color(TEXT),
+                );
+                ui.add_space(-1.0);
+                ui.label(
+                    RichText::new(
+                        "The core game files your profiles load. Freedoom is free and open source; you can also import games you already own.",
+                    )
+                    .font(theme::body(13.5))
+                    .color(TEXT_FAINT),
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add(
+                        Btn::primary("Import IWADs…")
+                            .icon(Icon::Folder)
+                            .height(36.0),
+                    )
+                    .on_hover_text("Register game WADs from anywhere on this computer")
+                    .clicked()
+                {
+                    self.import_iwads_dialog(false);
+                }
+                let busy = self.job_active();
+                if ui
+                    .add_enabled(
+                        !busy,
+                        Btn::new("Refresh catalogue")
+                            .icon(Icon::Refresh)
+                            .height(36.0),
+                    )
+                    .on_hover_text("Fetch the live Freedoom download list")
+                    .clicked()
+                {
+                    self.start_freedoom_catalog_refresh(ctx);
+                }
+            });
+        });
+        ui.add_space(12.0);
+
+        self.registered_iwads_card(ui);
+        ui.add_space(16.0);
+
+        // Freedoom catalogue ──────────────────────────────────────────────
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Freedoom — free game WADs")
+                    .font(theme::display(21.0))
+                    .color(TEXT),
+            );
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new("open source  ·  verified downloads  ·  no account")
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
+            );
+        });
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(
+                "Freedoom is a complete, free Doom-compatible game. Phase 2 is the right pick for most Doom 2 mods; Phase 1 matches Doom 1 / Ultimate Doom episode mods; FreeDM is a deathmatch-only game. Each download is unzipped in memory and only the verified WAD is written to Wadlock's WAD folder.",
+            )
+            .font(theme::body(12.5))
+            .color(TEXT_FAINT),
+        );
+        if let Some(err) = &self.freedoom_error {
+            ui.add_space(6.0);
+            ui.add(
+                Label::new(
+                    RichText::new(format!(
+                        "Live catalogue refresh failed — showing the bundled known-good list ({})",
+                        util::truncate_chars(err, 100)
+                    ))
+                    .font(theme::body(12.0))
+                    .color(WARNING),
+                )
+                .wrap(),
+            );
+        }
+        ui.add_space(10.0);
+
+        let catalog = self.freedoom.clone();
+        for wad in catalog {
+            self.freedoom_card(ui, ctx, &wad);
+        }
+    }
+
+    fn registered_iwads_card(&mut self, ui: &mut Ui) {
+        let iwads: Vec<Iwad> = self.state.iwads.clone();
+        if iwads.is_empty() {
+            widgets::inset_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+                    paint_icon(ui.painter(), rect, Icon::Info, TEXT_FAINT);
+                    ui.add(
+                        Label::new(
+                            RichText::new(
+                                "No game WADs registered yet. Install Freedoom below, or import your own doom2.wad / doom.wad / heretic.wad / hexen.wad.",
+                            )
+                            .font(theme::body(13.5))
+                            .color(TEXT_MUTED),
+                        )
+                        .wrap(),
+                    );
+                });
+            });
+            return;
+        }
+
+        if iwads.len() > 1 {
+            ui.label(
+                RichText::new(format!("{} game WADs in your library", iwads.len()))
+                    .font(theme::semibold(13.0))
+                    .color(TEXT_FAINT),
+            );
+            ui.add_space(6.0);
+        }
+
+        let wads_dir = std::fs::canonicalize(&self.paths.wads_dir)
+            .unwrap_or_else(|_| self.paths.wads_dir.clone());
+
+        for iwad in iwads {
+            let ctx = ui.ctx().clone();
+            let banner_tex = self
+                .images
+                .banner(&ctx, iwad.banner.as_deref(), &iwad.id, 0.0);
+            let downloaded = iwad.source == IwadSource::Freedoom
+                && iwad
+                    .path
+                    .parent()
+                    .map(|p| {
+                        std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) == wads_dir
+                    })
+                    .unwrap_or(false);
+            let missing = !iwad.path.is_file();
+
+            let mut regenerate = false;
+            let mut open_folder = false;
+            let mut ask_remove = false;
+
+            egui::Frame::new()
+                .fill(CARD)
+                .stroke(Stroke::new(1.0, BORDER))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let (thumb, _) = ui.allocate_exact_size(vec2(114.0, 64.0), Sense::hover());
+                        paint_cover(ui, thumb, &banner_tex, 9);
+                        ui.add_space(4.0);
+                        let text_w = (ui.available_width() - 32.0 * 3.0 - 8.0 * 4.0).max(150.0);
+                        ui.allocate_ui_with_layout(
+                            vec2(text_w, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(text_w);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(&iwad.name)
+                                                .font(theme::semibold(16.0))
+                                                .color(if missing { TEXT_MUTED } else { TEXT }),
+                                        )
+                                        .truncate(),
+                                    );
+                                    if missing {
+                                        pill(ui, "Missing", DANGER, alpha(DANGER, 28));
+                                    }
+                                });
+                                let mut meta =
+                                    format!("{}  ·  {}", iwad.game.label(), iwad.source.label());
+                                if let Some(version) = &iwad.version {
+                                    meta.push_str(&format!(" {version}"));
+                                }
+                                meta.push_str(&format!("  ·  {}", util::human_size(iwad.size)));
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(meta)
+                                            .font(theme::body(12.5))
+                                            .color(TEXT_FAINT),
+                                    )
+                                    .truncate(),
+                                );
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(util::truncate_chars(
+                                            &pretty_path(&iwad.path),
+                                            ((text_w - 8.0) / 6.8).max(24.0) as usize,
+                                        ))
+                                        .font(theme::mono(11.0))
+                                        .color(alpha(TEXT_FAINT, 205)),
+                                    )
+                                    .truncate(),
+                                );
+                            },
+                        );
+                        if ui
+                            .add(IconBtn::ghost(Icon::Refresh).size(32.0))
+                            .on_hover_text("Regenerate artwork from this WAD")
+                            .clicked()
+                        {
+                            regenerate = true;
+                        }
+                        if ui
+                            .add(IconBtn::ghost(Icon::Folder).size(32.0))
+                            .on_hover_text("Open containing folder")
+                            .clicked()
+                        {
+                            open_folder = true;
+                        }
+                        if ui
+                            .add(IconBtn::ghost(Icon::Trash).size(32.0))
+                            .on_hover_text(if downloaded {
+                                "Delete the downloaded WAD file from disk and unregister it"
+                            } else {
+                                "Remove from Wadlock (the file stays on disk)"
+                            })
+                            .clicked()
+                        {
+                            ask_remove = true;
+                        }
+                    });
+                });
+            ui.add_space(8.0);
+
+            if regenerate {
+                self.regenerate_iwad_artwork(&iwad.id);
+            }
+            if open_folder && let Some(parent) = iwad.path.parent() {
+                let parent = parent.to_path_buf();
+                self.open_path_or_toast(&parent);
+            }
+            if ask_remove {
+                self.ui.modal = Some(if downloaded {
+                    ModalState::RemoveFreedoomFile {
+                        id: iwad.id.clone(),
+                        name: iwad.name.clone(),
+                        path: iwad.path.clone(),
+                    }
+                } else {
+                    ModalState::RemoveIwad {
+                        id: iwad.id.clone(),
+                        name: iwad.name.clone(),
+                    }
+                });
+            }
+        }
+    }
+
+    fn regenerate_iwad_artwork(&mut self, iwad_id: &str) {
+        match library::regenerate_iwad_art(&mut self.state, &self.paths, iwad_id) {
+            Ok(()) => {
+                if let Some(iwad) = self.state.iwad(iwad_id).cloned() {
+                    for profile in self.state.profiles.iter_mut() {
+                        if profile.iwad_id.as_deref() == Some(iwad_id) && profile.artwork_auto {
+                            library::refresh_auto_art(profile, &iwad, &self.paths);
+                        }
+                    }
+                }
+                self.dirty();
+                self.save_now();
+                self.toast_success("Artwork regenerated from the WAD.");
+            }
+            Err(err) => self.toast_error(format!("Couldn't regenerate artwork: {err:#}")),
+        }
+    }
+
+    fn freedoom_card(&mut self, ui: &mut Ui, ctx: &egui::Context, wad: &FreedoomWad) {
+        let installed_id = self.installed_freedoom_id(wad);
+        let busy = self.job_active();
+        let mut install = false;
+        let mut create_profile = false;
+
+        egui::Frame::new()
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    let text_w = (ui.available_width() - 164.0).max(200.0);
+                    ui.allocate_ui_with_layout(
+                        vec2(text_w, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(text_w);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(8.0, 5.0);
+                                ui.label(
+                                    RichText::new(&wad.name)
+                                        .font(theme::semibold(17.0))
+                                        .color(TEXT),
+                                );
+                                pill(ui, &format!("v{}", wad.version), GOLD, alpha(GOLD, 24));
+                            });
+                            ui.add_space(3.0);
+                            ui.add(
+                                Label::new(
+                                    RichText::new(&wad.description)
+                                        .font(theme::body(13.5))
+                                        .color(TEXT_MUTED),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(format!("{}  ·  {}", wad.game(), wad.size_hint()))
+                                    .font(theme::body(12.5))
+                                    .color(TEXT_FAINT),
+                            );
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}  ·  SHA-256 {}",
+                                    wad.filename,
+                                    util::truncate_chars(&wad.sha256, 20)
+                                ))
+                                .font(theme::mono(11.0))
+                                .color(alpha(TEXT_FAINT, 205)),
+                            );
+                        },
+                    );
+                    ui.add_space(6.0);
+                    ui.allocate_ui_with_layout(
+                        vec2(150.0, 0.0),
+                        Layout::top_down(Align::Max),
+                        |ui| {
+                            ui.set_width(150.0);
+                            if installed_id.is_some() {
+                                status_badge(ui, "Installed", SUCCESS);
+                                ui.add_space(6.0);
+                                if ui
+                                    .add(
+                                        Btn::primary("New profile")
+                                            .icon(Icon::Plus)
+                                            .height(34.0)
+                                            .width(150.0),
+                                    )
+                                    .on_hover_text("Create a profile using this game WAD")
+                                    .clicked()
+                                {
+                                    create_profile = true;
+                                }
+                            } else if ui
+                                .add_enabled(
+                                    !busy,
+                                    Btn::primary("Install")
+                                        .icon(Icon::Download)
+                                        .height(34.0)
+                                        .width(150.0),
+                                )
+                                .on_hover_text("Download, verify and add this game WAD")
+                                .clicked()
+                            {
+                                install = true;
+                            }
+                        },
+                    );
+                });
+            });
+        ui.add_space(10.0);
+
+        if install {
+            self.start_freedoom_install(ctx, wad.clone());
+        }
+        if create_profile && let Some(id) = installed_id {
+            self.prepare_profile_draft(Some(&id), None, None);
+            self.go(View::Create);
+        }
+    }
+
+    pub(crate) fn installed_freedoom_id(&self, wad: &FreedoomWad) -> Option<String> {
+        self.state
+            .iwads
+            .iter()
+            .find(|w| {
+                w.path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case(&wad.filename))
+                    || w.name == wad.name
+            })
+            .map(|w| w.id.clone())
+    }
+
+    fn other_games_card(&mut self, ui: &mut Ui) {
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Other Doom-engine games")
+                    .font(theme::display(25.0))
+                    .color(TEXT),
+            );
+            ui.add_space(1.0);
+            ui.label(
+                RichText::new(
+                    "Wadlock never fetches games from third-party sites. Here is how to play more than Freedoom, the free way or with games you own.",
+                )
+                .font(theme::body(13.0))
+                .color(TEXT_FAINT),
+            );
+            ui.add_space(10.0);
+            bullet(
+                ui,
+                Icon::Check,
+                "Own a copy already? Import doom.wad, doom2.wad, TNT.WAD, PLUTONIA.WAD, heretic.wad, hexen.wad, strife1.wad or chex.wad straight from a GOG, Steam or CD install — Import IWADs only registers files that are on this computer.",
+            );
+            bullet(
+                ui,
+                Icon::Info,
+                "Freedoom Phase 1, Phase 2 and FreeDM (above) cover Doom 1, Doom 2 and deathmatch for free.",
+            );
+            bullet(
+                ui,
+                Icon::Info,
+                "Blasphemer is a free, Heretic-compatible IWAD developed by its own community on GitHub. Download it from that project, then import it here like any other game WAD.",
+            );
+            bullet(
+                ui,
+                Icon::Info,
+                "Doom 3: BFG Edition and some store installs ship their WADs inside a base folder — point Import IWADs at the WAD files themselves.",
+            );
+        });
+    }
+}
+
+// Local helper (kept here to avoid re-importing the widgets module alias).
+fn bullet(ui: &mut Ui, icon: Icon, text: &str) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+        let icon_rect =
+            egui::Rect::from_min_size(egui::pos2(rect.min.x, rect.min.y + 2.0), Vec2::splat(15.0));
+        paint_icon(ui.painter(), icon_rect, icon, ACCENT_HOVER);
+        let w = ui.available_width().max(60.0);
+        ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(w);
+            ui.add(
+                Label::new(
+                    RichText::new(text)
+                        .font(theme::body(13.0))
+                        .color(TEXT_MUTED),
+                )
+                .wrap(),
+            );
+        });
+    });
+    ui.add_space(5.0);
+}

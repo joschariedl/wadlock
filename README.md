@@ -1,0 +1,153 @@
+# Wadlock
+
+**Wadlock** is a native, local-first Doom library and launcher for [UZDoom](https://github.com/UZDoom/UZDoom) on Linux. It turns engines, game WADs (IWADs), mods, settings and saves into tidy, self-contained **profiles**, and launches them with one click — from a Steam-like library window or from a desktop shortcut.
+
+Wadlock is written in Rust with `egui`/`eframe`: a single native binary, no web view, no Electron, no account and no telemetry.
+
+> Status: **0.1.0** — Linux first. The core crate is GUI-free so a Windows front end can be added later without changing the launch logic.
+
+---
+
+## Features
+
+- **Engine management for UZDoom**
+  - Install UZDoom per-user from Flathub (`org.zdoom.UZDoom`) with one click; the Flathub remote is added if missing.
+  - Download the official Linux x86_64 **AppImage** from the latest `UZDoom/UZDoom` GitHub release and verify it against GitHub's published SHA-256 digest before it is used.
+  - Use an existing `uzdoom` binary on `PATH` or point Wadlock at your own executable.
+  - Explicit strategy: **Auto** (System → AppImage → Flatpak), or pin Flatpak, AppImage or System.
+- **Game WADs (IWADs)**
+  - Install **Freedoom** (Phase 2, Phase 1 and FreeDM) with SHA-256 verification of the extracted WAD.
+  - Import IWADs you already own: `doom.wad`, `doom2.wad`, `TNT.WAD`, `PLUTONIA.WAD`, `heretic.wad`, `hexen.wad`, `strife1.wad`, `chex.wad`, and so on. Wadlock only registers files that are already on your computer.
+  - Refresh the live Freedoom catalogue from `freedoom.github.io`; bundled known-good entries are used offline.
+- **Profiles and load orders**
+  - Each profile has a game WAD, an ordered list of mods (WAD, PK3/IPK3/PKE/ZIP, PK7, DEH/BEX), its own saves folder, a shared or isolated UZDoom config, launch options, settings, artwork and optional desktop shortcut.
+  - Load-order tools: enable/disable, move earlier/later, remove, and a heuristic **Suggest order** (maps → resources → gameplay/conversions → DeHackEd).
+  - **Compatibility checks** before you launch: missing/unreadable files, IWADs in the mod list, duplicate paths/content, mixed map families (Doom 1 vs Doom 2), GAMEINFO IWAD mismatches, multiple total-conversion candidates, overlapping actor/class names, heavy resource overlap and detected maps. Every finding is explained; errors come from facts (missing files, invalid WADs, no IWAD) while guesses stay warnings.
+- **Global and per-profile settings**
+  - Display, audio, controls and gameplay presets, plus unlimited custom cvars.
+  - Global defaults with a per-profile tri-state: **Inherit / On / Off** (or Override/Reset for numbers and choices). A profile can ignore globals entirely.
+  - Settings are passed as `+cvar value` arguments at launch — Wadlock never rewrites your UZDoom ini.
+- **Automatic artwork, Steam-like library**
+  - Reads `TITLEPIC` / `TITLE` / `INTERPIC` and `M_DOOM` / `M_HTIC` / `M_HEXEN` / `M_STRIFE` / `M_CHEX` from enabled mods (last one wins), then the IWAD, using the game palette.
+  - Composes a **1280×720 banner** and a **512×512 icon** automatically; falls back to a generated ember emblem when no art is found.
+  - Custom banner/icon images can be chosen (centre-cropped to fit). Artwork refreshes automatically whenever the loadout changes unless custom art is active.
+  - Library home with a "Continue playing" spotlight, responsive profile cards, sorting (recently played / A–Z / recently added) and search.
+- **Desktop shortcuts**
+  - Creates a validated `.desktop` entry (in `~/.local/share/applications`) that runs `wadlock --launch <profile-id>`, so no shell command line is stored in the file.
+  - Uses the profile's generated/selected icon, refreshes the desktop database, and includes a **Configure in Wadlock** action that opens the profile page.
+  - `wadlock --launch <id>` is a headless mode that starts UZDoom directly and reports failures through the log and desktop notifications.
+- **First-run onboarding**
+  - A four-step wizard (Welcome → Engine → Game WAD → Profile) that can install UZDoom and Freedoom, import owned WADs and create a first profile with generated artwork. Skippable at any point.
+
+---
+
+## A note on Freedoom and alternatives
+
+Wadlock recommends **Freedoom 0.13.0** as its free IWAD catalogue:
+
+| Package | Best for |
+| --- | --- |
+| **Freedoom: Phase 2** (`freedoom2.wad`) | The usual choice: Doom II-compatible, two episodes plus deathmatch maps, works with most Doom 2 mods. |
+| **Freedoom: Phase 1** (`freedoom1.wad`) | Doom 1 / Ultimate Doom-compatible, four episodes; use it for episode-style mods and `E#M#` maps. |
+| **FreeDM** (`freedm.wad`) | A free Doom II-compatible deathmatch-only IWAD (no monsters, arena maps). |
+
+Why Freedoom is the primary recommendation: it is complete, actively maintained, freely licensed, and its release assets publish SHA-256 hashes that Wadlock verifies before installing. Wadlock's **Refresh catalogue** fetches `https://freedoom.github.io/download.json`, so when the Freedoom project publishes a newer release it appears without shipping a new Wadlock version.
+
+Other legitimate ways to get a game WAD:
+
+- **Own the originals?** Import `doom.wad`, `doom2.wad`, `TNT.WAD`, `PLUTONIA.WAD`, `heretic.wad`, `hexen.wad`, `strife1.wad` or `chex.wad` from GOG, Steam, a re-release or an old CD. Wadlock never downloads commercial games from third-party sites.
+- **Want a free Heretic-style game?** [Blasphemer](https://github.com/Blasphemer/blasphemer) is a free, Heretic-compatible IWAD developed by its own community. Download it from that project and import it through **Engine & WADs → Import IWADs** like any other game WAD.
+- **Newer/other Doom-engine games:** Ultimate Doom, Doom II, Final Doom, Heretic, Hexen, Strife and Chex Quest are supported as imported IWADs; a profile simply selects the matching game for the right starting resources.
+
+---
+
+## Requirements
+
+- Linux with Wayland or X11 and working OpenGL (eframe's `glow` backend; software rendering works in headless tests).
+- A Rust toolchain 1.92 or newer if building from source (edition 2024).
+- Optional: Flatpak if you want to install UZDoom from Flathub.
+- Optional: `desktop-file-validate` and `update-desktop-database` (from `desktop-file-utils`) for the strongest desktop-entry validation and immediate launcher database refresh. Without them Wadlock still writes spec-compliant entries; the validation step is skipped when the tool is absent.
+- A running `xdg-desktop-portal` backend (or fallback) is normally used for file pickers on Linux.
+
+## Build and run
+
+```bash
+# from the repository root
+cargo build --release
+./target/release/wadlock
+```
+
+The binary is named `wadlock`. For a smaller, stripped release build the workspace already enables thin LTO, one codegen unit and symbol stripping.
+
+Run the tests:
+
+```bash
+cargo test --workspace
+```
+
+`wadlock-core` is GUI-free and has unit tests for WAD/PK3 inspection, picture/palette decoding, artwork layout, settings translation, launch plans, desktop-entry quoting/validation, state recovery, downloads and compatibility checks.
+
+## Command line
+
+```text
+wadlock                    Open the library
+wadlock --profile <ID>     Open the library focused on one profile
+wadlock --launch <ID>      Launch a profile without opening a window
+wadlock --version          Print the version
+wadlock --help             Show help
+```
+
+Desktop shortcuts created by Wadlock call `wadlock --launch <profile-id>`. The "Configure" action of a shortcut calls `wadlock --profile <profile-id>`.
+
+## Where Wadlock keeps files
+
+Following the XDG base directories on Linux (respecting `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`):
+
+| Purpose | Default location |
+| --- | --- |
+| Library state, global config | `~/.config/wadlock/state.json`, `~/.config/wadlock/uzdoom/global.ini` |
+| Profiles (isolated configs and saves) | `~/.local/share/wadlock/profiles/<profile-id>/` |
+| Downloaded IWADs (Freedoom) | `~/.local/share/wadlock/wads/` |
+| Verified engine downloads | `~/.local/share/wadlock/engines/` |
+| Generated and custom artwork | `~/.local/share/wadlock/artwork/` |
+| Launch log | `~/.local/share/wadlock/logs/wadlock.log` |
+| Temporary downloads | `~/.cache/wadlock/downloads/` |
+| Desktop entries | `~/.local/share/applications/wadlock-<slug>-<id>.desktop` |
+
+`state.json` is written atomically and created with mode `0600` on Unix. If it is corrupted on startup it is moved aside to a `.1` backup and a fresh library is started with a visible warning. A library created by a newer Wadlock version is refused rather than overwritten.
+
+Deleted profiles keep their saves folder and artwork on disk. Deleting a profile removes its desktop entry only.
+
+## How launching works
+
+For each launch Wadlock builds an argument vector (never a shell string):
+
+```text
+<engine> -iwad <game.wad> [-file <mod1> <mod2> ...] [-deh <patch.deh> ...]
+         -config <global-or-profile ini> -savedir <profile>/saves
+         [-skill N] [+cvar value ...] [-map MAP01] [extra arguments...]
+```
+
+- Disabled mods are skipped; DeHackEd patches use `-deh`; everything else uses `-file` in load order.
+- The config file is the shared global ini for **Global config** profiles, or a private copy created once from the global ini on first launch for **Isolated config** profiles.
+- Every profile gets its own `saves` directory.
+- Merged settings become `+cvar value` pairs; profile overrides win over global values, and extra cvars are appended in order. `Mute music` / `Mute sound effects` force the corresponding volume to `0`.
+- Extra arguments are split shell-style with `shell-words` (quotes supported), but are passed directly to the process — no shell is ever involved.
+- When the Flatpak engine is used, Wadlock applies `flatpak override --user` for the exact paths needed: the IWAD and mod files read-only, and the profile's config folder and saves folder read-write. Existing unrelated overrides are left alone.
+- stdout/stderr go to `~/.local/share/wadlock/logs/wadlock.log`, with the exact command recorded above them. The launched game never blocks the GUI on an open pipe, and headless failures are surfaced with `notify-send` when available.
+
+See [`docs/DESIGN.md`](docs/DESIGN.md) for the crate layout and data flow and [`docs/SECURITY.md`](docs/SECURITY.md) for the security model.
+
+## Development notes
+
+- Start with [`AGENTS.md`](AGENTS.md) for a working guide aimed at future agents/contributors (invariants, egui 0.38 quirks, verification playbook, known limitations). Deeper architecture and the security model live in [`docs/DESIGN.md`](docs/DESIGN.md) and [`docs/SECURITY.md`](docs/SECURITY.md).
+- Workspace layout:
+  - `crates/wadlock-core` — paths, persistent model, settings translation, WAD/PK3/picture/palette readers, artwork pipeline, compatibility checks, launch planning, engine discovery/installation, downloads, desktop entries, library mutations and state persistence.
+  - `crates/wadlock-app` — the eframe/egui binary: theme, painted widgets, image cache, background jobs, views, onboarding, overlays and CLI entry points.
+- Fonts: **Barlow** and **Barlow Condensed** are bundled under the SIL Open Font License 1.1 (`crates/wadlock-app/assets/fonts/OFL.txt`). All icons and fallback artwork are painted or generated locally.
+- Network endpoints used: `https://api.github.com/repos/UZDoom/UZDoom/releases/latest` (release metadata and asset digest), GitHub release asset URLs for the AppImage, `https://freedoom.github.io/download.json` and the Freedoom release zip URLs it lists, plus `https://flathub.org/repo/flathub.flatpakrepo` through Flatpak. A `GITHUB_TOKEN` environment variable, if set, is sent only to `api.github.com` to avoid API rate limits.
+- Logging: `env_logger`; default filter is `warn`. Set `RUST_LOG=info` or `RUST_LOG=debug` for more output.
+
+## License
+
+Wadlock is released under the [MIT License](LICENSE). Bundled Barlow fonts are licensed under the SIL Open Font License 1.1 (see `crates/wadlock-app/assets/fonts/OFL.txt`).

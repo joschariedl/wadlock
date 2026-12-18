@@ -1,0 +1,457 @@
+//! "New profile" screen and the shared profile-creation form used both here
+//! and in the last onboarding step.
+
+use eframe::egui::{
+    self, Align, ComboBox, CornerRadius, Label, Layout, RichText, Stroke, TextEdit, Ui, Vec2, vec2,
+};
+use wadlock_core::model::{Iwad, ModKind};
+use wadlock_core::util;
+
+use crate::app::{View, WadlockApp, page_scroll};
+use crate::theme::{self, *};
+use crate::widgets::{self, Btn, BtnKind, Icon, IconBtn, callout, card_frame, h1};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FormOutcome {
+    Idle,
+    Back,
+}
+
+impl WadlockApp {
+    pub(crate) fn create_view(&mut self, ui: &mut Ui) {
+        self.handle_create_draft();
+        page_scroll(ui, "create-scroll", |ui| {
+            let col_w = ui.available_width().min(860.0);
+            let pad = ((ui.available_width() - col_w) / 2.0).max(0.0);
+            ui.horizontal_top(|ui| {
+                ui.add_space(pad);
+                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(col_w);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(Btn::ghost("Library").icon(Icon::ArrowLeft).small().height(31.0))
+                            .clicked()
+                        {
+                            self.go(View::Library);
+                        }
+                    });
+                    ui.add_space(8.0);
+                    h1(ui, "New profile");
+                    ui.add_space(2.0);
+                    ui.add(
+                        Label::new(
+                            RichText::new(
+                                "Combine a game WAD with the mods you want, then give it its own name, settings and saves.",
+                            )
+                            .font(theme::body(14.0))
+                            .color(TEXT_FAINT),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(18.0);
+                    if self.state.iwads.is_empty() {
+                        self.create_needs_iwad(ui);
+                    } else {
+                        match self.profile_form(ui, false) {
+                            FormOutcome::Back => self.go(View::Library),
+                            FormOutcome::Idle => {}
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    fn create_needs_iwad(&mut self, ui: &mut Ui) {
+        let mut open_engine = false;
+        let mut import = false;
+        let mut back = false;
+        card_frame().show(ui, |ui| {
+            ui.set_max_width(620.0);
+            ui.vertical_centered(|ui| {
+                ui.add_space(20.0);
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), egui::Sense::hover());
+                widgets::paint_icon(ui.painter(), rect, Icon::Download, ACCENT);
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new("A profile needs a game WAD first")
+                        .font(theme::display(25.0))
+                        .color(TEXT),
+                );
+                ui.add_space(4.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(
+                            "Install Freedoom (free and open source) or import a game WAD you already own — doom.wad, doom2.wad, heretic.wad, hexen.wad, and so on. Freedoom lives in Engine & WADs, right next to the engine download.",
+                        )
+                        .font(theme::body(13.5))
+                        .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(Btn::primary("Open Engine & WADs").icon(Icon::Download))
+                        .clicked()
+                    {
+                        open_engine = true;
+                    }
+                    if ui
+                        .add(Btn::new("Import an IWAD…").icon(Icon::Folder))
+                        .clicked()
+                    {
+                        import = true;
+                    }
+                });
+                ui.add_space(6.0);
+                if ui.add(Btn::ghost("Back to Library").small()).clicked() {
+                    back = true;
+                }
+                ui.add_space(20.0);
+            });
+        });
+        if open_engine {
+            self.go(View::Engine);
+        }
+        if import {
+            self.import_iwads_dialog(false);
+        }
+        if back {
+            self.go(View::Library);
+        }
+    }
+
+    /// The profile form. Returns `Back` when the user pressed the back/cancel
+    /// button (the caller decides where that goes).
+    pub(crate) fn profile_form(&mut self, ui: &mut Ui, onboarding: bool) -> FormOutcome {
+        let mut outcome = FormOutcome::Idle;
+        let mut add_mods = false;
+        let mut remove_mod_index: Option<usize> = None;
+        let mut clear_mods = false;
+        let mut back_clicked = false;
+        let mut create_clicked = false;
+
+        let iwads: Vec<Iwad> = self.state.iwads.clone();
+
+        card_frame().show(ui, |ui| {
+            let card_w = ui.available_width().min(820.0);
+            ui.set_width(card_w);
+
+            // ── Identity ────────────────────────────────────────────────
+            ui.label(RichText::new("Identity").font(theme::display(21.0)).color(TEXT));
+            ui.add_space(1.0);
+            ui.label(
+                RichText::new("The title appears on the library card, the hero banner and the desktop shortcut.")
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
+            );
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new("TITLE")
+                    .font(theme::semibold(11.0))
+                    .color(TEXT_FAINT),
+            );
+            ui.add_space(2.0);
+            let title_resp = ui.add(
+                TextEdit::singleline(&mut self.ui.create.title)
+                    .char_limit(80)
+                    .hint_text("e.g. Freedoom: Phase 2 with maps")
+                    .font(theme::body(14.5))
+                    .margin(egui::Margin::symmetric(10, 8))
+                    .desired_width(ui.available_width()),
+            );
+            if title_resp.changed() {
+                self.ui.create.error = None;
+            }
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("DESCRIPTION")
+                    .font(theme::semibold(11.0))
+                    .color(TEXT_FAINT),
+            );
+            ui.add_space(2.0);
+            let desc_resp = ui.add(
+                TextEdit::multiline(&mut self.ui.create.description)
+                    .char_limit(600)
+                    .desired_rows(3)
+                    .hint_text("A sentence shown on the library card")
+                    .font(theme::body(14.0))
+                    .margin(egui::Margin::symmetric(10, 8))
+                    .desired_width(ui.available_width()),
+            );
+            if desc_resp.changed() {
+                self.ui.create.error = None;
+            }
+
+            ui.add_space(14.0);
+            let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
+            ui.painter().rect_filled(line, 0, alpha(BORDER, 170));
+            ui.add_space(12.0);
+
+            // ── Game WAD ────────────────────────────────────────────────
+            ui.label(RichText::new("Game WAD").font(theme::display(21.0)).color(TEXT));
+            ui.add_space(1.0);
+            ui.label(
+                RichText::new("The core game (IWAD) this profile starts from.")
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
+            );
+            ui.add_space(8.0);
+
+            let current = self
+                .ui
+                .create
+                .iwad_id
+                .as_deref()
+                .and_then(|id| iwads.iter().find(|w| w.id == id));
+            let selected_text = match current {
+                Some(w) => format!("{}  ·  {}", w.name, w.game.short()),
+                None => "Select a game WAD".to_owned(),
+            };
+            let previous_id = self.ui.create.iwad_id.clone();
+            ComboBox::from_id_salt("create-iwad")
+                .selected_text(
+                    RichText::new(selected_text)
+                        .font(theme::medium(14.0))
+                        .color(if current.is_some() { TEXT } else { WARNING }),
+                )
+                .width(ui.available_width().min(430.0))
+                .show_ui(ui, |ui| {
+                    for w in &iwads {
+                        let selected = self.ui.create.iwad_id.as_deref() == Some(w.id.as_str());
+                        let label = format!("{}  ·  {}", w.name, w.game.short());
+                        if ui
+                            .selectable_label(selected, RichText::new(label).font(theme::body(14.0)))
+                            .clicked()
+                            && !selected
+                        {
+                            self.ui.create.iwad_id = Some(w.id.clone());
+                            // Friendly automatic titles/descriptions while the user has not customised them.
+                            let old_name = previous_id
+                                .as_deref()
+                                .and_then(|id| iwads.iter().find(|x| x.id == id))
+                                .map(|x| x.name.clone());
+                            if self.ui.create.title.trim().is_empty()
+                                || old_name.as_deref() == Some(self.ui.create.title.trim())
+                            {
+                                self.ui.create.title = w.name.clone();
+                            }
+                            let old_desc = old_name
+                                .as_deref()
+                                .map(|n| format!("{n} running on UZDoom."));
+                            if self.ui.create.description.trim().is_empty()
+                                || old_desc.as_deref() == Some(self.ui.create.description.trim())
+                            {
+                                self.ui.create.description = format!("{} running on UZDoom.", w.name);
+                            }
+                            self.ui.create.error = None;
+                        }
+                    }
+                });
+            if let Some(w) = current {
+                ui.add_space(4.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(util::truncate_chars(&widgets::pretty_path(&w.path), 84))
+                            .font(theme::mono(11.5))
+                            .color(TEXT_FAINT),
+                    )
+                    .truncate(),
+                );
+            }
+
+            ui.add_space(14.0);
+            let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
+            ui.painter().rect_filled(line, 0, alpha(BORDER, 170));
+            ui.add_space(12.0);
+
+            // ── Mods ────────────────────────────────────────────────────
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Mods").font(theme::display(21.0)).color(TEXT));
+                ui.label(
+                    RichText::new("optional")
+                        .font(theme::medium(12.5))
+                        .color(TEXT_FAINT),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(Btn::new("Add mods…").icon(Icon::Plus).small().height(30.0))
+                        .clicked()
+                    {
+                        add_mods = true;
+                    }
+                    if !self.ui.create.mod_paths.is_empty()
+                        && ui.add(Btn::ghost("Clear").small().height(30.0)).clicked()
+                    {
+                        clear_mods = true;
+                    }
+                });
+            });
+            ui.add_space(1.0);
+            ui.label(
+                RichText::new("They load in the order listed. Reorder, disable or add more any time from the profile's Loadout tab.")
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
+            );
+            ui.add_space(8.0);
+            if self.ui.create.mod_paths.is_empty() {
+                ui.label(
+                    RichText::new("None yet — the game WAD on its own is a complete profile.")
+                        .font(theme::body(13.0))
+                        .color(TEXT_FAINT),
+                );
+            } else {
+                for (index, path) in self.ui.create.mod_paths.iter().enumerate() {
+                    let name = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("file")
+                        .to_owned();
+                    let kind = ModKind::from_path(path).label();
+                    egui::Frame::new()
+                        .fill(INPUT)
+                        .stroke(Stroke::new(1.0, BORDER))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(egui::Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let (icon_rect, _) =
+                                    ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
+                                widgets::paint_icon(ui.painter(), icon_rect, Icon::Library, TEXT_MUTED);
+                                let name_resp = ui.add(
+                                    Label::new(
+                                        RichText::new(name)
+                                            .font(theme::medium(14.0))
+                                            .color(TEXT),
+                                    )
+                                    .truncate(),
+                                );
+                                let _ = name_resp.on_hover_text(path.display().to_string());
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui
+                                        .add(IconBtn::ghost(Icon::Trash).size(28.0))
+                                        .on_hover_text("Remove from this profile")
+                                        .clicked()
+                                    {
+                                        remove_mod_index = Some(index);
+                                    }
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        RichText::new(kind)
+                                            .font(theme::semibold(11.0))
+                                            .color(TEXT_FAINT),
+                                    );
+                                });
+                            });
+                        });
+                    ui.add_space(5.0);
+                }
+            }
+            ui.add_space(8.0);
+
+            // Error + actions.
+            if let Some(error) = self.ui.create.error.clone() {
+                callout(
+                    ui,
+                    DANGER,
+                    Icon::Warning,
+                    "Couldn't create the profile",
+                    &error,
+                );
+                ui.add_space(10.0);
+            }
+
+            let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
+            ui.painter().rect_filled(line, 0, alpha(BORDER, 170));
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                let note = if onboarding {
+                    "Banner and icon are generated automatically from the WAD art."
+                } else {
+                    "Banner and icon are generated automatically — change them in the Artwork tab."
+                };
+                ui.add(
+                    Label::new(
+                        RichText::new(note)
+                            .font(theme::body(12.5))
+                            .color(TEXT_FAINT),
+                    )
+                    .wrap(),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(
+                            Btn::primary("Create profile")
+                                .icon(Icon::Check)
+                                .height(40.0)
+                                .width(170.0),
+                        )
+                        .clicked()
+                    {
+                        create_clicked = true;
+                    }
+                    ui.add_space(4.0);
+                    if ui
+                        .add(
+                            Btn::new(if onboarding { "Back" } else { "Cancel" })
+                                .icon(Icon::ArrowLeft)
+                                .height(40.0)
+                                .width(104.0)
+                                .kind(BtnKind::Secondary),
+                        )
+                        .clicked()
+                    {
+                        back_clicked = true;
+                    }
+                });
+            });
+        });
+
+        if clear_mods {
+            self.ui.create.mod_paths.clear();
+            self.ui.create.error = None;
+        }
+        if let Some(index) = remove_mod_index
+            && index < self.ui.create.mod_paths.len()
+        {
+            self.ui.create.mod_paths.remove(index);
+            self.ui.create.error = None;
+        }
+        if add_mods {
+            self.create_add_mods_dialog();
+        }
+        if create_clicked {
+            self.submit_create();
+        }
+        if back_clicked {
+            outcome = FormOutcome::Back;
+        }
+        ui.add_space(8.0);
+        outcome
+    }
+
+    fn create_add_mods_dialog(&mut self) {
+        let Some(files) = rfd::FileDialog::new()
+            .set_title("Choose mods for the new profile")
+            .add_filter(
+                "Doom mods (WAD, PK3, PK7, DEH, BEX)",
+                &["wad", "pk3", "ipk3", "pke", "zip", "pk7", "deh", "bex"],
+            )
+            .pick_files()
+        else {
+            return;
+        };
+        let mut appended = false;
+        for file in files {
+            if !self.ui.create.mod_paths.contains(&file) {
+                self.ui.create.mod_paths.push(file);
+                appended = true;
+            }
+        }
+        if appended {
+            self.ui.create.error = None;
+        }
+    }
+}

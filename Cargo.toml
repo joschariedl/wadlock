@@ -1,0 +1,29 @@
+[workspace]
+resolver = "3"
+members = ["crates/wadlock-core", "crates/wadlock-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1.0"
+directories = "6.0"
+hex = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+shell-words = "1.1"
+ureq = { version = "3.6", features = ["gzip"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+opt-level = 3

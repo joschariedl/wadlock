@@ -1,0 +1,336 @@
+//! Small, dependency-light helpers shared across Wadlock.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use sha2::{Digest, Sha256};
+
+pub fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Lowercase ASCII slug used for file names and desktop entries.
+/// Never returns an empty string and never contains path separators.
+pub fn slugify(input: &str) -> String {
+    let mut out = String::with_capacity(input.len().min(48));
+    let mut last_dash = true;
+
+    for ch in input.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && out.len() < 48 {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        out.push_str("profile");
+    }
+    out.truncate(48);
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+/// Turn a file name into a passable initial title. Users can always edit it.
+pub fn title_from_path(path: &Path) -> String {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Untitled");
+    let replaced = stem.replace(['_', '-'], " ");
+    let collapsed = replaced.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() {
+        "Untitled".to_string()
+    } else {
+        collapsed
+    }
+}
+
+pub fn hash_file(path: &Path) -> Result<String> {
+    let mut file =
+        File::open(path).with_context(|| format!("Cannot open {} for hashing", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+pub fn sha256_bytes(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+pub fn ensure_dir(path: &Path) -> Result<()> {
+    fs::create_dir_all(path).with_context(|| format!("Cannot create {}", path.display()))
+}
+
+/// Write bytes to a temporary sibling and rename into place, so a crash or
+/// full disk cannot leave a half-written config behind.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Refusing to write to a path without a parent"))?;
+    ensure_dir(parent)?;
+
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = parent.join(format!(".{file_name}.tmp-{}-{nonce}", std::process::id()));
+
+    let result = (|| -> Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .with_context(|| format!("Cannot create temporary file {}", tmp.display()))?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+
+        #[cfg(windows)]
+        if path.exists() {
+            fs::remove_file(path).with_context(|| format!("Cannot replace {}", path.display()))?;
+        }
+
+        fs::rename(&tmp, path)
+            .with_context(|| format!("Cannot move temporary file into {}", path.display()))?;
+        Ok(())
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+pub fn atomic_write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
+    let mut bytes = serde_json::to_vec_pretty(value)?;
+    bytes.push(b'\n');
+    atomic_write(path, &bytes)
+}
+
+pub fn is_executable(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+pub fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else if value >= 100.0 {
+        format!("{value:.0} {}", UNITS[unit])
+    } else if value >= 10.0 {
+        format!("{value:.1} {}", UNITS[unit])
+    } else {
+        format!("{value:.2} {}", UNITS[unit])
+    }
+}
+
+pub fn relative_time(unix: Option<u64>) -> String {
+    let Some(t) = unix else {
+        return "Never".to_string();
+    };
+    let now = now_unix();
+    if t >= now {
+        return "just now".to_string();
+    }
+    let diff = now - t;
+    if diff < 60 {
+        "just now".to_string()
+    } else if diff < 3600 {
+        format!("{}m ago", diff / 60)
+    } else if diff < 86_400 {
+        format!("{}h ago", diff / 3600)
+    } else if diff < 86_400 * 30 {
+        format!("{}d ago", diff / 86_400)
+    } else {
+        format!("{}mo ago", diff / (86_400 * 30))
+    }
+}
+
+pub fn truncate_chars(input: &str, max_chars: usize) -> String {
+    if input.chars().count() <= max_chars {
+        return input.to_string();
+    }
+    let mut out: String = input.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// Reduce arbitrary user-supplied text to a single clean line.
+pub fn single_line(input: &str, max_chars: usize) -> String {
+    let line = input
+        .lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>();
+    truncate_chars(line.trim(), max_chars)
+}
+
+/// IDs become directory names, so keep them to a conservative charset. The
+/// UUIDs Wadlock generates always satisfy this.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Validate a map lump name such as MAP01, E1M1 or a custom name. This is not
+/// a shell boundary, but keeping map names strict avoids accidental console
+/// command injection through "+map".
+pub fn valid_map_name(map: &str) -> bool {
+    let map = map.trim();
+    !map.is_empty()
+        && map.len() <= 16
+        && map
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Open a file or folder with the desktop's default handler. Never uses a shell.
+pub fn open_path(path: &Path) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    let mut command = {
+        let mut c = Command::new("xdg-open");
+        c.arg(path);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut c = Command::new("open");
+        c.arg(path);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        let mut c = Command::new("explorer.exe");
+        c.arg(path);
+        c
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    bail!("Opening paths is not supported on this platform");
+
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("Cannot open {}", path.display()))?;
+    Ok(())
+}
+
+/// Best-effort desktop notification for failures that happen outside the GUI
+/// (for example when a .desktop entry launches Wadlock in headless mode).
+pub fn notify_failure(summary: &str, body: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = Command::new("notify-send")
+            .arg("--app-name=Wadlock")
+            .arg(summary)
+            .arg(body)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (summary, body);
+    }
+}
+
+/// Return a free sibling path like `foo.1`, `foo.2` for backups.
+pub fn backup_path(path: &Path) -> PathBuf {
+    if !path.exists() {
+        return path.to_path_buf();
+    }
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("backup");
+    for i in 1..10_000 {
+        let candidate = parent.join(format!("{name}.{i}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    parent.join(format!("{name}.{}", now_unix()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slugify_is_safe() {
+        assert_eq!(slugify("Freedoom: Phase 1"), "freedoom-phase-1");
+        assert_eq!(slugify("../../etc/passwd"), "etc-passwd");
+        assert_eq!(slugify("!!!"), "profile");
+        assert_eq!(slugify("Brutal DOOM v21!"), "brutal-doom-v21");
+        assert!(!slugify(&"a".repeat(200)).contains('/'));
+    }
+
+    #[test]
+    fn map_names_are_strict() {
+        assert!(valid_map_name("MAP01"));
+        assert!(valid_map_name("E1M1"));
+        assert!(valid_map_name("My_Map-2"));
+        assert!(!valid_map_name("MAP01; quit"));
+        assert!(!valid_map_name(""));
+        assert!(!valid_map_name("MAP 01"));
+    }
+
+    #[test]
+    fn bytes_are_human_readable() {
+        assert_eq!(human_size(512), "512 B");
+        assert_eq!(human_size(1024), "1.00 KB");
+        assert_eq!(human_size(40_454_648), "38.6 MB");
+    }
+}

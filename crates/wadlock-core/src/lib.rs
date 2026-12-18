@@ -1,0 +1,19 @@
+//! Wadlock core: a GUI-free library for managing UZDoom, IWADs, mods,
+//! load orders, launch plans, artwork and desktop entries.
+//!
+//! The crate is intentionally free of GUI dependencies so everything here can
+//! be unit-tested and later reused by a Windows front end.
+
+pub mod artwork;
+pub mod compat;
+pub mod desktop;
+pub mod download;
+pub mod engine;
+pub mod launch;
+pub mod library;
+pub mod model;
+pub mod paths;
+pub mod settings;
+pub mod state;
+pub mod util;
+pub mod wad;

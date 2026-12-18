@@ -1,0 +1,582 @@
+//! Persistent data model. Everything here is plain serde data so it can be
+//! inspected, exported, tested and later shared with the Windows front end.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::util::now_unix;
+
+pub const STATE_VERSION: u32 = 1;
+pub const FLATPAK_APP_ID: &str = "org.zdoom.UZDoom";
+pub const APP_NAME: &str = "Wadlock";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppState {
+    pub version: u32,
+    #[serde(default)]
+    pub engine: EngineConfig,
+    #[serde(default)]
+    pub iwads: Vec<Iwad>,
+    #[serde(default)]
+    pub profiles: Vec<Profile>,
+    #[serde(default)]
+    pub global_settings: GameSettings,
+    /// Optional extra roots the user wants to remember for WAD/mod imports.
+    #[serde(default)]
+    pub library_roots: Vec<PathBuf>,
+    #[serde(default)]
+    pub first_run_complete: bool,
+    #[serde(default)]
+    pub ui: UiPrefs,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        let now = now_unix();
+        Self {
+            version: STATE_VERSION,
+            engine: EngineConfig::default(),
+            iwads: Vec::new(),
+            profiles: Vec::new(),
+            global_settings: GameSettings::default(),
+            library_roots: Vec::new(),
+            first_run_complete: false,
+            ui: UiPrefs::default(),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+}
+
+impl AppState {
+    pub fn iwad(&self, id: &str) -> Option<&Iwad> {
+        self.iwads.iter().find(|w| w.id == id)
+    }
+
+    pub fn iwad_mut(&mut self, id: &str) -> Option<&mut Iwad> {
+        self.iwads.iter_mut().find(|w| w.id == id)
+    }
+
+    pub fn profile(&self, id: &str) -> Option<&Profile> {
+        self.profiles.iter().find(|p| p.id == id)
+    }
+
+    pub fn profile_mut(&mut self, id: &str) -> Option<&mut Profile> {
+        self.profiles.iter_mut().find(|p| p.id == id)
+    }
+
+    pub fn remove_profile(&mut self, id: &str) -> Option<Profile> {
+        let index = self.profiles.iter().position(|p| p.id == id)?;
+        Some(self.profiles.remove(index))
+    }
+
+    /// Is an IWAD with the same canonical path already registered?
+    pub fn iwad_by_path(&self, path: &std::path::Path) -> Option<&Iwad> {
+        self.iwads.iter().find(|w| w.path == path)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EngineConfig {
+    #[serde(default)]
+    pub kind: EngineKind,
+    #[serde(default = "default_flatpak_id")]
+    pub flatpak_id: String,
+    #[serde(default)]
+    pub appimage_path: Option<PathBuf>,
+    #[serde(default)]
+    pub appimage_version: Option<String>,
+    #[serde(default)]
+    pub system_path: Option<PathBuf>,
+    #[serde(default)]
+    pub last_update_check: Option<u64>,
+    #[serde(default)]
+    pub auto_update_check: bool,
+}
+
+fn default_flatpak_id() -> String {
+    FLATPAK_APP_ID.to_string()
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            kind: EngineKind::Auto,
+            flatpak_id: default_flatpak_id(),
+            appimage_path: None,
+            appimage_version: None,
+            system_path: None,
+            last_update_check: None,
+            auto_update_check: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EngineKind {
+    /// Pick the best available engine at launch time.
+    #[default]
+    Auto,
+    Flatpak,
+    AppImage,
+    System,
+}
+
+impl EngineKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto",
+            Self::Flatpak => "Flatpak",
+            Self::AppImage => "AppImage",
+            Self::System => "System",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Iwad {
+    pub id: String,
+    pub name: String,
+    pub path: PathBuf,
+    #[serde(default)]
+    pub game: GameFamily,
+    #[serde(default)]
+    pub source: IwadSource,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub banner: Option<PathBuf>,
+    #[serde(default)]
+    pub icon: Option<PathBuf>,
+    #[serde(default)]
+    pub added_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum IwadSource {
+    Freedoom,
+    Imported,
+    Steam,
+    Scanned,
+    #[default]
+    Unknown,
+}
+
+impl IwadSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Freedoom => "Freedoom",
+            Self::Imported => "Imported",
+            Self::Steam => "Steam",
+            Self::Scanned => "Scanned",
+            Self::Unknown => "Unknown",
+        }
+    }
+}
+
+/// Which Doom-engine game an IWAD or map set targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GameFamily {
+    Doom1,
+    Doom2,
+    Heretic,
+    Hexen,
+    Strife,
+    Chex,
+    #[default]
+    Unknown,
+}
+
+impl GameFamily {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Doom1 => "Doom 1 / Ultimate Doom",
+            Self::Doom2 => "Doom 2 / Final Doom",
+            Self::Heretic => "Heretic",
+            Self::Hexen => "Hexen",
+            Self::Strife => "Strife",
+            Self::Chex => "Chex Quest",
+            Self::Unknown => "Unknown game",
+        }
+    }
+
+    pub fn short(self) -> &'static str {
+        match self {
+            Self::Doom1 => "Doom 1",
+            Self::Doom2 => "Doom 2",
+            Self::Heretic => "Heretic",
+            Self::Hexen => "Hexen",
+            Self::Strife => "Strife",
+            Self::Chex => "Chex",
+            Self::Unknown => "Unknown",
+        }
+    }
+
+    pub fn from_filename(name: &str) -> Self {
+        let lower = name.to_ascii_lowercase();
+        match lower.as_str() {
+            "doom.wad" | "doom1.wad" | "doomu.wad" | "freedoom1.wad" => Self::Doom1,
+            "doom2.wad" | "freedoom2.wad" | "freedm.wad" | "tnt.wad" | "plutonia.wad" => {
+                Self::Doom2
+            }
+            "heretic.wad" | "heretic1.wad" => Self::Heretic,
+            "hexen.wad" => Self::Hexen,
+            "strife1.wad" | "strife0.wad" => Self::Strife,
+            "chex.wad" => Self::Chex,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// Do maps named E#M# match this family?
+    pub fn accepts_episode_maps(self) -> bool {
+        matches!(
+            self,
+            Self::Doom1 | Self::Heretic | Self::Chex | Self::Unknown
+        )
+    }
+
+    /// Do maps named MAP## match this family?
+    pub fn accepts_numeric_maps(self) -> bool {
+        matches!(
+            self,
+            Self::Doom2 | Self::Hexen | Self::Strife | Self::Unknown
+        )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Profile {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub iwad_id: Option<String>,
+    #[serde(default)]
+    pub mods: Vec<ModEntry>,
+    /// Active banner PNG. Kept up to date with auto-art or custom art.
+    #[serde(default)]
+    pub banner: Option<PathBuf>,
+    /// Active icon PNG, also used for the .desktop entry.
+    #[serde(default)]
+    pub icon: Option<PathBuf>,
+    /// If true, auto-generated artwork is refreshed when the loadout changes.
+    #[serde(default = "default_true")]
+    pub artwork_auto: bool,
+    #[serde(default)]
+    pub config_mode: ConfigMode,
+    /// When false, per-profile settings are used on their own instead of being
+    /// layered on top of the global settings.
+    #[serde(default = "default_true")]
+    pub inherit_global_settings: bool,
+    /// Per-profile launch setting overrides. Unset values inherit global.
+    #[serde(default)]
+    pub settings: GameSettings,
+    #[serde(default)]
+    pub launch: LaunchOptions,
+    #[serde(default)]
+    pub desktop: DesktopIntegration,
+    #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub source: ProfileSource,
+    pub created_at: u64,
+    pub updated_at: u64,
+    #[serde(default)]
+    pub last_played: Option<u64>,
+    #[serde(default)]
+    pub playtime_secs: u64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Profile {
+    pub fn touch(&mut self) {
+        self.updated_at = now_unix();
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileSource {
+    #[default]
+    Custom,
+    IwadOnly,
+    Freedoom,
+    Imported,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigMode {
+    /// Use Wadlock's shared UZDoom ini, and global cvar settings.
+    #[default]
+    Global,
+    /// Use a private ini copy under the profile folder.
+    Isolated,
+}
+
+impl ConfigMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Global => "Global config",
+            Self::Isolated => "Isolated config",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModEntry {
+    pub path: PathBuf,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub kind: ModKind,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub note: String,
+}
+
+impl ModEntry {
+    pub fn display_name(&self) -> String {
+        self.title
+            .clone()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| {
+                self.path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file")
+                    .to_string()
+            })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ModKind {
+    Wad,
+    /// .pk3, .ipk3, .pke, .zip — zip-based GZDoom archives.
+    Archive,
+    /// .pk7 — 7z-based archive. UZDoom can load it, Wadlock cannot inspect it.
+    Pk7,
+    /// .deh / .bex DeHackEd patches. Loaded with `-deh` instead of `-file`.
+    Dehacked,
+    #[default]
+    Other,
+}
+
+impl ModKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Wad => "WAD",
+            Self::Archive => "PK3",
+            Self::Pk7 => "PK7",
+            Self::Dehacked => "DeHackEd",
+            Self::Other => "Other",
+        }
+    }
+
+    pub fn from_path(path: &std::path::Path) -> Self {
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        match ext.as_str() {
+            "wad" => Self::Wad,
+            "pk3" | "ipk3" | "pke" | "zip" => Self::Archive,
+            "pk7" => Self::Pk7,
+            "deh" | "bex" => Self::Dehacked,
+            _ => Self::Other,
+        }
+    }
+
+    pub fn extension_allowed(self) -> bool {
+        !matches!(self, Self::Other)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct LaunchOptions {
+    /// 1 (too young to die) .. 5 (nightmare). None = game default / menu.
+    #[serde(default)]
+    pub skill: Option<u8>,
+    /// Optional map lump to jump to on start, e.g. MAP01 or E1M1.
+    #[serde(default)]
+    pub map: String,
+    /// Extra command-line parameters, split shell-style but never run via a shell.
+    #[serde(default)]
+    pub extra_args: String,
+    #[serde(default)]
+    pub no_music: bool,
+    #[serde(default)]
+    pub no_sfx: bool,
+}
+
+impl LaunchOptions {
+    pub fn skill_label(skill: Option<u8>) -> &'static str {
+        match skill {
+            Some(1) => "I'm too young to die",
+            Some(2) => "Hey, not too rough",
+            Some(3) => "Hurt me plenty",
+            Some(4) => "Ultra-Violence",
+            Some(5) => "Nightmare!",
+            _ => "Default (menu)",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DesktopIntegration {
+    /// Whether the user asked for a launcher entry for this profile.
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub desktop_file: Option<PathBuf>,
+    #[serde(default)]
+    pub icon_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct GameSettings {
+    #[serde(default)]
+    pub fullscreen: Option<bool>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub vsync: Option<bool>,
+    #[serde(default)]
+    pub max_fps: Option<u32>,
+    #[serde(default)]
+    pub music_volume: Option<f32>,
+    #[serde(default)]
+    pub sfx_volume: Option<f32>,
+    #[serde(default)]
+    pub mouse_sensitivity: Option<f32>,
+    #[serde(default)]
+    pub always_run: Option<bool>,
+    #[serde(default)]
+    pub crosshair: Option<bool>,
+    #[serde(default)]
+    pub dynamic_lights: Option<bool>,
+    /// 0 none, 2 linear, 3 bilinear, 4 trilinear.
+    #[serde(default)]
+    pub texture_filter: Option<u8>,
+    #[serde(default)]
+    pub extra_cvars: Vec<CvarSetting>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CvarSetting {
+    pub name: String,
+    pub value: String,
+}
+
+impl GameSettings {
+    /// Merge `override_values` on top of `self`; set fields win, extra cvars
+    /// are appended in order so later ones override earlier ones.
+    pub fn overlay(&self, override_values: &GameSettings) -> GameSettings {
+        let mut out = self.clone();
+        if override_values.fullscreen.is_some() {
+            out.fullscreen = override_values.fullscreen;
+        }
+        if override_values.width.is_some() {
+            out.width = override_values.width;
+        }
+        if override_values.height.is_some() {
+            out.height = override_values.height;
+        }
+        if override_values.vsync.is_some() {
+            out.vsync = override_values.vsync;
+        }
+        if override_values.max_fps.is_some() {
+            out.max_fps = override_values.max_fps;
+        }
+        if override_values.music_volume.is_some() {
+            out.music_volume = override_values.music_volume;
+        }
+        if override_values.sfx_volume.is_some() {
+            out.sfx_volume = override_values.sfx_volume;
+        }
+        if override_values.mouse_sensitivity.is_some() {
+            out.mouse_sensitivity = override_values.mouse_sensitivity;
+        }
+        if override_values.always_run.is_some() {
+            out.always_run = override_values.always_run;
+        }
+        if override_values.crosshair.is_some() {
+            out.crosshair = override_values.crosshair;
+        }
+        if override_values.dynamic_lights.is_some() {
+            out.dynamic_lights = override_values.dynamic_lights;
+        }
+        if override_values.texture_filter.is_some() {
+            out.texture_filter = override_values.texture_filter;
+        }
+        out.extra_cvars
+            .extend(override_values.extra_cvars.iter().cloned());
+        out
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self == &GameSettings::default()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UiPrefs {
+    #[serde(default)]
+    pub sort: LibrarySort,
+    #[serde(default)]
+    pub selected_profile: Option<String>,
+}
+
+impl Default for UiPrefs {
+    fn default() -> Self {
+        Self {
+            sort: LibrarySort::RecentlyPlayed,
+            selected_profile: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LibrarySort {
+    #[default]
+    RecentlyPlayed,
+    Title,
+    RecentlyAdded,
+}
+
+impl LibrarySort {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RecentlyPlayed => "Recently played",
+            Self::Title => "Title A–Z",
+            Self::RecentlyAdded => "Recently added",
+        }
+    }
+}

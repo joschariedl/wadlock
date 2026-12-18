@@ -1,0 +1,17 @@
+# Build output
+/target/
+target/
+
+# Local copies of screenshots, test state and scratch files
+*.png.tmp
+*.part
+/demo/
+/test-state/
+
+# Editor and OS noise
+*.swp
+*.swo
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

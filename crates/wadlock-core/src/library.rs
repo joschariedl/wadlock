@@ -1,0 +1,633 @@
+//! Library mutations: adding IWADs, building profiles, managing load order
+//! and keeping automatic artwork in sync.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use log::warn;
+use uuid::Uuid;
+
+use crate::artwork::{
+    auto_art_for_iwad, auto_art_for_profile, save_custom_banner, save_custom_icon,
+};
+use crate::model::{
+    AppState, GameFamily, Iwad, IwadSource, ModEntry, ModKind, Profile, ProfileSource,
+};
+use crate::paths::AppPaths;
+use crate::util::{ensure_dir, hash_file, now_unix, title_from_path, truncate_chars};
+use crate::wad::{WadKind, inspect_iwad, read_wad_info};
+
+pub fn new_id() -> String {
+    Uuid::new_v4().to_string()
+}
+
+pub fn friendly_iwad_name(path: &Path) -> String {
+    let file = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match file.as_str() {
+        "doom.wad" | "doom1.wad" | "doomu.wad" => "DOOM".to_string(),
+        "doom2.wad" => "DOOM II".to_string(),
+        "tnt.wad" => "Final Doom: TNT: Evilution".to_string(),
+        "plutonia.wad" => "Final Doom: The Plutonia Experiment".to_string(),
+        "freedoom1.wad" => "Freedoom: Phase 1".to_string(),
+        "freedoom2.wad" => "Freedoom: Phase 2".to_string(),
+        "freedm.wad" => "FreeDM".to_string(),
+        "heretic.wad" | "heretic1.wad" => "Heretic".to_string(),
+        "hexen.wad" => "Hexen".to_string(),
+        "strife1.wad" | "strife0.wad" => "Strife".to_string(),
+        "chex.wad" => "Chex Quest".to_string(),
+        _ => {
+            let title = title_from_path(path);
+            if title == "Untitled" {
+                "Imported IWAD".to_string()
+            } else {
+                title
+            }
+        }
+    }
+}
+
+/// Register an IWAD. `name`/`version` let catalog installs (Freedoom) provide
+/// exact labels; imports fall back to a filename-derived title.
+pub fn add_iwad(
+    state: &mut AppState,
+    paths: &AppPaths,
+    path: &Path,
+    source: IwadSource,
+    name: Option<&str>,
+    version: Option<&str>,
+) -> Result<Iwad> {
+    paths.ensure()?;
+    let canonical =
+        fs::canonicalize(path).with_context(|| format!("Cannot access IWAD {}", path.display()))?;
+    if let Some(existing) = state.iwads.iter().find(|w| w.path == canonical) {
+        bail!(
+            "This IWAD is already in the library as '{}'.",
+            existing.name
+        );
+    }
+    let info = inspect_iwad(&canonical)?;
+    let size = fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
+    let sha256 = hash_file(&canonical).ok();
+
+    let game = if info.game != GameFamily::Unknown {
+        info.game
+    } else {
+        GameFamily::from_filename(&canonical.to_string_lossy())
+    };
+
+    let id = new_id();
+    let label = name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| friendly_iwad_name(&canonical));
+
+    let (banner, icon) = match auto_art_for_iwad(paths, &id, &canonical) {
+        Ok(art) => (Some(art.banner), Some(art.icon)),
+        Err(err) => {
+            warn!(
+                "Could not generate artwork for {}: {err:#}",
+                canonical.display()
+            );
+            (None, None)
+        }
+    };
+
+    let iwad = Iwad {
+        id,
+        name: label,
+        path: canonical,
+        game,
+        source,
+        version: version.map(str::to_string),
+        size,
+        sha256,
+        banner,
+        icon,
+        added_at: now_unix(),
+    };
+    state.iwads.push(iwad.clone());
+    Ok(iwad)
+}
+
+fn build_mod_entry(path: &Path) -> Result<ModEntry> {
+    let canonical = fs::canonicalize(path)
+        .with_context(|| format!("Cannot access mod file {}", path.display()))?;
+    let kind = ModKind::from_path(&canonical);
+    if !kind.extension_allowed() {
+        bail!(
+            "{} is not a supported mod type. Use WAD, PK3/IPK3/PKE/ZIP, PK7, DEH or BEX.",
+            canonical.display()
+        );
+    }
+    if kind == ModKind::Wad {
+        let info = read_wad_info(&canonical)
+            .with_context(|| format!("{} is not a readable WAD", canonical.display()))?;
+        if info.header == WadKind::Iwad {
+            bail!(
+                "{} is an IWAD, not a mod. Add core game WADs in Settings → Game WADs.",
+                canonical.display()
+            );
+        }
+    }
+    let size = fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
+    let sha256 = hash_file(&canonical).ok();
+    Ok(ModEntry {
+        path: canonical,
+        enabled: true,
+        kind,
+        title: None,
+        sha256,
+        size,
+        note: String::new(),
+    })
+}
+
+/// Create a profile from an IWAD, optional mod files and descriptions.
+pub fn create_profile(
+    state: &mut AppState,
+    paths: &AppPaths,
+    title: Option<&str>,
+    description: Option<&str>,
+    iwad_id: &str,
+    mod_paths: &[PathBuf],
+    source: ProfileSource,
+) -> Result<Profile> {
+    paths.ensure()?;
+    let iwad = state
+        .iwad(iwad_id)
+        .with_context(|| format!("Unknown IWAD id '{iwad_id}'"))?
+        .clone();
+    if !iwad.path.is_file() {
+        bail!("The IWAD file is missing: {}", iwad.path.display());
+    }
+
+    let mut mods = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for path in mod_paths {
+        let entry = build_mod_entry(path)?;
+        if seen.insert(entry.path.clone()) {
+            mods.push(entry);
+        }
+    }
+
+    let generated_title = if mods.is_empty() {
+        iwad.name.clone()
+    } else {
+        format!(
+            "{} + {}",
+            iwad.name,
+            title_from_path(&mods.last().unwrap().path)
+        )
+    };
+    let title = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| truncate_chars(s, 80))
+        .unwrap_or_else(|| truncate_chars(&generated_title, 80));
+    let description = description.map(str::trim).unwrap_or("").to_string();
+    let description = if description.is_empty() {
+        if mods.is_empty() {
+            format!("{} running on UZDoom.", iwad.name)
+        } else {
+            format!(
+                "{} mod{} on {}.",
+                mods.len(),
+                if mods.len() == 1 { "" } else { "s" },
+                iwad.name
+            )
+        }
+    } else {
+        truncate_chars(&description, 600)
+    };
+
+    let id = new_id();
+    let now = now_unix();
+    let mut profile = Profile {
+        id,
+        title,
+        description,
+        iwad_id: Some(iwad.id.clone()),
+        mods,
+        banner: None,
+        icon: None,
+        artwork_auto: true,
+        config_mode: Default::default(),
+        inherit_global_settings: true,
+        settings: Default::default(),
+        launch: Default::default(),
+        desktop: Default::default(),
+        favorite: false,
+        tags: if iwad.game != GameFamily::Unknown {
+            vec![iwad.game.short().to_string()]
+        } else {
+            Vec::new()
+        },
+        source: if source == ProfileSource::Custom && mod_paths.is_empty() {
+            ProfileSource::IwadOnly
+        } else {
+            source
+        },
+        created_at: now,
+        updated_at: now,
+        last_played: None,
+        playtime_secs: 0,
+    };
+    refresh_auto_art(&mut profile, &iwad, paths);
+    state.profiles.push(profile.clone());
+    Ok(profile)
+}
+
+/// Replace banner/icon with freshly generated art. Callers check
+/// `artwork_auto`; this function itself always writes auto art.
+pub fn refresh_auto_art(profile: &mut Profile, iwad: &Iwad, paths: &AppPaths) {
+    let mods: Vec<PathBuf> = profile
+        .mods
+        .iter()
+        .filter(|m| m.enabled)
+        .map(|m| m.path.clone())
+        .collect();
+    match auto_art_for_profile(paths, &profile.id, Some(&iwad.path), &mods) {
+        Ok(art) => {
+            profile.banner = Some(art.banner);
+            profile.icon = Some(art.icon);
+        }
+        Err(err) => {
+            warn!(
+                "Could not generate artwork for profile '{}': {err:#}",
+                profile.title
+            );
+        }
+    }
+}
+
+fn refresh_if_auto(profile: &mut Profile, iwad: Option<&Iwad>, paths: &AppPaths) {
+    if !profile.artwork_auto {
+        return;
+    }
+    if let Some(iwad) = iwad {
+        refresh_auto_art(profile, iwad, paths);
+    }
+}
+
+fn iwad_for<'a>(state: &'a AppState, profile: &Profile) -> Option<&'a Iwad> {
+    profile
+        .iwad_id
+        .as_deref()
+        .and_then(|id| state.iwad(id))
+        .filter(|w| w.path.is_file())
+}
+
+/// Add a mod to an existing profile at the end of the load order.
+pub fn add_mod(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    path: &Path,
+) -> Result<()> {
+    let entry = build_mod_entry(path)?;
+    let iwad = state
+        .profile(profile_id)
+        .context("Profile not found")?
+        .iwad_id
+        .as_deref()
+        .and_then(|id| state.iwad(id))
+        .cloned();
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
+    if profile.mods.iter().any(|m| m.path == entry.path) {
+        bail!("That file is already in this profile.");
+    }
+    profile.mods.push(entry);
+    profile.touch();
+    refresh_if_auto(profile, iwad.as_ref(), paths);
+    Ok(())
+}
+
+pub fn remove_mod(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    index: usize,
+) -> Result<()> {
+    let iwad = iwad_for(
+        state,
+        state.profile(profile_id).context("Profile not found")?,
+    )
+    .cloned();
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
+    if index >= profile.mods.len() {
+        bail!("Mod index out of range.");
+    }
+    profile.mods.remove(index);
+    profile.touch();
+    refresh_if_auto(profile, iwad.as_ref(), paths);
+    Ok(())
+}
+
+pub fn set_mod_enabled(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    index: usize,
+    enabled: bool,
+) -> Result<()> {
+    let iwad = iwad_for(
+        state,
+        state.profile(profile_id).context("Profile not found")?,
+    )
+    .cloned();
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
+    let entry = profile
+        .mods
+        .get_mut(index)
+        .context("Mod index out of range")?;
+    entry.enabled = enabled;
+    profile.touch();
+    refresh_if_auto(profile, iwad.as_ref(), paths);
+    Ok(())
+}
+
+/// Move a mod by `delta` positions (-1 = earlier, +1 = later).
+pub fn move_mod(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    index: usize,
+    delta: isize,
+) -> Result<()> {
+    let iwad = iwad_for(
+        state,
+        state.profile(profile_id).context("Profile not found")?,
+    )
+    .cloned();
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
+    let len = profile.mods.len();
+    if index >= len {
+        bail!("Mod index out of range.");
+    }
+    let target = index as isize + delta;
+    if target < 0 || target >= len as isize {
+        return Ok(());
+    }
+    profile.mods.swap(index, target as usize);
+    profile.touch();
+    refresh_if_auto(profile, iwad.as_ref(), paths);
+    Ok(())
+}
+
+/// Apply the compatibility engine's heuristic order to the profile.
+pub fn apply_suggested_order(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+) -> Result<()> {
+    let iwad = iwad_for(
+        state,
+        state.profile(profile_id).context("Profile not found")?,
+    )
+    .cloned();
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
+    let checked = crate::compat::inspect_profile(profile);
+    let order = crate::compat::suggested_order(&checked);
+    let old = profile.mods.clone();
+    profile.mods = order
+        .into_iter()
+        .filter_map(|i| old.get(i).cloned())
+        .collect();
+    profile.touch();
+    refresh_if_auto(profile, iwad.as_ref(), paths);
+    Ok(())
+}
+
+/// Explicit "Regenerate artwork" action. Always re-enables auto art.
+pub fn regenerate_art(state: &mut AppState, paths: &AppPaths, profile_id: &str) -> Result<()> {
+    let iwad = iwad_for(
+        state,
+        state.profile(profile_id).context("Profile not found")?,
+    )
+    .cloned();
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
+    profile.artwork_auto = true;
+    refresh_if_auto(profile, iwad.as_ref(), paths);
+    profile.touch();
+    Ok(())
+}
+
+/// Install custom artwork. `banner_src`/`icon_src` are optional; passing one
+/// replaces only that image. Turns automatic artwork off.
+pub fn apply_custom_art(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    banner_src: Option<&Path>,
+    icon_src: Option<&Path>,
+) -> Result<()> {
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
+    if banner_src.is_none() && icon_src.is_none() {
+        bail!("No image selected.");
+    }
+    if let Some(src) = banner_src {
+        let dest = save_custom_banner(paths, &profile.id, src)?;
+        profile.banner = Some(dest);
+    }
+    if let Some(src) = icon_src {
+        let dest = save_custom_icon(paths, &profile.id, src)?;
+        profile.icon = Some(dest);
+    }
+    profile.artwork_auto = false;
+    profile.touch();
+    Ok(())
+}
+
+pub fn update_profile_text(profile: &mut Profile, title: &str, description: &str) -> Result<()> {
+    let title = title.trim();
+    if title.is_empty() {
+        bail!("A profile needs a title.");
+    }
+    profile.title = truncate_chars(title, 80);
+    profile.description = truncate_chars(description.trim(), 600);
+    profile.touch();
+    Ok(())
+}
+
+pub fn set_profile_iwad(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    iwad_id: &str,
+) -> Result<()> {
+    let iwad = state
+        .iwad(iwad_id)
+        .cloned()
+        .with_context(|| format!("Unknown IWAD id '{iwad_id}'"))?;
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
+    profile.iwad_id = Some(iwad.id.clone());
+    profile.touch();
+    refresh_if_auto(profile, Some(&iwad), paths);
+    Ok(())
+}
+
+pub fn regenerate_iwad_art(state: &mut AppState, paths: &AppPaths, iwad_id: &str) -> Result<()> {
+    let iwad = state.iwad(iwad_id).cloned().context("IWAD not found")?;
+    let art = auto_art_for_iwad(paths, &iwad.id, &iwad.path)?;
+    if let Some(iwad) = state.iwad_mut(iwad_id) {
+        iwad.banner = Some(art.banner);
+        iwad.icon = Some(art.icon);
+    }
+    Ok(())
+}
+
+pub fn remove_iwad(state: &mut AppState, iwad_id: &str) -> Result<()> {
+    let used_by: Vec<String> = state
+        .profiles
+        .iter()
+        .filter(|p| p.iwad_id.as_deref() == Some(iwad_id))
+        .map(|p| p.title.clone())
+        .collect();
+    if !used_by.is_empty() {
+        bail!(
+            "This IWAD is used by {} profile(s): {}. Change or delete those first.",
+            used_by.len(),
+            used_by
+                .iter()
+                .take(4)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    let before = state.iwads.len();
+    state.iwads.retain(|w| w.id != iwad_id);
+    if state.iwads.len() == before {
+        bail!("IWAD not found.");
+    }
+    Ok(())
+}
+
+/// Delete a profile from the library. Its files (saves/config/art) stay on
+/// disk; the caller is responsible for removing the desktop entry first.
+pub fn delete_profile(state: &mut AppState, profile_id: &str) -> Result<Profile> {
+    state
+        .remove_profile(profile_id)
+        .context("Profile not found")
+}
+
+/// Ensure the profile has an existing icon file on disk, generating art if
+/// needed. Used before creating a .desktop entry.
+pub fn ensure_profile_icon(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+) -> Result<PathBuf> {
+    let profile = state.profile(profile_id).context("Profile not found")?;
+    if let Some(icon) = &profile.icon
+        && icon.is_file()
+    {
+        return Ok(icon.clone());
+    }
+    regenerate_art(state, paths, profile_id)?;
+    state
+        .profile(profile_id)
+        .and_then(|p| p.icon.clone())
+        .filter(|p| p.is_file())
+        .context("Could not create an icon for this profile.")
+}
+
+pub fn ensure_profile_dir(paths: &AppPaths, id: &str) -> Result<()> {
+    ensure_dir(&paths.profile_dir(id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Iwad, IwadSource};
+
+    fn write_minimal_wad(path: &Path, header: &[u8; 4]) {
+        let mut data = Vec::new();
+        data.extend_from_slice(header);
+        data.extend_from_slice(&0i32.to_le_bytes());
+        data.extend_from_slice(&12i32.to_le_bytes());
+        fs::write(path, data).unwrap();
+    }
+
+    #[test]
+    fn add_iwad_create_profile_and_add_mod() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        let mut state = AppState::default();
+        let iwad_path = dir.path().join("freedoom2.wad");
+        write_minimal_wad(&iwad_path, b"IWAD");
+        let mod_path = dir.path().join("cool_maps.wad");
+        write_minimal_wad(&mod_path, b"PWAD");
+
+        let iwad: Iwad = add_iwad(
+            &mut state,
+            &paths,
+            &iwad_path,
+            IwadSource::Imported,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(iwad.name, "Freedoom: Phase 2");
+        assert_eq!(iwad.game, GameFamily::Doom2);
+
+        let profile = create_profile(
+            &mut state,
+            &paths,
+            None,
+            None,
+            &iwad.id,
+            std::slice::from_ref(&mod_path),
+            ProfileSource::Custom,
+        )
+        .unwrap();
+        assert_eq!(profile.mods.len(), 1);
+        assert!(profile.banner.as_ref().unwrap().exists());
+        assert!(profile.icon.as_ref().unwrap().exists());
+
+        let id = profile.id.clone();
+        add_mod(&mut state, &paths, &id, &mod_path).unwrap_err();
+        let other = dir.path().join("other.pk3");
+        fs::write(&other, b"not a zip yet").unwrap();
+        add_mod(&mut state, &paths, &id, &other).unwrap();
+        assert_eq!(state.profile(&id).unwrap().mods.len(), 2);
+        move_mod(&mut state, &paths, &id, 1, -1).unwrap();
+        set_mod_enabled(&mut state, &paths, &id, 0, false).unwrap();
+        assert!(!state.profile(&id).unwrap().mods[0].enabled);
+    }
+
+    #[test]
+    fn iwad_cannot_be_added_as_mod() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = AppState::default();
+        let a = dir.path().join("a.wad");
+        let b = dir.path().join("b.wad");
+        write_minimal_wad(&a, b"IWAD");
+        write_minimal_wad(&b, b"PWAD");
+        let paths = AppPaths::with_root(dir.path());
+        let iwad = add_iwad(
+            &mut state,
+            &paths,
+            &a,
+            IwadSource::Imported,
+            Some("A"),
+            None,
+        )
+        .unwrap();
+        let err = create_profile(
+            &mut state,
+            &paths,
+            None,
+            None,
+            &iwad.id,
+            std::slice::from_ref(&a),
+            ProfileSource::Custom,
+        );
+        assert!(err.is_err());
+    }
+}
