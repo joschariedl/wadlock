@@ -44,6 +44,7 @@ pub enum Icon {
     ArrowRight,
     Lock,
     Picture,
+    Options,
 }
 
 fn arc_points(center: Pos2, radius: f32, start_deg: f32, end_deg: f32, steps: usize) -> Vec<Pos2> {
@@ -246,6 +247,13 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::ArrowRight => {
             seg(0.14, 0.5, 0.84, 0.5);
             path(&[(0.60, 0.26), (0.84, 0.5), (0.60, 0.74)], false);
+        }
+        Icon::Options => {
+            // Three vertical sliders with knobs at different heights.
+            for (x, ky) in [(0.26, 0.36), (0.5, 0.66), (0.74, 0.26)] {
+                seg(x, 0.14, x, 0.86);
+                dot(x, ky, 0.095);
+            }
         }
         Icon::Lock => {
             let center = p(0.5, 0.42);

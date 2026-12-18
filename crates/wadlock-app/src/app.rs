@@ -36,6 +36,7 @@ pub enum View {
     Library,
     Profile(String),
     Engine,
+    Options,
     Settings,
     Create,
 }
@@ -45,21 +46,24 @@ pub enum DetailTab {
     Loadout,
     Launch,
     Settings,
+    Options,
     Artwork,
 }
 
 impl DetailTab {
-    pub const ALL: [DetailTab; 4] = [
+    pub const ALL: [DetailTab; 5] = [
         DetailTab::Loadout,
         DetailTab::Launch,
         DetailTab::Settings,
+        DetailTab::Options,
         DetailTab::Artwork,
     ];
     pub fn label(self) -> &'static str {
         match self {
             Self::Loadout => "Loadout",
             Self::Launch => "Launch & desktop",
-            Self::Settings => "Settings",
+            Self::Settings => "Quick settings",
+            Self::Options => "All options",
             Self::Artwork => "Artwork",
         }
     }
@@ -68,6 +72,7 @@ impl DetailTab {
             Self::Loadout => Icon::Library,
             Self::Launch => Icon::Desktop,
             Self::Settings => Icon::Settings,
+            Self::Options => Icon::Options,
             Self::Artwork => Icon::Picture,
         }
     }
@@ -146,6 +151,34 @@ impl Default for OnboardingState {
     }
 }
 
+/// Transient state for the full UZDoom options browser.
+pub struct OptionsUiState {
+    /// Selected catalog category id (or "wad" for WAD & custom options).
+    pub category: String,
+    pub search: String,
+    pub modified_only: bool,
+    /// Top-level "UZDoom Options" view scope: `None` = global defaults,
+    /// `Some(profile_id)` = edit that profile's options.
+    pub scope_profile: Option<String>,
+    pub custom_name: String,
+    pub custom_value: String,
+    pub custom_error: Option<String>,
+}
+
+impl Default for OptionsUiState {
+    fn default() -> Self {
+        Self {
+            category: "video".to_string(),
+            search: String::new(),
+            modified_only: false,
+            scope_profile: None,
+            custom_name: String::new(),
+            custom_value: String::new(),
+            custom_error: None,
+        }
+    }
+}
+
 pub struct UiState {
     pub search: String,
     pub detail_tab: DetailTab,
@@ -153,6 +186,7 @@ pub struct UiState {
     pub modal: Option<ModalState>,
     pub create: CreateDraft,
     pub onboarding: OnboardingState,
+    pub options: OptionsUiState,
     /// Ask the detail page to jump back to the top (profile or tab change).
     pub reset_scroll: bool,
 }
@@ -166,6 +200,7 @@ impl Default for UiState {
             modal: None,
             create: CreateDraft::default(),
             onboarding: OnboardingState::default(),
+            options: OptionsUiState::default(),
             reset_scroll: true,
         }
     }
@@ -1434,6 +1469,7 @@ impl WadlockApp {
                     View::Library => self.library_view(ui),
                     View::Profile(id) => self.detail_view(ui, &id),
                     View::Engine => self.engine_view(ui),
+                    View::Options => self.options_view(ui),
                     View::Settings => self.settings_view(ui),
                     View::Create => self.create_view(ui),
                 }
@@ -1501,6 +1537,18 @@ impl WadlockApp {
         .clicked()
         {
             self.go(View::Engine);
+        }
+        ui.add_space(2.0);
+        if nav_item(
+            ui,
+            Icon::Options,
+            "UZDoom Options",
+            self.view == View::Options,
+            None,
+        )
+        .clicked()
+        {
+            self.go(View::Options);
         }
         ui.add_space(2.0);
         if nav_item(

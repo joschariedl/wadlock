@@ -5,4 +5,5 @@ mod detail;
 mod engine;
 mod library;
 mod onboarding;
+mod options;
 mod settings;

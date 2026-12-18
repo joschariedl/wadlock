@@ -7,9 +7,11 @@ use eframe::egui::{self, Align, Label, Layout, RichText, Sense, Ui, Vec2, vec2};
 use wadlock_core::settings::validate_settings;
 
 use crate::app::{WadlockApp, page_scroll};
-use crate::options::settings_controls;
+use crate::options::{setting_row, settings_controls};
 use crate::theme::{self, *};
-use crate::widgets::{Btn, Icon, callout, card_frame, h1, paint_icon, paint_logo, pretty_path};
+use crate::widgets::{
+    self, Btn, Icon, callout, card_frame, h1, paint_icon, paint_logo, pretty_path,
+};
 
 impl WadlockApp {
     pub(crate) fn settings_view(&mut self, ui: &mut Ui) {
@@ -31,6 +33,63 @@ impl WadlockApp {
                 ui.add_space(pad);
                 ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(col_w);
+
+                // ── Compatibility: Wayland window fix ────────────────────
+                card_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new("Compatibility")
+                            .font(theme::display(21.0))
+                            .color(TEXT),
+                    );
+                    ui.add_space(1.0);
+                    ui.label(
+                        RichText::new(
+                            "Workarounds for running UZDoom's SDL window on modern Linux desktops.",
+                        )
+                        .font(theme::body(12.5))
+                        .color(TEXT_FAINT),
+                    );
+                    ui.add_space(10.0);
+                    let fix_on = self.state.wayland_window_fix;
+                    let display = wadlock_core::launch::detect_single_display_size();
+                    let display_line = match display {
+                        Some((w, h)) => format!(
+                            "Detected single display: {w} × {h}. Fullscreen windows are also pinned to that display's top-left corner."
+                        ),
+                        None => "No single display could be detected (multi-monitor setup or no queryable display). Only an explicit Resolution sets the window size; no display position is pinned.".to_string(),
+                    };
+                    let help = format!(
+                        "UZDoom normally creates its SDL window at 80% of the display. With fractional scaling on Wayland/XWayland that can leave the game cut off with black bars on the right and bottom. While this is on (the default), Wadlock passes win_w / win_h from the profile's Resolution, or from the single detected display in fullscreen, plus win_x = 0 and win_y = 0 in fullscreen. {display_line} Turn this off to let UZDoom choose its own window size and position."
+                    );
+                    let mut new_value = fix_on;
+                    setting_row(
+                        ui,
+                        "Wayland / fractional-scaling window fix",
+                        &help,
+                        |ui| {
+                            let resp = widgets::toggle(ui, fix_on);
+                            if resp.clicked() {
+                                new_value = !fix_on;
+                            }
+                            ui.label(
+                                RichText::new(if fix_on { "On" } else { "Off" })
+                                    .font(theme::medium(13.0))
+                                    .color(if fix_on { SUCCESS } else { TEXT_FAINT }),
+                            );
+                        },
+                    );
+                    if new_value != fix_on {
+                        self.state.wayland_window_fix = new_value;
+                        self.dirty();
+                        self.toast_info(if new_value {
+                            "Wayland window fix enabled for future launches."
+                        } else {
+                            "Wayland window fix disabled. UZDoom will choose its own window size and position."
+                        });
+                    }
+                });
+                ui.add_space(14.0);
 
                 // ── Default game settings ─────────────────────────────────
                 let mut settings = self.state.global_settings.clone();
@@ -96,7 +155,7 @@ impl WadlockApp {
                             ui.add(
                                 Label::new(
                                     RichText::new(
-                                        "When a profile launches, Wadlock passes each active setting to UZDoom as a +cvar value argument. Your ini file is never rewritten by these controls, so UZDoom's own menu still saves whatever you change in-game into the config selected for that profile. A profile with \"Use global settings as base\" off ignores the global defaults entirely; values left on Default use the engine's own defaults.",
+                                        "When a profile launches, Wadlock passes each active setting to UZDoom as a +cvar value argument. Your ini file is never rewritten by these controls, so UZDoom's own menu still saves whatever you change in-game into the config selected for that profile. The quick controls here and the full UZDoom Options browser share the same values; the browser can also edit every engine option plus WAD, game, mod and custom cvars. A profile with \"Use global settings as base\" off ignores the global defaults entirely; values left on Default use the engine's own defaults.",
                                     )
                                     .font(theme::body(13.0))
                                     .color(TEXT_MUTED),

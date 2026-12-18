@@ -1,0 +1,493 @@
+//! Bundled UZDoom options catalog and helpers for reading UZDoom ini files.
+//!
+//! The catalog is generated from UZDoom's own menu definitions, English
+//! language table and a `+cvarsearch` dump (`tools/gen_uzdoom_options.py`). It
+//! powers the full options browser in the GUI and also tells us which cvars
+//! are managed by the curated quick-settings fields. The JSON asset is compiled
+//! into the binary, so no UZDoom installation is needed at runtime.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::OnceLock;
+
+use serde::Deserialize;
+
+use crate::model::GameFamily;
+
+const CATALOG_JSON: &str = include_str!("../assets/uzdoom-options.json");
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct OptionCategory {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub desc: String,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum OptionKind {
+    Enum,
+    Number,
+    Text,
+    Color,
+}
+
+/// A single UZDoom option (cvar) with presentation metadata.
+#[derive(Debug, Clone, Deserialize)]
+pub struct OptionDef {
+    pub cvar: String,
+    pub label: String,
+    #[serde(default)]
+    pub desc: String,
+    pub cat: String,
+    #[serde(default)]
+    pub group: String,
+    pub kind: OptionKind,
+    /// For `Enum`: `[value, display label]` pairs. Values are stored exactly as
+    /// they must be passed to UZDoom (`true`/`false`, numeric strings, ...).
+    #[serde(default)]
+    pub choices: Vec<(String, String)>,
+    #[serde(default)]
+    pub min: f64,
+    #[serde(default)]
+    pub max: f64,
+    #[serde(default)]
+    pub step: f64,
+    #[serde(default)]
+    pub decimals: u8,
+    /// Engine default value from a fresh UZDoom config (`+cvarsearch`), if known.
+    #[serde(default)]
+    pub default: String,
+}
+
+#[derive(Deserialize)]
+struct CatalogRaw {
+    source: String,
+    categories: Vec<OptionCategory>,
+    options: Vec<OptionDef>,
+}
+
+pub struct Catalog {
+    pub source: String,
+    pub categories: Vec<OptionCategory>,
+    pub options: Vec<OptionDef>,
+    by_cvar: HashMap<String, usize>,
+    by_cat: HashMap<String, Vec<usize>>,
+}
+
+impl Catalog {
+    pub fn option(&self, cvar: &str) -> Option<&OptionDef> {
+        let key = cvar.trim().to_ascii_lowercase();
+        self.by_cvar.get(&key).map(|&index| &self.options[index])
+    }
+
+    pub fn category(&self, id: &str) -> Option<&OptionCategory> {
+        self.categories.iter().find(|c| c.id == id)
+    }
+
+    pub fn options_in_category(&self, id: &str) -> &[usize] {
+        self.by_cat.get(id).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    pub fn has_cvar(&self, cvar: &str) -> bool {
+        self.by_cvar.contains_key(&cvar.trim().to_ascii_lowercase())
+    }
+}
+
+/// The bundled UZDoom options catalog (parsed once on first use).
+pub fn catalog() -> &'static Catalog {
+    static CELL: OnceLock<Catalog> = OnceLock::new();
+    CELL.get_or_init(|| {
+        let raw: CatalogRaw = serde_json::from_str(CATALOG_JSON)
+            .expect("bundled UZDoom options catalog is valid JSON");
+        let mut by_cvar = HashMap::with_capacity(raw.options.len());
+        let mut by_cat: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, option) in raw.options.iter().enumerate() {
+            by_cvar.insert(option.cvar.to_ascii_lowercase(), index);
+            by_cat.entry(option.cat.clone()).or_default().push(index);
+        }
+        Catalog {
+            source: raw.source,
+            categories: raw.categories,
+            options: raw.options,
+            by_cvar,
+            by_cat,
+        }
+    })
+}
+
+// ── Curated settings mapping ───────────────────────────────────────────────
+
+/// Catalog cvars whose value is stored in a dedicated [`GameSettings`] field
+/// and edited through the quick-settings controls. Everything else in the
+/// catalog is stored in `GameSettings::overrides`.
+///
+/// [`GameSettings`]: crate::model::GameSettings
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManagedField {
+    Fullscreen,
+    ResolutionWidth,
+    ResolutionHeight,
+    Vsync,
+    MaxFps,
+    TextureFilter,
+    MusicVolume,
+    SfxVolume,
+    AlwaysRun,
+    DynamicLights,
+    Crosshair,
+}
+
+/// Returns which quick-settings field owns `cvar`, if any.
+pub fn managed_field(cvar: &str) -> Option<ManagedField> {
+    match cvar.trim().to_ascii_lowercase().as_str() {
+        "vid_fullscreen" => Some(ManagedField::Fullscreen),
+        "vid_defwidth" => Some(ManagedField::ResolutionWidth),
+        "vid_defheight" => Some(ManagedField::ResolutionHeight),
+        "vid_vsync" => Some(ManagedField::Vsync),
+        "vid_maxfps" => Some(ManagedField::MaxFps),
+        "gl_texture_filter" => Some(ManagedField::TextureFilter),
+        "snd_musicvolume" => Some(ManagedField::MusicVolume),
+        "snd_sfxvolume" => Some(ManagedField::SfxVolume),
+        "cl_run" => Some(ManagedField::AlwaysRun),
+        "r_dynlights" => Some(ManagedField::DynamicLights),
+        "crosshair" => Some(ManagedField::Crosshair),
+        _ => None,
+    }
+}
+
+// ── UZDoom ini parsing ─────────────────────────────────────────────────────
+
+/// Lower-cased view of a UZDoom ini file, preserving entry order per section.
+#[derive(Debug, Clone, Default)]
+pub struct IniValues {
+    sections: BTreeMap<String, Vec<(String, String)>>,
+}
+
+impl IniValues {
+    pub fn parse(text: &str) -> Self {
+        let mut sections: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        let mut current = String::new();
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') && line.len() >= 2 {
+                current = line[1..line.len() - 1].trim().to_ascii_lowercase();
+                sections.entry(current.clone()).or_default();
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let key = key.trim().to_ascii_lowercase();
+            if key.is_empty() {
+                continue;
+            }
+            sections
+                .entry(current.clone())
+                .or_default()
+                .push((key, value.trim().to_string()));
+        }
+        Self { sections }
+    }
+
+    pub fn get(&self, section: &str, key: &str) -> Option<&str> {
+        let section = section.to_ascii_lowercase();
+        let key = key.to_ascii_lowercase();
+        self.sections
+            .get(&section)?
+            .iter()
+            .rev()
+            .find(|(k, _)| k.as_str() == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    pub fn section(&self, section: &str) -> &[(String, String)] {
+        self.sections
+            .get(&section.to_ascii_lowercase())
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.sections.is_empty()
+    }
+}
+
+/// Game section suffix order used by UZDoom's `FGameConfigFile`: base game
+/// sections are read in `DoGameSetup`, then mod sections after WADs load, so
+/// later entries in this list win.
+const GAME_CVAR_SECTIONS: &[&str] = &[
+    "unknownconsolevariables",
+    "configonlyvariables",
+    "consolevariables",
+    "localserverinfo",
+    "player",
+    "player.mod",
+    "localserverinfo.mod",
+    "configonlyvariables.mod",
+];
+
+/// Config section prefix UZDoom uses for a game family (`[Doom.Player]`, ...).
+pub fn config_section_prefix(family: GameFamily) -> &'static str {
+    match family {
+        GameFamily::Heretic => "heretic",
+        GameFamily::Hexen => "hexen",
+        GameFamily::Strife => "strife",
+        GameFamily::Chex => "chex",
+        // Doom 1, Doom 2, Final Doom, Freedoom and unknown Doom-engine games.
+        _ => "doom",
+    }
+}
+
+/// Effective value of an archived cvar according to UZDoom's loading order:
+/// `[GlobalSettings]` first, then the game sections for `prefix` (which win).
+/// `prefix = None` reads only `[GlobalSettings]`.
+pub fn ini_baseline(ini: &IniValues, prefix: Option<&str>, cvar: &str) -> Option<String> {
+    let key = cvar.to_ascii_lowercase();
+    let mut value = ini.get("globalsettings", &key).map(str::to_string);
+    if let Some(prefix) = prefix {
+        let prefix = prefix.to_ascii_lowercase();
+        for suffix in GAME_CVAR_SECTIONS {
+            let section = format!("{prefix}.{suffix}");
+            if let Some(found) = ini.get(&section, &key) {
+                value = Some(found.to_string());
+            }
+        }
+    }
+    value
+}
+
+/// A cvar stored in one of a game's per-game/per-mod config sections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WadCvar {
+    /// Lower-case cvar name as written by UZDoom.
+    pub cvar: String,
+    /// Value saved in the ini (the current baseline for this option).
+    pub value: String,
+    /// Lower-case section name, e.g. `doom.player.mod`.
+    pub section: String,
+    /// Friendly label for the section ("Game cvars", "Player · mod", ...).
+    pub section_label: &'static str,
+}
+
+/// Collect cvars saved for `prefix` under UZDoom's game-specific and
+/// mod-specific sections. These are the WAD/mod options that UZDoom discovers
+/// at runtime (including cvars added by mods via CVARINFO/GAMEINFO).
+pub fn wad_section_cvars(ini: &IniValues, prefix: &str) -> Vec<WadCvar> {
+    let prefix = prefix.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for (suffix, label) in [
+        ("consolevariables", "Game cvars"),
+        ("player", "Player"),
+        ("player.mod", "Player · mod"),
+        ("localserverinfo", "Server info"),
+        ("localserverinfo.mod", "Server info · mod"),
+        ("configonlyvariables", "Config only"),
+        ("configonlyvariables.mod", "Config only · mod"),
+        ("unknownconsolevariables", "Other game cvars"),
+    ] {
+        let section = format!("{prefix}.{suffix}");
+        for (key, value) in ini.section(&section) {
+            if seen.insert(key.clone()) {
+                out.push(WadCvar {
+                    cvar: key.clone(),
+                    value: value.clone(),
+                    section: section.clone(),
+                    section_label: label,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Collect game- and mod-specific cvars from every game prefix present in
+/// `ini` (used by Global options, where several games may share one config).
+pub fn all_wad_section_cvars(ini: &IniValues) -> Vec<WadCvar> {
+    let mut out = Vec::new();
+    for prefix in ["doom", "heretic", "hexen", "strife", "chex"] {
+        for cvar in wad_section_cvars(ini, prefix) {
+            if !out.iter().any(|c: &WadCvar| c.cvar == cvar.cvar) {
+                out.push(cvar);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::GameFamily;
+
+    #[test]
+    fn bundled_catalog_is_usable() {
+        let cat = catalog();
+        assert!(cat.source.starts_with("UZDoom "));
+        assert!(cat.categories.len() >= 14);
+        assert!(cat.options.len() >= 500);
+        for category in &cat.categories {
+            assert!(
+                !cat.options_in_category(&category.id).is_empty(),
+                "category {} has no options",
+                category.id
+            );
+        }
+        for option in &cat.options {
+            assert!(
+                !option.label.trim().is_empty(),
+                "{} has no label",
+                option.cvar
+            );
+            assert!(
+                cat.category(&option.cat).is_some(),
+                "{} has unknown category",
+                option.cvar
+            );
+            match option.kind {
+                OptionKind::Enum => assert!(
+                    !option.choices.is_empty(),
+                    "{} enum has no choices",
+                    option.cvar
+                ),
+                OptionKind::Number => {
+                    assert!(option.step > 0.0, "{} has invalid step", option.cvar);
+                    assert!(
+                        option.min <= option.max,
+                        "{} has invalid range",
+                        option.cvar
+                    );
+                }
+                OptionKind::Text | OptionKind::Color => {}
+            }
+        }
+    }
+
+    #[test]
+    fn key_options_have_expected_metadata() {
+        let cat = catalog();
+        let fullscreen = cat.option("vid_fullscreen").expect("vid_fullscreen");
+        assert_eq!(fullscreen.kind, OptionKind::Enum);
+        assert_eq!(fullscreen.default, "true");
+        assert!(fullscreen.choices.iter().any(|(v, _)| v == "true"));
+        assert!(fullscreen.choices.iter().any(|(v, _)| v == "false"));
+
+        let maxfps = cat.option("vid_maxfps").expect("vid_maxfps");
+        assert_eq!(maxfps.kind, OptionKind::Number);
+        assert!(maxfps.max >= 500.0);
+
+        let filter = cat.option("gl_texture_filter").expect("gl_texture_filter");
+        assert_eq!(filter.kind, OptionKind::Enum);
+        // UZDoom's FilterModes has seven values (0, 1, 5, 6, 2, 3, 4).
+        assert_eq!(filter.choices.len(), 7);
+        assert!(filter.choices.iter().any(|(v, _)| v == "6"));
+
+        let music = cat.option("snd_musicvolume").expect("snd_musicvolume");
+        assert_eq!(music.kind, OptionKind::Number);
+        assert_eq!(music.step, 0.01);
+        assert_eq!(music.decimals, 2);
+
+        // The resolution cvars are synthesized because UZDoom drives them from a
+        // custom picker rather than plain MenuDef rows.
+        assert!(cat.has_cvar("vid_defwidth"));
+        assert!(cat.has_cvar("vid_defheight"));
+        assert!(cat.option("vid_defwidth").unwrap().kind == OptionKind::Number);
+    }
+
+    #[test]
+    fn curated_mapping_covers_quick_settings() {
+        let cat = catalog();
+        for managed in [
+            ManagedField::Fullscreen,
+            ManagedField::ResolutionWidth,
+            ManagedField::ResolutionHeight,
+            ManagedField::Vsync,
+            ManagedField::MaxFps,
+            ManagedField::TextureFilter,
+            ManagedField::MusicVolume,
+            ManagedField::SfxVolume,
+            ManagedField::AlwaysRun,
+            ManagedField::DynamicLights,
+            ManagedField::Crosshair,
+        ] {
+            let cvar = match managed {
+                ManagedField::Fullscreen => "vid_fullscreen",
+                ManagedField::ResolutionWidth => "vid_defwidth",
+                ManagedField::ResolutionHeight => "vid_defheight",
+                ManagedField::Vsync => "vid_vsync",
+                ManagedField::MaxFps => "vid_maxfps",
+                ManagedField::TextureFilter => "gl_texture_filter",
+                ManagedField::MusicVolume => "snd_musicvolume",
+                ManagedField::SfxVolume => "snd_sfxvolume",
+                ManagedField::AlwaysRun => "cl_run",
+                ManagedField::DynamicLights => "r_dynlights",
+                ManagedField::Crosshair => "crosshair",
+            };
+            assert_eq!(managed_field(cvar), Some(managed));
+            assert!(cat.has_cvar(cvar), "{cvar} missing from catalog");
+        }
+        assert_eq!(managed_field("m_sensitivity_x"), None);
+        assert_eq!(managed_field("crosshair"), Some(ManagedField::Crosshair));
+    }
+
+    #[test]
+    fn ini_parsing_and_baseline_order() {
+        let ini = IniValues::parse(
+            "; comment\n[GlobalSettings]\nvid_vsync=false\ncl_run=true\n[Doom.Player]\ncl_run=false\n[Doom.Player.Mod]\npb_setting = 5\n[Heretic.Player]\ncl_run=true\n",
+        );
+        assert_eq!(ini.get("globalsettings", "vid_vsync"), Some("false"));
+        assert_eq!(ini.get("doom.player", "CL_RUN"), Some("false"));
+        // GlobalSettings first, then game sections override it.
+        assert_eq!(
+            ini_baseline(&ini, Some("doom"), "cl_run").as_deref(),
+            Some("false")
+        );
+        assert_eq!(
+            ini_baseline(&ini, Some("heretic"), "cl_run").as_deref(),
+            Some("true")
+        );
+        // Without a game prefix only GlobalSettings is consulted.
+        assert_eq!(ini_baseline(&ini, None, "cl_run").as_deref(), Some("true"));
+        assert_eq!(
+            ini_baseline(&ini, Some("doom"), "vid_vsync").as_deref(),
+            Some("false")
+        );
+        assert_eq!(ini_baseline(&ini, Some("doom"), "missing"), None);
+    }
+
+    #[test]
+    fn wad_sections_are_collected_in_order_without_duplicates() {
+        let ini = IniValues::parse(
+            "[GlobalSettings]\nvid_vsync=false\n[Doom.Player]\ncl_run=false\nautoaim=35\n[Doom.Player.Mod]\nPB_Setting=5\n[Doom.ConsoleVariables]\ncompatmode=0\n[Doom.LocalServerInfo.Mod]\nSpawnBalance=666\n[Heretic.Player]\ncl_run=true\n",
+        );
+        let cvars = wad_section_cvars(&ini, "doom");
+        let names: Vec<&str> = cvars.iter().map(|c| c.cvar.as_str()).collect();
+        assert!(names.contains(&"cl_run"));
+        assert!(names.contains(&"pb_setting"));
+        assert!(names.contains(&"compatmode"));
+        assert!(names.contains(&"spawnbalance"));
+        assert!(!names.contains(&"vid_vsync"));
+        assert!(names.contains(&"autoaim"));
+        assert_eq!(names.iter().filter(|n| **n == "cl_run").count(), 1);
+        let pb = cvars.iter().find(|c| c.cvar == "pb_setting").unwrap();
+        assert_eq!(pb.value, "5");
+        assert_eq!(pb.section_label, "Player · mod");
+        // Heretic sections never leak into the Doom list.
+        assert!(!names.contains(&"heretic"));
+    }
+
+    #[test]
+    fn section_prefixes() {
+        assert_eq!(config_section_prefix(GameFamily::Doom1), "doom");
+        assert_eq!(config_section_prefix(GameFamily::Doom2), "doom");
+        assert_eq!(config_section_prefix(GameFamily::Unknown), "doom");
+        assert_eq!(config_section_prefix(GameFamily::Heretic), "heretic");
+        assert_eq!(config_section_prefix(GameFamily::Hexen), "hexen");
+        assert_eq!(config_section_prefix(GameFamily::Strife), "strife");
+        assert_eq!(config_section_prefix(GameFamily::Chex), "chex");
+    }
+}

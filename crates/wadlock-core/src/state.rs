@@ -119,13 +119,32 @@ fn normalize(state: &mut AppState, warnings: &mut Vec<String>) {
     if state.created_at == 0 {
         state.created_at = now_unix();
     }
+    migrate_legacy_cvars(&mut state.global_settings);
     for profile in &mut state.profiles {
+        migrate_legacy_cvars(&mut profile.settings);
         if profile.created_at == 0 {
             profile.created_at = now_unix();
         }
         if profile.updated_at == 0 {
             profile.updated_at = profile.created_at;
         }
+    }
+}
+
+/// Move pre-options-browser `extra_cvars` entries into the generic overrides
+/// map so they keep working and show up in the full UZDoom options editor.
+fn migrate_legacy_cvars(settings: &mut crate::model::GameSettings) {
+    if settings.extra_cvars.is_empty() {
+        return;
+    }
+    let legacy = std::mem::take(&mut settings.extra_cvars);
+    for cvar in legacy {
+        let name = cvar.name.trim().to_ascii_lowercase();
+        let value = cvar.value.trim().to_string();
+        if name.is_empty() || value.is_empty() {
+            continue;
+        }
+        settings.overrides.entry(name).or_insert(value);
     }
 }
 
@@ -172,6 +191,73 @@ mod tests {
         let loaded = load_state(&paths).unwrap();
         assert_eq!(loaded.state.profiles.len(), 1);
         assert_eq!(loaded.state.profiles[0].title, "Test");
+    }
+
+    #[test]
+    fn legacy_extra_cvars_migrate_and_wayland_fix_defaults_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        let legacy = serde_json::json!({
+            "version": 1,
+            "global_settings": {
+                "extra_cvars": [{"name": "My_Cvar", "value": " 7 "}, {"name": "", "value": "x"}]
+            },
+            "profiles": [{
+                "id": "p1",
+                "title": "Legacy",
+                "settings": {
+                    "extra_cvars": [{"name": "snd_musicvolume", "value": "0.5"}]
+                },
+                "created_at": 1,
+                "updated_at": 1
+            }],
+            "created_at": 1,
+            "updated_at": 1
+        });
+        fs::write(&paths.state_file, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let loaded = load_state(&paths).unwrap();
+        assert!(loaded.state.wayland_window_fix);
+        assert!(loaded.state.global_settings.extra_cvars.is_empty());
+        assert_eq!(
+            loaded
+                .state
+                .global_settings
+                .overrides
+                .get("my_cvar")
+                .map(String::as_str),
+            Some("7")
+        );
+        let profile = &loaded.state.profiles[0];
+        assert!(profile.settings.extra_cvars.is_empty());
+        assert_eq!(
+            profile
+                .settings
+                .overrides
+                .get("snd_musicvolume")
+                .map(String::as_str),
+            Some("0.5")
+        );
+
+        let mut state = loaded.state;
+        state.wayland_window_fix = false;
+        save_state(&paths, &mut state).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&paths.state_file).unwrap()).unwrap();
+        assert_eq!(saved["wayland_window_fix"], serde_json::json!(false));
+        assert!(saved.get("extra_cvars").is_none());
+        assert!(saved["global_settings"].get("extra_cvars").is_none());
+        let reloaded = load_state(&paths).unwrap();
+        assert!(!reloaded.state.wayland_window_fix);
+        assert_eq!(
+            reloaded
+                .state
+                .global_settings
+                .overrides
+                .get("my_cvar")
+                .map(String::as_str),
+            Some("7")
+        );
     }
 
     #[test]

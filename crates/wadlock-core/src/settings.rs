@@ -1,16 +1,25 @@
 //! Validation and UZDoom command-line translation for global/per-profile
 //! launch settings. These are passed as `+cvar value` pairs, so they apply for
 //! the session and never require editing UZDoom's large generated ini.
+//!
+//! Curated quick-setting fields are emitted first, followed by the generic
+//! options-browser overrides (`GameSettings::overrides`) and any legacy extra
+//! cvars, so later values win if the same cvar is present twice.
 
 use anyhow::{Result, bail};
 
 use crate::model::GameSettings;
 
+/// `gl_texture_filter` values from UZDoom's `FilterModes` option list.
+/// Labels mirror UZDoom's own `FilterModes` option list and menu order.
 pub const TEXTURE_FILTER_OPTIONS: &[(u8, &str)] = &[
-    (0, "None (nearest)"),
+    (0, "None"),
+    (1, "None (nearest mipmap)"),
+    (5, "None (linear mipmap)"),
+    (6, "None (trilinear)"),
     (2, "Linear"),
     (3, "Bilinear"),
-    (4, "Trilinear (engine default)"),
+    (4, "Trilinear"),
 ];
 
 pub fn validate_cvar_name(name: &str) -> bool {
@@ -70,6 +79,20 @@ pub fn validate_settings(settings: &GameSettings) -> Vec<String> {
     {
         errors.push("Unknown texture filter value.".to_string());
     }
+    // Generic options-browser overrides.
+    for (name, value) in &settings.overrides {
+        if !validate_cvar_name(name) {
+            errors.push(format!(
+                "Invalid option name '{name}' (letters, digits, '_' and '.' only)."
+            ));
+        }
+        if !validate_cvar_value(value.trim()) {
+            errors.push(format!(
+                "Invalid value for option '{name}' (single line, non-empty, must not start with '+')."
+            ));
+        }
+    }
+    // Legacy entries (normally migrated to `overrides` when state loads).
     for cvar in &settings.extra_cvars {
         if !validate_cvar_name(&cvar.name) {
             errors.push(format!(
@@ -106,14 +129,9 @@ pub fn to_cvar_args(settings: &GameSettings) -> Result<Vec<String>> {
     if let (Some(w), Some(h)) = (settings.width, settings.height) {
         push("vid_defwidth", w.to_string());
         push("vid_defheight", h.to_string());
-        // Keep the SDL window the same size as the chosen resolution. UZDoom
-        // defaults win_w/win_h to 80% of the detected display when they are
-        // unset (-1); under Wayland fractional scaling (XWayland) that smaller
-        // window can be clipped, showing black areas at the bottom and right.
-        // Passing the window size also makes windowed play use the resolution
-        // chosen here instead of the ini's last window size.
-        push("win_w", w.to_string());
-        push("win_h", h.to_string());
+        // Window size cvars (win_w/win_h/win_x/win_y) for the Wayland
+        // fractional-scaling fix are added by `launch::window_fix_args`, which
+        // can be turned off globally in Global settings.
     }
     if let Some(v) = settings.vsync {
         push("vid_vsync", bool_arg(v));
@@ -128,7 +146,11 @@ pub fn to_cvar_args(settings: &GameSettings) -> Result<Vec<String>> {
         push("snd_sfxvolume", format_float(v));
     }
     if let Some(v) = settings.mouse_sensitivity {
-        push("mouse_sensitivity", format_float(v));
+        // UZDoom 5 split mouse sensitivity into per-axis cvars; the quick
+        // setting drives both axes equally (the full options browser can set
+        // m_sensitivity_x and m_sensitivity_y independently).
+        push("m_sensitivity_x", format_float(v));
+        push("m_sensitivity_y", format_float(v));
     }
     if let Some(v) = settings.always_run {
         push("cl_run", bool_arg(v));
@@ -137,11 +159,18 @@ pub fn to_cvar_args(settings: &GameSettings) -> Result<Vec<String>> {
         push("crosshair", bool_arg(v));
     }
     if let Some(v) = settings.dynamic_lights {
-        push("gl_lights", bool_arg(v));
+        push("r_dynlights", bool_arg(v));
     }
     if let Some(v) = settings.texture_filter {
         push("gl_texture_filter", v.to_string());
     }
+    // Full options-browser overrides. BTreeMap iteration gives deterministic
+    // argument order; profile overrides have already replaced global keys with
+    // the same name during `GameSettings::overlay`.
+    for (name, value) in &settings.overrides {
+        push(name, value.trim().to_string());
+    }
+    // Legacy entries kept for callers that did not go through state loading.
     for cvar in &settings.extra_cvars {
         push(
             &cvar.name.to_ascii_lowercase(),
@@ -173,6 +202,9 @@ mod tests {
 
     #[test]
     fn cvars_are_ordered_and_typed() {
+        let mut overrides = std::collections::BTreeMap::new();
+        overrides.insert("gl_tonemap".to_string(), "2".to_string());
+        overrides.insert("cl_customizeinvulmap".to_string(), "true".to_string());
         let settings = GameSettings {
             fullscreen: Some(true),
             width: Some(1920),
@@ -180,8 +212,13 @@ mod tests {
             vsync: Some(false),
             max_fps: Some(144),
             music_volume: Some(0.5),
+            sfx_volume: Some(0.7),
+            mouse_sensitivity: Some(1.25),
             always_run: Some(true),
-            texture_filter: Some(4),
+            crosshair: Some(true),
+            dynamic_lights: Some(true),
+            texture_filter: Some(6),
+            overrides,
             ..Default::default()
         };
         let args = to_cvar_args(&settings).unwrap();
@@ -194,20 +231,30 @@ mod tests {
                 "1920",
                 "+vid_defheight",
                 "1080",
-                "+win_w",
-                "1920",
-                "+win_h",
-                "1080",
                 "+vid_vsync",
                 "0",
                 "+vid_maxfps",
                 "144",
                 "+snd_musicvolume",
                 "0.5",
+                "+snd_sfxvolume",
+                "0.7",
+                "+m_sensitivity_x",
+                "1.25",
+                "+m_sensitivity_y",
+                "1.25",
                 "+cl_run",
                 "1",
+                "+crosshair",
+                "1",
+                "+r_dynlights",
+                "1",
                 "+gl_texture_filter",
-                "4",
+                "6",
+                "+cl_customizeinvulmap",
+                "true",
+                "+gl_tonemap",
+                "2",
             ]
         );
     }
@@ -234,18 +281,81 @@ mod tests {
     }
 
     #[test]
-    fn overlay_replaces_fields() {
+    fn invalid_overrides_are_rejected() {
+        let mut overrides = std::collections::BTreeMap::new();
+        overrides.insert("bad name".to_string(), "1".to_string());
+        let settings = GameSettings {
+            overrides,
+            ..Default::default()
+        };
+        assert!(to_cvar_args(&settings).is_err());
+
+        let mut overrides = std::collections::BTreeMap::new();
+        overrides.insert("cl_run".to_string(), "+quit".to_string());
+        let settings = GameSettings {
+            overrides,
+            ..Default::default()
+        };
+        assert!(to_cvar_args(&settings).is_err());
+
+        let mut overrides = std::collections::BTreeMap::new();
+        overrides.insert("cl_run".to_string(), "   ".to_string());
+        let settings = GameSettings {
+            overrides,
+            ..Default::default()
+        };
+        assert!(to_cvar_args(&settings).is_err());
+    }
+
+    #[test]
+    fn texture_filter_accepts_all_uzdoom_modes() {
+        for value in 0u8..=6 {
+            let settings = GameSettings {
+                texture_filter: Some(value),
+                ..Default::default()
+            };
+            assert!(validate_settings(&settings).is_empty(), "mode {value}");
+        }
+        let settings = GameSettings {
+            texture_filter: Some(7),
+            ..Default::default()
+        };
+        assert!(!validate_settings(&settings).is_empty());
+    }
+
+    #[test]
+    fn overlay_replaces_fields_and_merges_overrides() {
         let global = GameSettings {
             fullscreen: Some(true),
             max_fps: Some(120),
+            width: Some(3840),
+            height: Some(2160),
             ..Default::default()
         };
-        let local = GameSettings {
+        let mut global = global;
+        global.overrides.insert("gl_tonemap".into(), "1".into());
+        global.overrides.insert("r_dynlights".into(), "true".into());
+        let mut local = GameSettings {
             fullscreen: Some(false),
             ..Default::default()
         };
+        local.overrides.insert("gl_tonemap".into(), "3".into());
+        local.overrides.insert("snd_hrtf".into(), "1".into());
         let merged = global.overlay(&local);
         assert_eq!(merged.fullscreen, Some(false));
         assert_eq!(merged.max_fps, Some(120));
+        assert_eq!(merged.width, Some(3840));
+        assert_eq!(
+            merged.overrides.get("gl_tonemap").map(String::as_str),
+            Some("3")
+        );
+        assert_eq!(
+            merged.overrides.get("r_dynlights").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            merged.overrides.get("snd_hrtf").map(String::as_str),
+            Some("1")
+        );
     }
 }

@@ -181,11 +181,9 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
     // creates its window at 80% of the display (win_w/win_h default to -1 and
     // get computed as bounds * 8 / 10). Under Wayland with fractional scaling
     // (XWayland) that leaves the game clipped with black areas on the bottom
-    // and right. `to_cvar_args` already sends win_w/win_h when the profile or
-    // global settings pin a resolution; for fullscreen play we additionally
-    // pin the window position and, when no resolution is pinned but the config
-    // is still fresh and exactly one display is detectable, size the window
-    // (and default resolution) to the native display.
+    // and right. When the global compatibility toggle is enabled, this adds
+    // win_w/win_h from the pinned resolution (or from the single detected
+    // display in fullscreen) and pins fullscreen windows to the display origin.
     let ini_has_resolution = ini_value(&config_path, "vid_defwidth").is_some()
         && ini_value(&config_path, "vid_defheight").is_some();
     let effective_fullscreen = merged_settings
@@ -194,13 +192,14 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
             ini_value(&config_path, "vid_fullscreen").and_then(|value| parse_ini_bool(&value))
         })
         .unwrap_or(true);
-    let display = if effective_fullscreen {
+    let display = if state.wayland_window_fix && effective_fullscreen {
         detect_single_display_size()
     } else {
         None
     };
     for arg in window_fix_args(
         &merged_settings,
+        state.wayland_window_fix,
         effective_fullscreen,
         ini_has_resolution,
         display,
@@ -281,7 +280,10 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
 /// Extra `+cvar value` launch arguments that keep UZDoom's SDL window aligned
 /// with the display (the Wayland fractional-scaling cut-off fix).
 ///
-/// * `explicit` resolution already produced `win_w`/`win_h` in `to_cvar_args`.
+/// Disabled entirely when the global compatibility toggle is off.
+///
+/// * An explicit Resolution always produces `win_w`/`win_h` (windowed size and
+///   fullscreen initial window size) so the SDL window matches the chosen size.
 /// * With fullscreen on and exactly one detected display, the window position
 ///   is pinned to that display's top-left (0, 0).
 /// * With fullscreen on, no explicit resolution, and a single detected display,
@@ -290,36 +292,45 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
 ///   fallback.
 /// * Multi-monitor setups (no unambiguous single display) never get position
 ///   or automatic size overrides; there an explicit resolution only sets the
-///   window size (win_w/win_h) and lets UZDoom centre it on its adapter.
+///   window size and lets UZDoom centre it on its adapter.
 fn window_fix_args(
     merged: &GameSettings,
+    fix_enabled: bool,
     fullscreen: bool,
     ini_has_resolution: bool,
     display: Option<(u32, u32)>,
 ) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
+    if !fix_enabled {
+        return args;
+    }
     let explicit = merged.width.zip(merged.height);
     let mut push = |name: &str, value: String| {
         args.push(format!("+{name}"));
         args.push(value);
     };
 
-    if fullscreen
-        && explicit.is_none()
-        && let Some((w, h)) = display
-    {
-        if !ini_has_resolution {
-            push("vid_defwidth", w.to_string());
-            push("vid_defheight", h.to_string());
-        }
+    if let Some((w, h)) = explicit {
         push("win_w", w.to_string());
         push("win_h", h.to_string());
     }
-    if fullscreen && display.is_some() {
-        // A single display starts at (0, 0); pinning the position also
-        // overrides stale coordinates saved by older windowed sessions.
-        push("win_x", "0".to_string());
-        push("win_y", "0".to_string());
+    if fullscreen {
+        if explicit.is_none()
+            && let Some((w, h)) = display
+        {
+            if !ini_has_resolution {
+                push("vid_defwidth", w.to_string());
+                push("vid_defheight", h.to_string());
+            }
+            push("win_w", w.to_string());
+            push("win_h", h.to_string());
+        }
+        if display.is_some() {
+            // A single display starts at (0, 0); pinning the position also
+            // overrides stale coordinates saved by older windowed sessions.
+            push("win_x", "0".to_string());
+            push("win_y", "0".to_string());
+        }
     }
     args
 }
@@ -357,11 +368,19 @@ fn parse_ini_bool(value: &str) -> Option<bool> {
 }
 
 /// Physical size of the only display on this machine, if it can be determined
-/// unambiguously. Used for the fullscreen window-size fix; multi-monitor setups
-/// return `None` so the user's explicit resolution setting (or the game's own
-/// handling) is left in charge.
+/// unambiguously. Used for the fullscreen window-size fix and shown in Global
+/// settings; multi-monitor setups return `None` so the user's explicit
+/// resolution setting (or the game's own handling) is left in charge.
+///
+/// The result is cached for the lifetime of the process because detection
+/// spawns local helper commands (`hyprctl` / `xrandr`).
+pub fn detect_single_display_size() -> Option<(u32, u32)> {
+    static CACHE: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
+    *CACHE.get_or_init(detect_single_display_size_uncached)
+}
+
 #[cfg(target_os = "linux")]
-fn detect_single_display_size() -> Option<(u32, u32)> {
+fn detect_single_display_size_uncached() -> Option<(u32, u32)> {
     use std::process::{Command, Stdio};
 
     let looks_valid = |w: u32, h: u32| (320..=32_768).contains(&w) && (240..=32_768).contains(&h);
@@ -426,7 +445,7 @@ fn detect_single_display_size() -> Option<(u32, u32)> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn detect_single_display_size() -> Option<(u32, u32)> {
+fn detect_single_display_size_uncached() -> Option<(u32, u32)> {
     None
 }
 
@@ -540,7 +559,7 @@ pub fn probe_engine_version(resolved: &ResolvedEngine) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{CvarSetting, GameSettings, Iwad, IwadSource, LaunchOptions, ModEntry};
+    use crate::model::{GameSettings, Iwad, IwadSource, LaunchOptions, ModEntry};
     use std::os::unix::fs::PermissionsExt;
 
     fn write_minimal_wad(path: &Path, header: &[u8; 4]) {
@@ -639,12 +658,12 @@ mod tests {
         state.global_settings = GameSettings {
             fullscreen: Some(true),
             max_fps: Some(120),
-            extra_cvars: vec![CvarSetting {
-                name: "snd_musicvolume".into(),
-                value: "0.4".into(),
-            }],
             ..Default::default()
         };
+        state
+            .global_settings
+            .overrides
+            .insert("snd_musicvolume".into(), "0.4".into());
         (paths, state, profile)
     }
 
@@ -657,28 +676,38 @@ mod tests {
 
     #[test]
     fn window_fix_args_covers_wayland_scaling_cases() {
-        // Explicit resolution: to_cvar_args already sends win_w/win_h, so
-        // fullscreen only pins the window position.
+        // Explicit resolution: win_w/win_h are added, plus position pinning
+        // when fullscreen and a single display is detected.
         let explicit = GameSettings {
             width: Some(3840),
             height: Some(2160),
             ..Default::default()
         };
         assert_eq!(
-            window_fix_args(&explicit, true, false, Some((3840, 2160))),
-            vec!["+win_x", "0", "+win_y", "0"]
+            window_fix_args(&explicit, true, true, false, Some((3840, 2160))),
+            vec![
+                "+win_w", "3840", "+win_h", "2160", "+win_x", "0", "+win_y", "0"
+            ]
         );
-        // Windowed mode with an explicit resolution keeps its own position.
-        assert!(window_fix_args(&explicit, false, false, Some((3840, 2160))).is_empty());
-        // Multi-monitor / undetectable display: no position pinning, size
-        // still comes from to_cvar_args.
-        assert!(window_fix_args(&explicit, true, false, None).is_empty());
+        // Windowed mode with an explicit resolution still sizes the window but
+        // keeps its own position.
+        assert_eq!(
+            window_fix_args(&explicit, true, false, false, Some((3840, 2160))),
+            vec!["+win_w", "3840", "+win_h", "2160"]
+        );
+        // Disabled globally: no window cvars at all.
+        assert!(window_fix_args(&explicit, false, true, false, Some((3840, 2160))).is_empty());
+        // Multi-monitor / undetectable display: size only, no position pinning.
+        assert_eq!(
+            window_fix_args(&explicit, true, true, false, None),
+            vec!["+win_w", "3840", "+win_h", "2160"]
+        );
 
         // Fullscreen without an explicit resolution on a single detected display:
         // a fresh config also gets the native internal resolution.
         let default = GameSettings::default();
         assert_eq!(
-            window_fix_args(&default, true, false, Some((2560, 1440))),
+            window_fix_args(&default, true, true, false, Some((2560, 1440))),
             vec![
                 "+vid_defwidth",
                 "2560",
@@ -696,13 +725,13 @@ mod tests {
         );
         // An existing config keeps its resolution; only the window is fitted.
         assert_eq!(
-            window_fix_args(&default, true, true, Some((2560, 1440))),
+            window_fix_args(&default, true, true, true, Some((2560, 1440))),
             vec![
                 "+win_w", "2560", "+win_h", "1440", "+win_x", "0", "+win_y", "0"
             ]
         );
         // Nothing detectable and no explicit resolution -> no overrides.
-        assert!(window_fix_args(&default, true, false, None).is_empty());
+        assert!(window_fix_args(&default, true, true, false, None).is_empty());
     }
 
     #[test]
@@ -760,6 +789,60 @@ mod tests {
         assert_eq!(plan.config_path, paths.global_config);
         assert!(paths.global_config.exists());
         assert!(plan.saves_dir.is_dir());
+    }
+
+    #[test]
+    fn wayland_window_fix_toggle_controls_window_cvars() {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, mut state, mut profile) = state_with_profile(dir.path());
+        profile.settings.width = Some(3840);
+        profile.settings.height = Some(2160);
+        state.wayland_window_fix = true;
+        let args = args_strings(&build_plan(&state, &profile, &paths).unwrap());
+        assert!(args.contains(&"+vid_defwidth".to_string()));
+        assert!(args.contains(&"+win_w".to_string()));
+        assert!(args.contains(&"+win_h".to_string()));
+        assert!(args.contains(&"+win_x".to_string()));
+        assert!(args.contains(&"+win_y".to_string()));
+
+        state.wayland_window_fix = false;
+        let args = args_strings(&build_plan(&state, &profile, &paths).unwrap());
+        // The chosen internal resolution is still sent, but no window-size or
+        // position cvars from the compatibility workaround.
+        assert!(args.contains(&"+vid_defwidth".to_string()));
+        assert!(!args.contains(&"+win_w".to_string()));
+        assert!(!args.contains(&"+win_h".to_string()));
+        assert!(!args.contains(&"+win_x".to_string()));
+        assert!(!args.contains(&"+win_y".to_string()));
+    }
+
+    #[test]
+    fn overrides_are_emitted_after_curated_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, mut state, mut profile) = state_with_profile(dir.path());
+        state
+            .global_settings
+            .overrides
+            .insert("gl_tonemap".into(), "2".into());
+        profile
+            .settings
+            .overrides
+            .insert("gl_tonemap".into(), "3".into());
+        profile
+            .settings
+            .overrides
+            .insert("pb_setting".into(), "5".into());
+        let args = args_strings(&build_plan(&state, &profile, &paths).unwrap());
+        // The profile override replaces the global value for the same cvar.
+        assert_eq!(
+            args.iter().filter(|a| a.as_str() == "+gl_tonemap").count(),
+            1
+        );
+        let tonemap = args.iter().position(|a| a == "+gl_tonemap").unwrap();
+        assert_eq!(args[tonemap + 1], "3");
+        assert!(args.contains(&"+pb_setting".to_string()));
+        let vsync = args.iter().position(|a| a == "+vid_vsync").unwrap();
+        assert!(tonemap > vsync);
     }
 
     #[test]

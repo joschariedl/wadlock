@@ -4,9 +4,9 @@
 
 use std::ops::RangeInclusive;
 
-use eframe::egui::{self, Align, DragValue, Layout, Margin, RichText, Slider, TextEdit, Ui};
-use wadlock_core::model::{CvarSetting, GameSettings};
-use wadlock_core::settings::{TEXTURE_FILTER_OPTIONS, validate_cvar_name, validate_cvar_value};
+use eframe::egui::{self, Align, DragValue, Layout, RichText, Slider, Ui};
+use wadlock_core::model::GameSettings;
+use wadlock_core::settings::TEXTURE_FILTER_OPTIONS;
 
 use crate::theme::{self, *};
 use crate::widgets::{Btn, BtnKind, Icon, IconBtn, card_frame};
@@ -338,86 +338,6 @@ pub fn opt_choice<T: PartialEq + Copy>(
     changed
 }
 
-// ── Extra cvars editor ─────────────────────────────────────────────────────
-
-pub fn extra_cvars_editor(ui: &mut Ui, cvars: &mut Vec<CvarSetting>) -> bool {
-    let mut changed = false;
-    if cvars.is_empty() {
-        ui.label(
-            RichText::new("No custom cvars. Standard settings above cover the common ones.")
-                .font(theme::body(13.0))
-                .color(TEXT_FAINT),
-        );
-        ui.add_space(6.0);
-    }
-    let mut remove: Option<usize> = None;
-    for (index, cvar) in cvars.iter_mut().enumerate() {
-        ui.push_id(("cvar", index), |ui| {
-            ui.horizontal(|ui| {
-                let avail = ui.available_width();
-                let name_w = ((avail - 26.0 - 140.0 - 24.106) * 0.5).clamp(120.0, 280.0);
-                let value_w = (avail - 26.0 - name_w - 8.33).clamp(90.0, 240.0);
-                let name_resp = ui.add(
-                    TextEdit::singleline(&mut cvar.name)
-                        .hint_text("cvar_name")
-                        .font(theme::mono(13.0))
-                        .desired_width(name_w)
-                        .margin(Margin::symmetric(8, 6)),
-                );
-                let value_resp = ui.add(
-                    TextEdit::singleline(&mut cvar.value)
-                        .hint_text("value")
-                        .font(theme::mono(13.0))
-                        .desired_width(value_w)
-                        .margin(Margin::symmetric(8, 6)),
-                );
-                if name_resp.changed() || value_resp.changed() {
-                    changed = true;
-                }
-                if ui
-                    .add(IconBtn::ghost(Icon::Trash).size(30.0))
-                    .on_hover_text("Remove this cvar")
-                    .clicked()
-                {
-                    remove = Some(index);
-                }
-            });
-            let name_ok = validate_cvar_name(&cvar.name);
-            let value_ok = validate_cvar_value(&cvar.value);
-            if !name_ok || !value_ok {
-                let msg = if cvar.name.trim().is_empty() {
-                    "Enter a cvar name (letters, digits, '_' and '.').".to_owned()
-                } else if !name_ok {
-                    format!("'{}' is not a valid cvar name.", cvar.name)
-                } else {
-                    format!(
-                        "The value for '{}' must be a non-empty single line and not start with '+'.",
-                        cvar.name
-                    )
-                };
-                ui.label(RichText::new(msg).font(theme::body(12.0)).color(WARNING));
-            }
-        });
-    }
-    if let Some(index) = remove {
-        cvars.remove(index);
-        changed = true;
-    }
-    ui.add_space(2.0);
-    if ui
-        .add(Btn::new("Add cvar").small().icon(Icon::Plus))
-        .on_hover_text("Add a custom UZDoom console variable")
-        .clicked()
-    {
-        cvars.push(CvarSetting {
-            name: String::new(),
-            value: String::new(),
-        });
-        changed = true;
-    }
-    changed
-}
-
 // ── The complete settings form ─────────────────────────────────────────────
 
 /// Render every game setting. `global` is `Some` when editing profile
@@ -430,6 +350,7 @@ pub fn settings_controls(
     global: Option<&GameSettings>,
 ) -> bool {
     let mut changed = false;
+    let before = settings.clone();
     let profile_mode = global.is_some();
     let none_label = if profile_mode { "Inherit" } else { "Default" };
 
@@ -452,7 +373,7 @@ pub fn settings_controls(
     setting_row(
         ui,
         "Resolution",
-        "Window size in pixels (vid_defwidth / vid_defheight and win_w / win_h). On Wayland with fractional scaling, choose your monitor's native resolution (for example 3840×2160) so fullscreen isn't cut off with black edges.",
+        "Window size in pixels (vid_defwidth / vid_defheight). On Wayland with fractional scaling, choose your monitor's native resolution (for example 3840×2160) so fullscreen isn't cut off with black edges. The matching win_w / win_h cvars are supplied by the global Wayland window fix in Global settings (on by default).",
         |ui| {
             let has_res = settings.width.is_some() || settings.height.is_some();
             if has_res {
@@ -581,7 +502,7 @@ pub fn settings_controls(
     setting_row(
         ui,
         "Mouse sensitivity",
-        "Look speed for mouse input (mouse_sensitivity).",
+        "Look speed for mouse input (m_sensitivity_x and m_sensitivity_y, set to the same value).",
         |ui| {
             changed |= opt_drag(
                 ui,
@@ -608,7 +529,7 @@ pub fn settings_controls(
     setting_row(
         ui,
         "Crosshair",
-        "Draw a crosshair in the centre of the view (crosshair).",
+        "Draw a crosshair in the centre of the view (crosshair = 1; Off sets 0). Pick other crosshair styles in All options.",
         |ui| {
             changed |= opt_bool(ui, &mut settings.crosshair, none_label);
         },
@@ -617,23 +538,73 @@ pub fn settings_controls(
     setting_row(
         ui,
         "Dynamic lights",
-        "Coloured lights from projectiles and decorations (gl_lights).",
+        "Coloured lights from projectiles and decorations (r_dynlights).",
         |ui| {
             changed |= opt_bool(ui, &mut settings.dynamic_lights, none_label);
         },
     );
 
     ui.add_space(12.0);
-    sub_heading(ui, "Extra cvars");
-    ui.label(
-        RichText::new(
-            "Each entry is passed to UZDoom at launch as +name value. Later entries win if two set the same cvar.",
+    sub_heading(ui, "More options");
+    ui.add(
+        egui::Label::new(
+            RichText::new(
+                "These are the quick controls for common settings. Open UZDoom Options in the sidebar to edit every engine, game, WAD and mod option in the full browser, or use this profile's All options tab to edit its own options. Each control above shares its value with the matching option in the browser, and changing a quick setting clears any stale browser override for the same cvar.",
+            )
+            .font(theme::body(12.5))
+            .color(TEXT_FAINT),
         )
-        .font(theme::body(12.5))
-        .color(TEXT_FAINT),
+        .wrap(),
     );
-    ui.add_space(6.0);
-    changed |= extra_cvars_editor(ui, &mut settings.extra_cvars);
 
+    if changed {
+        sync_quick_overrides(&before, settings);
+    }
     changed
+}
+
+/// When a quick setting changes, drop any older generic override for the same
+/// cvar so the control the user just touched always wins at launch.
+fn sync_quick_overrides(before: &GameSettings, settings: &mut GameSettings) {
+    let drop_key = |overrides: &mut std::collections::BTreeMap<String, String>, keys: &[&str]| {
+        for key in keys {
+            overrides.remove(*key);
+        }
+    };
+    if before.fullscreen != settings.fullscreen {
+        drop_key(&mut settings.overrides, &["vid_fullscreen"]);
+    }
+    if (before.width, before.height) != (settings.width, settings.height) {
+        drop_key(&mut settings.overrides, &["vid_defwidth", "vid_defheight"]);
+    }
+    if before.vsync != settings.vsync {
+        drop_key(&mut settings.overrides, &["vid_vsync"]);
+    }
+    if before.max_fps != settings.max_fps {
+        drop_key(&mut settings.overrides, &["vid_maxfps"]);
+    }
+    if before.texture_filter != settings.texture_filter {
+        drop_key(&mut settings.overrides, &["gl_texture_filter"]);
+    }
+    if before.music_volume != settings.music_volume {
+        drop_key(&mut settings.overrides, &["snd_musicvolume"]);
+    }
+    if before.sfx_volume != settings.sfx_volume {
+        drop_key(&mut settings.overrides, &["snd_sfxvolume"]);
+    }
+    if before.mouse_sensitivity != settings.mouse_sensitivity {
+        drop_key(
+            &mut settings.overrides,
+            &["m_sensitivity_x", "m_sensitivity_y", "mouse_sensitivity"],
+        );
+    }
+    if before.always_run != settings.always_run {
+        drop_key(&mut settings.overrides, &["cl_run"]);
+    }
+    if before.crosshair != settings.crosshair {
+        drop_key(&mut settings.overrides, &["crosshair"]);
+    }
+    if before.dynamic_lights != settings.dynamic_lights {
+        drop_key(&mut settings.overrides, &["r_dynlights"]);
+    }
 }

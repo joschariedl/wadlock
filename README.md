@@ -24,9 +24,13 @@ Wadlock is written in Rust with `egui`/`eframe`: a single native binary, no web 
   - Load-order tools: enable/disable, move earlier/later, remove, and a heuristic **Suggest order** (maps → resources → gameplay/conversions → DeHackEd).
   - **Compatibility checks** before you launch: missing/unreadable files, IWADs in the mod list, duplicate paths/content, mixed map families (Doom 1 vs Doom 2), GAMEINFO IWAD mismatches, multiple total-conversion candidates, overlapping actor/class names, heavy resource overlap and detected maps. Every finding is explained; errors come from facts (missing files, invalid WADs, no IWAD) while guesses stay warnings.
 - **Global and per-profile settings**
-  - Display, audio, controls and gameplay presets, plus unlimited custom cvars.
-  - Global defaults with a per-profile tri-state: **Inherit / On / Off** (or Override/Reset for numbers and choices). A profile can ignore globals entirely.
-  - Settings are passed as `+cvar value` arguments at launch — Wadlock never rewrites your UZDoom ini.
+  - Quick controls for display, audio, controls and gameplay (fullscreen, resolution, vsync, FPS cap, texture filtering, volumes, mouse sensitivity, always run, crosshair and dynamic lights).
+  - **Global defaults** with a per-profile tri-state: **Inherit / On / Off** (or Override/Reset for numbers and choices). A profile can ignore globals entirely.
+  - **Full UZDoom Options browser** — a searchable, category-based editor for all **538 UZDoom 5.0.4 engine options** generated from UZDoom's own menus, language table and cvar metadata, plus **WAD, game and mod options** discovered in the chosen config's sections (`[Doom.Player]`, `[Doom.Player.Mod]`, `[Doom.ConsoleVariables]`, …) and unlimited **custom cvars**.
+  - Open it from **UZDoom Options** in the sidebar (global defaults or any profile via the scope picker) or from a profile's **All options** tab. It has a category rail (wrapping chips on narrow windows), breadcrumbs, search across every category, a **Changed only** filter, per-option **Default / Inherit** reset with the baseline value shown, and curated **Quick** fields shared with the Quick settings controls.
+  - Settings and options are passed as `+cvar value` arguments at launch — Wadlock never rewrites your UZDoom ini. Legacy `extra_cvars` from older builds are migrated automatically into generic overrides.
+- **Compatibility controls (Global settings)**
+  - **Wayland / fractional-scaling window fix** toggle (on by default). It supplies UZDoom's `win_w` / `win_h` and fullscreen origin pinning so SDL windows are not clipped with black bars on scaled Wayland/XWayland desktops. The card shows the detected single display and can be switched off if you prefer UZDoom to choose its own window size and position.
 - **Automatic artwork, Steam-like library**
   - Reads `TITLEPIC` / `TITLE` / `INTERPIC` and `M_DOOM` / `M_HTIC` / `M_HEXEN` / `M_STRIFE` / `M_CHEX` from enabled mods (last one wins), then the IWAD, using the game palette.
   - Composes a **1280×720 banner** and a **512×512 icon** automatically; falls back to a generated ember emblem when no art is found.
@@ -68,7 +72,7 @@ Other legitimate ways to get a game WAD:
 - Optional: Flatpak if you want to install UZDoom from Flathub.
 - Optional: `desktop-file-validate` and `update-desktop-database` (from `desktop-file-utils`) for the strongest desktop-entry validation and immediate launcher database refresh. Without them Wadlock still writes spec-compliant entries; the validation step is skipped when the tool is absent.
 - File pickers and all downloads/installs run off the UI thread, so the window stays responsive (and free of the compositor's "not responding" prompt) while dialogs or long tasks are open.
-- On Wayland with fractional scaling, set **Resolution** in Global settings / the profile's Settings tab to your monitor's native pixel resolution (for example 3840×2160) if a fullscreen game is ever cut off. Wadlock forwards this as UZDoom's `vid_defwidth`/`vid_defheight` plus `win_w`/`win_h` window size.
+- On Wayland with fractional scaling, the **Wayland / fractional-scaling window fix** in Global settings → Compatibility is on by default and supplies `win_w`/`win_h` (plus fullscreen `win_x`/`win_y` origin pinning). Setting **Resolution** in Global settings / a profile's Quick settings tab to your monitor's native pixel size (for example 3840×2160) is still recommended; Wadlock forwards it as UZDoom's `vid_defwidth`/`vid_defheight` and the window fix sizes the window to match. Turn the toggle off to let UZDoom choose its own window size and position.
 - A running `xdg-desktop-portal` backend (or fallback) is normally used for file pickers on Linux.
 
 ## Build and run
@@ -87,7 +91,7 @@ Run the tests:
 cargo test --workspace
 ```
 
-`wadlock-core` is GUI-free and has unit tests for WAD/PK3 inspection, picture/palette decoding, artwork layout, settings translation, launch plans, desktop-entry quoting/validation, state recovery, downloads and compatibility checks.
+`wadlock-core` is GUI-free and has unit tests for WAD/PK3 inspection, picture/palette decoding, artwork layout, the bundled UZDoom options catalog and ini-section parsing, settings translation, launch plans (including override order and the Wayland toggle), desktop-entry quoting/validation, state recovery/migration, downloads and compatibility checks. `wadlock-app` also has unit tests for the options browser's shared-field, override and reset logic.
 
 ## Command line
 
@@ -133,8 +137,8 @@ For each launch Wadlock builds an argument vector (never a shell string):
 - Disabled mods are skipped; DeHackEd patches use `-deh`; everything else uses `-file` in load order.
 - The config file is the shared global ini for **Global config** profiles, or a private copy created once from the global ini on first launch for **Isolated config** profiles.
 - Every profile gets its own `saves` directory.
-- Merged settings become `+cvar value` pairs; profile overrides win over global values, and extra cvars are appended in order. `Mute music` / `Mute sound effects` force the corresponding volume to `0`.
-- **Wayland fractional-scaling fix:** UZDoom's SDL window otherwise defaults to 80% of the detected display (`win_w`/`win_h` = 80%), which on scaled Wayland/XWayland displays can leave the game clipped with black areas on the bottom and right. When the Resolution setting is used, Wadlock also passes `win_w`/`win_h` (and, on a single display, `win_x 0`/`win_y 0`). With fullscreen on and no explicit resolution, Wadlock detects a single display (Hyprland, or X11/XWayland via `xrandr`) and sizes the window to it; a fresh config also gets the native resolution instead of UZDoom's 640×480 fallback.
+- Merged settings become `+cvar value` pairs: quick-setting fields first, then generic options-browser overrides in key order. Profile overrides replace global entries with the same key when layered; legacy `extra_cvars` are migrated into `overrides` on load. `Mute music` / `Mute sound effects` force the corresponding volume to `0`.
+- **Wayland fractional-scaling fix:** UZDoom's SDL window otherwise defaults to 80% of the detected display (`win_w`/`win_h` = 80%), which on scaled Wayland/XWayland displays can leave the game clipped with black areas on the bottom and right. This is controlled by the **Wayland / fractional-scaling window fix** toggle in Global settings (on by default). While enabled, Wadlock passes `win_w`/`win_h` from the Resolution setting — or from a single detected display for fullscreen without a resolution — plus `win_x 0`/`win_y 0` in fullscreen on a single display. With fullscreen on and no explicit resolution, a fresh config also gets the native resolution instead of UZDoom's 640×480 fallback. Disable the toggle to remove all of these window cvars.
 - Extra arguments are split shell-style with `shell-words` (quotes supported), but are passed directly to the process — no shell is ever involved.
 - When the Flatpak engine is used, Wadlock applies `flatpak override --user` for the exact paths needed: the IWAD and mod files read-only, and the profile's config folder and saves folder read-write. Existing unrelated overrides are left alone.
 - stdout/stderr go to `~/.local/share/wadlock/logs/wadlock.log`, with the exact command recorded above them. The launched game never blocks the GUI on an open pipe, and headless failures are surfaced with `notify-send` when available.
@@ -145,8 +149,9 @@ See [`docs/DESIGN.md`](docs/DESIGN.md) for the crate layout and data flow and [`
 
 - Start with [`AGENTS.md`](AGENTS.md) for a working guide aimed at future agents/contributors (invariants, egui 0.38 quirks, verification playbook, known limitations). Deeper architecture and the security model live in [`docs/DESIGN.md`](docs/DESIGN.md) and [`docs/SECURITY.md`](docs/SECURITY.md).
 - Workspace layout:
-  - `crates/wadlock-core` — paths, persistent model, settings translation, WAD/PK3/picture/palette readers, artwork pipeline, compatibility checks, launch planning, engine discovery/installation, downloads, desktop entries, library mutations and state persistence.
-  - `crates/wadlock-app` — the eframe/egui binary: theme, painted widgets, image cache, background jobs, views, onboarding, overlays and CLI entry points.
+  - `crates/wadlock-core` — paths, persistent model, settings translation, the bundled UZDoom options catalog (`src/catalog.rs`, `assets/uzdoom-options.json`) and ini-section parsing, WAD/PK3/picture/palette readers, artwork pipeline, compatibility checks, launch planning, engine discovery/installation, downloads, desktop entries, library mutations and state persistence.
+  - `crates/wadlock-app` — the eframe/egui binary: theme, painted widgets, image cache, background jobs, views (including the full options browser in `views/options.rs`), onboarding, overlays and CLI entry points.
+  - `tools/gen_uzdoom_options.py` — regenerates `crates/wadlock-core/assets/uzdoom-options.json` from a UZDoom source checkout's `menudef.txt`, `uzdoom.pk3`'s `language.csv` and a headless `uzdoom +cvarsearch +quit` dump. The JSON is checked in, so building and running Wadlock never needs UZDoom's sources.
 - Fonts: **Barlow** and **Barlow Condensed** are bundled under the SIL Open Font License 1.1 (`crates/wadlock-app/assets/fonts/OFL.txt`). All icons and fallback artwork are painted or generated locally.
 - Network endpoints used: `https://api.github.com/repos/UZDoom/UZDoom/releases/latest` (release metadata and asset digest), GitHub release asset URLs for the AppImage, `https://freedoom.github.io/download.json` and the Freedoom release zip URLs it lists, plus `https://flathub.org/repo/flathub.flatpakrepo` through Flatpak. A `GITHUB_TOKEN` environment variable, if set, is sent only to `api.github.com` to avoid API rate limits.
 - Logging: `env_logger`; default filter is `warn`. Set `RUST_LOG=info` or `RUST_LOG=debug` for more output.

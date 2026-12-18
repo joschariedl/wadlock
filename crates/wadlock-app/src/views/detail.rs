@@ -44,6 +44,7 @@ impl WadlockApp {
                     DetailTab::Loadout => self.detail_loadout(ui, &profile, &report),
                     DetailTab::Launch => self.detail_launch(ui, &profile, &report),
                     DetailTab::Settings => self.detail_settings(ui, &profile),
+                    DetailTab::Options => self.detail_options(ui, &profile),
                     DetailTab::Artwork => self.detail_artwork(ui, &profile),
                 }
             },

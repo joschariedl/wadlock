@@ -1,6 +1,7 @@
 //! Persistent data model. Everything here is plain serde data so it can be
 //! inspected, exported, tested and later shared with the Windows front end.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,12 @@ pub struct AppState {
     pub library_roots: Vec<PathBuf>,
     #[serde(default)]
     pub first_run_complete: bool,
+    /// Global workaround for UZDoom's SDL window being clipped on Wayland with
+    /// fractional scaling: when enabled (default), launches pass window size /
+    /// position cvars derived from the profile resolution or the detected
+    /// single display. Can be turned off in Global settings.
+    #[serde(default = "default_true")]
+    pub wayland_window_fix: bool,
     #[serde(default)]
     pub ui: UiPrefs,
     pub created_at: u64,
@@ -44,6 +51,7 @@ impl Default for AppState {
             global_settings: GameSettings::default(),
             library_roots: Vec::new(),
             first_run_complete: false,
+            wayland_window_fix: true,
             ui: UiPrefs::default(),
             created_at: now,
             updated_at: now,
@@ -481,10 +489,19 @@ pub struct GameSettings {
     pub crosshair: Option<bool>,
     #[serde(default)]
     pub dynamic_lights: Option<bool>,
-    /// 0 none, 2 linear, 3 bilinear, 4 trilinear.
+    /// Texture filter mode (gl_texture_filter): 0 none, 1 nearest mipmap,
+    /// 2 linear, 3 bilinear, 4 trilinear, 5 linear mipmap, 6 trilinear mipmap.
     #[serde(default)]
     pub texture_filter: Option<u8>,
+    /// Generic cvar overrides from the full UZDoom options browser, keyed by
+    /// lower-case cvar name. Laid out after the curated fields above as launch
+    /// overrides (`+name value`); profile overrides replace global entries with
+    /// the same key when settings are layered.
     #[serde(default)]
+    pub overrides: BTreeMap<String, String>,
+    /// Legacy free-form cvar list from versions before the full options
+    /// browser. Migrated into `overrides` when state is loaded.
+    #[serde(default, skip_serializing)]
     pub extra_cvars: Vec<CvarSetting>,
 }
 
@@ -534,6 +551,9 @@ impl GameSettings {
         }
         if override_values.texture_filter.is_some() {
             out.texture_filter = override_values.texture_filter;
+        }
+        for (name, value) in &override_values.overrides {
+            out.overrides.insert(name.clone(), value.clone());
         }
         out.extra_cvars
             .extend(override_values.extra_cvars.iter().cloned());
