@@ -250,8 +250,14 @@ fn tail_lines(text: &str, n: usize) -> String {
 }
 
 fn ensure_flathub_user_remote() -> Result<()> {
+    // `install --user` only looks at remotes in the *user* installation. A
+    // system-wide Flathub remote (common on Fedora/SteamOS/custom setups) is
+    // listed by plain `flatpak remotes`, but is not usable for a per-user
+    // install: flatpak then fails with an error like "No remote named
+    // 'flathub'" or a not-found error for the app. Check the user installation
+    // specifically and add its own Flathub remote when it is missing.
     let output = Command::new("flatpak")
-        .args(["remotes", "--columns=name"])
+        .args(["remotes", "--user", "--columns=name"])
         .output()
         .context("Could not run flatpak")?;
     if output.status.success()

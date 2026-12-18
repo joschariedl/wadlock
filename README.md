@@ -11,7 +11,7 @@ Wadlock is written in Rust with `egui`/`eframe`: a single native binary, no web 
 ## Features
 
 - **Engine management for UZDoom**
-  - Install UZDoom per-user from Flathub (`org.zdoom.UZDoom`) with one click; the Flathub remote is added if missing.
+  - Install UZDoom per-user from Flathub (`org.zdoom.UZDoom`) with one click; a **user** Flathub remote is added if missing (a system-wide Flathub remote alone is not enough for a per-user install).
   - Download the official Linux x86_64 **AppImage** from the latest `UZDoom/UZDoom` GitHub release and verify it against GitHub's published SHA-256 digest before it is used.
   - Use an existing `uzdoom` binary on `PATH` or point Wadlock at your own executable.
   - Explicit strategy: **Auto** (System → AppImage → Flatpak), or pin Flatpak, AppImage or System.
@@ -67,6 +67,8 @@ Other legitimate ways to get a game WAD:
 - A Rust toolchain 1.92 or newer if building from source (edition 2024).
 - Optional: Flatpak if you want to install UZDoom from Flathub.
 - Optional: `desktop-file-validate` and `update-desktop-database` (from `desktop-file-utils`) for the strongest desktop-entry validation and immediate launcher database refresh. Without them Wadlock still writes spec-compliant entries; the validation step is skipped when the tool is absent.
+- File pickers and all downloads/installs run off the UI thread, so the window stays responsive (and free of the compositor's "not responding" prompt) while dialogs or long tasks are open.
+- On Wayland with fractional scaling, set **Resolution** in Global settings / the profile's Settings tab to your monitor's native pixel resolution (for example 3840×2160) if a fullscreen game is ever cut off. Wadlock forwards this as UZDoom's `vid_defwidth`/`vid_defheight` plus `win_w`/`win_h` window size.
 - A running `xdg-desktop-portal` backend (or fallback) is normally used for file pickers on Linux.
 
 ## Build and run
@@ -132,6 +134,7 @@ For each launch Wadlock builds an argument vector (never a shell string):
 - The config file is the shared global ini for **Global config** profiles, or a private copy created once from the global ini on first launch for **Isolated config** profiles.
 - Every profile gets its own `saves` directory.
 - Merged settings become `+cvar value` pairs; profile overrides win over global values, and extra cvars are appended in order. `Mute music` / `Mute sound effects` force the corresponding volume to `0`.
+- **Wayland fractional-scaling fix:** UZDoom's SDL window otherwise defaults to 80% of the detected display (`win_w`/`win_h` = 80%), which on scaled Wayland/XWayland displays can leave the game clipped with black areas on the bottom and right. When the Resolution setting is used, Wadlock also passes `win_w`/`win_h` (and, on a single display, `win_x 0`/`win_y 0`). With fullscreen on and no explicit resolution, Wadlock detects a single display (Hyprland, or X11/XWayland via `xrandr`) and sizes the window to it; a fresh config also gets the native resolution instead of UZDoom's 640×480 fallback.
 - Extra arguments are split shell-style with `shell-words` (quotes supported), but are passed directly to the process — no shell is ever involved.
 - When the Flatpak engine is used, Wadlock applies `flatpak override --user` for the exact paths needed: the IWAD and mod files read-only, and the profile's config folder and saves folder read-write. Existing unrelated overrides are left alone.
 - stdout/stderr go to `~/.local/share/wadlock/logs/wadlock.log`, with the exact command recorded above them. The launched game never blocks the GUI on an open pipe, and headless failures are surfaced with `notify-send` when available.

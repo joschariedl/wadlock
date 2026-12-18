@@ -1,6 +1,8 @@
 //! Engine & game WAD management: UZDoom engine sources (Flatpak, official
 //! AppImage, system binary), Freedoom downloads and IWAD imports.
 
+use std::path::PathBuf;
+
 use eframe::egui::{
     self, Align, CornerRadius, Label, Layout, Margin, RichText, Sense, Stroke, Ui, Vec2, vec2,
 };
@@ -630,12 +632,19 @@ impl WadlockApp {
     }
 
     pub(crate) fn choose_system_engine(&mut self) {
-        let Some(file) = rfd::FileDialog::new()
-            .set_title("Select the UZDoom executable")
-            .pick_file()
-        else {
-            return;
-        };
+        self.start_dialog(|| {
+            let file = rfd::FileDialog::new()
+                .set_title("Select the UZDoom executable")
+                .pick_file();
+            move |app: &mut WadlockApp| {
+                if let Some(file) = file {
+                    app.apply_system_engine_choice(file);
+                }
+            }
+        });
+    }
+
+    fn apply_system_engine_choice(&mut self, file: PathBuf) {
         if !file.is_file() {
             self.toast_error("That path is not a file.");
             return;

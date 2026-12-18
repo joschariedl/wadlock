@@ -433,25 +433,29 @@ impl WadlockApp {
     }
 
     fn create_add_mods_dialog(&mut self) {
-        let Some(files) = rfd::FileDialog::new()
-            .set_title("Choose mods for the new profile")
-            .add_filter(
-                "Doom mods (WAD, PK3, PK7, DEH, BEX)",
-                &["wad", "pk3", "ipk3", "pke", "zip", "pk7", "deh", "bex"],
-            )
-            .pick_files()
-        else {
-            return;
-        };
-        let mut appended = false;
-        for file in files {
-            if !self.ui.create.mod_paths.contains(&file) {
-                self.ui.create.mod_paths.push(file);
-                appended = true;
+        self.start_dialog(|| {
+            let files = rfd::FileDialog::new()
+                .set_title("Choose mods for the new profile")
+                .add_filter(
+                    "Doom mods (WAD, PK3, PK7, DEH, BEX)",
+                    &["wad", "pk3", "ipk3", "pke", "zip", "pk7", "deh", "bex"],
+                )
+                .pick_files();
+            move |app: &mut WadlockApp| {
+                let Some(files) = files else {
+                    return;
+                };
+                let mut appended = false;
+                for file in files {
+                    if !app.ui.create.mod_paths.contains(&file) {
+                        app.ui.create.mod_paths.push(file);
+                        appended = true;
+                    }
+                }
+                if appended {
+                    app.ui.create.error = None;
+                }
             }
-        }
-        if appended {
-            self.ui.create.error = None;
-        }
+        });
     }
 }

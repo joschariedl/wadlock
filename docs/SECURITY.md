@@ -84,6 +84,7 @@ If a path contains `:` or a newline, the override helper returns an error and th
 - No analytics, crash reporting, usage counters or network sync. The launch log (`logs/wadlock.log`) contains local file paths, the engine argument vector and the game's stdout/stderr; it stays on your computer and is opened only when you choose "Open logs folder".
 - Downloaded and generated artwork is stored under `artwork_dir` as PNGs. Extracted WAD art is not sent anywhere. Live network metadata requests only reveal your IP and User-Agent to GitHub/Freedoom as any download would.
 - `library_roots` exists in the model for future folder scanning but no automatic scanning of your drives is performed.
+- For the Wayland fullscreen window-size fallback (`launch::detect_single_display_size`), fullscreen launches that do not pin a resolution may run local `hyprctl monitors -j` and/or `xrandr --current` with no arguments to read the single display's dimensions. These are local, read-only queries; the parsed result is only used as `+win_w`/`+win_h` integers after a 320..32768 sanity range check, and the commands are skipped on non-Linux targets.
 
 ## Threat summary
 

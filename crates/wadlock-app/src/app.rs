@@ -23,6 +23,7 @@ use wadlock_core::state::{self, LoadedState};
 use wadlock_core::util;
 use wadlock_core::wad::inspect_mod;
 
+use crate::dialogs::{self, DialogHandle, DialogPoll};
 use crate::images::ImageCache;
 use crate::jobs::{self, JobHandle, JobPoll};
 use crate::theme::{self, *};
@@ -252,8 +253,10 @@ pub struct WadlockApp {
     pub release_checked: bool,
     pub last_engine_log: Option<String>,
     report_cache: Option<ReportCache>,
+    pub ctx: egui::Context,
     pub ui: UiState,
     pub job: Option<JobHandle>,
+    pub dialog: Option<DialogHandle>,
     pub toasts: Vec<Toast>,
     dirty: bool,
     dirty_at: Instant,
@@ -283,8 +286,10 @@ impl WadlockApp {
             release_checked: false,
             last_engine_log: None,
             report_cache: None,
+            ctx: cc.egui_ctx.clone(),
             ui: UiState::default(),
             job: None,
+            dialog: None,
             toasts: Vec::new(),
             dirty: false,
             dirty_at: Instant::now(),
@@ -673,16 +678,24 @@ impl WadlockApp {
     // ── Local loadout mutations ────────────────────────────────────────────
 
     pub(crate) fn add_mods_dialog(&mut self, profile_id: &str) {
-        let Some(files) = rfd::FileDialog::new()
-            .set_title("Add mods to this profile")
-            .add_filter(
-                "Doom mods (WAD, PK3, PK7, DEH, BEX)",
-                &["wad", "pk3", "ipk3", "pke", "zip", "pk7", "deh", "bex"],
-            )
-            .pick_files()
-        else {
-            return;
-        };
+        let profile_id = profile_id.to_owned();
+        self.start_dialog(move || {
+            let files = rfd::FileDialog::new()
+                .set_title("Add mods to this profile")
+                .add_filter(
+                    "Doom mods (WAD, PK3, PK7, DEH, BEX)",
+                    &["wad", "pk3", "ipk3", "pke", "zip", "pk7", "deh", "bex"],
+                )
+                .pick_files();
+            move |app: &mut WadlockApp| {
+                if let Some(files) = files {
+                    app.apply_added_mods(&profile_id, files);
+                }
+            }
+        });
+    }
+
+    fn apply_added_mods(&mut self, profile_id: &str, files: Vec<PathBuf>) {
         let mut added = 0usize;
         let mut errors: Vec<String> = Vec::new();
         let mut last_added: Option<String> = None;
@@ -760,17 +773,25 @@ impl WadlockApp {
     }
 
     pub(crate) fn choose_custom_art(&mut self, profile_id: &str, banner: bool) {
-        let Some(src) = rfd::FileDialog::new()
-            .set_title(if banner {
-                "Choose a banner image (16:9 works best)"
-            } else {
-                "Choose an icon image (square works best)"
-            })
-            .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
-            .pick_file()
-        else {
-            return;
-        };
+        let profile_id = profile_id.to_owned();
+        self.start_dialog(move || {
+            let src = rfd::FileDialog::new()
+                .set_title(if banner {
+                    "Choose a banner image (16:9 works best)"
+                } else {
+                    "Choose an icon image (square works best)"
+                })
+                .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                .pick_file();
+            move |app: &mut WadlockApp| {
+                if let Some(src) = src {
+                    app.apply_custom_art_file(&profile_id, banner, src);
+                }
+            }
+        });
+    }
+
+    fn apply_custom_art_file(&mut self, profile_id: &str, banner: bool, src: PathBuf) {
         let result = library::apply_custom_art(
             &mut self.state,
             &self.paths,
@@ -837,14 +858,17 @@ impl WadlockApp {
     // ── IWAD operations ────────────────────────────────────────────────────
 
     pub(crate) fn import_iwads_dialog(&mut self, from_onboarding: bool) {
-        let Some(files) = rfd::FileDialog::new()
-            .set_title("Import game WADs (IWADs)")
-            .add_filter("Doom engine IWADs", &["wad"])
-            .pick_files()
-        else {
-            return;
-        };
-        self.import_iwad_paths(files, from_onboarding);
+        self.start_dialog(move || {
+            let files = rfd::FileDialog::new()
+                .set_title("Import game WADs (IWADs)")
+                .add_filter("Doom engine IWADs", &["wad"])
+                .pick_files();
+            move |app: &mut WadlockApp| {
+                if let Some(files) = files {
+                    app.import_iwad_paths(files, from_onboarding);
+                }
+            }
+        });
     }
 
     pub(crate) fn import_iwad_paths(&mut self, files: Vec<PathBuf>, from_onboarding: bool) {
@@ -1027,6 +1051,37 @@ impl WadlockApp {
             false
         } else {
             true
+        }
+    }
+
+    /// Open a native file dialog on a worker thread so the window event loop
+    /// keeps running while the dialog is open.
+    pub(crate) fn start_dialog<W, A>(&mut self, work: W)
+    where
+        W: FnOnce() -> A + Send + 'static,
+        A: FnOnce(&mut WadlockApp) + Send + 'static,
+    {
+        if self.dialog.is_some() {
+            self.toast_info("A file dialog is already open. Finish it first.");
+            return;
+        }
+        self.dialog = Some(dialogs::spawn_dialog(&self.ctx, work));
+    }
+
+    fn poll_dialog(&mut self) {
+        let Some(dialog) = self.dialog.as_ref() else {
+            return;
+        };
+        match dialog.poll() {
+            DialogPoll::Pending => {}
+            DialogPoll::Done(apply) => {
+                self.dialog = None;
+                apply(self);
+            }
+            DialogPoll::Lost => {
+                self.dialog = None;
+                self.toast_error("The file dialog closed unexpectedly. Please try again.");
+            }
         }
     }
 
@@ -1859,11 +1914,17 @@ impl WadlockApp {
 
 impl eframe::App for WadlockApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_dialog();
         self.poll_job();
         self.expire_toasts();
         self.flush_save();
         if self.job.is_some() {
             ctx.request_repaint_after(Duration::from_millis(80));
+        }
+        if self.dialog.is_some() {
+            // Safety net for a worker that dies before send()ing its result;
+            // normally the worker wakes us with request_repaint().
+            ctx.request_repaint_after(Duration::from_millis(250));
         }
     }
 

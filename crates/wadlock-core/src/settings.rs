@@ -106,6 +106,14 @@ pub fn to_cvar_args(settings: &GameSettings) -> Result<Vec<String>> {
     if let (Some(w), Some(h)) = (settings.width, settings.height) {
         push("vid_defwidth", w.to_string());
         push("vid_defheight", h.to_string());
+        // Keep the SDL window the same size as the chosen resolution. UZDoom
+        // defaults win_w/win_h to 80% of the detected display when they are
+        // unset (-1); under Wayland fractional scaling (XWayland) that smaller
+        // window can be clipped, showing black areas at the bottom and right.
+        // Passing the window size also makes windowed play use the resolution
+        // chosen here instead of the ini's last window size.
+        push("win_w", w.to_string());
+        push("win_h", h.to_string());
     }
     if let Some(v) = settings.vsync {
         push("vid_vsync", bool_arg(v));
@@ -185,6 +193,10 @@ mod tests {
                 "+vid_defwidth",
                 "1920",
                 "+vid_defheight",
+                "1080",
+                "+win_w",
+                "1920",
+                "+win_h",
                 "1080",
                 "+vid_vsync",
                 "0",

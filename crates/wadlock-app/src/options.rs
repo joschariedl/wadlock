@@ -452,7 +452,7 @@ pub fn settings_controls(
     setting_row(
         ui,
         "Resolution",
-        "Windowed size in pixels (vid_defwidth / vid_defheight).",
+        "Window size in pixels (vid_defwidth / vid_defheight and win_w / win_h). On Wayland with fractional scaling, choose your monitor's native resolution (for example 3840×2160) so fullscreen isn't cut off with black edges.",
         |ui| {
             let has_res = settings.width.is_some() || settings.height.is_some();
             if has_res {

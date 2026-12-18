@@ -13,7 +13,7 @@ use std::process::{Child, Command, Stdio};
 use anyhow::{Context, Result, bail};
 
 use crate::engine::{ResolvedEngine, flatpak_apply_overrides, resolve_engine};
-use crate::model::{AppState, ConfigMode, EngineKind, ModKind, Profile};
+use crate::model::{AppState, ConfigMode, EngineKind, GameSettings, ModKind, Profile};
 use crate::paths::AppPaths;
 use crate::settings::to_cvar_args;
 use crate::util::{atomic_write, ensure_dir, now_unix, valid_id, valid_map_name};
@@ -177,6 +177,37 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
         args.push(arg.into());
     }
 
+    // Wayland fractional-scaling window fix: UZDoom's SDL backend normally
+    // creates its window at 80% of the display (win_w/win_h default to -1 and
+    // get computed as bounds * 8 / 10). Under Wayland with fractional scaling
+    // (XWayland) that leaves the game clipped with black areas on the bottom
+    // and right. `to_cvar_args` already sends win_w/win_h when the profile or
+    // global settings pin a resolution; for fullscreen play we additionally
+    // pin the window position and, when no resolution is pinned but the config
+    // is still fresh and exactly one display is detectable, size the window
+    // (and default resolution) to the native display.
+    let ini_has_resolution = ini_value(&config_path, "vid_defwidth").is_some()
+        && ini_value(&config_path, "vid_defheight").is_some();
+    let effective_fullscreen = merged_settings
+        .fullscreen
+        .or_else(|| {
+            ini_value(&config_path, "vid_fullscreen").and_then(|value| parse_ini_bool(&value))
+        })
+        .unwrap_or(true);
+    let display = if effective_fullscreen {
+        detect_single_display_size()
+    } else {
+        None
+    };
+    for arg in window_fix_args(
+        &merged_settings,
+        effective_fullscreen,
+        ini_has_resolution,
+        display,
+    ) {
+        args.push(arg.into());
+    }
+
     // Explicit mute flags win over the volume cvars above.
     if profile.launch.no_music {
         args.push("+snd_musicvolume".into());
@@ -201,17 +232,16 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
     }
 
     let mut env: Vec<(OsString, OsString)> = Vec::new();
-    if resolved.kind == EngineKind::AppImage {
-        let is_appimage = resolved
-            .program
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(|n| n.to_ascii_lowercase().ends_with(".appimage"))
-            .unwrap_or(false);
-        let has_fuse = Path::new("/dev/fuse").exists();
-        if is_appimage && !has_fuse {
-            env.push(("APPIMAGE_EXTRACT_AND_RUN".into(), "1".into()));
-        }
+    // Also covers AppImages selected through "Locate executable" (System kind):
+    // without FUSE they need to extract-and-run instead of self-mounting.
+    let is_appimage = resolved
+        .program
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.to_ascii_lowercase().ends_with(".appimage"))
+        .unwrap_or(false);
+    if is_appimage && !Path::new("/dev/fuse").exists() {
+        env.push(("APPIMAGE_EXTRACT_AND_RUN".into(), "1".into()));
     }
 
     // Flatpak's sandbox only sees its own data folder by default. Expose the
@@ -246,6 +276,168 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
         saves_dir,
         log_path: paths.log_file.clone(),
     })
+}
+
+/// Extra `+cvar value` launch arguments that keep UZDoom's SDL window aligned
+/// with the display (the Wayland fractional-scaling cut-off fix).
+///
+/// * `explicit` resolution already produced `win_w`/`win_h` in `to_cvar_args`.
+/// * With fullscreen on and exactly one detected display, the window position
+///   is pinned to that display's top-left (0, 0).
+/// * With fullscreen on, no explicit resolution, and a single detected display,
+///   the window is sized to that display. A fresh config (no resolution keys
+///   yet) also gets the native display resolution instead of UZDoom's 640x480
+///   fallback.
+/// * Multi-monitor setups (no unambiguous single display) never get position
+///   or automatic size overrides; there an explicit resolution only sets the
+///   window size (win_w/win_h) and lets UZDoom centre it on its adapter.
+fn window_fix_args(
+    merged: &GameSettings,
+    fullscreen: bool,
+    ini_has_resolution: bool,
+    display: Option<(u32, u32)>,
+) -> Vec<String> {
+    let mut args: Vec<String> = Vec::new();
+    let explicit = merged.width.zip(merged.height);
+    let mut push = |name: &str, value: String| {
+        args.push(format!("+{name}"));
+        args.push(value);
+    };
+
+    if fullscreen
+        && explicit.is_none()
+        && let Some((w, h)) = display
+    {
+        if !ini_has_resolution {
+            push("vid_defwidth", w.to_string());
+            push("vid_defheight", h.to_string());
+        }
+        push("win_w", w.to_string());
+        push("win_h", h.to_string());
+    }
+    if fullscreen && display.is_some() {
+        // A single display starts at (0, 0); pinning the position also
+        // overrides stale coordinates saved by older windowed sessions.
+        push("win_x", "0".to_string());
+        push("win_y", "0".to_string());
+    }
+    args
+}
+
+/// Last value of `key` in a UZDoom ini-style file (sections/comment lines are
+/// skipped). Returns `None` for missing or unreadable files.
+fn ini_value(path: &Path, key: &str) -> Option<String> {
+    let text = fs::read_to_string(path).ok()?;
+    let mut value: Option<String> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty()
+            || line.starts_with(';')
+            || line.starts_with('#')
+            || line.starts_with('[')
+        {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        if k.trim().eq_ignore_ascii_case(key) {
+            value = Some(v.trim().to_string());
+        }
+    }
+    value
+}
+
+fn parse_ini_bool(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Some(true),
+        "false" | "0" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// Physical size of the only display on this machine, if it can be determined
+/// unambiguously. Used for the fullscreen window-size fix; multi-monitor setups
+/// return `None` so the user's explicit resolution setting (or the game's own
+/// handling) is left in charge.
+#[cfg(target_os = "linux")]
+fn detect_single_display_size() -> Option<(u32, u32)> {
+    use std::process::{Command, Stdio};
+
+    let looks_valid = |w: u32, h: u32| (320..=32_768).contains(&w) && (240..=32_768).contains(&h);
+
+    // Hyprland: JSON monitor list; only trust it when exactly one is present.
+    if let Ok(output) = Command::new("hyprctl")
+        .args(["monitors", "-j"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        && output.status.success()
+        && let Ok(serde_json::Value::Array(monitors)) =
+            serde_json::from_slice::<serde_json::Value>(&output.stdout)
+        && monitors.len() == 1
+    {
+        let w = monitors[0]
+            .get("width")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32);
+        let h = monitors[0]
+            .get("height")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32);
+        if let (Some(w), Some(h)) = (w, h)
+            && looks_valid(w, h)
+        {
+            return Some((w, h));
+        }
+    }
+
+    // X11 and XWayland: xrandr lists each output; only trust a single connected one.
+    if let Ok(output) = Command::new("xrandr")
+        .args(["--current"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        && output.status.success()
+    {
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut connected: Vec<(u32, u32)> = Vec::new();
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            let Some(_name) = words.next() else {
+                continue;
+            };
+            if words.next() != Some("connected") {
+                continue;
+            }
+            for word in words {
+                if let Some(size) = parse_xrandr_geometry(word) {
+                    connected.push(size);
+                    break;
+                }
+            }
+        }
+        if connected.len() == 1 && looks_valid(connected[0].0, connected[0].1) {
+            return Some(connected[0]);
+        }
+    }
+
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+fn detect_single_display_size() -> Option<(u32, u32)> {
+    None
+}
+
+/// Parse an xrandr geometry token like `3840x2160+0+0` (or `1920x1080`).
+#[cfg(target_os = "linux")]
+fn parse_xrandr_geometry(token: &str) -> Option<(u32, u32)> {
+    let (w, rest) = token.split_once('x')?;
+    let h = rest.split(['+', '-']).next()?;
+    let w: u32 = w.parse().ok()?;
+    let h: u32 = h.parse().ok()?;
+    Some((w, h))
 }
 
 fn ensure_config_file(path: &Path) -> Result<()> {
@@ -461,6 +653,85 @@ mod tests {
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect()
+    }
+
+    #[test]
+    fn window_fix_args_covers_wayland_scaling_cases() {
+        // Explicit resolution: to_cvar_args already sends win_w/win_h, so
+        // fullscreen only pins the window position.
+        let explicit = GameSettings {
+            width: Some(3840),
+            height: Some(2160),
+            ..Default::default()
+        };
+        assert_eq!(
+            window_fix_args(&explicit, true, false, Some((3840, 2160))),
+            vec!["+win_x", "0", "+win_y", "0"]
+        );
+        // Windowed mode with an explicit resolution keeps its own position.
+        assert!(window_fix_args(&explicit, false, false, Some((3840, 2160))).is_empty());
+        // Multi-monitor / undetectable display: no position pinning, size
+        // still comes from to_cvar_args.
+        assert!(window_fix_args(&explicit, true, false, None).is_empty());
+
+        // Fullscreen without an explicit resolution on a single detected display:
+        // a fresh config also gets the native internal resolution.
+        let default = GameSettings::default();
+        assert_eq!(
+            window_fix_args(&default, true, false, Some((2560, 1440))),
+            vec![
+                "+vid_defwidth",
+                "2560",
+                "+vid_defheight",
+                "1440",
+                "+win_w",
+                "2560",
+                "+win_h",
+                "1440",
+                "+win_x",
+                "0",
+                "+win_y",
+                "0",
+            ]
+        );
+        // An existing config keeps its resolution; only the window is fitted.
+        assert_eq!(
+            window_fix_args(&default, true, true, Some((2560, 1440))),
+            vec![
+                "+win_w", "2560", "+win_h", "1440", "+win_x", "0", "+win_y", "0"
+            ]
+        );
+        // Nothing detectable and no explicit resolution -> no overrides.
+        assert!(window_fix_args(&default, true, false, None).is_empty());
+    }
+
+    #[test]
+    fn ini_value_reads_last_assignment() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.ini");
+        fs::write(
+            &path,
+            "; comment\n[GlobalSettings]\nvid_fullscreen=false\nwin_w=3072\nvid_fullscreen=true\n",
+        )
+        .unwrap();
+        assert_eq!(ini_value(&path, "vid_fullscreen").as_deref(), Some("true"));
+        assert_eq!(ini_value(&path, "WIN_W").as_deref(), Some("3072"));
+        assert_eq!(ini_value(&path, "missing"), None);
+        assert_eq!(ini_value(&dir.path().join("absent.ini"), "win_w"), None);
+        assert_eq!(parse_ini_bool("false"), Some(false));
+        assert_eq!(parse_ini_bool("1"), Some(true));
+        assert_eq!(parse_ini_bool("maybe"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn xrandr_geometry_tokens() {
+        assert_eq!(parse_xrandr_geometry("3840x2160+0+0"), Some((3840, 2160)));
+        assert_eq!(
+            parse_xrandr_geometry("2560x1440+1920-1080"),
+            Some((2560, 1440))
+        );
+        assert_eq!(parse_xrandr_geometry("primary"), None);
     }
 
     #[test]

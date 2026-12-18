@@ -6,6 +6,7 @@
 //! focused on a profile (used by the shortcut's "Configure" action).
 
 mod app;
+mod dialogs;
 mod images;
 mod jobs;
 mod options;
