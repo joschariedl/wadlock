@@ -29,7 +29,7 @@ use crate::dialogs::{self, DialogHandle, DialogPoll};
 use crate::images::ImageCache;
 use crate::jobs::{self, JobHandle, JobPoll};
 use crate::theme::{self, *};
-use crate::widgets::{self, Btn, Icon, paint_icon, paint_logo, status_dot};
+use crate::widgets::{self, Btn, Icon, paint_focus_ring, paint_icon, paint_logo, status_dot};
 
 const REPO_URL: &str = "https://github.com/joschariedl/wadlock";
 
@@ -1773,7 +1773,7 @@ impl WadlockApp {
                     );
                     let link_width = icon_size + gap + galley.size().x;
                     let (rect, link) =
-                        ui.allocate_exact_size(vec2(link_width, 18.0), Sense::click());
+                        ui.allocate_exact_size(vec2(link_width, 24.0), Sense::click());
                     let hovered = link.hovered();
                     let color = if hovered { ACCENT_HOVER } else { HIGHLIGHT };
                     let icon_rect = egui::Rect::from_center_size(
@@ -2227,13 +2227,8 @@ fn nav_item(
     } else if response.hovered() || response.has_focus() {
         painter.rect_filled(rect, corner, alpha(TEXT, 12));
     }
-    if response.has_focus() && !selected {
-        painter.rect_stroke(
-            rect,
-            corner,
-            Stroke::new(1.0, alpha(ACCENT_HOVER, 120)),
-            StrokeKind::Inside,
-        );
+    if response.has_focus() {
+        paint_focus_ring(painter, rect, 11);
     }
     let icon_rect =
         egui::Rect::from_center_size(pos2(rect.min.x + 24.5, rect.center().y), Vec2::splat(17.0));

@@ -233,6 +233,11 @@ impl WadlockApp {
                 ui.add_space(4.0);
                 let search_id = egui::Id::unique("wadlock-library-search");
                 let focused = ui.memory(|memory| memory.has_focus(search_id));
+                let field_w = if self.ui.search.is_empty() {
+                    220.0
+                } else {
+                    251.0
+                };
                 egui::Frame::new()
                     .fill(if focused { alpha(ACCENT, 18) } else { INPUT })
                     .stroke(Stroke::new(
@@ -242,16 +247,36 @@ impl WadlockApp {
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(egui::Margin::symmetric(10, 8))
                     .show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.ui.search)
-                                .id(search_id)
-                                .frame(egui::Frame::NONE)
-                                .align(Align2::LEFT_CENTER)
-                                .hint_text(RichText::new("Search profiles").color(TEXT_FAINT))
-                                .font(theme::body(14.0))
-                                .desired_width(200.0)
-                                .margin(egui::Margin::symmetric(2, 0)),
-                        );
+                        ui.set_width(field_w);
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 7.0;
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                            paint_icon(ui.painter(), rect, Icon::Search, TEXT_FAINT);
+                            let response = ui.add(
+                                egui::TextEdit::singleline(&mut self.ui.search)
+                                    .id(search_id)
+                                    .frame(egui::Frame::NONE)
+                                    .align(Align2::LEFT_CENTER)
+                                    .hint_text(RichText::new("Search profiles").color(TEXT_FAINT))
+                                    .font(theme::body(14.0))
+                                    .desired_width(178.0)
+                                    .margin(egui::Margin::symmetric(2, 0)),
+                            );
+                            if response.has_focus()
+                                && ui.input(|i| i.key_pressed(egui::Key::Escape))
+                            {
+                                self.ui.search.clear();
+                            }
+                            if !self.ui.search.is_empty()
+                                && ui
+                                    .add(IconBtn::ghost(Icon::Close).size(24.0).icon_scale(0.38))
+                                    .on_hover_text("Clear search (Esc)")
+                                    .clicked()
+                            {
+                                self.ui.search.clear();
+                            }
+                        });
                     });
             });
         });
@@ -606,14 +631,15 @@ impl WadlockApp {
 
         let painter = ui.painter_at(rect.expand(1.0));
         let corner = CornerRadius::same(R_LG);
+        let focused = card_resp.has_focus();
         painter.rect(
             rect,
             corner,
             if hovered { CARD_HOVER } else { CARD },
             Stroke::new(
-                1.0,
-                if card_resp.has_focus() {
-                    alpha(ACCENT_HOVER, 190)
+                if focused { 2.0 } else { 1.0 },
+                if focused {
+                    HIGHLIGHT
                 } else if hovered {
                     alpha(ACCENT, 130)
                 } else {
@@ -764,6 +790,7 @@ fn action_tile(
     }
     let painter = ui.painter_at(rect.expand(1.0));
     let corner = CornerRadius::same(R_LG);
+    let focused = resp.has_focus();
     painter.rect(
         rect,
         corner,
@@ -773,9 +800,9 @@ fn action_tile(
             alpha(CARD, 140)
         },
         Stroke::new(
-            1.0,
-            if resp.has_focus() {
-                alpha(ACCENT_HOVER, 190)
+            if focused { 2.0 } else { 1.0 },
+            if focused {
+                HIGHLIGHT
             } else if hovered {
                 alpha(ACCENT, 140)
             } else {

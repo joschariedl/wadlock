@@ -18,6 +18,7 @@ WADlock is a front end for playing Doom mods with UZDoom without hand-writing la
 - **Checks before launch** — runs background compatibility checks for missing or invalid files, load-order conflicts, mixed game families and overlapping content without freezing the window.
 - **Makes settings easy** — exposes quick controls, all **538 UZDoom 5.0.4 options**, saved WAD/game/mod config entries, arbitrary custom cvars and automatically discovered options declared by loaded mods. Changes travel as `+cvar value` launch arguments, so WADlock never rewrites your UZDoom ini.
 - **Launches directly and integrates with the desktop** — spawns UZDoom without a shell, keeps a launch log, and can create validated `.desktop` shortcuts for one-click play from your application launcher.
+- **Accessible and keyboard-friendly** — AA-contrast muted text, legible disabled controls, 2 px pale-cyan keyboard focus rings, 24 px minimum icon targets, accent scrollbars, and search fields with a clear button (Esc also clears while focused).
 - **Stays local and source-built** — no accounts, telemetry or web view, and no precompiled WADlock binaries: Linux users build the app from source, while only UZDoom engines and Freedoom WADs are downloaded and verified.
 
 ---

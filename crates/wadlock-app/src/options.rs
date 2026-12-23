@@ -108,18 +108,8 @@ fn seg_kind(selected: bool) -> BtnKind {
 pub fn opt_bool(ui: &mut Ui, value: &mut Option<bool>, none_label: &str) -> bool {
     let mut changed = false;
     let current = *value;
-    if ui
-        .add(
-            Btn::new("Off")
-                .small()
-                .height(29.0)
-                .kind(seg_kind(current == Some(false))),
-        )
-        .clicked()
-    {
-        *value = Some(false);
-        changed = current != Some(false);
-    }
+    // This closure runs inside a right-to-left control slot, so add On first:
+    // the visual left-to-right order becomes [Inherit] [Off] [On].
     if ui
         .add(
             Btn::new("On")
@@ -131,6 +121,18 @@ pub fn opt_bool(ui: &mut Ui, value: &mut Option<bool>, none_label: &str) -> bool
     {
         *value = Some(true);
         changed = current != Some(true);
+    }
+    if ui
+        .add(
+            Btn::new("Off")
+                .small()
+                .height(29.0)
+                .kind(seg_kind(current == Some(false))),
+        )
+        .clicked()
+    {
+        *value = Some(false);
+        changed = current != Some(false);
     }
     if ui
         .add(

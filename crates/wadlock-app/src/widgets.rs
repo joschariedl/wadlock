@@ -451,6 +451,16 @@ const UZDOOM_LOGO_TRIANGLES: &[[(f32, f32); 3]] = &[
     [(0.94876, 0.02229), (1.00000, 0.78255), (0.94876, 0.80484)],
 ];
 
+/// WCAG-friendly 2 px keyboard focus ring drawn just outside a control.
+pub fn paint_focus_ring(painter: &Painter, rect: Rect, corner: u8) {
+    painter.rect_stroke(
+        rect.expand(2.0),
+        CornerRadius::same(corner.saturating_add(2)),
+        Stroke::new(2.0, HIGHLIGHT),
+        StrokeKind::Middle,
+    );
+}
+
 // ── Buttons ────────────────────────────────────────────────────────────────
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -666,15 +676,24 @@ impl Widget for Btn<'_> {
             pal.stroke
         };
         if !enabled {
-            fill = alpha(fill, (fill.a() as f32 * 0.5) as u8);
-            fg = alpha(pal.fg, 95);
+            match self.kind {
+                BtnKind::Primary => {
+                    fill = alpha(ACCENT, 76);
+                    fg = alpha(TEXT, 190);
+                }
+                BtnKind::Danger | BtnKind::DangerSolid => {
+                    fill = alpha(pal.fill, (pal.fill.a() as f32 * 0.6) as u8);
+                    fg = alpha(TEXT_MUTED, 190);
+                }
+                _ => {
+                    fill = alpha(pal.fill, (pal.fill.a() as f32 * 0.5) as u8);
+                    fg = alpha(TEXT_MUTED, 180);
+                }
+            }
             stroke_col = alpha(pal.stroke, (pal.stroke.a() as f32 * 0.55) as u8);
         }
-        if response.has_focus() && enabled && stroke_col == Color32::TRANSPARENT {
-            stroke_col = alpha(ACCENT_HOVER, 150);
-        }
 
-        let painter = ui.painter_at(rect.expand(1.0));
+        let painter = ui.painter_at(rect.expand(6.0));
         let corner = CornerRadius::same(self.corner);
         if fill.a() > 0 {
             painter.rect_filled(rect, corner, fill);
@@ -686,6 +705,9 @@ impl Widget for Btn<'_> {
                 Stroke::new(1.0, stroke_col),
                 StrokeKind::Inside,
             );
+        }
+        if response.has_focus() && enabled {
+            paint_focus_ring(&painter, rect, self.corner);
         }
 
         let center = rect.center();
@@ -778,14 +800,16 @@ impl Widget for IconBtn {
             pal.stroke
         };
         if !enabled {
-            fill = alpha(fill, (fill.a() as f32 * 0.5) as u8);
-            fg = alpha(pal.fg, 90);
+            if self.kind == BtnKind::Primary {
+                fill = alpha(ACCENT, 70);
+                fg = alpha(TEXT, 180);
+            } else {
+                fill = alpha(pal.fill, (pal.fill.a() as f32 * 0.5) as u8);
+                fg = alpha(pal.fg, 140);
+            }
             stroke_col = alpha(pal.stroke, (pal.stroke.a() as f32 * 0.55) as u8);
         }
-        if response.has_focus() && enabled && stroke_col == Color32::TRANSPARENT {
-            stroke_col = alpha(ACCENT_HOVER, 150);
-        }
-        let painter = ui.painter_at(rect.expand(1.0));
+        let painter = ui.painter_at(rect.expand(6.0));
         let corner = CornerRadius::same(if self.size >= 40.0 { 12 } else { 9 });
         if fill.a() > 0 {
             painter.rect_filled(rect, corner, fill);
@@ -797,6 +821,9 @@ impl Widget for IconBtn {
                 Stroke::new(1.0, stroke_col),
                 StrokeKind::Inside,
             );
+        }
+        if response.has_focus() && enabled {
+            paint_focus_ring(&painter, rect, if self.size >= 40.0 { 12 } else { 9 });
         }
         let is = self.size * self.icon_scale;
         paint_icon(
@@ -960,7 +987,7 @@ pub fn toggle(ui: &mut Ui, on: bool) -> Response {
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let painter = ui.painter();
+    let painter = ui.painter_at(rect.expand(6.0));
     let corner = CornerRadius::same(12);
     let track = if on {
         if response.hovered() {
@@ -990,12 +1017,7 @@ pub fn toggle(ui: &mut Ui, on: bool) -> Response {
         );
     }
     if response.has_focus() {
-        painter.rect_stroke(
-            rect.expand(2.0),
-            CornerRadius::same(14),
-            Stroke::new(1.0, alpha(ACCENT_HOVER, 140)),
-            StrokeKind::Outside,
-        );
+        paint_focus_ring(&painter, rect, 12);
     }
     let knob_x = if on {
         rect.max.x - 12.0
@@ -1016,7 +1038,7 @@ pub fn favorite_button(ui: &mut Ui, favorite: bool) -> Response {
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let painter = ui.painter();
+    let painter = ui.painter_at(rect.expand(6.0));
     let corner = CornerRadius::same(10);
     let fill = if favorite {
         alpha(HIGHLIGHT, 44)
@@ -1043,8 +1065,11 @@ pub fn favorite_button(ui: &mut Ui, favorite: bool) -> Response {
         ),
         StrokeKind::Inside,
     );
+    if response.has_focus() {
+        paint_focus_ring(&painter, rect, 10);
+    }
     paint_icon(
-        painter,
+        &painter,
         Rect::from_center_size(rect.center(), Vec2::splat(17.0)),
         if favorite {
             Icon::StarFilled

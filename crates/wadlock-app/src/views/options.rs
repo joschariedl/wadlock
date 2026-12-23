@@ -534,7 +534,7 @@ fn search_field(ui: &mut Ui, text: &mut String, width: f32) {
                 ui.spacing_mut().item_spacing.x = 7.0;
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
                 paint_icon(ui.painter(), rect, Icon::Search, TEXT_FAINT);
-                ui.add(
+                let response = ui.add(
                     TextEdit::singleline(text)
                         .id(field_id)
                         .frame(Frame::NONE)
@@ -546,10 +546,13 @@ fn search_field(ui: &mut Ui, text: &mut String, width: f32) {
                         .desired_width(width)
                         .margin(Margin::symmetric(2, 0)),
                 );
+                if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    text.clear();
+                }
                 if !text.is_empty()
                     && ui
-                        .add(IconBtn::ghost(Icon::Close).size(22.0).icon_scale(0.38))
-                        .on_hover_text("Clear search")
+                        .add(IconBtn::ghost(Icon::Close).size(24.0).icon_scale(0.38))
+                        .on_hover_text("Clear search (Esc)")
                         .clicked()
                 {
                     text.clear();

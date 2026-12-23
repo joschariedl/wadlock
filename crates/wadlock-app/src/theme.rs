@@ -36,7 +36,7 @@ pub const INFO: Color32 = Color32::from_rgb(110, 219, 234);
 
 pub const TEXT: Color32 = UZDOOM_OFFWHITE;
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(168, 184, 194);
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(112, 136, 149);
+pub const TEXT_FAINT: Color32 = Color32::from_rgb(128, 153, 168);
 /// Foreground for content placed on the cyan accent (buttons, pills, toggles).
 pub const ON_ACCENT: Color32 = UZDOOM_TEAL;
 
