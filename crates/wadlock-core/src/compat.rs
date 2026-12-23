@@ -274,7 +274,7 @@ pub fn check_profile(
                     Severity::Info,
                     "pk7-uninspected",
                     format!("PK7 archive: {}", m.name),
-                    "Wadlock cannot inspect 7z-based PK7 contents yet, but UZDoom can load it.",
+                    "WADlock cannot inspect 7z-based PK7 contents yet, but UZDoom can load it.",
                 ));
             }
         }

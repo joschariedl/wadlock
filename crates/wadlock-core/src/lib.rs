@@ -1,4 +1,4 @@
-//! Wadlock core: a GUI-free library for managing UZDoom, IWADs, mods,
+//! WADlock core: a GUI-free library for managing UZDoom, IWADs, mods,
 //! load orders, launch plans, artwork and desktop entries.
 //!
 //! The crate is intentionally free of GUI dependencies so everything here can

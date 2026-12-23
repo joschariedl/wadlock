@@ -894,7 +894,7 @@ impl WadlockApp {
                 if report.issues.is_empty() {
                     ui.label(
                         RichText::new(
-                            "Nothing looks wrong. Wadlock compared WAD headers, map families, actor names and shared resource names. These checks are advisory — the engine has the final word.",
+                            "Nothing looks wrong. WADlock compared WAD headers, map families, actor names and shared resource names. These checks are advisory — the engine has the final word.",
                         )
                         .font(theme::body(13.0))
                         .color(TEXT_MUTED),
@@ -1271,7 +1271,7 @@ impl WadlockApp {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(
-                        "Isolated configs are created from your global ini the first time this profile launches. Neither file is rewritten by Wadlock's settings — those are passed at launch.",
+                        "Isolated configs are created from your global ini the first time this profile launches. Neither file is rewritten by WADlock's settings — those are passed at launch.",
                     )
                     .font(theme::body(12.0))
                     .color(TEXT_FAINT),
@@ -1440,7 +1440,7 @@ impl WadlockApp {
             } else {
                 if stale {
                     ui.label(
-                        RichText::new("The shortcut file was removed outside Wadlock. Create it again below.")
+                        RichText::new("The shortcut file was removed outside WADlock. Create it again below.")
                             .font(theme::body(12.5))
                             .color(WARNING),
                     );
@@ -1461,7 +1461,7 @@ impl WadlockApp {
             ui.add_space(8.0);
             ui.label(
                 RichText::new(
-                    "The entry calls `wadlock --launch <profile-id>` so no shell command is stored in the file. Its Configure action opens this page. Wadlock validates it with desktop-file-validate and updates the launcher database.",
+                    "The entry calls `wadlock --launch <profile-id>` so no shell command is stored in the file. Its Configure action opens this page. WADlock validates it with desktop-file-validate and updates the launcher database.",
                 )
                 .font(theme::body(12.0))
                 .color(TEXT_FAINT),
@@ -1500,7 +1500,7 @@ impl WadlockApp {
             bullet(
                 ui,
                 Icon::Info,
-                "Settings travel as +cvar value arguments, so neither the global ini nor UZDoom's menu are rewritten by Wadlock.",
+                "Settings travel as +cvar value arguments, so neither the global ini nor UZDoom's menu are rewritten by WADlock.",
             );
             bullet(
                 ui,
@@ -1510,7 +1510,7 @@ impl WadlockApp {
             bullet(
                 ui,
                 Icon::Info,
-                "Each launch appends its command and UZDoom output to Wadlock's log, which is handy when a desktop shortcut misbehaves.",
+                "Each launch appends its command and UZDoom output to WADlock's log, which is handy when a desktop shortcut misbehaves.",
             );
             ui.add_space(6.0);
             if ui
@@ -1762,7 +1762,7 @@ impl WadlockApp {
                                             ui.add(
                                                 Label::new(
                                                     RichText::new(
-                                                        "Banner sources: TITLEPIC, TITLE, INTERPIC. Icon sources: M_DOOM, M_HTIC, M_HEXEN, M_STRIFE, M_CHEX. Wadlock reads them from your enabled mods in reverse load order, then the IWAD, using the game palette.",
+                                                        "Banner sources: TITLEPIC, TITLE, INTERPIC. Icon sources: M_DOOM, M_HTIC, M_HEXEN, M_STRIFE, M_CHEX. WADlock reads them from your enabled mods in reverse load order, then the IWAD, using the game palette.",
                                                     )
                                                     .font(theme::body(13.0))
                                                     .color(TEXT_MUTED),
@@ -1846,7 +1846,7 @@ impl WadlockApp {
                                 ui.add(
                                     Label::new(
                                         RichText::new(
-                                            "Custom images: PNG, JPG or WebP up to 64 MB. They are centre-cropped to fit and stored as PNG inside Wadlock's artwork folder.",
+                                            "Custom images: PNG, JPG or WebP up to 64 MB. They are centre-cropped to fit and stored as PNG inside WADlock's artwork folder.",
                                         )
                                         .font(theme::body(11.5))
                                         .color(TEXT_FAINT),
@@ -1889,7 +1889,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "Deletes this profile and its desktop shortcut from Wadlock. The saves folder and artwork stay on disk, so nothing is lost by accident. Files in the loadout are never touched.",
+                            "Deletes this profile and its desktop shortcut from WADlock. The saves folder and artwork stay on disk, so nothing is lost by accident. Files in the loadout are never touched.",
                         )
                         .font(theme::body(12.5))
                         .color(TEXT_FAINT),

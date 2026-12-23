@@ -1,6 +1,6 @@
 //! Conservative WAD/PK3 inspection.
 //!
-//! Wadlock only reads headers and lump directories here. It never executes
+//! WADlock only reads headers and lump directories here. It never executes
 //! anything from a mod, and every offset is bounds-checked against the file.
 
 use std::collections::BTreeSet;
@@ -134,7 +134,7 @@ pub fn inspect_mod(path: &Path) -> ModInfo {
         },
         ModKind::Pk7 => {
             info.error = Some(
-                "PK7 archives cannot be inspected by Wadlock yet; they will still load in UZDoom."
+                "PK7 archives cannot be inspected by WADlock yet; they will still load in UZDoom."
                     .to_string(),
             );
         }

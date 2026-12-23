@@ -1,6 +1,6 @@
 //! Desktop entry (.desktop) generation for profiles.
 //!
-//! The entry invokes Wadlock itself with `--launch <profile-id>`, so no shell
+//! The entry invokes WADlock itself with `--launch <profile-id>`, so no shell
 //! command line is stored in the desktop file and profile IDs are validated.
 
 use std::fs;
@@ -72,7 +72,7 @@ pub fn render_desktop_entry(profile: &Profile, exe: &Path, icon: &Path) -> Resul
     }
     let exe_str = exe
         .to_str()
-        .context("Wadlock executable path is not valid UTF-8")?;
+        .context("WADlock executable path is not valid UTF-8")?;
     let icon_str = icon.to_str().context("Icon path is not valid UTF-8")?;
     if icon_str.contains('\n') || icon_str.contains('\r') {
         bail!("Icon path contains a newline.");
@@ -109,8 +109,8 @@ Keywords=Doom;UZDoom;WAD;Mod;Freedoom;\n\
 StartupNotify=false\n\
 StartupWMClass=uzdoom\n\
 Actions=Configure;\n\
-X-Wadlock-Managed=true\n\
-X-Wadlock-Profile={id}\n\
+X-WADlock-Managed=true\n\
+X-WADlock-Profile={id}\n\
 \n\
 [Desktop Action Configure]\n\
 Name=Configure in {APP_NAME}\n\
@@ -126,7 +126,7 @@ pub fn install_desktop(
     paths: &AppPaths,
 ) -> Result<PathBuf> {
     if !exe.is_file() {
-        bail!("Wadlock executable not found at {}", exe.display());
+        bail!("WADlock executable not found at {}", exe.display());
     }
     if !icon.is_file() {
         bail!("Profile icon not found at {}", icon.display());
@@ -191,14 +191,14 @@ fn find_tool(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// Remove only files Wadlock itself creates, and only inside its desktop dir.
+/// Remove only files WADlock itself creates, and only inside its desktop dir.
 pub fn remove_desktop(paths: &AppPaths, desktop_file: &Path) -> Result<bool> {
     let Some(name) = desktop_file.file_name().and_then(|n| n.to_str()) else {
         return Ok(false);
     };
     if !name.starts_with("wadlock-") || !name.ends_with(".desktop") {
         bail!(
-            "Refusing to remove a non-Wadlock desktop file: {}",
+            "Refusing to remove a non-WADlock desktop file: {}",
             desktop_file.display()
         );
     }
@@ -283,6 +283,7 @@ mod tests {
         assert!(text.contains("--launch \"12345678-aaaa-bbbb-cccc-1234567890ab\""));
         assert!(!text.contains("Second line"));
         assert!(text.contains("[Desktop Action Configure]"));
+        assert!(text.contains("Name=Configure in WADlock"));
         assert!(text.contains(&format!("Icon={}", icon.display())));
 
         let installed = install_desktop(&profile, &exe, &icon, &paths).unwrap();

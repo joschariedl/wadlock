@@ -1,6 +1,6 @@
 //! Artwork pipeline.
 //!
-//! The best artwork for a Doom mod is usually already inside it. Wadlock reads
+//! The best artwork for a Doom mod is usually already inside it. WADlock reads
 //! TITLEPIC / M_DOOM from the selected IWAD or the last loaded mod, decodes the
 //! Doom picture format with the IWAD palette, and composes a 16:9 library
 //! banner and a square launcher icon. Missing art gets a deterministic,
@@ -177,7 +177,7 @@ fn title_text(mod_paths: &[PathBuf], iwad_path: Option<&Path>) -> String {
                 .and_then(|p| p.file_name())
                 .and_then(|n| n.to_str())
         })
-        .unwrap_or("Wadlock")
+        .unwrap_or("WADlock")
         .to_string()
 }
 

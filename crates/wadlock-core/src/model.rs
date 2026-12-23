@@ -10,7 +10,7 @@ use crate::util::now_unix;
 
 pub const STATE_VERSION: u32 = 1;
 pub const FLATPAK_APP_ID: &str = "org.zdoom.UZDoom";
-pub const APP_NAME: &str = "Wadlock";
+pub const APP_NAME: &str = "WADlock";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppState {
@@ -331,7 +331,7 @@ pub enum ProfileSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ConfigMode {
-    /// Use Wadlock's shared UZDoom ini, and global cvar settings.
+    /// Use WADlock's shared UZDoom ini, and global cvar settings.
     #[default]
     Global,
     /// Use a private ini copy under the profile folder.
@@ -385,7 +385,7 @@ pub enum ModKind {
     Wad,
     /// .pk3, .ipk3, .pke, .zip — zip-based GZDoom archives.
     Archive,
-    /// .pk7 — 7z-based archive. UZDoom can load it, Wadlock cannot inspect it.
+    /// .pk7 — 7z-based archive. UZDoom can load it, WADlock cannot inspect it.
     Pk7,
     /// .deh / .bex DeHackEd patches. Loaded with `-deh` instead of `-file`.
     Dehacked,

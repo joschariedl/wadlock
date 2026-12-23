@@ -1,4 +1,4 @@
-//! Small, dependency-light helpers shared across Wadlock.
+//! Small, dependency-light helpers shared across WADlock.
 
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
@@ -213,7 +213,7 @@ pub fn single_line(input: &str, max_chars: usize) -> String {
 }
 
 /// IDs become directory names, so keep them to a conservative charset. The
-/// UUIDs Wadlock generates always satisfy this.
+/// UUIDs WADlock generates always satisfy this.
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -280,12 +280,12 @@ pub fn open_url(url: &str) -> Result<()> {
 }
 
 /// Best-effort desktop notification for failures that happen outside the GUI
-/// (for example when a .desktop entry launches Wadlock in headless mode).
+/// (for example when a .desktop entry launches WADlock in headless mode).
 pub fn notify_failure(summary: &str, body: &str) {
     #[cfg(target_os = "linux")]
     {
         let _ = Command::new("notify-send")
-            .arg("--app-name=Wadlock")
+            .arg("--app-name=WADlock")
             .arg(summary)
             .arg(body)
             .stdin(Stdio::null())

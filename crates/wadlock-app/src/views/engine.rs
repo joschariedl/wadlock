@@ -170,7 +170,7 @@ impl WadlockApp {
                 let note = match current {
                     EngineKind::Auto => "tries System → AppImage → Flatpak",
                     EngineKind::Flatpak => "always uses the Flatpak from Flathub",
-                    EngineKind::AppImage => "always uses Wadlock's official AppImage",
+                    EngineKind::AppImage => "always uses WADlock's official AppImage",
                     EngineKind::System => "always uses the uzdoom binary you point at",
                 };
                 ui.label(RichText::new(note).font(theme::body(12.5)).color(TEXT_FAINT));
@@ -188,7 +188,7 @@ impl WadlockApp {
     }
 
     /// Update .desktop entries if any profiles have them, so a changed engine
-    /// choice never leaves a stale notice. (Entries invoke Wadlock, which
+    /// choice never leaves a stale notice. (Entries invoke WADlock, which
     /// resolves the engine at launch; this is only a cheap consistency check.)
     fn refresh_desktop_notice(&mut self) {}
 
@@ -384,7 +384,7 @@ impl WadlockApp {
                 );
             } else {
                 ui.label(
-                    RichText::new("Not downloaded yet. Wadlock stores it in its own data folder.")
+                    RichText::new("Not downloaded yet. WADlock stores it in its own data folder.")
                         .font(theme::body(13.0))
                         .color(TEXT_MUTED),
                 );
@@ -441,7 +441,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Wadlock downloads the AppImage from the UZDoom/UZDoom GitHub release, verifies it against the SHA-256 digest published by GitHub, marks it executable and selects it as the engine. Portable and independent of Flatpak.",
+                        "WADlock downloads the AppImage from the UZDoom/UZDoom GitHub release, verifies it against the SHA-256 digest published by GitHub, marks it executable and selects it as the engine. Portable and independent of Flatpak.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -736,7 +736,7 @@ impl WadlockApp {
         ui.add_space(2.0);
         ui.label(
             RichText::new(
-                "Freedoom is a complete, free Doom-compatible game. Phase 2 is the right pick for most Doom 2 mods; Phase 1 matches Doom 1 / Ultimate Doom episode mods; FreeDM is a deathmatch-only game. Each download is unzipped in memory and only the verified WAD is written to Wadlock's WAD folder.",
+                "Freedoom is a complete, free Doom-compatible game. Phase 2 is the right pick for most Doom 2 mods; Phase 1 matches Doom 1 / Ultimate Doom episode mods; FreeDM is a deathmatch-only game. Each download is unzipped in memory and only the verified WAD is written to WADlock's WAD folder.",
             )
             .font(theme::body(12.5))
             .color(TEXT_FAINT),
@@ -931,7 +931,7 @@ impl WadlockApp {
                                 .on_hover_text(if downloaded {
                                     "Delete the downloaded WAD file from disk and unregister it"
                                 } else {
-                                    "Remove from Wadlock (the file stays on disk)"
+                                    "Remove from WADlock (the file stays on disk)"
                                 })
                                 .clicked()
                             {
@@ -1119,7 +1119,7 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.label(
                 RichText::new(
-                    "Wadlock never fetches games from third-party sites. Here is how to play more than Freedoom, the free way or with games you own.",
+                    "WADlock never fetches games from third-party sites. Here is how to play more than Freedoom, the free way or with games you own.",
                 )
                 .font(theme::body(13.0))
                 .color(TEXT_FAINT),

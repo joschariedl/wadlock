@@ -1,12 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
-  <title>Wadlock</title>
-  <desc>Wadlock app icon: a UZDoom-cyan tile with a deep-teal padlock whose body contains the UZDoom emblem. The UZDoom emblem is adapted from "UZDoom Logo - Flat" by The UZDoom Team (designed by Carlos "Cardboard Marty" Sanchez), licensed CC BY-SA 4.0; see assets/BRANDING-NOTICE.md.</desc>
+  <title>WADlock</title>
+  <desc>WADlock app icon: a UZDoom-cyan tile with a deep-teal padlock whose body contains the UZDoom emblem. The UZDoom emblem is adapted from "UZDoom Logo - Flat" by The UZDoom Team (designed by Carlos "Cardboard Marty" Sanchez), licensed CC BY-SA 4.0; see assets/BRANDING-NOTICE.md.</desc>
   <!--
     Adapted from UZDoom branding/UZDoom Flat.svg
     Copyright 2025 The UZDoom Team; logo designed by Carlos "Cardboard Marty" Sanchez.
     Licensed under CC BY-SA 4.0: https://creativecommons.org/licenses/by-sa/4.0/
     Changes: recolored with the official UZDoom palette, scaled and embedded inside the
-    Wadlock padlock body in place of the play triangle. This icon is CC BY-SA 4.0.
+    WADlock padlock body in place of the play triangle. This icon is CC BY-SA 4.0.
   -->
   <defs>
     <clipPath id="tile">

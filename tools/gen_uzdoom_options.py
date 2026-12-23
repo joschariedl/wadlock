@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate Wadlock's bundled UZDoom options catalog.
+"""Generate WADlock's bundled UZDoom options catalog.
 
 The catalog is built from a UZDoom release's own metadata so the GUI mirrors
 the engine's menus instead of maintaining a hand-written list:
@@ -17,7 +17,7 @@ Usage:
       --cvarsearch cvarsearch.txt \
       --out crates/wadlock-core/assets/uzdoom-options.json
 
-The generated JSON is checked in, so building Wadlock does not need UZDoom's
+The generated JSON is checked in, so building WADlock does not need UZDoom's
 sources. Re-run this script when bumping the supported UZDoom version.
 """
 import argparse
@@ -809,7 +809,7 @@ def generate(menudef_path, lang_path, cvarsearch_path, version):
         if cat_id == "video":
             # vid_defwidth / vid_defheight are driven by the resolution picker rather
             # than MenuDef rows, but they are real archived cvars and belong here so the
-            # browser can edit them (mapped to Wadlock's Resolution setting).
+            # browser can edit them (mapped to WADlock's Resolution setting).
             direct = [
                 {
                     "kw": "slider",
@@ -819,7 +819,7 @@ def generate(menudef_path, lang_path, cvarsearch_path, version):
                     "max": 16384.0,
                     "step": 1.0,
                     "decimals": 0,
-                    "tooltip": "Native display width in pixels (vid_defwidth). Wadlock's Resolution setting writes both width and height. On a Wayland desktop with fractional scaling, use your monitor's native resolution to avoid a clipped fullscreen window.",
+                    "tooltip": "Native display width in pixels (vid_defwidth). WADlock's Resolution setting writes both width and height. On a Wayland desktop with fractional scaling, use your monitor's native resolution to avoid a clipped fullscreen window.",
                 },
                 {
                     "kw": "slider",
@@ -829,7 +829,7 @@ def generate(menudef_path, lang_path, cvarsearch_path, version):
                     "max": 16384.0,
                     "step": 1.0,
                     "decimals": 0,
-                    "tooltip": "Native display height in pixels (vid_defheight). Wadlock's Resolution setting writes both width and height. On a Wayland desktop with fractional scaling, use your monitor's native resolution to avoid a clipped fullscreen window.",
+                    "tooltip": "Native display height in pixels (vid_defheight). WADlock's Resolution setting writes both width and height. On a Wayland desktop with fractional scaling, use your monitor's native resolution to avoid a clipped fullscreen window.",
                 },
             ] + direct
         for gname, gtarget in EXTRA_GROUPS.get(target, []):

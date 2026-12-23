@@ -22,7 +22,7 @@ use crate::util::{atomic_write, ensure_dir};
 pub const GITHUB_LATEST_URL: &str = "https://api.github.com/repos/UZDoom/UZDoom/releases/latest";
 pub const FREEDOOM_CATALOG_URL: &str = "https://freedoom.github.io/download.json";
 const USER_AGENT: &str = concat!(
-    "Wadlock/",
+    "WADlock/",
     env!("CARGO_PKG_VERSION"),
     " (native Doom launcher)"
 );
@@ -436,7 +436,7 @@ fn set_executable(path: &Path) -> Result<()> {
 }
 
 /// Download and verify the UZDoom AppImage for a release. Returns the path of
-/// the executable AppImage inside Wadlock's engine folder.
+/// the executable AppImage inside WADlock's engine folder.
 pub fn install_uzdoom_appimage(
     paths: &AppPaths,
     release: &UzdoomRelease,
@@ -445,7 +445,7 @@ pub fn install_uzdoom_appimage(
     cancel: &dyn Fn() -> bool,
 ) -> Result<PathBuf> {
     let expected = asset.sha256().context(
-        "GitHub did not publish a SHA-256 digest for this AppImage, so Wadlock will not run it.",
+        "GitHub did not publish a SHA-256 digest for this AppImage, so WADlock will not run it.",
     )?;
     let version = release.version();
     if version.is_empty() {
@@ -488,7 +488,7 @@ pub fn install_uzdoom_appimage(
 }
 
 /// Download Freedoom, extract only the requested IWAD from the zip, verify the
-/// IWAD's SHA-256, and store it in Wadlock's WAD folder.
+/// IWAD's SHA-256, and store it in WADlock's WAD folder.
 pub fn install_freedoom(
     paths: &AppPaths,
     wad: &FreedoomWad,

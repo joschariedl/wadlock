@@ -1,4 +1,4 @@
-//! Wadlock's visual language: a dark blue-teal obsidian palette with UZDoom
+//! WADlock's visual language: a dark blue-teal obsidian palette with UZDoom
 //! cyan accents, Barlow typography, and compact, rounded surfaces.
 
 use std::sync::Arc;

@@ -18,7 +18,7 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.label(
                 RichText::new(
-                    "Application preferences, where Wadlock keeps your library on disk, and information about the app. UZDoom engine and profile options live in UZDoom Options.",
+                    "Application preferences, where WADlock keeps your library on disk, and information about the app. UZDoom engine and profile options live in UZDoom Options.",
                 )
                 .font(theme::body(13.5))
                 .color(TEXT_FAINT),
@@ -58,7 +58,7 @@ impl WadlockApp {
                         None => "No single display could be detected (multi-monitor setup or no queryable display). Only an explicit Resolution sets the window size; no display position is pinned.".to_string(),
                     };
                     let help = format!(
-                        "UZDoom normally creates its SDL window at 80% of the display. With fractional scaling on Wayland/XWayland that can leave the game cut off with black bars on the right and bottom. While this is on (the default), Wadlock passes win_w / win_h from the profile's Resolution, or from the single detected display in fullscreen, plus win_x = 0 and win_y = 0 in fullscreen. {display_line} Turn this off to let UZDoom choose its own window size and position."
+                        "UZDoom normally creates its SDL window at 80% of the display. With fractional scaling on Wayland/XWayland that can leave the game cut off with black bars on the right and bottom. While this is on (the default), WADlock passes win_w / win_h from the profile's Resolution, or from the single detected display in fullscreen, plus win_x = 0 and win_y = 0 in fullscreen. {display_line} Turn this off to let UZDoom choose its own window size and position."
                     );
                     let mut new_value = fix_on;
                     setting_row(
@@ -103,7 +103,7 @@ impl WadlockApp {
                     ui.add_space(1.0);
                     ui.label(
                         RichText::new(
-                            "Wadlock follows the XDG base directories on Linux and keeps everything in plain files you can inspect or back up.",
+                            "WADlock follows the XDG base directories on Linux and keeps everything in plain files you can inspect or back up.",
                         )
                         .font(theme::body(12.5))
                         .color(TEXT_FAINT),
@@ -188,7 +188,7 @@ impl WadlockApp {
                         ui.add_space(6.0);
                         ui.vertical(|ui| {
                             ui.label(
-                                RichText::new("Wadlock")
+                                RichText::new("WADlock")
                                     .font(theme::display_bold(25.0))
                                     .color(TEXT),
                             );
@@ -228,7 +228,7 @@ impl WadlockApp {
                     );
                     about_bullet(
                         ui,
-                        "Branding: the padlock icon contains an adapted UZDoom emblem, © 2025 The UZDoom Team (designed by Carlos \"Cardboard Marty\" Sanchez), licensed under CC BY-SA 4.0 and recoloured with UZDoom's official palette. Wadlock is an independent project, not affiliated with or endorsed by the UZDoom Team.",
+                        "Branding: the padlock icon contains an adapted UZDoom emblem, © 2025 The UZDoom Team (designed by Carlos \"Cardboard Marty\" Sanchez), licensed under CC BY-SA 4.0 and recoloured with UZDoom's official palette. WADlock is an independent project, not affiliated with or endorsed by the UZDoom Team.",
                     );
                     ui.add_space(10.0);
                     let (divider, _) =

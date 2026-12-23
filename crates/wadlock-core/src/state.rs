@@ -49,7 +49,7 @@ pub fn load_state(paths: &AppPaths) -> Result<LoadedState> {
 
     if state.version > STATE_VERSION {
         bail!(
-            "This library was created by a newer Wadlock version (state version {}). Refusing to overwrite it.",
+            "This library was created by a newer WADlock version (state version {}). Refusing to overwrite it.",
             state.version
         );
     }

@@ -762,7 +762,7 @@ impl WadlockApp {
     pub(crate) fn refresh_desktop_entry(&mut self, profile_id: &str) -> anyhow::Result<PathBuf> {
         let icon = library::ensure_profile_icon(&mut self.state, &self.paths, profile_id)?;
         let exe = std::env::current_exe().map_err(|err| {
-            anyhow::anyhow!("Cannot locate the running Wadlock executable: {err}")
+            anyhow::anyhow!("Cannot locate the running WADlock executable: {err}")
         })?;
         let profile = self
             .state
@@ -799,7 +799,7 @@ impl WadlockApp {
                 self.alert(
                     "Couldn't create the desktop shortcut",
                     format!(
-                        "{err:#}\n\nWadlock needs desktop-file-validate (desktop-file-utils) to check the entry before installing it."
+                        "{err:#}\n\nWADlock needs desktop-file-validate (desktop-file-utils) to check the entry before installing it."
                     ),
                 );
             }
@@ -1423,7 +1423,7 @@ impl WadlockApp {
                         "The latest UZDoom release has no Linux x86_64 AppImage.".to_string()
                     })?;
                     if asset.sha256().is_none() {
-                        return Err("GitHub published no SHA-256 digest for this AppImage, so Wadlock refuses to download and run it.".to_string());
+                        return Err("GitHub published no SHA-256 digest for this AppImage, so WADlock refuses to download and run it.".to_string());
                     }
                     let version = release.version();
                     progress.set_stage(format!("Downloading UZDoom {version} AppImage"));
@@ -1915,7 +1915,7 @@ impl WadlockApp {
                         ui.add_space(8.0);
                         ui.label(
                             RichText::new(format!(
-                                "\u{201c}{name}\u{201d} will be unregistered from Wadlock. The file stays exactly where it is on disk. Profiles that still use it must be changed or deleted first."
+                                "\u{201c}{name}\u{201d} will be unregistered from WADlock. The file stays exactly where it is on disk. Profiles that still use it must be changed or deleted first."
                             ))
                             .font(theme::body(14.0))
                             .color(TEXT_MUTED),
@@ -1935,7 +1935,7 @@ impl WadlockApp {
                         ui.add_space(8.0);
                         ui.label(
                             RichText::new(format!(
-                                "\u{201c}{name}\u{201d} was downloaded by Wadlock. Deleting it removes {} from disk. Any profile using it will stop working until you reinstall it.",
+                                "\u{201c}{name}\u{201d} was downloaded by WADlock. Deleting it removes {} from disk. Any profile using it will stop working until you reinstall it.",
                                 path.display()
                             ))
                             .font(theme::body(14.0))
@@ -1978,7 +1978,7 @@ impl WadlockApp {
         }
     }
 
-    /// Delete an IWAD file that lives in Wadlock's own WAD folder.
+    /// Delete an IWAD file that lives in WADlock's own WAD folder.
     fn release_downloaded_wad(&mut self, iwad_id: &str, path: &Path) -> anyhow::Result<()> {
         let wads_dir = std::fs::canonicalize(&self.paths.wads_dir)
             .unwrap_or_else(|_| self.paths.wads_dir.clone());
@@ -1986,7 +1986,7 @@ impl WadlockApp {
             .parent()
             .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
         if file_dir.as_deref() != Some(wads_dir.as_path()) {
-            anyhow::bail!("Refusing to delete a file outside Wadlock's WAD folder.");
+            anyhow::bail!("Refusing to delete a file outside WADlock's WAD folder.");
         }
         let used = self
             .state

@@ -1,7 +1,7 @@
 //! Discover custom options declared by loaded WADs and mods.
 //!
 //! Mods can define their own console variables (`CVARINFO`) and present them in
-//! menus (`MENUDEF`) with labels/choices/ranges from `LANGUAGE` files. Wadlock
+//! menus (`MENUDEF`) with labels/choices/ranges from `LANGUAGE` files. WADlock
 //! reads those lumps from the profile's enabled mods (read-only, bounded) so
 //! WAD/mod options are available in the profile's options browser immediately,
 //! without waiting for UZDoom to save them into its ini first.

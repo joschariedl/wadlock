@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Wadlock installer / uninstaller.
+# WADlock installer / uninstaller.
 #
-# Wadlock's Linux build is source-only: no precompiled binaries are distributed
+# WADlock's Linux build is source-only: no precompiled binaries are distributed
 # or downloaded. This script builds target/release/wadlock from a local source
 # checkout with Cargo (or reuses the local release build with --no-build), then
 # installs per-user by default:
@@ -32,9 +32,9 @@ die() {
 
 usage() {
     cat <<'EOF'
-Wadlock installer
+WADlock installer
 
-Wadlock's Linux build is source-only: there are no precompiled release binaries.
+WADlock's Linux build is source-only: there are no precompiled release binaries.
 This script builds target/release/wadlock from this checkout with Cargo, then
 installs it with an application-menu entry, icons and the branding notice.
 
@@ -233,10 +233,10 @@ if [ "$UNINSTALL" -eq 1 ]; then
         fi
     done
     if [ "$removed" -eq 0 ]; then
-        info "No Wadlock installation was found in $BIN_DIR or $APPS_DIR."
+        info "No WADlock installation was found in $BIN_DIR or $APPS_DIR."
     else
         refresh_caches
-        info "Uninstalled Wadlock. Your library and game data were left untouched."
+        info "Uninstalled WADlock. Your library and game data were left untouched."
     fi
     exit 0
 fi
@@ -252,7 +252,7 @@ is_source_tree() {
         [ -f "$SCRIPT_DIR/assets/BRANDING-NOTICE.md" ]
 }
 
-is_source_tree || die "Run this script from a Wadlock source checkout. Clone it and build locally:
+is_source_tree || die "Run this script from a WADlock source checkout. Clone it and build locally:
     git clone ${SOURCE_URL}.git
     cd wadlock
     ./install.sh"
@@ -266,7 +266,7 @@ if [ "$NO_BUILD" -eq 1 ]; then
     [ -x "$BINARY_SRC" ] || die "--no-build was given but $BINARY_SRC does not exist. Run ./install.sh without --no-build first."
 else
     command -v cargo >/dev/null 2>&1 || die "cargo was not found. Install Rust 1.92 or newer from https://rustup.rs, then run ./install.sh again."
-    info "Building Wadlock in release mode from $SCRIPT_DIR ..."
+    info "Building WADlock in release mode from $SCRIPT_DIR ..."
     (cd "$SCRIPT_DIR" && cargo build --release --locked)
     [ -x "$BINARY_SRC" ] || die "The build finished but $BINARY_SRC was not produced."
 fi
@@ -274,7 +274,7 @@ fi
 VERSION_OUTPUT="$("$BINARY_SRC" --version 2>/dev/null || true)"
 case "$VERSION_OUTPUT" in
     "wadlock "*) ;;
-    *) die "The built file does not look like a Wadlock binary (--version returned: $VERSION_OUTPUT)." ;;
+    *) die "The built file does not look like a WADlock binary (--version returned: $VERSION_OUTPUT)." ;;
 esac
 DETECTED_VERSION="${VERSION_OUTPUT#wadlock }"
 
@@ -345,7 +345,7 @@ if [ "$NO_DESKTOP" -eq 0 ]; then
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=Wadlock
+Name=WADlock
 GenericName=Doom Library & Launcher
 Comment=Organize and launch UZDoom profiles, WADs and mods
 Exec=${DESKTOP_EXEC}
@@ -369,7 +369,7 @@ fi
 
 # ── Summary ─────────────────────────────────────────────────────────────────
 
-info "Installed Wadlock ${DETECTED_VERSION} (built locally from source)"
+info "Installed WADlock ${DETECTED_VERSION} (built locally from source)"
 printf '    Binary:  %s\n' "$TARGET_BIN"
 if [ "$NO_DESKTOP" -eq 0 ]; then
     printf '    Launcher: %s\n' "$DESKTOP_DEST"
@@ -391,7 +391,7 @@ case ":${PATH:-}:" in
         printf '             export PATH="%s:$PATH"\n' "$BIN_DIR_ABS"
         ;;
 esac
-info "Launch Wadlock from your application launcher, or run: $TARGET_BIN"
+info "Launch WADlock from your application launcher, or run: $TARGET_BIN"
 if [ -n "$SCRIPT_SOURCE" ]; then
     info "Uninstall later with: $0 --uninstall"
 else

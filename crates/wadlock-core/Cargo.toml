@@ -1,6 +1,6 @@
 [package]
 name = "wadlock-core"
-description = "Core engine, library and launch logic for Wadlock"
+description = "Core engine, library and launch logic for WADlock"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

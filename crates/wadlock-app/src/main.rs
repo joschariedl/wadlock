@@ -1,6 +1,6 @@
-//! Wadlock — a native Doom library and launcher for UZDoom.
+//! WADlock — a native Doom library and launcher for UZDoom.
 //!
-//! `wadlock` opens the library GUI. `.desktop` shortcuts created by Wadlock
+//! `wadlock` opens the library GUI. `.desktop` shortcuts created by WADlock
 //! call `wadlock --launch <profile-id>`, which builds the launch plan headlessly
 //! and starts UZDoom without opening a window. `--profile <id>` opens the GUI
 //! focused on a profile (used by the shortcut's "Configure" action).
@@ -39,7 +39,7 @@ fn main() -> ExitCode {
         let arg = &args[i];
         if arg == "--launch" || arg == "--profile" {
             let Some(value) = args.get(i + 1) else {
-                eprintln!("Wadlock: {arg} needs a profile id.");
+                eprintln!("WADlock: {arg} needs a profile id.");
                 return ExitCode::from(2);
             };
             if arg == "--launch" {
@@ -64,7 +64,7 @@ fn main() -> ExitCode {
             "--version" | "-V" => show_version = true,
             "--help" | "-h" => show_help = true,
             other => {
-                eprintln!("Wadlock: unknown argument '{other}'. Try `wadlock --help`.");
+                eprintln!("WADlock: unknown argument '{other}'. Try `wadlock --help`.");
                 return ExitCode::from(2);
             }
         }
@@ -86,7 +86,7 @@ fn main() -> ExitCode {
     let paths = match AppPaths::discover() {
         Ok(paths) => paths,
         Err(err) => {
-            eprintln!("Wadlock: {err:#}");
+            eprintln!("WADlock: {err:#}");
             return ExitCode::FAILURE;
         }
     };
@@ -98,10 +98,10 @@ fn main() -> ExitCode {
     let loaded = match state::load_state(&paths) {
         Ok(loaded) => loaded,
         Err(err) => {
-            eprintln!("Wadlock: {err:#}");
+            eprintln!("WADlock: {err:#}");
             let _ = rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Error)
-                .set_title("Wadlock cannot open the library")
+                .set_title("WADlock cannot open the library")
                 .set_description(format!("{err:#}"))
                 .show();
             return ExitCode::FAILURE;
@@ -111,7 +111,7 @@ fn main() -> ExitCode {
     match run_gui(paths, loaded, profile_id) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("Wadlock: {err:#}");
+            eprintln!("WADlock: {err:#}");
             ExitCode::FAILURE
         }
     }
@@ -136,7 +136,7 @@ fn run_gui(
 
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Wadlock")
+            .with_title("WADlock")
             .with_app_id("wadlock")
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([1060.0, 680.0])
@@ -147,7 +147,7 @@ fn run_gui(
     };
 
     eframe::run_native(
-        "Wadlock",
+        "WADlock",
         native_options,
         Box::new(move |cc| {
             Ok(
@@ -163,19 +163,19 @@ fn run_gui(
 /// notification, because a shortcut launch has no terminal attached.
 fn headless_launch(paths: &AppPaths, id: &str) -> u8 {
     let fail = |summary: &str, body: String| -> u8 {
-        eprintln!("Wadlock: {body}");
+        eprintln!("WADlock: {body}");
         util::notify_failure(summary, &body);
         1
     };
 
     let loaded = match state::load_state(paths) {
         Ok(loaded) => loaded,
-        Err(err) => return fail("Wadlock couldn't launch the game", format!("{err:#}")),
+        Err(err) => return fail("WADlock couldn't launch the game", format!("{err:#}")),
     };
     let Some(profile) = loaded.state.profile(id).cloned() else {
         return fail(
-            "Wadlock couldn't launch the game",
-            "This shortcut points to a profile that is no longer in your library. Open Wadlock and recreate the shortcut from the profile's Launch & desktop tab.".to_string(),
+            "WADlock couldn't launch the game",
+            "This shortcut points to a profile that is no longer in your library. Open WADlock and recreate the shortcut from the profile's Launch & desktop tab.".to_string(),
         );
     };
     let plan = match launch::build_plan(&loaded.state, &profile, paths) {
@@ -197,7 +197,7 @@ fn headless_launch(paths: &AppPaths, id: &str) -> u8 {
 }
 
 const HELP: &str = "\
-Wadlock — a native Doom library and launcher for UZDoom
+WADlock — a native Doom library and launcher for UZDoom
 
 Usage:
   wadlock                    Open the library
@@ -206,5 +206,5 @@ Usage:
   wadlock --version          Print the version
   wadlock --help             Show this help
 
-Desktop shortcuts created by Wadlock use `wadlock --launch <profile-id>`.
+Desktop shortcuts created by WADlock use `wadlock --launch <profile-id>`.
 ";

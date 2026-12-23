@@ -1,7 +1,7 @@
 //! Launch plan construction and spawning.
 //!
 //! A plan is built from saved state, validated, and executed directly without
-//! a shell. Per-profile configuration and saves live in the Wadlock profile
+//! a shell. Per-profile configuration and saves live in the WADlock profile
 //! folder, so profiles never stomp on each other's bindings or save games.
 
 use std::ffi::OsString;
@@ -497,7 +497,7 @@ fn parse_extra_args(input: &str) -> Result<Vec<OsString>> {
     Ok(out)
 }
 
-/// Spawn the prepared plan. stdout/stderr go to Wadlock's log file (opened in
+/// Spawn the prepared plan. stdout/stderr go to WADlock's log file (opened in
 /// append mode) so the game never blocks on a full pipe and failures leave a
 /// trail for diagnosing desktop-entry launches.
 pub fn spawn_plan(plan: &LaunchPlan) -> Result<Child> {

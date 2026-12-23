@@ -1320,7 +1320,7 @@ fn option_control(
         OptionKind::Enum => {
             if let Some((false_val, true_val)) = bool_choices(def) {
                 let is_true = parse_bool(&value).unwrap_or(false);
-                // Off / On segmented control, matching the rest of Wadlock.
+                // Off / On segmented control, matching the rest of WADlock.
                 if ui
                     .add(Btn::new("Off").small().height(30.0).kind(if !is_true {
                         BtnKind::Primary
@@ -1765,7 +1765,7 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
         ui.add(
             Label::new(
                 RichText::new(
-                    "Custom options declared by the enabled WADs and mods in this profile. Wadlock reads CVARINFO (names, types, defaults), MENUDEF (labels, choices, sliders, flag toggles and menu pages) and LANGUAGE (text/tooltips) inside enabled PK3/ZIP and WAD files automatically, so these options are available before UZDoom has ever saved them to its config. Edits are passed at launch as +cvar value overrides and never rewrite the mod or your ini file.",
+                    "Custom options declared by the enabled WADs and mods in this profile. WADlock reads CVARINFO (names, types, defaults), MENUDEF (labels, choices, sliders, flag toggles and menu pages) and LANGUAGE (text/tooltips) inside enabled PK3/ZIP and WAD files automatically, so these options are available before UZDoom has ever saved them to its config. Edits are passed at launch as +cvar value overrides and never rewrite the mod or your ini file.",
                 )
                 .font(theme::body(13.0))
                 .color(TEXT_MUTED),
@@ -2378,7 +2378,7 @@ fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiStat
         ui.add(
             Label::new(
                 RichText::new(
-                    "UZDoom saves per-game, per-WAD and per-mod cvars in game sections of its config (for example [Doom.Player], [Doom.Player.Mod] and [Doom.ConsoleVariables]). Every option UZDoom has saved in those sections for this scope is listed below. Editing one adds a launch override (+cvar value), and resetting removes the override so the saved config value applies again; Wadlock never rewrites these ini sections.",
+                    "UZDoom saves per-game, per-WAD and per-mod cvars in game sections of its config (for example [Doom.Player], [Doom.Player.Mod] and [Doom.ConsoleVariables]). Every option UZDoom has saved in those sections for this scope is listed below. Editing one adds a launch override (+cvar value), and resetting removes the override so the saved config value applies again; WADlock never rewrites these ini sections.",
                 )
                 .font(theme::body(12.5))
                 .color(TEXT_MUTED),

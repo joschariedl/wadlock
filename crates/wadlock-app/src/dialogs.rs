@@ -1,7 +1,7 @@
 //! Asynchronous native file dialogs.
 //!
 //! `rfd`'s synchronous API blocks the calling thread until the user finishes
-//! with the picker. Running that on the UI thread freezes Wadlock's window
+//! with the picker. Running that on the UI thread freezes WADlock's window
 //! event loop for as long as the dialog is open, which makes the compositor
 //! (Hyprland, GNOME, KDE, …) flag the window as "not responding". Dialogs are
 //! therefore opened on a short-lived worker thread; the chosen paths come back

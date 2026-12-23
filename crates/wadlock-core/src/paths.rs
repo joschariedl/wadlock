@@ -1,4 +1,4 @@
-//! All filesystem locations used by Wadlock live here.
+//! All filesystem locations used by WADlock live here.
 
 use std::path::{Path, PathBuf};
 

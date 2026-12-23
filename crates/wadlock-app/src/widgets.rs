@@ -322,14 +322,14 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
 
 // ── Brand mark ─────────────────────────────────────────────────────────────
 
-/// The Wadlock emblem: a UZDoom-cyan tile with a deep-teal padlock whose body
+/// The WADlock emblem: a UZDoom-cyan tile with a deep-teal padlock whose body
 /// carries the UZDoom emblem as a cyan cutout.
 ///
 /// The UZDoom glyph geometry is derived from "UZDoom Logo - Flat" (© 2025 The
 /// UZDoom Team, designed by Carlos "Cardboard Marty" Sanchez), licensed under
 /// CC BY-SA 4.0. Changes: recoloured to the official UZDoom palette, scaled and
 /// placed inside the padlock body in place of the play triangle. This adapted
-/// emblem is CC BY-SA 4.0; see `assets/BRANDING-NOTICE.md`. The rest of Wadlock
+/// emblem is CC BY-SA 4.0; see `assets/BRANDING-NOTICE.md`. The rest of WADlock
 /// stays MIT-licensed.
 pub fn paint_logo(painter: &Painter, rect: Rect) {
     let s = rect.width().min(rect.height());

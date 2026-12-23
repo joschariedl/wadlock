@@ -202,7 +202,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "Wadlock turns UZDoom games, mods and settings into tidy, self-contained profiles — then launches them with one click, from here or from your desktop.",
+                            "WADlock turns UZDoom games, mods and settings into tidy, self-contained profiles — then launches them with one click, from here or from your desktop.",
                         )
                         .font(theme::body(14.5))
                         .color(TEXT_MUTED),
@@ -241,7 +241,7 @@ impl WadlockApp {
                         ui,
                         Icon::Check,
                         "Free engine and game, or bring your own",
-                        "Wadlock can install the UZDoom Flatpak or official AppImage and download Freedoom, all verified. Already own Doom, Heretic or Hexen? Import those files instead.",
+                        "WADlock can install the UZDoom Flatpak or official AppImage and download Freedoom, all verified. Already own Doom, Heretic or Hexen? Import those files instead.",
                     );
                 });
             });
@@ -403,7 +403,7 @@ impl WadlockApp {
                     if installed.is_some() {
                         ui.label(
                             RichText::new(
-                                "Already installed for your user. Wadlock will grant the sandbox access only to the WAD folders and profile config/saves it needs when launching.",
+                                "Already installed for your user. WADlock will grant the sandbox access only to the WAD folders and profile config/saves it needs when launching.",
                             )
                             .font(theme::body(13.0))
                             .color(TEXT_MUTED),
@@ -492,7 +492,7 @@ impl WadlockApp {
                     if appimage_ok {
                         ui.label(
                             RichText::new(
-                                "The verified AppImage is already stored in Wadlock's data folder. Reinstall or update it later from Engine & WADs.",
+                                "The verified AppImage is already stored in WADlock's data folder. Reinstall or update it later from Engine & WADs.",
                             )
                             .font(theme::body(13.0))
                             .color(TEXT_MUTED),
@@ -512,7 +512,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(
-                                    "Downloads the latest Linux x86_64 release from the official UZDoom GitHub repository, checks it against GitHub's published SHA-256 digest, marks it executable and keeps it in Wadlock's data folder.",
+                                    "Downloads the latest Linux x86_64 release from the official UZDoom GitHub repository, checks it against GitHub's published SHA-256 digest, marks it executable and keeps it in WADlock's data folder.",
                                 )
                                 .font(theme::body(13.0))
                                 .color(TEXT_MUTED),
@@ -915,7 +915,7 @@ impl WadlockApp {
         ui.add_space(6.0);
         ui.label(
             RichText::new(
-                "Wadlock never downloads games from third-party sites. Imports only register files that are already on this computer. For a free Heretic-style game, look up the Blasphemer project separately on GitHub.",
+                "WADlock never downloads games from third-party sites. Imports only register files that are already on this computer. For a free Heretic-style game, look up the Blasphemer project separately on GitHub.",
             )
             .font(theme::body(11.5))
             .color(TEXT_FAINT),
