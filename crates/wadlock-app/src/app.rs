@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align2, Area, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin, Order, Panel,
+    self, Align2, Area, CornerRadius, CursorIcon, Frame, Id, Layout, Margin, Order, Panel,
     Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use wadlock_core::compat::{self, CompatibilityReport};
@@ -1764,20 +1764,40 @@ impl WadlockApp {
                         .color(TEXT_FAINT),
                 );
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                    let link = ui
-                        .add(
-                            Label::new(
-                                RichText::new("GitHub")
-                                    .font(theme::semibold(11.5))
-                                    .color(HIGHLIGHT)
-                                    .underline(),
-                            )
-                            .sense(Sense::click()),
-                        )
-                        .on_hover_text(format!("Open {REPO_URL}"));
-                    if link.hovered() {
+                    let icon_size = 13.0;
+                    let gap = 4.0;
+                    let galley = ui.painter().layout_no_wrap(
+                        "GitHub Repo".to_string(),
+                        theme::semibold(11.5),
+                        HIGHLIGHT,
+                    );
+                    let link_width = icon_size + gap + galley.size().x;
+                    let (rect, link) =
+                        ui.allocate_exact_size(vec2(link_width, 18.0), Sense::click());
+                    let hovered = link.hovered();
+                    let color = if hovered { ACCENT_HOVER } else { HIGHLIGHT };
+                    let icon_rect = egui::Rect::from_center_size(
+                        pos2(rect.min.x + icon_size / 2.0, rect.center().y),
+                        Vec2::splat(icon_size),
+                    );
+                    paint_icon(ui.painter(), icon_rect, Icon::Link, color);
+                    let text_pos = pos2(
+                        rect.min.x + icon_size + gap,
+                        rect.center().y - galley.size().y / 2.0,
+                    );
+                    let text_rect = egui::Rect::from_min_size(text_pos, galley.size());
+                    ui.painter().galley(text_pos, galley, color);
+                    if hovered {
+                        ui.painter().line_segment(
+                            [
+                                pos2(text_rect.left(), text_rect.bottom() - 1.0),
+                                pos2(text_rect.right(), text_rect.bottom() - 1.0),
+                            ],
+                            Stroke::new(1.0, color),
+                        );
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
+                    let link = link.on_hover_text(format!("Open {REPO_URL}"));
                     if link.clicked() {
                         self.open_url_or_toast(REPO_URL);
                     }

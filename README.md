@@ -32,7 +32,7 @@ Wadlock is written in Rust with `egui`/`eframe`: a single native binary, no web 
   - Settings and options are passed as `+cvar value` arguments at launch — Wadlock never rewrites your UZDoom ini. Legacy `extra_cvars` from older builds are migrated automatically into generic overrides.
 - **App settings**
   - **Compatibility:** the **Wayland / fractional-scaling window fix** toggle (on by default). It supplies UZDoom's `win_w` / `win_h` and fullscreen origin pinning so SDL windows are not clipped with black bars on scaled Wayland/XWayland desktops. The card shows the detected single display and can be switched off if you prefer UZDoom to choose its own window size and position. App settings also shows storage/logs locations and About; all UZDoom engine options are in the UZDoom Options browser.
-  - The sidebar footer shows the running Wadlock version (`v0.1.0`) and a clickable **GitHub** link to the source repository.
+  - The sidebar footer shows the running Wadlock version (`v0.1.0`) and a clickable **GitHub Repo** link with a painted link icon.
 - **Automatic artwork, Steam-like library**
   - Reads `TITLEPIC` / `TITLE` / `INTERPIC` and `M_DOOM` / `M_HTIC` / `M_HEXEN` / `M_STRIFE` / `M_CHEX` from enabled mods (last one wins), then the IWAD, using the game palette.
   - Composes a **1280×720 banner** and a **512×512 icon** automatically; falls back to a generated UZDoom-cyan lock emblem when no art is found.
@@ -199,6 +199,7 @@ See [`docs/DESIGN.md`](docs/DESIGN.md) for the crate layout and data flow and [`
 
 ## Credits and attribution
 
+- **Creator:** Wadlock is created and maintained by **Joscha Riedl**.
 - **UZDoom emblem:** the Wadlock padlock icon includes an adapted version of the UZDoom logo (source: [UZDoom branding](https://github.com/UZDoom/UZDoom/tree/trunk/branding), "UZDoom Logo - Flat"/"App Icon"). Copyright © 2025 The UZDoom Team; designed by Carlos "Cardboard Marty" Sanchez. Licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Changes: recoloured with UZDoom's official palette (`#2EEDFC` cyan tile and emblem cutout, `#033F53` deep-teal padlock), scaled and placed inside the Wadlock padlock body in place of the play triangle, and adapted for the UI. The adapted icon artwork (`assets/wadlock.svg`, `assets/wadlock.png`, the embedded window icon and the emblem geometry in the UI) is CC BY-SA 4.0; full notice in [`assets/BRANDING-NOTICE.md`](assets/BRANDING-NOTICE.md).
 - Wadlock is an independent project and is not affiliated with, sponsored by or endorsed by the UZDoom Team. The UZDoom name and emblem identify the engine Wadlock launches and the design lineage.
 - **Fonts:** Barlow and Barlow Condensed, SIL Open Font License 1.1 (`crates/wadlock-app/assets/fonts/OFL.txt`).

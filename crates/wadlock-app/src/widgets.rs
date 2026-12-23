@@ -45,6 +45,7 @@ pub enum Icon {
     Lock,
     Picture,
     Options,
+    Link,
 }
 
 fn arc_points(center: Pos2, radius: f32, start_deg: f32, end_deg: f32, steps: usize) -> Vec<Pos2> {
@@ -253,6 +254,35 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             for (x, ky) in [(0.26, 0.36), (0.5, 0.66), (0.74, 0.26)] {
                 seg(x, 0.14, x, 0.86);
                 dot(x, ky, 0.095);
+            }
+        }
+        Icon::Link => {
+            // Two interlocking chain links angled diagonally.
+            const DIAG: f32 = std::f32::consts::FRAC_1_SQRT_2;
+            let dir = vec2(DIAG, -DIAG);
+            let perp = vec2(DIAG, DIAG);
+            let center = p(0.5, 0.5);
+            let half_straight = 0.11 * s;
+            let radius = 0.12 * s;
+            let offset = 0.13 * s;
+            for sign in [-1.0_f32, 1.0] {
+                let link_center = center + dir * (sign * offset);
+                let mut pts = Vec::with_capacity(24);
+                for i in 0..=10 {
+                    let angle =
+                        -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / 10.0;
+                    let local_x = half_straight + radius * angle.cos();
+                    let local_y = radius * angle.sin();
+                    pts.push(link_center + dir * local_x + perp * local_y);
+                }
+                for i in 0..=10 {
+                    let angle =
+                        std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / 10.0;
+                    let local_x = -half_straight + radius * angle.cos();
+                    let local_y = radius * angle.sin();
+                    pts.push(link_center + dir * local_x + perp * local_y);
+                }
+                painter.add(Shape::closed_line(pts, stroke));
             }
         }
         Icon::Lock => {

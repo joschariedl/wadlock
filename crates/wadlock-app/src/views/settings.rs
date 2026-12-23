@@ -230,6 +230,16 @@ impl WadlockApp {
                         ui,
                         "Branding: the padlock icon contains an adapted UZDoom emblem, © 2025 The UZDoom Team (designed by Carlos \"Cardboard Marty\" Sanchez), licensed under CC BY-SA 4.0 and recoloured with UZDoom's official palette. Wadlock is an independent project, not affiliated with or endorsed by the UZDoom Team.",
                     );
+                    ui.add_space(10.0);
+                    let (divider, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                    ui.painter().rect_filled(divider, 0, alpha(BORDER, 170));
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Created and maintained by Joscha Riedl")
+                            .font(theme::semibold(12.5))
+                            .color(TEXT_MUTED),
+                    );
                 });
                 ui.add_space(10.0);
                 });
