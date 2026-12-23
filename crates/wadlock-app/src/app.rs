@@ -1596,27 +1596,32 @@ impl WadlockApp {
 
         // Brand ────────────────────────────────────────────────────────────
         let (brand_rect, brand_resp) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+            ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
         if brand_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
         let logo_rect = egui::Rect::from_min_size(
-            pos2(brand_rect.min.x + 1.0, brand_rect.min.y + 4.0),
-            vec2(38.0, 38.0),
+            pos2(brand_rect.min.x, brand_rect.center().y - 24.0),
+            Vec2::splat(48.0),
         );
         paint_logo(ui.painter(), logo_rect);
-        ui.painter().text(
-            pos2(brand_rect.min.x + 51.0, brand_rect.min.y + 5.0),
-            Align2::LEFT_TOP,
-            "WADLOCK",
-            theme::display_bold(26.0),
-            TEXT,
-        );
-        ui.painter().text(
-            pos2(brand_rect.min.x + 52.5, brand_rect.min.y + 34.0),
-            Align2::LEFT_TOP,
-            "UZDOOM LIBRARY & LAUNCHER",
+        let title =
+            ui.painter()
+                .layout_no_wrap("WADLOCK".to_string(), theme::display_bold(10.0), TEXT);
+        let subtitle = ui.painter().layout_no_wrap(
+            "UZDOOM LIBRARY & LAUNCHER".to_string(),
             theme::semibold(10.0),
+            TEXT_FAINT,
+        );
+        let line_gap = 3.0;
+        let title_height = title.size().y;
+        let text_height = title_height + line_gap + subtitle.size().y;
+        let text_top = brand_rect.center().y - text_height / 2.0;
+        let text_x = brand_rect.min.x + 57.0;
+        ui.painter().galley(pos2(text_x, text_top), title, TEXT);
+        ui.painter().galley(
+            pos2(text_x, text_top + title_height + line_gap),
+            subtitle,
             TEXT_FAINT,
         );
         if brand_resp.clicked() {
