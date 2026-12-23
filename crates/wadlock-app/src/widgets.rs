@@ -604,6 +604,7 @@ impl<'a> Btn<'a> {
         self.height = 46.0;
         self.font_size = 16.5;
         self.padding_x = 22.0;
+        self.corner = 12;
         self
     }
     pub fn font_size(mut self, size: f32) -> Self {

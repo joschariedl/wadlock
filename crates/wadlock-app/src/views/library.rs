@@ -384,26 +384,40 @@ impl WadlockApp {
                     }
                     paint_cover(ui, banner_rect, &banner_tex, R_MD);
                     let painter = ui.painter();
-                    // Bottom-left status pill.
+                    // Bottom-left frosted status chip (readable status, not a CTA).
                     let pill_text = if profile.last_played.is_some() {
                         "CONTINUE PLAYING"
                     } else {
                         "READY TO PLAY"
                     };
                     let pill_font = theme::semibold(10.5);
-                    let galley = painter.layout_no_wrap(pill_text.to_owned(), pill_font, ON_ACCENT);
+                    let galley = painter.layout_no_wrap(pill_text.to_owned(), pill_font, HIGHLIGHT);
+                    let chip_h = 26.0;
+                    let dot_r = 3.0;
+                    let pill_w = 10.0 + dot_r * 2.0 + 6.0 + galley.size().x + 10.0;
                     let pill_rect = egui::Rect::from_min_size(
-                        pos2(banner_rect.min.x + 12.0, banner_rect.max.y - 34.0),
-                        vec2(galley.size().x + 20.0, 23.0),
+                        pos2(banner_rect.min.x + 12.0, banner_rect.max.y - chip_h - 12.0),
+                        vec2(pill_w, chip_h),
                     );
-                    painter.rect_filled(pill_rect, CornerRadius::same(7), alpha(ACCENT, 235));
+                    painter.rect_filled(pill_rect, CornerRadius::same(9), scrim(185));
+                    painter.rect_stroke(
+                        pill_rect,
+                        CornerRadius::same(9),
+                        Stroke::new(1.0, alpha(ACCENT, 125)),
+                        StrokeKind::Inside,
+                    );
+                    painter.circle_filled(
+                        pos2(pill_rect.min.x + 10.0 + dot_r, pill_rect.center().y),
+                        dot_r,
+                        ACCENT,
+                    );
                     painter.galley(
                         pos2(
-                            pill_rect.min.x + 10.0,
+                            pill_rect.min.x + 16.0 + dot_r * 2.0,
                             pill_rect.center().y - galley.size().y / 2.0,
                         ),
                         galley,
-                        ON_ACCENT,
+                        HIGHLIGHT,
                     );
                     if banner_resp.hovered() || banner_resp.has_focus() {
                         painter.rect_stroke(
@@ -416,103 +430,82 @@ impl WadlockApp {
 
                     // Details column ─────────────────────────────────────────
                     let info_w = ui.available_width().max(200.0);
-                    ui.allocate_ui_with_layout(
-                        vec2(info_w, hero_h),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_width(info_w);
-                            ui.add_space(2.0);
-                            ui.label(
-                                RichText::new(if profile.last_played.is_some() {
-                                    "CONTINUE PLAYING"
-                                } else {
-                                    "READY TO PLAY"
-                                })
-                                .font(theme::semibold(11.0))
-                                .color(ACCENT_HOVER),
-                            );
-                            ui.add_space(3.0);
-                            ui.add(
-                                Label::new(
-                                    RichText::new(&profile.title)
-                                        .font(theme::display_bold(33.0))
-                                        .color(TEXT),
+                    ui.vertical(|ui| {
+                        ui.set_width(info_w);
+                        ui.add(
+                            Label::new(
+                                RichText::new(&profile.title)
+                                    .font(theme::display_bold(33.0))
+                                    .color(TEXT),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(4.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!(
+                                    "Last played {}  ·  {} mod{} loaded  ·  {}",
+                                    util::relative_time(profile.last_played),
+                                    enabled_mods,
+                                    if enabled_mods == 1 { "" } else { "s" },
+                                    iwad_name
+                                ))
+                                .font(theme::body(13.0))
+                                .color(TEXT_FAINT),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(10.0);
+                        let description = if profile.description.trim().is_empty() {
+                            "No description yet. Open the profile to add one."
+                        } else {
+                            profile.description.trim()
+                        };
+                        ui.add(
+                            Label::new(
+                                RichText::new(util::truncate_chars(description, 170))
+                                    .font(theme::body(14.0))
+                                    .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(18.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            if ui
+                                .add(Btn::primary("Play").icon(Icon::Play).large().width(148.0))
+                                .clicked()
+                            {
+                                self.play_profile(&profile.id);
+                            }
+                            if ui
+                                .add(
+                                    Btn::new("Details")
+                                        .icon(Icon::ArrowRight)
+                                        .large()
+                                        .width(124.0),
                                 )
-                                .wrap(),
-                            );
-                            ui.add_space(4.0);
-                            ui.add(
-                                Label::new(
-                                    RichText::new(format!(
-                                        "Last played {}  ·  {} mod{} loaded  ·  {}",
-                                        util::relative_time(profile.last_played),
-                                        enabled_mods,
-                                        if enabled_mods == 1 { "" } else { "s" },
-                                        iwad_name
-                                    ))
-                                    .font(theme::body(13.0))
-                                    .color(TEXT_FAINT),
-                                )
-                                .wrap(),
-                            );
-                            ui.add_space(10.0);
-                            let description = if profile.description.trim().is_empty() {
-                                "No description yet. Open the profile to add one."
+                                .clicked()
+                            {
+                                self.go_profile(&profile.id);
+                            }
+                            let fav_icon = if profile.favorite {
+                                Icon::StarFilled
                             } else {
-                                profile.description.trim()
+                                Icon::Star
                             };
-                            ui.add(
-                                Label::new(
-                                    RichText::new(util::truncate_chars(description, 170))
-                                        .font(theme::body(14.0))
-                                        .color(TEXT_MUTED),
-                                )
-                                .wrap(),
-                            );
-                            ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 8.0;
-                                    if ui
-                                        .add(
-                                            Btn::primary("Play")
-                                                .icon(Icon::Play)
-                                                .large()
-                                                .width(148.0),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.play_profile(&profile.id);
-                                    }
-                                    if ui
-                                        .add(
-                                            Btn::new("Details")
-                                                .icon(Icon::ArrowRight)
-                                                .large()
-                                                .width(124.0),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.go_profile(&profile.id);
-                                    }
-                                    let fav_icon = if profile.favorite {
-                                        Icon::StarFilled
-                                    } else {
-                                        Icon::Star
-                                    };
-                                    let fav = ui
-                                        .add(IconBtn::new(fav_icon).size(46.0).icon_scale(0.5))
-                                        .on_hover_text(if profile.favorite {
-                                            "Remove from favourites"
-                                        } else {
-                                            "Mark as favourite"
-                                        });
-                                    if fav.clicked() {
-                                        self.toggle_favorite(&profile.id);
-                                    }
+                            let fav = ui
+                                .add(IconBtn::new(fav_icon).size(46.0).icon_scale(0.5))
+                                .on_hover_text(if profile.favorite {
+                                    "Remove from favourites"
+                                } else {
+                                    "Mark as favourite"
                                 });
-                            });
-                        },
-                    );
+                            if fav.clicked() {
+                                self.toggle_favorite(&profile.id);
+                            }
+                        });
+                    });
 
                     if banner_resp.clicked() {
                         self.go_profile(&profile.id);

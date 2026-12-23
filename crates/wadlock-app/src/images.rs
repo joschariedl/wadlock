@@ -10,13 +10,24 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
+use eframe::egui::{
+    self, ColorImage, TextureFilter, TextureHandle, TextureOptions, TextureWrapMode,
+};
 use image::imageops::FilterType;
 use image::{DynamicImage, RgbaImage};
 use wadlock_core::artwork::{placeholder_banner, placeholder_icon};
 
 const BANNER_MAX_W: u32 = 1440;
 const ICON_MAX: u32 = 320;
+
+/// Trilinear filtering with mipmaps keeps artwork and downscaled icons smooth
+/// in the sidebar, quick launch and profile cards (no harsh downscale edges).
+const SMOOTH_TEXTURE: TextureOptions = TextureOptions {
+    magnification: TextureFilter::Linear,
+    minification: TextureFilter::Linear,
+    wrap_mode: TextureWrapMode::ClampToEdge,
+    mipmap_mode: Some(TextureFilter::Linear),
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum CacheKey {
@@ -91,7 +102,7 @@ impl ImageCache {
         } else {
             format!("placeholder-icon:{seed}")
         };
-        let handle = ctx.load_texture(name, color, TextureOptions::LINEAR);
+        let handle = ctx.load_texture(name, color, SMOOTH_TEXTURE);
         map.insert(seed.to_owned(), handle.clone());
         handle
     }
@@ -130,7 +141,7 @@ impl ImageCache {
             CacheKey::Banner(p, s) => format!("banner:{}:{}:{s}", p.display(), self.slots.len()),
             CacheKey::Icon(p) => format!("icon:{}:{}", p.display(), self.slots.len()),
         };
-        let texture = ctx.load_texture(name, color, TextureOptions::LINEAR);
+        let texture = ctx.load_texture(name, color, SMOOTH_TEXTURE);
         self.slots.insert(
             key,
             Slot {

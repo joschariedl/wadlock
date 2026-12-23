@@ -53,7 +53,7 @@ WADlock is a front end for playing Doom mods with UZDoom without hand-writing la
   - Reads `TITLEPIC` / `TITLE` / `INTERPIC` and `M_DOOM` / `M_HTIC` / `M_HEXEN` / `M_STRIFE` / `M_CHEX` from enabled mods (last one wins), then the IWAD, using the game palette.
   - Composes a **1280×720 banner** and a **512×512 icon** automatically; falls back to a generated UZDoom-cyan lock emblem when no art is found.
   - Custom banner/icon images can be chosen (centre-cropped to fit). Artwork refreshes automatically whenever the loadout changes unless custom art is active.
-  - Library home with a "Continue playing" spotlight, responsive profile cards, sorting (recently played / A–Z / recently added) and search.
+  - Library home with a "Continue playing" spotlight (frosted status chip, balanced action row), responsive profile cards, sorting (recently played / A–Z / recently added) and search. Icons and artwork are rendered with smooth mipmapped filtering so small quick-launch and card thumbnails stay crisp without harsh edges.
 - **Desktop shortcuts**
   - Creates a validated `.desktop` entry (in `~/.local/share/applications`) that runs `wadlock --launch <profile-id>`, so no shell command line is stored in the file.
   - Uses the profile's generated/selected icon, refreshes the desktop database, and includes a **Configure in WADlock** action that opens the profile page.
