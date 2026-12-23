@@ -1600,27 +1600,42 @@ impl WadlockApp {
         if brand_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
+        let logo_size = 48.0;
         let logo_rect = egui::Rect::from_min_size(
-            pos2(brand_rect.min.x, brand_rect.center().y - 24.0),
-            Vec2::splat(48.0),
+            pos2(brand_rect.min.x, brand_rect.center().y - logo_size / 2.0),
+            Vec2::splat(logo_size),
         );
         paint_logo(ui.painter(), logo_rect);
-        let title =
-            ui.painter()
-                .layout_no_wrap("WADLOCK".to_string(), theme::display_bold(10.0), TEXT);
         let subtitle = ui.painter().layout_no_wrap(
             "UZDOOM LIBRARY & LAUNCHER".to_string(),
             theme::semibold(10.0),
             TEXT_FAINT,
         );
-        let line_gap = 3.0;
-        let title_height = title.size().y;
-        let text_height = title_height + line_gap + subtitle.size().y;
-        let text_top = brand_rect.center().y - text_height / 2.0;
-        let text_x = brand_rect.min.x + 57.0;
-        ui.painter().galley(pos2(text_x, text_top), title, TEXT);
+        let probe =
+            ui.painter()
+                .layout_no_wrap("WADLOCK".to_string(), theme::display_bold(10.0), TEXT);
+        // Scale the wordmark so its width matches the subtitle line exactly.
+        let title_size = 10.0 * subtitle.size().x / probe.size().x;
+        let title = ui.painter().layout_no_wrap(
+            "WADLOCK".to_string(),
+            theme::display_bold(title_size),
+            TEXT,
+        );
+        // Center the visible glyph bounds (not line boxes) of the stacked
+        // title + subtitle against the logo tile, with a small visual gap.
+        let visual_gap = 5.0;
+        let title_bounds = title.mesh_bounds;
+        let subtitle_bounds = subtitle.mesh_bounds;
+        let block_height = title_bounds.height() + visual_gap + subtitle_bounds.height();
+        let block_top = brand_rect.center().y - block_height / 2.0;
+        let text_x = brand_rect.min.x + logo_size + 9.0;
+        ui.painter()
+            .galley(pos2(text_x, block_top - title_bounds.min.y), title, TEXT);
         ui.painter().galley(
-            pos2(text_x, text_top + title_height + line_gap),
+            pos2(
+                text_x,
+                block_top + title_bounds.height() + visual_gap - subtitle_bounds.min.y,
+            ),
             subtitle,
             TEXT_FAINT,
         );
