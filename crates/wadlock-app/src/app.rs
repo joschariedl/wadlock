@@ -5,6 +5,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -272,6 +273,21 @@ struct ReportCache {
     report: CompatibilityReport,
 }
 
+/// A compatibility scan running on a worker thread. Reading large mod
+/// archives (for example a several-hundred-MB PK3) must never block the UI
+/// thread that just opened a profile.
+struct PendingReport {
+    profile_id: String,
+    key: u64,
+    receiver: mpsc::Receiver<CompatibilityReport>,
+}
+
+/// Result of asking for a profile's compatibility report.
+pub(crate) enum ReportState {
+    Ready(CompatibilityReport),
+    Pending,
+}
+
 // ── The app ────────────────────────────────────────────────────────────────
 
 pub struct WadlockApp {
@@ -288,6 +304,7 @@ pub struct WadlockApp {
     pub release_checked: bool,
     pub last_engine_log: Option<String>,
     report_cache: Option<ReportCache>,
+    pending_report: Option<PendingReport>,
     pub ctx: egui::Context,
     pub ui: UiState,
     pub job: Option<JobHandle>,
@@ -321,6 +338,7 @@ impl WadlockApp {
             release_checked: false,
             last_engine_log: None,
             report_cache: None,
+            pending_report: None,
             ctx: cc.egui_ctx.clone(),
             ui: UiState::default(),
             job: None,
@@ -574,29 +592,101 @@ impl WadlockApp {
     /// Force the next compatibility check to re-read every file.
     pub(crate) fn invalidate_report(&mut self) {
         self.report_cache = None;
+        self.pending_report = None;
     }
 
-    pub(crate) fn report_for(&mut self, profile: &Profile) -> CompatibilityReport {
+    fn poll_report(&mut self) {
+        let polled = self
+            .pending_report
+            .as_ref()
+            .map(|pending| pending.receiver.try_recv());
+        match polled {
+            None | Some(Err(TryRecvError::Empty)) => {}
+            Some(Ok(report)) => {
+                if let Some(pending) = self.pending_report.take() {
+                    self.report_cache = Some(ReportCache {
+                        profile_id: pending.profile_id,
+                        key: pending.key,
+                        report,
+                    });
+                }
+            }
+            Some(Err(TryRecvError::Disconnected)) => {
+                self.pending_report = None;
+                self.toast_error(
+                    "The background loadout check stopped unexpectedly. Press Recheck.",
+                );
+            }
+        }
+    }
+
+    /// Compatibility report for a profile. Returns a cached report when it is
+    /// current; otherwise starts inspecting mods on a worker thread and returns
+    /// `Pending` immediately so opening a profile stays instant and responsive.
+    pub(crate) fn report_for(&mut self, profile: &Profile) -> ReportState {
         let key = self.report_key(profile);
         if let Some(cache) = &self.report_cache
             && cache.profile_id == profile.id
             && cache.key == key
         {
-            return cache.report.clone();
+            return ReportState::Ready(cache.report.clone());
         }
-        let checked = compat::inspect_profile(profile);
+        if let Some(pending) = &self.pending_report
+            && pending.profile_id == profile.id
+            && pending.key == key
+        {
+            return ReportState::Pending;
+        }
+
+        let profile_owned = profile.clone();
         let iwad = profile
             .iwad_id
             .as_deref()
-            .and_then(|id| self.state.iwad(id));
-        let iwad_info = iwad.map(|w| inspect_mod(&w.path));
-        let report = compat::check_profile(profile, iwad, iwad_info.as_ref(), &checked);
-        self.report_cache = Some(ReportCache {
-            profile_id: profile.id.clone(),
-            key,
-            report: report.clone(),
-        });
-        report
+            .and_then(|id| self.state.iwad(id))
+            .cloned();
+        let ctx = self.ctx.clone();
+        let (sender, receiver) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("wadlock-compat".into())
+            .spawn(move || {
+                let checked = compat::inspect_profile(&profile_owned);
+                let iwad_info = iwad.as_ref().map(|w| inspect_mod(&w.path));
+                let report = compat::check_profile(
+                    &profile_owned,
+                    iwad.as_ref(),
+                    iwad_info.as_ref(),
+                    &checked,
+                );
+                let _ = sender.send(report);
+                ctx.request_repaint();
+            });
+        match spawned {
+            Ok(_) => {
+                self.pending_report = Some(PendingReport {
+                    profile_id: profile.id.clone(),
+                    key,
+                    receiver,
+                });
+                ReportState::Pending
+            }
+            Err(_) => {
+                // Thread creation failed (extremely rare): fall back to an
+                // inline scan rather than leaving the profile stuck checking.
+                let checked = compat::inspect_profile(profile);
+                let iwad = profile
+                    .iwad_id
+                    .as_deref()
+                    .and_then(|id| self.state.iwad(id));
+                let iwad_info = iwad.map(|w| inspect_mod(&w.path));
+                let report = compat::check_profile(profile, iwad, iwad_info.as_ref(), &checked);
+                self.report_cache = Some(ReportCache {
+                    profile_id: profile.id.clone(),
+                    key,
+                    report: report.clone(),
+                });
+                ReportState::Ready(report)
+            }
+        }
     }
 
     // ── Launching & desktop shortcuts ──────────────────────────────────────
@@ -877,7 +967,7 @@ impl WadlockApp {
                 {
                     self.ui.draft = None;
                 }
-                self.report_cache = None;
+                self.invalidate_report();
                 self.dirty();
                 self.save_now();
                 self.view = View::Library;
@@ -1047,7 +1137,7 @@ impl WadlockApp {
                 self.ui.draft = None;
                 self.ui.detail_tab = DetailTab::Loadout;
                 self.ui.onboarding.step = OnboardingStep::Welcome;
-                self.report_cache = None;
+                self.invalidate_report();
                 self.view = View::Profile(id);
                 self.dirty();
                 self.save_now();
@@ -1963,11 +2053,17 @@ impl WadlockApp {
 impl eframe::App for WadlockApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_dialog();
+        self.poll_report();
         self.poll_job();
         self.expire_toasts();
         self.flush_save();
         if self.job.is_some() {
             ctx.request_repaint_after(Duration::from_millis(80));
+        }
+        if self.pending_report.is_some() {
+            // Normally the worker wakes us via request_repaint; this also
+            // notices a worker that died without sending a result.
+            ctx.request_repaint_after(Duration::from_millis(200));
         }
         if self.dialog.is_some() {
             // Safety net for a worker that dies before send()ing its result;
@@ -2068,7 +2164,7 @@ fn nav_item(
     );
     if let Some(badge) = badge {
         painter.text(
-            pos2(rect.max.x - 6.0, rect.center().y),
+            pos2(rect.max.x - 16.0, rect.center().y),
             Align2::RIGHT_CENTER,
             badge,
             theme::semibold(11.5),

@@ -7,20 +7,51 @@ use eframe::egui::{
     self, Align, Align2, ComboBox, CornerRadius, Label, Layout, RichText, Sense, Stroke,
     StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2,
 };
-use wadlock_core::compat::{CompatibilityReport, LaunchStatus, Severity};
+use wadlock_core::compat::{CheckedMod, CompatibilityReport, LaunchStatus, Severity};
 use wadlock_core::desktop;
 use wadlock_core::launch;
 use wadlock_core::model::{ConfigMode, Iwad, LaunchOptions, Profile};
 use wadlock_core::settings::validate_settings;
 use wadlock_core::util;
 
-use crate::app::{DetailTab, LoadoutAction, ModalState, View, WadlockApp, page_scroll_opts};
+use crate::app::{
+    DetailTab, LoadoutAction, ModalState, ReportState, View, WadlockApp, page_scroll_opts,
+};
 use crate::options::{panel_card, row_divider, setting_row, settings_controls};
 use crate::theme::{self, *};
 use crate::widgets::{
     self, Btn, BtnKind, Icon, IconBtn, R_LG, R_MD, callout, card_frame, paint_cover, paint_icon,
     pretty_path, status_badge, status_dot,
 };
+
+/// Lightweight report used while the background scan inspects mod archives:
+/// it knows each mod's name, index, enabled/missing state and checksum-free
+/// metadata, without reading any archive contents. This lets the loadout list
+/// render and stay interactive immediately.
+fn instant_report(profile: &Profile) -> CompatibilityReport {
+    let checked = profile
+        .mods
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let missing = !entry.path.is_file();
+            CheckedMod {
+                index,
+                path: entry.path.clone(),
+                name: entry.display_name(),
+                enabled: entry.enabled,
+                missing,
+                info: None,
+                sha256: entry.sha256.clone(),
+            }
+        })
+        .collect();
+    CompatibilityReport {
+        checked,
+        enabled_count: profile.mods.iter().filter(|m| m.enabled).count(),
+        ..Default::default()
+    }
+}
 
 impl WadlockApp {
     pub(crate) fn detail_view(&mut self, ui: &mut Ui, profile_id: &str) {
@@ -29,7 +60,10 @@ impl WadlockApp {
             return;
         };
         self.sync_profile_draft(&profile);
-        let report = self.report_for(&profile);
+        let (report, report_pending) = match self.report_for(&profile) {
+            ReportState::Ready(report) => (report, false),
+            ReportState::Pending => (instant_report(&profile), true),
+        };
         let reset_scroll = std::mem::take(&mut self.ui.reset_scroll);
         page_scroll_opts(
             ui,
@@ -38,10 +72,12 @@ impl WadlockApp {
             |ui| {
                 self.detail_hero(ui, &profile);
                 ui.add_space(12.0);
-                self.detail_tabs(ui, &report);
+                self.detail_tabs(ui, &report, report_pending);
                 ui.add_space(14.0);
                 match self.ui.detail_tab {
-                    DetailTab::Loadout => self.detail_loadout(ui, &profile, &report),
+                    DetailTab::Loadout => {
+                        self.detail_loadout(ui, &profile, &report, report_pending)
+                    }
                     DetailTab::Launch => self.detail_launch(ui, &profile, &report),
                     DetailTab::Settings => self.detail_settings(ui, &profile),
                     DetailTab::Options => self.detail_options(ui, &profile),
@@ -188,12 +224,20 @@ impl WadlockApp {
         }
     }
 
-    fn detail_tabs(&mut self, ui: &mut Ui, report: &CompatibilityReport) {
-        let status = report.status();
-        let status_color = match status {
-            LaunchStatus::Ready => SUCCESS,
-            LaunchStatus::Warnings => WARNING,
-            LaunchStatus::Blocked => DANGER,
+    fn detail_tabs(&mut self, ui: &mut Ui, report: &CompatibilityReport, pending: bool) {
+        let status = if pending {
+            "Checking…"
+        } else {
+            report.status().label()
+        };
+        let status_color = if pending {
+            INFO
+        } else {
+            match report.status() {
+                LaunchStatus::Ready => SUCCESS,
+                LaunchStatus::Warnings => WARNING,
+                LaunchStatus::Blocked => DANGER,
+            }
         };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
@@ -221,14 +265,20 @@ impl WadlockApp {
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                status_badge(ui, status.label(), status_color);
+                status_badge(ui, status, status_color);
             });
         });
     }
 
     // ── Loadout tab ────────────────────────────────────────────────────────
 
-    fn detail_loadout(&mut self, ui: &mut Ui, profile: &Profile, report: &CompatibilityReport) {
+    fn detail_loadout(
+        &mut self,
+        ui: &mut Ui,
+        profile: &Profile,
+        report: &CompatibilityReport,
+        pending: bool,
+    ) {
         let profile = profile.clone();
         let report = report.clone();
         ui.horizontal_top(|ui| {
@@ -240,11 +290,11 @@ impl WadlockApp {
                 ui.set_width(left_w);
                 self.loadout_details_card(ui);
                 self.loadout_iwad_card(ui, &profile);
-                self.loadout_mods_card(ui, &profile, &report);
+                self.loadout_mods_card(ui, &profile, &report, pending);
             });
             ui.allocate_ui_with_layout(vec2(right_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(right_w);
-                self.readiness_card(ui, &report);
+                self.readiness_card(ui, &report, pending);
                 self.loadout_engine_card(ui);
             });
         });
@@ -473,7 +523,13 @@ impl WadlockApp {
         ui.add_space(14.0);
     }
 
-    fn loadout_mods_card(&mut self, ui: &mut Ui, profile: &Profile, report: &CompatibilityReport) {
+    fn loadout_mods_card(
+        &mut self,
+        ui: &mut Ui,
+        profile: &Profile,
+        report: &CompatibilityReport,
+        pending: bool,
+    ) {
         let mut add_clicked = false;
         let mut suggest_clicked = false;
         card_frame().show(ui, |ui| {
@@ -494,7 +550,7 @@ impl WadlockApp {
                     }
                     if ui
                         .add_enabled(
-                            !report.checked.is_empty(),
+                            !report.checked.is_empty() && !pending,
                             Btn::new("Suggest order")
                                 .icon(Icon::Refresh)
                                 .small()
@@ -640,6 +696,8 @@ impl WadlockApp {
                                     let _ = name_resp.on_hover_text(m.path.display().to_string());
                                     let summary = if m.missing {
                                         "File not found on disk".to_owned()
+                                    } else if pending && m.info.is_none() {
+                                        "Inspecting file in the background…".to_owned()
                                     } else {
                                         m.info
                                             .as_ref()
@@ -707,7 +765,7 @@ impl WadlockApp {
         }
     }
 
-    fn readiness_card(&mut self, ui: &mut Ui, report: &CompatibilityReport) {
+    fn readiness_card(&mut self, ui: &mut Ui, report: &CompatibilityReport, pending: bool) {
         let status = report.status();
         let (color, icon, title) = match status {
             LaunchStatus::Ready => (SUCCESS, Icon::Check, "Ready to play"),
@@ -721,7 +779,10 @@ impl WadlockApp {
                 ui.label(RichText::new("Readiness").font(theme::display(21.0)).color(TEXT));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
-                        .add(Btn::ghost("Recheck").icon(Icon::Refresh).small().height(28.0))
+                        .add_enabled(
+                            !pending,
+                            Btn::ghost("Recheck").icon(Icon::Refresh).small().height(28.0),
+                        )
                         .on_hover_text("Re-read every file and run the checks again")
                         .clicked()
                     {
@@ -731,94 +792,140 @@ impl WadlockApp {
             });
             ui.add_space(8.0);
 
-            egui::Frame::new()
-                .fill(alpha(color, 24))
-                .stroke(Stroke::new(1.0, alpha(color, 70)))
-                .corner_radius(CornerRadius::same(12))
-                .inner_margin(egui::Margin::symmetric(12, 11))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-                        ui.painter().circle_filled(rect.center(), 18.0, alpha(color, 45));
-                        paint_icon(
-                            ui.painter(),
-                            egui::Rect::from_center_size(rect.center(), Vec2::splat(18.0)),
-                            icon,
-                            color,
-                        );
-                        ui.add_space(2.0);
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new(title)
-                                    .font(theme::semibold(16.0))
-                                    .color(TEXT),
+            if pending {
+                let mod_count = report.checked.len();
+                egui::Frame::new()
+                    .fill(alpha(INFO, 18))
+                    .stroke(Stroke::new(1.0, alpha(INFO, 60)))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(egui::Margin::symmetric(12, 12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+                            ui.painter().circle_filled(rect.center(), 17.0, alpha(INFO, 42));
+                            paint_icon(
+                                ui.painter(),
+                                egui::Rect::from_center_size(rect.center(), Vec2::splat(17.0)),
+                                Icon::Refresh,
+                                INFO,
                             );
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} error{}  ·  {} warning{}  ·  {} note{}",
-                                    report.errors(),
-                                    if report.errors() == 1 { "" } else { "s" },
-                                    report.warnings(),
-                                    if report.warnings() == 1 { "" } else { "s" },
-                                    report.infos(),
-                                    if report.infos() == 1 { "" } else { "s" }
-                                ))
-                                .font(theme::body(12.5))
-                                .color(TEXT_MUTED),
-                            );
-                        });
-                    });
-                });
-            ui.add_space(10.0);
-
-            if report.issues.is_empty() {
-                ui.label(
-                    RichText::new(
-                        "Nothing looks wrong. Wadlock compared WAD headers, map families, actor names and shared resource names. These checks are advisory — the engine has the final word.",
-                    )
-                    .font(theme::body(13.0))
-                    .color(TEXT_MUTED),
-                );
-            } else {
-                for issue in &report.issues {
-                    let (color, icon) = match issue.severity {
-                        Severity::Error => (DANGER, Icon::Warning),
-                        Severity::Warning => (WARNING, Icon::Warning),
-                        Severity::Info => (INFO, Icon::Info),
-                    };
-                    egui::Frame::new()
-                        .fill(alpha(color, 16))
-                        .stroke(Stroke::new(1.0, alpha(color, 55)))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(egui::Margin::symmetric(12, 10))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                let (r, _) =
-                                    ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                                paint_icon(ui.painter(), r, icon, color);
-                                ui.add_space(2.0);
+                            ui.add_space(2.0);
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("Checking the loadout…")
+                                        .font(theme::semibold(15.5))
+                                        .color(TEXT),
+                                );
                                 ui.add(
                                     Label::new(
-                                        RichText::new(&issue.title)
-                                            .font(theme::semibold(13.5))
-                                            .color(TEXT),
+                                        RichText::new(format!(
+                                            "Inspecting {} mod{} in the background. The page stays responsive; results appear here when the scan finishes.",
+                                            mod_count,
+                                            if mod_count == 1 { "" } else { "s" }
+                                        ))
+                                        .font(theme::body(12.5))
+                                        .color(TEXT_MUTED),
                                     )
                                     .wrap(),
                                 );
                             });
-                            ui.add_space(2.0);
-                            ui.add(
-                                Label::new(
-                                    RichText::new(&issue.detail)
-                                        .font(theme::body(12.5))
-                                        .color(TEXT_MUTED),
-                                )
-                                .wrap(),
-                            );
                         });
-                    ui.add_space(6.0);
+                        ui.add_space(8.0);
+                        widgets::progress_bar(ui, None, ui.available_width(), 4.0);
+                    });
+            } else {
+                egui::Frame::new()
+                    .fill(alpha(color, 24))
+                    .stroke(Stroke::new(1.0, alpha(color, 70)))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(egui::Margin::symmetric(12, 11))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+                            ui.painter().circle_filled(rect.center(), 18.0, alpha(color, 45));
+                            paint_icon(
+                                ui.painter(),
+                                egui::Rect::from_center_size(rect.center(), Vec2::splat(18.0)),
+                                icon,
+                                color,
+                            );
+                            ui.add_space(2.0);
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(title)
+                                        .font(theme::semibold(16.0))
+                                        .color(TEXT),
+                                );
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} error{}  ·  {} warning{}  ·  {} note{}",
+                                        report.errors(),
+                                        if report.errors() == 1 { "" } else { "s" },
+                                        report.warnings(),
+                                        if report.warnings() == 1 { "" } else { "s" },
+                                        report.infos(),
+                                        if report.infos() == 1 { "" } else { "s" }
+                                    ))
+                                    .font(theme::body(12.5))
+                                    .color(TEXT_MUTED),
+                                );
+                            });
+                        });
+                    });
+                ui.add_space(10.0);
+
+                if report.issues.is_empty() {
+                    ui.label(
+                        RichText::new(
+                            "Nothing looks wrong. Wadlock compared WAD headers, map families, actor names and shared resource names. These checks are advisory — the engine has the final word.",
+                        )
+                        .font(theme::body(13.0))
+                        .color(TEXT_MUTED),
+                    );
+                } else {
+                    for issue in &report.issues {
+                        let (color, icon) = match issue.severity {
+                            Severity::Error => (DANGER, Icon::Warning),
+                            Severity::Warning => (WARNING, Icon::Warning),
+                            Severity::Info => (INFO, Icon::Info),
+                        };
+                        egui::Frame::new()
+                            .fill(alpha(color, 16))
+                            .stroke(Stroke::new(1.0, alpha(color, 55)))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(egui::Margin::symmetric(12, 10))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    let (r, _) =
+                                        ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                                    paint_icon(ui.painter(), r, icon, color);
+                                    ui.add_space(2.0);
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(&issue.title)
+                                                .font(theme::semibold(13.5))
+                                                .color(TEXT),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                                ui.add_space(2.0);
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(&issue.detail)
+                                            .font(theme::body(12.5))
+                                            .color(TEXT_MUTED),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                        ui.add_space(6.0);
+                    }
                 }
             }
         });
