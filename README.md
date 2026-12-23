@@ -2,7 +2,7 @@
 
 **WADlock** is a native Linux **Doom library, mod manager and launcher for [UZDoom](https://github.com/UZDoom/UZDoom)**. It groups an engine, game WAD (IWAD), load-ordered mods, configuration, saves, settings and artwork into reusable **profiles**, then launches each profile with one click from a Steam-like library window or a desktop shortcut.
 
-![WADlock library showing Project Brutality with artwork generated from the mod, profile cards, quick launch and sidebar](docs/images/wadlock-library.jpg)
+![WADlock library showing Project Brutality with artwork generated from the mod, profile cards, quick launch and sidebar](docs/images/wadlock-library.png)
 
 WADlock is written in Rust with `egui`/`eframe` as a single native binary — no Electron, web view, account or telemetry. The repository, Cargo packages, CLI command and support folders stay lowercase `wadlock`; **WADlock** is the application name.
 
