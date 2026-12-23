@@ -18,6 +18,7 @@ use wadlock_core::download::{self, FreedoomWad, UzdoomRelease};
 use wadlock_core::engine::{self, ResolvedEngine};
 use wadlock_core::launch;
 use wadlock_core::library;
+use wadlock_core::mod_options::{self, ModOptionSource};
 use wadlock_core::model::{AppState, EngineKind, IwadSource, Profile, ProfileSource};
 use wadlock_core::paths::AppPaths;
 use wadlock_core::state::{self, LoadedState};
@@ -271,15 +272,18 @@ struct ReportCache {
     profile_id: String,
     key: u64,
     report: CompatibilityReport,
+    /// Mod-defined options discovered from the enabled mods in the same
+    /// background scan (CVARINFO/MENUDEF/LANGUAGE).
+    mod_options: Vec<ModOptionSource>,
 }
 
-/// A compatibility scan running on a worker thread. Reading large mod
+/// A background profile scan (compatibility + mod options). Reading large mod
 /// archives (for example a several-hundred-MB PK3) must never block the UI
 /// thread that just opened a profile.
 struct PendingReport {
     profile_id: String,
     key: u64,
-    receiver: mpsc::Receiver<CompatibilityReport>,
+    receiver: mpsc::Receiver<(CompatibilityReport, Vec<ModOptionSource>)>,
 }
 
 /// Result of asking for a profile's compatibility report.
@@ -602,12 +606,13 @@ impl WadlockApp {
             .map(|pending| pending.receiver.try_recv());
         match polled {
             None | Some(Err(TryRecvError::Empty)) => {}
-            Some(Ok(report)) => {
+            Some(Ok((report, mod_options))) => {
                 if let Some(pending) = self.pending_report.take() {
                     self.report_cache = Some(ReportCache {
                         profile_id: pending.profile_id,
                         key: pending.key,
                         report,
+                        mod_options,
                     });
                 }
             }
@@ -657,7 +662,8 @@ impl WadlockApp {
                     iwad_info.as_ref(),
                     &checked,
                 );
-                let _ = sender.send(report);
+                let mod_options = mod_options::discover_mod_options(&profile_owned.mods);
+                let _ = sender.send((report, mod_options));
                 ctx.request_repaint();
             });
         match spawned {
@@ -679,14 +685,33 @@ impl WadlockApp {
                     .and_then(|id| self.state.iwad(id));
                 let iwad_info = iwad.map(|w| inspect_mod(&w.path));
                 let report = compat::check_profile(profile, iwad, iwad_info.as_ref(), &checked);
+                let mod_options = mod_options::discover_mod_options(&profile.mods);
                 self.report_cache = Some(ReportCache {
                     profile_id: profile.id.clone(),
                     key,
                     report: report.clone(),
+                    mod_options,
                 });
                 ReportState::Ready(report)
             }
         }
+    }
+
+    /// Mod-defined options from the profile's background scan, plus whether
+    /// that scan is still running.
+    pub(crate) fn mod_options_for(&self, profile: &Profile) -> (Vec<ModOptionSource>, bool) {
+        let key = self.report_key(profile);
+        if let Some(cache) = &self.report_cache
+            && cache.profile_id == profile.id
+            && cache.key == key
+        {
+            return (cache.mod_options.clone(), false);
+        }
+        let loading = self
+            .pending_report
+            .as_ref()
+            .is_some_and(|pending| pending.profile_id == profile.id && pending.key == key);
+        (Vec::new(), loading)
     }
 
     // ── Launching & desktop shortcuts ──────────────────────────────────────

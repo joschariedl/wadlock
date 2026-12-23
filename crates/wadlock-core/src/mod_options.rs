@@ -1,0 +1,1485 @@
+//! Discover custom options declared by loaded WADs and mods.
+//!
+//! Mods can define their own console variables (`CVARINFO`) and present them in
+//! menus (`MENUDEF`) with labels/choices/ranges from `LANGUAGE` files. Wadlock
+//! reads those lumps from the profile's enabled mods (read-only, bounded) so
+//! WAD/mod options are available in the profile's options browser immediately,
+//! without waiting for UZDoom to save them into its ini first.
+
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use zip::ZipArchive;
+
+use crate::catalog::OptionKind;
+use crate::model::{ModEntry, ModKind};
+use crate::settings::validate_cvar_name;
+use crate::wad::read_lump_limited;
+
+const MAX_CVARINFO_BYTES: usize = 512 * 1024;
+const MAX_MENUDEF_BYTES: usize = 2 * 1024 * 1024;
+const MAX_LANGUAGE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_LANGUAGE_FILES: usize = 24;
+const MAX_ZIP_ENTRIES: usize = 200_000;
+
+/// One mod-defined option, in a form the options browser can render.
+#[derive(Debug, Clone)]
+pub struct ModOptionDef {
+    pub cvar: String,
+    pub label: String,
+    pub desc: String,
+    /// Menu page/section, e.g. `Spawn Settings › Weapon Spawns` or
+    /// `Other mod settings` for CVARINFO variables absent from MENUDEF.
+    pub group: String,
+    pub kind: OptionKind,
+    pub choices: Vec<(String, String)>,
+    pub min: f64,
+    pub max: f64,
+    pub step: f64,
+    pub decimals: u8,
+    /// CVARINFO default for the underlying cvar (raw string).
+    pub default: String,
+    /// Set for `FlagOption` rows: toggles this bit in the integer `cvar`
+    /// instead of replacing the whole value.
+    pub flag_bit: Option<u8>,
+}
+
+/// Options contributed by one enabled mod.
+#[derive(Debug, Clone)]
+pub struct ModOptionSource {
+    pub mod_name: String,
+    pub mod_path: PathBuf,
+    pub options: Vec<ModOptionDef>,
+}
+
+/// Scan enabled WAD/PK3/ZIP mods and return their declared custom options.
+/// Missing or unreadable files are skipped; PK7 is not inspected.
+pub fn discover_mod_options(mods: &[ModEntry]) -> Vec<ModOptionSource> {
+    let mut out = Vec::new();
+    let mut claimed_cvars: HashSet<String> = HashSet::new();
+
+    for entry in mods {
+        if !entry.enabled {
+            continue;
+        }
+        let texts = match entry.kind {
+            ModKind::Wad => read_wad_texts(&entry.path),
+            ModKind::Archive => read_zip_texts(&entry.path),
+            _ => continue,
+        };
+        let Some(texts) = texts else {
+            continue;
+        };
+        let mut options = parse_mod_texts(
+            &entry.display_name(),
+            &texts.cvarinfo,
+            &texts.menudef,
+            &texts.languages,
+        );
+        // If two enabled mods declare the same cvar, keep the first mod's
+        // presentation so the profile override is only shown once. Flag rows
+        // within the current mod share their underlying cvar and are all kept.
+        options.retain(|option| !claimed_cvars.contains(&option.cvar.to_ascii_lowercase()));
+        if options.is_empty() {
+            continue;
+        }
+        for option in &options {
+            claimed_cvars.insert(option.cvar.to_ascii_lowercase());
+        }
+        out.push(ModOptionSource {
+            mod_name: entry.display_name(),
+            mod_path: entry.path.clone(),
+            options,
+        });
+    }
+    out
+}
+
+struct ModTexts {
+    cvarinfo: Vec<String>,
+    menudef: Vec<String>,
+    languages: Vec<String>,
+}
+
+fn read_wad_texts(path: &Path) -> Option<ModTexts> {
+    let cvarinfo = read_lump_limited(path, "CVARINFO", MAX_CVARINFO_BYTES)
+        .ok()
+        .flatten()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    let menudef = read_lump_limited(path, "MENUDEF", MAX_MENUDEF_BYTES)
+        .ok()
+        .flatten()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    let language = read_lump_limited(path, "LANGUAGE", MAX_LANGUAGE_BYTES)
+        .ok()
+        .flatten()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    if cvarinfo.is_none() && menudef.is_none() && language.is_none() {
+        return None;
+    }
+    Some(ModTexts {
+        cvarinfo: cvarinfo.into_iter().collect(),
+        menudef: menudef.into_iter().collect(),
+        languages: language.into_iter().collect(),
+    })
+}
+
+fn read_zip_texts(path: &Path) -> Option<ModTexts> {
+    let file = File::open(path).ok()?;
+    let mut archive = ZipArchive::new(file).ok()?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return None;
+    }
+
+    let mut cvar_indices = Vec::new();
+    let mut menu_indices = Vec::new();
+    let mut language_indices = Vec::new();
+    for i in 0..archive.len() {
+        let Ok(entry) = archive.by_index(i) else {
+            continue;
+        };
+        let Ok(raw_name) = entry.name() else {
+            continue;
+        };
+        let name = raw_name.replace('\\', "/").to_ascii_lowercase();
+        let base = name.rsplit('/').next().unwrap_or(&name);
+        if base == "cvarinfo" && entry.size() <= MAX_CVARINFO_BYTES as u64 {
+            cvar_indices.push(i);
+        } else if (base == "menudef" || base.starts_with("menudef."))
+            && entry.size() <= MAX_MENUDEF_BYTES as u64
+        {
+            menu_indices.push(i);
+        } else if (base == "language" || base.starts_with("language."))
+            && entry.size() <= MAX_LANGUAGE_BYTES as u64
+            && language_indices.len() < MAX_LANGUAGE_FILES
+        {
+            language_indices.push(i);
+        }
+    }
+    if cvar_indices.is_empty() && menu_indices.is_empty() && language_indices.is_empty() {
+        return None;
+    }
+
+    let mut texts = ModTexts {
+        cvarinfo: Vec::new(),
+        menudef: Vec::new(),
+        languages: Vec::new(),
+    };
+    for (indices, limit, dest) in [
+        (cvar_indices, MAX_CVARINFO_BYTES, &mut texts.cvarinfo),
+        (menu_indices, MAX_MENUDEF_BYTES, &mut texts.menudef),
+        (language_indices, MAX_LANGUAGE_BYTES, &mut texts.languages),
+    ] {
+        for i in indices {
+            if let Some(text) = read_zip_entry_text(&mut archive, i, limit) {
+                dest.push(text);
+            }
+        }
+    }
+    Some(texts)
+}
+
+fn read_zip_entry_text(
+    archive: &mut ZipArchive<File>,
+    index: usize,
+    limit: usize,
+) -> Option<String> {
+    let mut entry = archive.by_index(index).ok()?;
+    if entry.size() > limit as u64 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(entry.size().min(limit as u64) as usize);
+    entry
+        .by_ref()
+        .take(limit as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+// ── Parsers ────────────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone)]
+struct CvarDecl {
+    name: String,
+    ty: String,
+    default: String,
+    nosave: bool,
+}
+
+#[derive(Debug, Clone)]
+struct RawChoice {
+    value: String,
+    label: String,
+}
+
+#[derive(Debug, Clone)]
+enum RawItem {
+    Option {
+        label: String,
+        cvar: String,
+        choice: Option<String>,
+    },
+    Slider {
+        label: String,
+        cvar: String,
+        min: f64,
+        max: f64,
+        step: f64,
+        decimals: Option<u8>,
+    },
+    TextField {
+        label: String,
+        cvar: String,
+    },
+    ColorPicker {
+        label: String,
+        cvar: String,
+    },
+    FlagOption {
+        label: String,
+        cvar: String,
+        bit: u8,
+    },
+}
+
+#[derive(Debug, Clone)]
+struct MenuBlock {
+    name: String,
+    title: String,
+    submenus: Vec<(String, String)>,
+    items: Vec<RawItem>,
+}
+
+#[derive(Default)]
+struct ParsedMenuDef {
+    choices: HashMap<String, Vec<RawChoice>>,
+    menus: Vec<MenuBlock>,
+}
+
+fn parse_mod_texts(
+    _mod_name: &str,
+    cvarinfo_texts: &[String],
+    menudef_texts: &[String],
+    language_texts: &[String],
+) -> Vec<ModOptionDef> {
+    let mut decls: Vec<CvarDecl> = Vec::new();
+    let mut decl_index: HashMap<String, usize> = HashMap::new();
+    for text in cvarinfo_texts {
+        for decl in parse_cvarinfo(text) {
+            let key = decl.name.to_ascii_lowercase();
+            if let Some(&idx) = decl_index.get(&key) {
+                decls[idx] = decl;
+            } else {
+                decl_index.insert(key, decls.len());
+                decls.push(decl);
+            }
+        }
+    }
+    if decls.is_empty() {
+        return Vec::new();
+    }
+
+    let mut language: HashMap<String, String> = HashMap::new();
+    for text in language_texts {
+        parse_language(text, &mut language);
+    }
+
+    let mut parsed_menu = ParsedMenuDef::default();
+    for text in menudef_texts {
+        let parsed = parse_menudef(text);
+        for (key, choices) in parsed.choices {
+            parsed_menu.choices.entry(key).or_insert(choices);
+        }
+        parsed_menu.menus.extend(parsed.menus);
+    }
+
+    let menu_groups = menu_groups(&parsed_menu, &language);
+    let mut out: Vec<ModOptionDef> = Vec::new();
+    let mut seen_normal: HashSet<String> = HashSet::new();
+    let mut seen_flags: HashSet<(String, u8)> = HashSet::new();
+    let mut menu_cvars: HashSet<String> = HashSet::new();
+
+    // Emit in traversed menu order so options stay grouped like the mod's own
+    // menu pages.
+    for (menu_name, group) in &menu_groups {
+        let Some(menu) = parsed_menu
+            .menus
+            .iter()
+            .find(|menu| menu.name.eq_ignore_ascii_case(menu_name))
+        else {
+            continue;
+        };
+        for item in &menu.items {
+            let (raw_label, cvar_raw) = match item {
+                RawItem::Option { label, cvar, .. }
+                | RawItem::Slider { label, cvar, .. }
+                | RawItem::TextField { label, cvar }
+                | RawItem::ColorPicker { label, cvar }
+                | RawItem::FlagOption { label, cvar, .. } => (label, cvar),
+            };
+            let key = cvar_raw.to_ascii_lowercase();
+            let Some(&decl_idx) = decl_index.get(&key) else {
+                continue;
+            };
+            let decl = &decls[decl_idx];
+            menu_cvars.insert(key.clone());
+
+            if let RawItem::FlagOption { bit, .. } = item {
+                if !seen_flags.insert((decl.name.to_ascii_lowercase(), *bit)) {
+                    continue;
+                }
+                let label = resolve_text(raw_label, &language);
+                let label = if label.is_empty() {
+                    pretty_cvar(&decl.name)
+                } else {
+                    label
+                };
+                let desc = find_tooltip(&language, &decl.name).unwrap_or_default();
+                out.push(ModOptionDef {
+                    cvar: decl.name.clone(),
+                    label,
+                    desc,
+                    group: group.clone(),
+                    kind: OptionKind::Enum,
+                    choices: bool_choices(),
+                    min: 0.0,
+                    max: 1.0,
+                    step: 1.0,
+                    decimals: 0,
+                    default: decl.default.clone(),
+                    flag_bit: Some(*bit),
+                });
+                continue;
+            }
+
+            let normal_key = decl.name.to_ascii_lowercase();
+            if !seen_normal.insert(normal_key) {
+                continue;
+            }
+            out.push(build_menu_def(decl, item, group, &parsed_menu, &language));
+        }
+    }
+
+    // CVARINFO entries that never appear in a menu are still available (as
+    // "Other mod settings"), except nosave temporaries. They can be very
+    // useful in mods that configure options only from scripts or keybinds.
+    for decl in &decls {
+        let key = decl.name.to_ascii_lowercase();
+        if menu_cvars.contains(&key) || decl.nosave {
+            continue;
+        }
+        out.push(fallback_def(decl));
+    }
+
+    out
+}
+
+fn bool_choices() -> Vec<(String, String)> {
+    vec![
+        ("false".to_string(), "Off".to_string()),
+        ("true".to_string(), "On".to_string()),
+    ]
+}
+
+fn build_menu_def(
+    decl: &CvarDecl,
+    item: &RawItem,
+    group: &str,
+    parsed: &ParsedMenuDef,
+    language: &HashMap<String, String>,
+) -> ModOptionDef {
+    let (raw_label, choice_name, slider, text_field, color_picker) = match item {
+        RawItem::Option { label, choice, .. } => (label, choice.clone(), None, false, false),
+        RawItem::Slider {
+            label,
+            min,
+            max,
+            step,
+            decimals,
+            ..
+        } => (
+            label,
+            None,
+            Some((*min, *max, *step, *decimals)),
+            false,
+            false,
+        ),
+        RawItem::TextField { label, .. } => (label, None, None, true, false),
+        RawItem::ColorPicker { label, .. } => (label, None, None, false, true),
+        RawItem::FlagOption { label, .. } => (label, None, None, false, false),
+    };
+    let mut label = resolve_text(raw_label, language);
+    if label.is_empty() {
+        label = pretty_cvar(&decl.name);
+    }
+    let desc = find_tooltip(language, &decl.name).unwrap_or_default();
+    let mut choices = Vec::new();
+    let kind;
+    let mut min = 0.0;
+    let mut max = 1.0;
+    let mut step = 1.0;
+    let mut decimals: u8 = 0;
+
+    if let Some((smin, smax, sstep, sdec)) = slider {
+        kind = OptionKind::Number;
+        min = smin;
+        max = smax;
+        step = if sstep > 0.0 { sstep } else { 1.0 };
+        decimals = sdec.unwrap_or_else(|| infer_decimals(step));
+    } else if text_field {
+        kind = OptionKind::Text;
+    } else if color_picker {
+        kind = OptionKind::Color;
+    } else {
+        match decl.ty.as_str() {
+            "bool" => {
+                kind = OptionKind::Enum;
+                choices = bool_choices();
+            }
+            "string" => {
+                if let Some(raw_choices) = choice_name
+                    .as_deref()
+                    .and_then(|name| lookup_choice_set(parsed, name))
+                {
+                    choices = resolve_choices(raw_choices, language);
+                    kind = OptionKind::Enum;
+                } else {
+                    kind = OptionKind::Text;
+                }
+            }
+            "color" => {
+                kind = OptionKind::Color;
+            }
+            "int" | "float" => {
+                if let Some(raw_choices) = choice_name
+                    .as_deref()
+                    .and_then(|name| lookup_choice_set(parsed, name))
+                {
+                    choices = resolve_choices(raw_choices, language);
+                    if choices.is_empty() {
+                        let (nmin, nmax, nstep, ndec) = numeric_fallback(decl);
+                        kind = OptionKind::Number;
+                        min = nmin;
+                        max = nmax;
+                        step = nstep;
+                        decimals = ndec;
+                    } else {
+                        kind = OptionKind::Enum;
+                    }
+                } else {
+                    // Unknown built-in choice set on a numeric cvar: keep it
+                    // editable as a number instead of hiding it.
+                    let (nmin, nmax, nstep, ndec) = numeric_fallback(decl);
+                    kind = OptionKind::Number;
+                    min = nmin;
+                    max = nmax;
+                    step = nstep;
+                    decimals = ndec;
+                }
+            }
+            _ => kind = OptionKind::Text,
+        }
+    }
+    ModOptionDef {
+        cvar: decl.name.clone(),
+        label,
+        desc,
+        group: group.to_string(),
+        kind,
+        choices,
+        min,
+        max,
+        step,
+        decimals,
+        default: decl.default.clone(),
+        flag_bit: None,
+    }
+}
+
+fn fallback_def(decl: &CvarDecl) -> ModOptionDef {
+    let (kind, choices, min, max, step, decimals) = match decl.ty.as_str() {
+        "bool" => (OptionKind::Enum, bool_choices(), 0.0, 1.0, 1.0, 0),
+        "int" | "float" => {
+            let (min, max, step, decimals) = numeric_fallback(decl);
+            (OptionKind::Number, Vec::new(), min, max, step, decimals)
+        }
+        "color" => (OptionKind::Color, Vec::new(), 0.0, 1.0, 1.0, 0),
+        _ => (OptionKind::Text, Vec::new(), 0.0, 1.0, 1.0, 0),
+    };
+    ModOptionDef {
+        cvar: decl.name.clone(),
+        label: pretty_cvar(&decl.name),
+        desc: "Declared in this mod's CVARINFO (not exposed in its MENUDEF menus).".to_string(),
+        group: "Other mod settings".to_string(),
+        kind,
+        choices,
+        min,
+        max,
+        step,
+        decimals,
+        default: decl.default.clone(),
+        flag_bit: None,
+    }
+}
+
+fn numeric_fallback(decl: &CvarDecl) -> (f64, f64, f64, u8) {
+    let default = decl.default.parse::<f64>().unwrap_or(0.0);
+    let float = decl.ty == "float";
+    let step = if float { 0.1 } else { 1.0 };
+    let decimals = if float { 1 } else { 0 };
+    if default < 0.0 {
+        (default * 2.0, 100.0, step, decimals)
+    } else {
+        (0.0, (default * 2.0).max(100.0), step, decimals)
+    }
+}
+
+fn lookup_choice_set<'a>(parsed: &'a ParsedMenuDef, name: &str) -> Option<&'a [RawChoice]> {
+    let key = name.trim().trim_matches('"').to_ascii_lowercase();
+    if matches!(key.as_str(), "yesno" | "noyes" | "onoff" | "offon") {
+        return None;
+    }
+    parsed.choices.get(&key).map(Vec::as_slice)
+}
+
+fn resolve_choices(raw: &[RawChoice], language: &HashMap<String, String>) -> Vec<(String, String)> {
+    raw.iter()
+        .map(|choice| (choice.value.clone(), resolve_text(&choice.label, language)))
+        .collect()
+}
+
+fn infer_decimals(step: f64) -> u8 {
+    if step >= 1.0 {
+        0
+    } else if step >= 0.1 {
+        1
+    } else if step >= 0.01 {
+        2
+    } else {
+        3
+    }
+}
+
+fn pretty_cvar(name: &str) -> String {
+    let words: Vec<String> = name
+        .split(['_', '.'])
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect();
+    if words.is_empty() {
+        name.to_string()
+    } else {
+        words.join(" ")
+    }
+}
+
+/// Build ordered (menu name, display group) pairs by walking the mod's option
+/// menus from the engine's `OptionsMenu`/`OptionsMenuSimple` attachments.
+fn menu_groups(
+    parsed: &ParsedMenuDef,
+    language: &HashMap<String, String>,
+) -> Vec<(String, String)> {
+    let mut by_lower: HashMap<String, &MenuBlock> = HashMap::new();
+    for menu in &parsed.menus {
+        by_lower
+            .entry(menu.name.to_ascii_lowercase())
+            .or_insert(menu);
+    }
+    let mut out = Vec::new();
+    let mut visited: HashSet<String> = HashSet::new();
+
+    fn visit(
+        target: &str,
+        parent_path: &[String],
+        is_root: bool,
+        by_lower: &HashMap<String, &MenuBlock>,
+        language: &HashMap<String, String>,
+        visited: &mut HashSet<String>,
+        out: &mut Vec<(String, String)>,
+    ) {
+        let key = target.to_ascii_lowercase();
+        if !visited.insert(key.clone()) {
+            return;
+        }
+        let Some(menu) = by_lower.get(&key) else {
+            return;
+        };
+        let title = if menu.title.trim().is_empty() {
+            pretty_cvar(&menu.name)
+        } else {
+            resolve_text(&menu.title, language)
+        };
+        let group = if parent_path.is_empty() {
+            title.clone()
+        } else {
+            format!("{} › {}", parent_path.join(" › "), title)
+        };
+        out.push((menu.name.clone(), group));
+        let next_path = if is_root {
+            Vec::new()
+        } else {
+            let mut path = parent_path.to_vec();
+            path.push(title);
+            path
+        };
+        for (_, submenu_target) in &menu.submenus {
+            visit(
+                submenu_target,
+                &next_path,
+                false,
+                by_lower,
+                language,
+                visited,
+                out,
+            );
+        }
+    }
+
+    let mut root_targets = Vec::new();
+    for menu in &parsed.menus {
+        let key = menu.name.to_ascii_lowercase();
+        if matches!(
+            key.as_str(),
+            "optionsmenu" | "optionsmenusimple" | "optionsmenufull"
+        ) {
+            for (_, target) in &menu.submenus {
+                root_targets.push(target.clone());
+            }
+        }
+    }
+    for target in &root_targets {
+        visit(
+            target,
+            &[],
+            true,
+            &by_lower,
+            language,
+            &mut visited,
+            &mut out,
+        );
+    }
+    // Menus not attached to OptionsMenu still surface as their own groups.
+    let all_names: Vec<String> = parsed.menus.iter().map(|menu| menu.name.clone()).collect();
+    for name in all_names {
+        if !visited.contains(&name.to_ascii_lowercase()) {
+            visit(
+                &name,
+                &[],
+                false,
+                &by_lower,
+                language,
+                &mut visited,
+                &mut out,
+            );
+        }
+    }
+    out
+}
+
+// ── Low-level text helpers ─────────────────────────────────────────────────
+
+fn strip_comments(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    let mut in_string = false;
+    let mut escape = false;
+    let mut in_block = false;
+    while i < chars.len() {
+        let ch = chars[i];
+        let next = chars.get(i + 1).copied();
+        if in_block {
+            if ch == '*' && next == Some('/') {
+                in_block = false;
+                i += 2;
+                continue;
+            }
+            if ch == '\n' {
+                out.push('\n');
+            }
+            i += 1;
+            continue;
+        }
+        if in_string {
+            out.push(ch);
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        if ch == '/' && next == Some('/') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '/' && next == Some('*') {
+            in_block = true;
+            i += 2;
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
+fn split_first_word(line: &str) -> (&str, &str) {
+    let line = line.trim_start();
+    let end = line
+        .find(|ch: char| ch.is_whitespace() || ch == '{')
+        .unwrap_or(line.len());
+    (&line[..end], line[end..].trim_start())
+}
+
+fn take_menu_token(input: &str) -> (String, &str) {
+    let input = input.trim_start();
+    if let Some(rest) = input.strip_prefix('"') {
+        let mut value = String::new();
+        let mut esc = false;
+        for (idx, ch) in rest.char_indices() {
+            if esc {
+                match ch {
+                    'n' => value.push('\n'),
+                    't' => value.push('\t'),
+                    '"' => value.push('"'),
+                    '\\' => value.push('\\'),
+                    other => {
+                        // Keep ZDoom text escapes such as \c colour codes
+                        // for clean_display_text() to strip later.
+                        value.push('\\');
+                        value.push(other);
+                    }
+                }
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else if ch == '"' {
+                return (value, &rest[idx + 1..]);
+            } else {
+                value.push(ch);
+            }
+        }
+        return (value, "");
+    }
+    let end = input
+        .find(|ch: char| ch.is_whitespace() || ch == '{' || ch == ',' || ch == ';')
+        .unwrap_or(input.len());
+    (input[..end].to_string(), input[end..].trim_start())
+}
+
+fn collect_brace_block(first_rest: &str, lines: &[&str], cursor: &mut usize) -> String {
+    let mut out = String::new();
+    let mut depth = 0i32;
+    let mut started = false;
+    let mut first = Some(first_rest);
+    loop {
+        let segment = match first.take() {
+            Some(segment) => segment,
+            None => {
+                if *cursor >= lines.len() {
+                    break;
+                }
+                let segment = lines[*cursor];
+                *cursor += 1;
+                segment
+            }
+        };
+        let mut in_string = false;
+        let mut escape = false;
+        for ch in segment.chars() {
+            if in_string {
+                if started && depth > 0 {
+                    out.push(ch);
+                }
+                if escape {
+                    escape = false;
+                } else if ch == '\\' {
+                    escape = true;
+                } else if ch == '"' {
+                    in_string = false;
+                }
+                continue;
+            }
+            match ch {
+                '"' => {
+                    in_string = true;
+                    if started && depth > 0 {
+                        out.push(ch);
+                    }
+                }
+                '{' => {
+                    depth += 1;
+                    started = true;
+                }
+                '}' => {
+                    depth -= 1;
+                    if started && depth <= 0 {
+                        return out;
+                    }
+                    if started && depth > 0 {
+                        out.push(ch);
+                    }
+                }
+                _ => {
+                    if started && depth > 0 {
+                        out.push(ch);
+                    }
+                }
+            }
+        }
+        if started && depth > 0 {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Split on commas outside quoted strings.
+fn split_quoted_commas(input: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut in_string = false;
+    let mut escape = false;
+    for ch in input.chars() {
+        if in_string {
+            current.push(ch);
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => {
+                in_string = true;
+                current.push(ch);
+            }
+            ',' => {
+                out.push(current.trim().to_string());
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.trim().is_empty() || !out.is_empty() {
+        out.push(current.trim().to_string());
+    }
+    out
+}
+
+fn parse_menu_args(input: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in split_quoted_commas(input) {
+        let arg = raw.trim();
+        let arg = if arg.starts_with('"') {
+            take_menu_token(arg).0
+        } else {
+            arg.trim_end_matches(';').trim().to_string()
+        };
+        out.push(arg);
+    }
+    out
+}
+
+fn parse_menu_tokens(input: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_string = false;
+    let mut escape = false;
+    for ch in input.chars() {
+        if in_string {
+            if escape {
+                match ch {
+                    'n' => current.push('\n'),
+                    't' => current.push('\t'),
+                    '"' => current.push('"'),
+                    '\\' => current.push('\\'),
+                    other => {
+                        current.push('\\');
+                        current.push(other);
+                    }
+                }
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            } else {
+                current.push(ch);
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        if ch == ',' || ch.is_whitespace() {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        current.push(ch);
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn parse_optionvalue_body(body: &str) -> Vec<RawChoice> {
+    let tokens = parse_menu_tokens(body);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < tokens.len() {
+        out.push(RawChoice {
+            value: tokens[i].clone(),
+            label: tokens[i + 1].clone(),
+        });
+        i += 2;
+    }
+    out
+}
+
+fn parse_cvarinfo(text: &str) -> Vec<CvarDecl> {
+    let cleaned = strip_comments(text);
+    let mut out = Vec::new();
+    for statement in split_statements(&cleaned) {
+        let stmt = statement.trim();
+        if stmt.is_empty() {
+            continue;
+        }
+        let Some(eq) = find_unquoted_char(stmt, '=') else {
+            continue;
+        };
+        let lhs = remove_parenthesized(&stmt[..eq]);
+        let words: Vec<&str> = lhs.split_whitespace().collect();
+        let Some(type_idx) = words
+            .iter()
+            .position(|word| matches!(*word, "bool" | "int" | "float" | "string" | "color"))
+        else {
+            continue;
+        };
+        let Some(name) = words.get(type_idx + 1) else {
+            continue;
+        };
+        if !validate_cvar_name(name) {
+            continue;
+        }
+        let ty = words[type_idx].to_string();
+        let flags = words[..type_idx].join(" ").to_ascii_lowercase();
+        let mut default = unquote_simple(stmt[eq + 1..].trim());
+        if ty == "bool" {
+            default = match default.to_ascii_lowercase().as_str() {
+                "true" | "1" | "yes" | "on" => "true".to_string(),
+                _ => "false".to_string(),
+            };
+        } else {
+            default = default.trim().to_string();
+        }
+        out.push(CvarDecl {
+            name: (*name).to_string(),
+            ty,
+            default,
+            nosave: flags.contains("nosave"),
+        });
+    }
+    out
+}
+
+fn split_statements(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut in_string = false;
+    let mut escape = false;
+    for ch in text.chars() {
+        if in_string {
+            current.push(ch);
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            current.push(ch);
+        } else if ch == ';' {
+            out.push(std::mem::take(&mut current));
+        } else {
+            current.push(ch);
+        }
+    }
+    if !current.trim().is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+fn find_unquoted_char(text: &str, needle: char) -> Option<usize> {
+    let mut in_string = false;
+    let mut escape = false;
+    for (idx, ch) in text.char_indices() {
+        if in_string {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+        } else if ch == needle {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn remove_parenthesized(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut depth = 0i32;
+    for ch in input.chars() {
+        match ch {
+            '(' => {
+                depth += 1;
+                out.push(' ');
+            }
+            ')' => {
+                depth = (depth - 1).max(0);
+                out.push(' ');
+            }
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn unquote_simple(raw: &str) -> String {
+    let raw = raw.trim();
+    if let Some(rest) = raw.strip_prefix('"') {
+        let mut out = String::new();
+        let mut escape = false;
+        for ch in rest.chars() {
+            if escape {
+                match ch {
+                    'n' => out.push('\n'),
+                    't' => out.push('\t'),
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    other => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                }
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                break;
+            } else {
+                out.push(ch);
+            }
+        }
+        return out;
+    }
+    raw.trim_end_matches(';').trim().to_string()
+}
+
+fn parse_language(text: &str, out: &mut HashMap<String, String>) {
+    let cleaned = strip_comments(text);
+    for line in cleaned.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('[') {
+            continue;
+        }
+        let Some(eq) = find_unquoted_char(line, '=') else {
+            continue;
+        };
+        let key = line[..eq]
+            .trim()
+            .trim_start_matches('$')
+            .to_ascii_lowercase();
+        if key.is_empty()
+            || !key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        {
+            continue;
+        }
+        let raw_value = line[eq + 1..].trim();
+        let raw_value = raw_value.strip_suffix(';').unwrap_or(raw_value).trim();
+        let value = unquote_simple(raw_value);
+        out.entry(key).or_insert(value);
+    }
+}
+
+fn parse_menudef(text: &str) -> ParsedMenuDef {
+    let cleaned = strip_comments(text);
+    let lines: Vec<&str> = cleaned.lines().map(str::trim).collect();
+    let mut parsed = ParsedMenuDef::default();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        if line.is_empty() {
+            i += 1;
+            continue;
+        }
+        let (word, rest) = split_first_word(line);
+        let lower = word.to_ascii_lowercase();
+        match lower.as_str() {
+            "optionvalue" | "optionstring" => {
+                let (name, after) = take_menu_token(rest.trim_start());
+                let mut cursor = i + 1;
+                let body = collect_brace_block(after, &lines, &mut cursor);
+                if !name.is_empty() {
+                    parsed
+                        .choices
+                        .insert(name.to_ascii_lowercase(), parse_optionvalue_body(&body));
+                }
+                i = cursor;
+            }
+            "optionmenu" | "addoptionmenu" => {
+                let (name, after) = take_menu_token(rest.trim_start());
+                let mut cursor = i + 1;
+                let body = collect_brace_block(after, &lines, &mut cursor);
+                if !name.is_empty() {
+                    parsed.menus.push(parse_menu_body(&name, &body));
+                }
+                i = cursor;
+            }
+            _ => i += 1,
+        }
+    }
+    parsed
+}
+
+fn parse_menu_body(name: &str, body: &str) -> MenuBlock {
+    let mut block = MenuBlock {
+        name: name.to_string(),
+        title: String::new(),
+        submenus: Vec::new(),
+        items: Vec::new(),
+    };
+    for raw_line in body.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line == "{" || line == "}" {
+            continue;
+        }
+        let (word, rest) = split_first_word(line);
+        match word.to_ascii_lowercase().as_str() {
+            "title" => {
+                let args = parse_menu_args(rest);
+                if let Some(title) = args.first() {
+                    block.title = title.clone();
+                }
+            }
+            "submenu" => {
+                let args = parse_menu_args(rest);
+                if args.len() >= 2 {
+                    block.submenus.push((args[0].clone(), args[1].clone()));
+                }
+            }
+            "option" => {
+                let args = parse_menu_args(rest);
+                if args.len() >= 2 {
+                    block.items.push(RawItem::Option {
+                        label: args[0].clone(),
+                        cvar: args[1].clone(),
+                        choice: args.get(2).cloned(),
+                    });
+                }
+            }
+            "slider" => {
+                let args = parse_menu_args(rest);
+                if args.len() >= 5
+                    && let (Ok(min), Ok(max), Ok(step)) = (
+                        args[2].parse::<f64>(),
+                        args[3].parse::<f64>(),
+                        args[4].parse::<f64>(),
+                    )
+                {
+                    block.items.push(RawItem::Slider {
+                        label: args[0].clone(),
+                        cvar: args[1].clone(),
+                        min,
+                        max,
+                        step,
+                        decimals: args.get(5).and_then(|v| v.parse::<u8>().ok()),
+                    });
+                }
+            }
+            "textfield" => {
+                let args = parse_menu_args(rest);
+                if args.len() >= 2 {
+                    block.items.push(RawItem::TextField {
+                        label: args[0].clone(),
+                        cvar: args[1].clone(),
+                    });
+                }
+            }
+            "colorpicker" => {
+                let args = parse_menu_args(rest);
+                if args.len() >= 2 {
+                    block.items.push(RawItem::ColorPicker {
+                        label: args[0].clone(),
+                        cvar: args[1].clone(),
+                    });
+                }
+            }
+            "flagoption" => {
+                let args = parse_menu_args(rest);
+                if args.len() >= 4
+                    && let Ok(bit) = args[3].parse::<u8>()
+                {
+                    block.items.push(RawItem::FlagOption {
+                        label: args[0].clone(),
+                        cvar: args[1].clone(),
+                        bit,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    block
+}
+
+fn resolve_text(raw: &str, language: &HashMap<String, String>) -> String {
+    let raw = raw.trim();
+    let value = if let Some(key) = raw.strip_prefix('$') {
+        let key = key.trim().trim_matches('"').to_ascii_lowercase();
+        language
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| pretty_cvar(key.trim_matches('$')))
+    } else {
+        raw.trim_matches('"').to_string()
+    };
+    clean_display_text(&value)
+}
+
+fn find_tooltip(language: &HashMap<String, String>, cvar: &str) -> Option<String> {
+    let key = cvar.to_ascii_lowercase();
+    for prefix in ["tip_", "tooltip_", "desc_", "description_"] {
+        let lookup = format!("{prefix}{key}");
+        if let Some(value) = language.get(&lookup) {
+            let text = clean_display_text(value);
+            if !text.is_empty() {
+                return Some(text);
+            }
+        }
+    }
+    None
+}
+
+fn clean_display_text(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\\' && i + 1 < chars.len() {
+            match chars[i + 1] {
+                'c' | 'C' => {
+                    // UZDoom colour escape: \c followed by one code character.
+                    i += 3;
+                    continue;
+                }
+                'n' | 'N' => {
+                    out.push(' ');
+                    i += 2;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_cvarinfo_and_language_and_menudef() {
+        let cvarinfo = r#"
+            // comment
+            server bool pb_simple = false;
+            user float pb_scale = 1.0;
+            nosave user bool pb_temp = true;
+            user HandlerClass(MyHandler) string pb_callsign = "PB3";
+            user int pb_filter = 0;
+            user int pb_bits = 0;
+            user color pb_colour = "22 22 CC";
+        "#;
+        let menudef = r#"
+AddOptionMenu "OptionsMenu" { Submenu "$PB_ROOT", "PBSettings" }
+OptionMenu "PBSettings" {
+    Title "$PB_ROOT"
+    Submenu "$PB_GAMEPLAY", "PB_Gameplay"
+    Submenu "$PB_VISUAL", "PB_Visual"
+}
+OptionMenu "PB_Gameplay" {
+    Title "$PB_GAMEPLAY"
+    Option "Simplify Monsters", "pb_simple", "YesNo"
+    Slider "Scale", "pb_scale", 0.0, 2.0, 0.1, 1
+    Option "Filter", "pb_filter", "Filters"
+    FlagOption "$FN_HELMET", "pb_bits", "NoYes", 0
+    FlagOption "$FN_PISTOL", "pb_bits", "NoYes", 1
+    TextField "Callsign", "pb_callsign", 1
+}
+OptionMenu "PB_Visual" {
+    Title "Visual Settings"
+    ColorPicker "Colour", "pb_colour"
+}
+OptionValue "Filters" {
+    0, "$FILTER_OFF"
+    1, "On"
+}
+"#;
+        let language = r#"
+[enu default]
+PB_ROOT = "\cd☍\c- Project Brutality Settings";
+PB_GAMEPLAY = "Gameplay Settings";
+PB_VISUAL = "Visual Settings";
+FN_HELMET = "Helmet Zombie";
+FN_PISTOL = "Pistol Zombie";
+FILTER_OFF = "Disabled";
+TIP_PB_SIMPLE = "Simplify the monster behaviours.";
+"#;
+        let defs = parse_mod_texts(
+            "Test",
+            &[cvarinfo.to_string()],
+            &[menudef.to_string()],
+            &[language.to_string()],
+        );
+        assert!(defs.iter().any(|d| d.cvar == "pb_simple"
+            && d.label == "Simplify Monsters"
+            && d.kind == OptionKind::Enum
+            && d.desc == "Simplify the monster behaviours."));
+        let flags: Vec<&ModOptionDef> = defs.iter().filter(|d| d.cvar == "pb_bits").collect();
+        assert_eq!(flags.len(), 2);
+        assert_eq!(flags[0].label, "Helmet Zombie");
+        assert_eq!(flags[0].flag_bit, Some(0));
+        assert_eq!(flags[1].flag_bit, Some(1));
+        assert!(defs.iter().any(|d| d.cvar == "pb_scale"
+            && d.kind == OptionKind::Number
+            && d.max == 2.0
+            && d.decimals == 1));
+        assert!(
+            defs.iter().any(|d| d.cvar == "pb_callsign"
+                && d.kind == OptionKind::Text
+                && d.default == "PB3")
+        );
+        assert!(defs.iter().any(|d| d.cvar == "pb_colour"
+            && d.kind == OptionKind::Color
+            && d.default == "22 22 CC"));
+        assert!(!defs.iter().any(|d| d.cvar == "pb_temp"));
+        let filter = defs.iter().find(|d| d.cvar == "pb_filter").unwrap();
+        assert_eq!(filter.kind, OptionKind::Enum);
+        assert_eq!(filter.choices[0], ("0".to_string(), "Disabled".to_string()));
+        let simple = defs.iter().find(|d| d.cvar == "pb_simple").unwrap();
+        assert_eq!(simple.group, "Gameplay Settings");
+    }
+
+    #[test]
+    fn parses_comments_and_escaped_strings() {
+        let decls =
+            parse_cvarinfo("server string s = \"a;b // c\"; /* block */ user bool b = true;");
+        assert_eq!(decls.len(), 2);
+        assert_eq!(decls[0].default, "a;b // c");
+        assert_eq!(decls[1].default, "true");
+        assert_eq!(clean_display_text("\\cdTitle\\c-"), "Title");
+    }
+
+    #[test]
+    fn discovers_options_from_wad_lumps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mod.wad");
+        let lumps: [(&str, &[u8]); 3] = [
+            (
+                "CVARINFO",
+                b"user bool cool_mode = false;\nuser int cool_level = 2;\n",
+            ),
+            (
+                "MENUDEF",
+                b"OptionMenu \"OptionsMenu\" { Submenu \"My Mod\", \"MyModOptions\" }\n\
+                  OptionMenu \"MyModOptions\" { Title \"My Mod\"; Option \"Cool Mode\", \"cool_mode\", \"YesNo\"; Slider \"Cool Level\", \"cool_level\", 0, 10, 1, 0; }\n",
+            ),
+            ("LANGUAGE", b"[enu default]\n"),
+        ];
+        write_wad(&path, &lumps);
+        let mods = vec![ModEntry {
+            path,
+            enabled: true,
+            kind: ModKind::Wad,
+            title: Some("Cool Mod".into()),
+            sha256: None,
+            size: 0,
+            note: String::new(),
+        }];
+        let discovered = discover_mod_options(&mods);
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].mod_name, "Cool Mod");
+        assert!(discovered[0].options.iter().any(|o| o.cvar == "cool_mode"));
+        assert!(discovered[0].options.iter().any(|o| o.cvar == "cool_level"));
+    }
+
+    fn write_wad(path: &Path, lumps: &[(&str, &[u8])]) {
+        let mut data = Vec::new();
+        data.extend_from_slice(b"PWAD");
+        data.extend_from_slice(&(lumps.len() as i32).to_le_bytes());
+        let dir_offset = 12 + lumps.iter().map(|(_, b)| b.len()).sum::<usize>();
+        data.extend_from_slice(&(dir_offset as i32).to_le_bytes());
+        let mut entries = Vec::new();
+        for (name, bytes) in lumps {
+            let offset = data.len() as i32;
+            data.extend_from_slice(bytes);
+            entries.push((offset, bytes.len() as i32, *name));
+        }
+        for (offset, size, name) in entries {
+            data.extend_from_slice(&offset.to_le_bytes());
+            data.extend_from_slice(&size.to_le_bytes());
+            let mut lump_name = [0u8; 8];
+            for (slot, byte) in lump_name.iter_mut().zip(name.bytes()) {
+                *slot = byte;
+            }
+            data.extend_from_slice(&lump_name);
+        }
+        std::fs::write(path, data).unwrap();
+    }
+}

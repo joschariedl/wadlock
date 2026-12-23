@@ -14,6 +14,7 @@ use eframe::egui::{
     ScrollArea, Sense, Slider, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2,
 };
 use wadlock_core::catalog::{self, IniValues, ManagedField, OptionDef, OptionKind, WadCvar};
+use wadlock_core::mod_options::{ModOptionDef, ModOptionSource};
 use wadlock_core::model::{ConfigMode, GameFamily, GameSettings, Profile};
 use wadlock_core::settings::{validate_cvar_name, validate_cvar_value};
 use wadlock_core::util;
@@ -25,6 +26,7 @@ use crate::widgets::{
     self, Btn, BtnKind, Icon, IconBtn, card_frame, h1, paint_icon, pill, pretty_path,
 };
 
+const MODS_CATEGORY: &str = "mods";
 const WAD_CATEGORY: &str = "wad";
 
 /// Everything the explorer needs while editing either global defaults or one
@@ -43,6 +45,10 @@ struct OptionsScope {
     config_path: std::path::PathBuf,
     config_name: String,
     wad_cvars: Vec<WadCvar>,
+    /// Custom options declared by the enabled mods (CVARINFO/MENUDEF/
+    /// LANGUAGE), discovered by the profile's background scan.
+    mod_options: Vec<ModOptionSource>,
+    mod_options_loading: bool,
 }
 
 impl OptionsScope {
@@ -157,6 +163,15 @@ impl WadlockApp {
                     });
                 });
             });
+
+        // Trigger the background profile scan so Mod options are discovered
+        // even when this top-level view is opened directly on a profile scope
+        // (the profile All options tab already does the same via detail_view).
+        if let Some(id) = self.ui.options.scope_profile.clone()
+            && let Some(profile) = self.state.profile(&id).cloned()
+        {
+            let _ = self.report_for(&profile);
+        }
 
         let mut scope = self.build_options_scope(self.ui.options.scope_profile.clone());
         let mut local_ui = std::mem::take(&mut self.ui.options);
@@ -362,6 +377,7 @@ impl WadlockApp {
             let prefix = catalog::config_section_prefix(family);
             let ini = read_ini(&config_path);
             let wad_cvars = catalog::wad_section_cvars(&ini, prefix);
+            let (mod_options, mod_options_loading) = self.mod_options_for(&profile);
             OptionsScope {
                 profile_id: Some(profile.id.clone()),
                 title: profile.title.clone(),
@@ -375,6 +391,8 @@ impl WadlockApp {
                 },
                 config_path,
                 wad_cvars,
+                mod_options,
+                mod_options_loading,
             }
         } else {
             let config_path = self.paths.global_config.clone();
@@ -390,6 +408,8 @@ impl WadlockApp {
                 config_name: "shared UZDoom config".to_string(),
                 config_path,
                 wad_cvars,
+                mod_options: Vec::new(),
+                mod_options_loading: false,
             }
         }
     }
@@ -553,6 +573,14 @@ fn category_entries(scope: &OptionsScope) -> Vec<CategoryEntry> {
             name: category.name.clone(),
             changed,
             total: indices.len(),
+        });
+    }
+    if scope.profile_id.is_some() {
+        out.push(CategoryEntry {
+            id: MODS_CATEGORY.to_string(),
+            name: "Mod options".to_string(),
+            changed: mods_changed_count(scope),
+            total: mods_total_count(scope),
         });
     }
     let wad_total = wad_total_count(scope);
@@ -755,6 +783,13 @@ fn options_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUi
     }
 
     let cat = catalog::catalog();
+    if opt_ui.category == MODS_CATEGORY {
+        if scope.profile_id.is_some() {
+            changed |= mods_content(ui, scope, opt_ui);
+            return changed;
+        }
+        opt_ui.category = "video".to_string();
+    }
     if opt_ui.category == WAD_CATEGORY {
         changed |= wad_content(ui, scope, opt_ui);
         return changed;
@@ -832,7 +867,9 @@ fn validate_cvar_settings(settings: &GameSettings) -> Vec<String> {
 
 fn content_breadcrumb(ui: &mut Ui, scope: &OptionsScope, opt_ui: &OptionsUiState) {
     let cat = catalog::catalog();
-    let category_name = if opt_ui.category == WAD_CATEGORY {
+    let category_name = if opt_ui.category == MODS_CATEGORY {
+        "Mod options".to_string()
+    } else if opt_ui.category == WAD_CATEGORY {
         "WAD & custom".to_string()
     } else {
         cat.category(&opt_ui.category)
@@ -926,7 +963,21 @@ fn options_search_results(
         .into_iter()
         .filter(|(key, value)| key.contains(query) || value.to_lowercase().contains(query))
         .collect();
-    total_matches += catalog_matches.len() + wad_matches.len() + custom_matches.len();
+    let mod_matches: Vec<(String, ModOptionDef)> = scope
+        .mod_options
+        .iter()
+        .flat_map(|source| {
+            source
+                .options
+                .iter()
+                .filter(|def| mod_option_matches(def, &source.mod_name, query))
+                .filter(|def| !opt_ui.modified_only || mod_option_modified(scope, def))
+                .cloned()
+                .map(|def| (source.mod_name.clone(), def))
+        })
+        .collect();
+    total_matches +=
+        catalog_matches.len() + wad_matches.len() + custom_matches.len() + mod_matches.len();
 
     content_breadcrumb(ui, scope, opt_ui);
     card_frame().show(ui, |ui| {
@@ -1003,6 +1054,12 @@ fn options_search_results(
         }
         search_section_heading(ui, &format!("{}  ·  {}", category.name, matches.len()));
         changed |= render_option_list(ui, scope, &matches);
+    }
+
+    // Custom options declared by enabled mods.
+    if !mod_matches.is_empty() {
+        search_section_heading(ui, &format!("Mod options  ·  {}", mod_matches.len()));
+        changed |= render_mod_search_results(ui, scope, &mod_matches);
     }
 
     // WAD / mod config options.
@@ -1476,6 +1533,756 @@ fn capitalize_first(text: &str) -> String {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
         None => String::new(),
     }
+}
+
+// ── Mod-declared options (CVARINFO / MENUDEF / LANGUAGE) ───────────────────
+
+fn mods_total_count(scope: &OptionsScope) -> usize {
+    scope
+        .mod_options
+        .iter()
+        .map(|source| source.options.len())
+        .sum()
+}
+
+fn mods_changed_count(scope: &OptionsScope) -> usize {
+    scope
+        .mod_options
+        .iter()
+        .flat_map(|source| source.options.iter())
+        .filter(|def| mod_option_modified(scope, def))
+        .count()
+}
+
+fn parse_mod_int(raw: &str) -> i64 {
+    let raw = raw.trim();
+    if let Ok(value) = raw.parse::<i64>() {
+        return value;
+    }
+    if let Ok(value) = raw.parse::<f64>() {
+        return value as i64;
+    }
+    match parse_bool(raw) {
+        Some(true) => 1,
+        Some(false) => 0,
+        None => 0,
+    }
+}
+
+fn mod_flag_bit(raw: &str, bit: u8) -> bool {
+    if bit >= 63 {
+        return false;
+    }
+    (parse_mod_int(raw) & (1i64 << bit)) != 0
+}
+
+/// Reset target without the profile's own override: when the profile inherits
+/// global settings, a global override for the same cvar is the inherited
+/// baseline; otherwise the value saved in the UZDoom config, falling back to
+/// the mod's CVARINFO default.
+fn mod_option_baseline_raw(scope: &OptionsScope, def: &ModOptionDef) -> String {
+    let key = def.cvar.to_ascii_lowercase();
+    if scope.inherit_global
+        && let Some(global) = &scope.global
+        && let Some(value) = global.overrides.get(&key)
+    {
+        return value.clone();
+    }
+    if let Some(saved) = scope
+        .wad_cvars
+        .iter()
+        .rev()
+        .find(|w| w.cvar.eq_ignore_ascii_case(&key))
+    {
+        return saved.value.clone();
+    }
+    def.default.clone()
+}
+
+fn mod_flag_state(scope: &OptionsScope, def: &ModOptionDef) -> (bool, bool, bool) {
+    let bit = def.flag_bit.unwrap_or(0);
+    let baseline_raw = mod_option_baseline_raw(scope, def);
+    let current_raw = scope
+        .edit
+        .overrides
+        .get(&def.cvar.to_ascii_lowercase())
+        .cloned()
+        .unwrap_or_else(|| baseline_raw.clone());
+    let current_on = mod_flag_bit(&current_raw, bit);
+    let baseline_on = mod_flag_bit(&baseline_raw, bit);
+    (current_on, baseline_on, current_on != baseline_on)
+}
+
+fn mod_option_modified(scope: &OptionsScope, def: &ModOptionDef) -> bool {
+    if def.flag_bit.is_some() {
+        mod_flag_state(scope, def).2
+    } else {
+        scope
+            .edit
+            .overrides
+            .contains_key(&def.cvar.to_ascii_lowercase())
+    }
+}
+
+fn mod_choice_label(def: &ModOptionDef, raw: &str) -> String {
+    def.choices
+        .iter()
+        .find(|(value, _)| value == raw)
+        .map(|(_, label)| label.clone())
+        .unwrap_or_else(|| raw.to_string())
+}
+
+fn mod_display_value(def: &ModOptionDef, raw: &str) -> String {
+    match def.kind {
+        OptionKind::Enum => mod_choice_label(def, raw),
+        _ => {
+            if raw.is_empty() {
+                "(empty)".to_string()
+            } else {
+                raw.to_string()
+            }
+        }
+    }
+}
+
+fn mod_baseline_note(scope: &OptionsScope, def: &ModOptionDef, baseline_raw: &str) -> String {
+    let shown = mod_display_value(def, baseline_raw);
+    format!("{}: {}", scope.reset_word(), truncate(&shown, 34))
+}
+
+fn mod_option_matches(def: &ModOptionDef, mod_name: &str, query: &str) -> bool {
+    let hay = format!(
+        "{} {} {} {} {}",
+        mod_name, def.label, def.cvar, def.desc, def.group
+    )
+    .to_lowercase();
+    if hay.contains(query) {
+        return true;
+    }
+    def.choices
+        .iter()
+        .any(|(value, label)| label.to_lowercase().contains(query) || value.to_lowercase() == query)
+}
+
+fn set_mod_option_value(scope: &mut OptionsScope, def: &ModOptionDef, value: &str) -> bool {
+    if def.flag_bit.is_some() {
+        return false;
+    }
+    let new_value = value.trim();
+    if !validate_cvar_value(new_value) {
+        return false;
+    }
+    let key = def.cvar.to_ascii_lowercase();
+    let before = scope.edit.overrides.get(&key).cloned();
+    let baseline = mod_option_baseline_raw(scope, def);
+    if new_value == baseline.trim() {
+        scope.edit.overrides.remove(&key);
+    } else {
+        scope
+            .edit
+            .overrides
+            .insert(key.clone(), new_value.to_string());
+    }
+    before != scope.edit.overrides.get(&key).cloned()
+}
+
+fn set_mod_flag_value(scope: &mut OptionsScope, def: &ModOptionDef, on: bool) -> bool {
+    let Some(bit) = def.flag_bit else {
+        return false;
+    };
+    if bit >= 63 {
+        return false;
+    }
+    let key = def.cvar.to_ascii_lowercase();
+    let baseline_raw = mod_option_baseline_raw(scope, def);
+    let current_raw = scope
+        .edit
+        .overrides
+        .get(&key)
+        .cloned()
+        .unwrap_or_else(|| baseline_raw.clone());
+    let before_on = mod_flag_bit(&current_raw, bit);
+    let before_override = scope.edit.overrides.get(&key).cloned();
+    let mask = 1i64 << bit;
+    let mut number = parse_mod_int(&current_raw);
+    if on {
+        number |= mask;
+    } else {
+        number &= !mask;
+    }
+    let baseline_number = parse_mod_int(&baseline_raw);
+    if number == baseline_number {
+        scope.edit.overrides.remove(&key);
+    } else {
+        scope.edit.overrides.insert(key.clone(), number.to_string());
+    }
+    before_on != on || before_override != scope.edit.overrides.get(&key).cloned()
+}
+
+fn reset_mod_option(scope: &mut OptionsScope, def: &ModOptionDef) -> bool {
+    if def.flag_bit.is_some() {
+        let (_, baseline_on, modified) = mod_flag_state(scope, def);
+        if !modified {
+            return false;
+        }
+        return set_mod_flag_value(scope, def, baseline_on);
+    }
+    let key = def.cvar.to_ascii_lowercase();
+    scope.edit.overrides.remove(&key).is_some()
+}
+
+fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiState) -> bool {
+    let mut changed = false;
+    content_breadcrumb(ui, scope, opt_ui);
+    let total = mods_total_count(scope);
+    let changed_count = mods_changed_count(scope);
+    card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Mod options")
+                    .font(theme::display(24.0))
+                    .color(TEXT),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let summary = if scope.mod_options_loading {
+                    "Scanning enabled mods…".to_string()
+                } else {
+                    format!("{} changed  ·  {} options", changed_count, total)
+                };
+                ui.label(
+                    RichText::new(summary)
+                        .font(theme::medium(12.5))
+                        .color(if changed_count > 0 { HIGHLIGHT } else { TEXT_FAINT }),
+                );
+            });
+        });
+        ui.add_space(2.0);
+        ui.add(
+            Label::new(
+                RichText::new(
+                    "Custom options declared by the enabled WADs and mods in this profile. Wadlock reads CVARINFO (names, types, defaults), MENUDEF (labels, choices, sliders, flag toggles and menu pages) and LANGUAGE (text/tooltips) inside enabled PK3/ZIP and WAD files automatically, so these options are available before UZDoom has ever saved them to its config. Edits are passed at launch as +cvar value overrides and never rewrite the mod or your ini file.",
+                )
+                .font(theme::body(13.0))
+                .color(TEXT_MUTED),
+            )
+            .wrap(),
+        );
+    });
+    ui.add_space(14.0);
+
+    if scope.mod_options_loading {
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                paint_icon(
+                    ui.painter(),
+                    egui::Rect::from_center_size(rect.center(), Vec2::splat(17.0)),
+                    Icon::Options,
+                    ACCENT_HOVER,
+                );
+                ui.add_space(2.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Looking for custom options in enabled mods…")
+                            .font(theme::semibold(15.0))
+                            .color(TEXT),
+                    );
+                    ui.add(
+                        Label::new(
+                            RichText::new(
+                                "Inspecting mod archives in the background. Options appear here as soon as the scan finishes.",
+                            )
+                            .font(theme::body(12.5))
+                            .color(TEXT_MUTED),
+                        )
+                        .wrap(),
+                    );
+                });
+            });
+            ui.add_space(8.0);
+            widgets::progress_bar(ui, None, ui.available_width(), 4.0);
+        });
+        return false;
+    }
+
+    if scope.mod_options.is_empty() || total == 0 {
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("No custom mod options found")
+                    .font(theme::semibold(16.0))
+                    .color(TEXT),
+            );
+            ui.add_space(2.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "None of this profile's enabled mods declare CVARINFO/MENUDEF options yet. PK7 archives cannot be inspected; regular PK3/ZIP and WAD mods are checked automatically whenever this profile opens or its load order changes.",
+                    )
+                    .font(theme::body(13.0))
+                    .color(TEXT_MUTED),
+                )
+                .wrap(),
+            );
+        });
+        return false;
+    }
+
+    let sources = scope.mod_options.clone();
+    let mut any_visible = false;
+    for source in &sources {
+        let visible: Vec<&ModOptionDef> = source
+            .options
+            .iter()
+            .filter(|def| !opt_ui.modified_only || mod_option_modified(scope, def))
+            .collect();
+        if visible.is_empty() {
+            continue;
+        }
+        any_visible = true;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.label(
+                RichText::new(&source.mod_name)
+                    .font(theme::display(19.0))
+                    .color(TEXT),
+            );
+            pill(
+                ui,
+                &format!(
+                    "{} option{}",
+                    source.options.len(),
+                    if source.options.len() == 1 { "" } else { "s" }
+                ),
+                TEXT_MUTED,
+                alpha(TEXT, 16),
+            )
+            .on_hover_text(pretty_path(&source.mod_path));
+        });
+        ui.add_space(6.0);
+
+        let mut groups: Vec<(&str, Vec<&ModOptionDef>)> = Vec::new();
+        for def in visible {
+            match groups.last_mut() {
+                Some((name, members)) if *name == def.group.as_str() => members.push(def),
+                _ => groups.push((def.group.as_str(), vec![def])),
+            }
+        }
+        for (group, members) in groups {
+            ui.label(
+                RichText::new(group.to_uppercase())
+                    .font(theme::semibold(11.5))
+                    .color(HIGHLIGHT),
+            );
+            ui.add_space(4.0);
+            card_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for (index, def) in members.iter().enumerate() {
+                    if index > 0 {
+                        row_divider(ui);
+                    }
+                    changed |= mod_option_row(ui, scope, def);
+                }
+            });
+            ui.add_space(12.0);
+        }
+    }
+
+    if !any_visible && opt_ui.modified_only {
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new("No changed mod options yet")
+                        .font(theme::semibold(16.0))
+                        .color(TEXT),
+                );
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(
+                        "Toggle any mod option or turn off Changed only to browse them all.",
+                    )
+                    .font(theme::body(13.0))
+                    .color(TEXT_FAINT),
+                );
+                ui.add_space(10.0);
+                if ui.add(Btn::new("Show all mod options").small()).clicked() {
+                    opt_ui.modified_only = false;
+                }
+                ui.add_space(12.0);
+            });
+        });
+    }
+    changed
+}
+
+fn render_mod_search_results(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    matches: &[(String, ModOptionDef)],
+) -> bool {
+    let mut changed = false;
+    let mut index = 0;
+    while index < matches.len() {
+        let (mod_name, group) = (&matches[index].0, matches[index].1.group.as_str());
+        let mut members: Vec<&ModOptionDef> = Vec::new();
+        while index < matches.len()
+            && matches[index].0 == *mod_name
+            && matches[index].1.group == group
+        {
+            members.push(&matches[index].1);
+            index += 1;
+        }
+        ui.label(
+            RichText::new(format!("{}  ·  {}", mod_name, group.to_uppercase()))
+                .font(theme::semibold(11.5))
+                .color(TEXT_FAINT),
+        );
+        ui.add_space(4.0);
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for (i, def) in members.iter().enumerate() {
+                if i > 0 {
+                    row_divider(ui);
+                }
+                changed |= mod_option_row(ui, scope, def);
+            }
+        });
+        ui.add_space(12.0);
+    }
+    changed
+}
+
+fn mod_option_row(ui: &mut Ui, scope: &mut OptionsScope, def: &ModOptionDef) -> bool {
+    ui.push_id(("mod-option-row", def.cvar.as_str(), def.flag_bit), |ui| {
+        mod_option_row_impl(ui, scope, def)
+    })
+    .inner
+}
+
+fn mod_option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &ModOptionDef) -> bool {
+    let modified = mod_option_modified(scope, def);
+    let baseline_raw = mod_option_baseline_raw(scope, def);
+    let info_line = if let Some(bit) = def.flag_bit {
+        let (_, baseline_on, _) = mod_flag_state(scope, def);
+        format!(
+            "{}  ·  bit {}  ·  {}: {}",
+            def.cvar,
+            bit,
+            scope.reset_word(),
+            if baseline_on { "On" } else { "Off" }
+        )
+    } else {
+        format!(
+            "{}  ·  {}",
+            def.cvar,
+            mod_baseline_note(scope, def, &baseline_raw)
+        )
+    };
+    let pill_label = if !scope.is_global && scope.inherit_global {
+        "Profile override"
+    } else {
+        "Override"
+    };
+    let desc = def.desc.trim().to_string();
+    let control_w: f32 = 304.0;
+    let avail = ui.available_width();
+    let stacked = avail < 610.0;
+    let mut changed = false;
+
+    if stacked {
+        mod_option_text_block(ui, def, modified, pill_label, &desc, &info_line);
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            changed |= mod_control_and_reset(ui, scope, def, control_w);
+        });
+    } else {
+        let text_w = (avail - control_w - 18.0).max(180.0);
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(vec2(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(text_w);
+                mod_option_text_block(ui, def, modified, pill_label, &desc, &info_line);
+            });
+            ui.allocate_ui_with_layout(vec2(control_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(control_w);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    changed |= mod_control_and_reset(ui, scope, def, control_w);
+                });
+            });
+        });
+    }
+    changed
+}
+
+fn mod_option_text_block(
+    ui: &mut Ui,
+    def: &ModOptionDef,
+    modified: bool,
+    pill_label: &str,
+    desc: &str,
+    info_line: &str,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.add(
+            Label::new(
+                RichText::new(truncate(&def.label, 58))
+                    .font(theme::semibold(14.5))
+                    .color(TEXT),
+            )
+            .wrap(),
+        );
+        if modified {
+            pill(ui, pill_label, ACCENT_HOVER, alpha(ACCENT, 36));
+        }
+    });
+    ui.add_space(1.0);
+    if !desc.is_empty() {
+        ui.add(
+            Label::new(
+                RichText::new(desc)
+                    .font(theme::body(12.5))
+                    .color(TEXT_MUTED),
+            )
+            .wrap(),
+        );
+    }
+    ui.add(
+        Label::new(
+            RichText::new(info_line)
+                .font(theme::mono(11.5))
+                .color(TEXT_FAINT),
+        )
+        .wrap(),
+    );
+}
+
+fn mod_control_and_reset(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    def: &ModOptionDef,
+    width: f32,
+) -> bool {
+    let mut changed = false;
+    if def.flag_bit.is_some() {
+        let (current_on, _, _) = mod_flag_state(scope, def);
+        if ui
+            .add(Btn::new("Off").small().height(30.0).kind(if !current_on {
+                BtnKind::Primary
+            } else {
+                BtnKind::Secondary
+            }))
+            .clicked()
+        {
+            changed |= set_mod_flag_value(scope, def, false);
+        }
+        if ui
+            .add(Btn::new("On").small().height(30.0).kind(if current_on {
+                BtnKind::Primary
+            } else {
+                BtnKind::Secondary
+            }))
+            .clicked()
+        {
+            changed |= set_mod_flag_value(scope, def, true);
+        }
+    } else {
+        let baseline = mod_option_baseline_raw(scope, def);
+        let current = scope
+            .edit
+            .overrides
+            .get(&def.cvar.to_ascii_lowercase())
+            .cloned();
+        changed |= mod_value_control(ui, scope, def, current.as_deref(), &baseline, width);
+    }
+
+    if mod_option_modified(scope, def) {
+        let reset_tip = if let Some(bit) = def.flag_bit {
+            let (_, baseline_on, _) = mod_flag_state(scope, def);
+            format!(
+                "Reset bit {} to {}: {}",
+                bit,
+                scope.reset_word(),
+                if baseline_on { "On" } else { "Off" }
+            )
+        } else {
+            let baseline = mod_option_baseline_raw(scope, def);
+            format!("Reset to {}", mod_baseline_note(scope, def, &baseline))
+        };
+        if ui
+            .add(IconBtn::ghost(Icon::Close).size(28.0).icon_scale(0.42))
+            .on_hover_text(reset_tip)
+            .clicked()
+        {
+            changed |= reset_mod_option(scope, def);
+        }
+    }
+    changed
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mod_value_control(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    def: &ModOptionDef,
+    current: Option<&str>,
+    baseline: &str,
+    width: f32,
+) -> bool {
+    let mut changed = false;
+    let value = current.unwrap_or(baseline).to_string();
+    match def.kind {
+        OptionKind::Enum => {
+            if def.choices.len() == 2 && def.choices[0].0 == "false" && def.choices[1].0 == "true" {
+                let on = parse_bool(&value).unwrap_or(false);
+                if ui
+                    .add(Btn::new("Off").small().height(30.0).kind(if !on {
+                        BtnKind::Primary
+                    } else {
+                        BtnKind::Secondary
+                    }))
+                    .clicked()
+                {
+                    changed |= set_mod_option_value(scope, def, "false");
+                }
+                if ui
+                    .add(Btn::new("On").small().height(30.0).kind(if on {
+                        BtnKind::Primary
+                    } else {
+                        BtnKind::Secondary
+                    }))
+                    .clicked()
+                {
+                    changed |= set_mod_option_value(scope, def, "true");
+                }
+            } else {
+                let combo_w = (width - 42.0).clamp(170.0, 250.0);
+                let selected_text = match current {
+                    Some(v) => truncate(&mod_choice_label(def, v), 38),
+                    None => format!(
+                        "{}  ·  {}",
+                        scope.reset_word(),
+                        truncate(&mod_choice_label(def, baseline), 28)
+                    ),
+                };
+                ComboBox::from_id_salt(("mod-enum", def.cvar.as_str(), def.flag_bit))
+                    .selected_text(
+                        RichText::new(selected_text)
+                            .font(theme::medium(13.0))
+                            .color(if current.is_some() { TEXT } else { TEXT_MUTED }),
+                    )
+                    .width(combo_w)
+                    .show_ui(ui, |ui| {
+                        let reset_label = format!(
+                            "{}  ·  {}",
+                            scope.reset_word(),
+                            truncate(&mod_choice_label(def, baseline), 34)
+                        );
+                        if ui
+                            .selectable_label(
+                                current.is_none(),
+                                RichText::new(reset_label).font(theme::body(13.0)),
+                            )
+                            .clicked()
+                        {
+                            changed |= reset_mod_option(scope, def);
+                        }
+                        ui.separator();
+                        for (choice_value, label) in &def.choices {
+                            let selected = current == Some(choice_value.as_str());
+                            if ui
+                                .selectable_label(
+                                    selected,
+                                    RichText::new(truncate(label, 46)).font(theme::body(13.0)),
+                                )
+                                .clicked()
+                                && !selected
+                            {
+                                changed |= set_mod_option_value(scope, def, choice_value);
+                            }
+                        }
+                    });
+            }
+        }
+        OptionKind::Number => {
+            let step = if def.step > 0.0 { def.step } else { 1.0 };
+            let mut min = def.min.min(def.max);
+            let mut max = def.max.max(def.min);
+            let mut val = value
+                .parse::<f64>()
+                .unwrap_or_else(|_| baseline.parse::<f64>().unwrap_or(min));
+            if val < min {
+                min = val;
+            }
+            if val > max {
+                max = val;
+            }
+            if max <= min {
+                max = min + 1.0;
+            }
+            let speed = if max - min > 1000.0 {
+                10.0
+            } else if def.decimals == 0 {
+                step.max(1.0)
+            } else {
+                step.max(0.01)
+            };
+            let slider_w = (width - 132.0).clamp(64.0, 130.0);
+            ui.spacing_mut().slider_width = slider_w;
+            if ui
+                .add(
+                    Slider::new(&mut val, min..=max)
+                        .show_value(false)
+                        .step_by(step.max(1e-6)),
+                )
+                .changed()
+            {
+                changed |= set_mod_option_value(scope, def, &format_number(val, def.decimals));
+            }
+            if ui
+                .add(
+                    DragValue::new(&mut val)
+                        .range(min..=max)
+                        .speed(speed)
+                        .fixed_decimals(def.decimals as usize),
+                )
+                .changed()
+            {
+                changed |= set_mod_option_value(scope, def, &format_number(val, def.decimals));
+            }
+        }
+        OptionKind::Text => {
+            let mut text = value.clone();
+            let desired = (width - 42.0).clamp(150.0, 246.0);
+            let resp = ui.add(
+                TextEdit::singleline(&mut text)
+                    .hint_text(RichText::new("value").color(TEXT_FAINT))
+                    .font(theme::mono(12.5))
+                    .desired_width(desired)
+                    .margin(Margin::symmetric(8, 6)),
+            );
+            if resp.changed() && validate_cvar_value(text.trim()) {
+                changed |= set_mod_option_value(scope, def, text.trim());
+            }
+        }
+        OptionKind::Color => {
+            let mut rgb = parse_color(&value).unwrap_or([0, 0, 0]);
+            let resp = egui::color_picker::color_edit_button_srgb(ui, &mut rgb);
+            if resp.changed() {
+                let formatted = format!("{:02x} {:02x} {:02x}", rgb[0], rgb[1], rgb[2]);
+                changed |= set_mod_option_value(scope, def, &formatted);
+            }
+            ui.label(
+                RichText::new(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]))
+                    .font(theme::mono(11.5))
+                    .color(TEXT_MUTED),
+            );
+        }
+    }
+    changed
 }
 
 // ── WAD, game, mod and custom options ───────────────────────────────────────
@@ -2382,6 +3189,8 @@ mod tests {
             config_path: std::path::PathBuf::new(),
             config_name: String::new(),
             wad_cvars: Vec::new(),
+            mod_options: Vec::new(),
+            mod_options_loading: false,
         }
     }
 
@@ -2396,6 +3205,8 @@ mod tests {
             config_path: std::path::PathBuf::new(),
             config_name: String::new(),
             wad_cvars: Vec::new(),
+            mod_options: Vec::new(),
+            mod_options_loading: false,
         }
     }
 
@@ -2557,5 +3368,147 @@ mod tests {
         let snd = cat.option("snd_musicvolume").unwrap();
         assert!(option_matches(snd, "controls music volume"));
         assert!(!option_matches(def, "no-such-thing-xyz"));
+    }
+}
+
+#[cfg(test)]
+mod mod_option_tests {
+    use super::*;
+
+    fn mod_scope(global: Option<GameSettings>) -> OptionsScope {
+        OptionsScope {
+            profile_id: Some("p1".into()),
+            title: "Test".into(),
+            is_global: false,
+            inherit_global: global.is_some(),
+            edit: GameSettings::default(),
+            global,
+            config_path: std::path::PathBuf::new(),
+            config_name: String::new(),
+            wad_cvars: Vec::new(),
+            mod_options: Vec::new(),
+            mod_options_loading: false,
+        }
+    }
+
+    fn mod_def(cvar: &str, flag_bit: Option<u8>) -> ModOptionDef {
+        ModOptionDef {
+            cvar: cvar.to_string(),
+            label: "Cool option".to_string(),
+            desc: "A custom mod option.".to_string(),
+            group: "Spawn Settings".to_string(),
+            kind: OptionKind::Enum,
+            choices: bool_choices_for_test(),
+            min: 0.0,
+            max: 1.0,
+            step: 1.0,
+            decimals: 0,
+            default: "false".to_string(),
+            flag_bit,
+        }
+    }
+
+    fn bool_choices_for_test() -> Vec<(String, String)> {
+        vec![
+            ("false".to_string(), "Off".to_string()),
+            ("true".to_string(), "On".to_string()),
+        ]
+    }
+
+    #[test]
+    fn mod_option_edits_and_inherits_baseline() {
+        let mut global = GameSettings::default();
+        global
+            .overrides
+            .insert("pb_cool".to_string(), "true".to_string());
+        let mut s = mod_scope(Some(global));
+        let def = mod_def("pb_cool", None);
+        assert_eq!(mod_option_baseline_raw(&s, &def), "true");
+        assert!(!mod_option_modified(&s, &def));
+
+        assert!(set_mod_option_value(&mut s, &def, "false"));
+        assert!(mod_option_modified(&s, &def));
+        assert_eq!(
+            s.edit.overrides.get("pb_cool").map(String::as_str),
+            Some("false")
+        );
+        assert!(reset_mod_option(&mut s, &def));
+        assert!(s.edit.overrides.is_empty());
+
+        // Setting the inherited baseline value does not create an override.
+        assert!(!set_mod_option_value(&mut s, &def, "true"));
+        assert!(s.edit.overrides.is_empty());
+    }
+
+    #[test]
+    fn mod_option_uses_saved_config_value_as_baseline() {
+        let mut s = mod_scope(None);
+        s.wad_cvars.push(WadCvar {
+            cvar: "pb_cool".to_string(),
+            value: "5".to_string(),
+            section: "doom.player.mod".to_string(),
+            section_label: "Player · mod",
+        });
+        let def = ModOptionDef {
+            kind: OptionKind::Number,
+            default: "1".to_string(),
+            ..mod_def("pb_cool", None)
+        };
+        assert_eq!(mod_option_baseline_raw(&s, &def), "5");
+        assert!(!set_mod_option_value(&mut s, &def, "5"));
+        assert!(set_mod_option_value(&mut s, &def, "7"));
+        assert_eq!(
+            s.edit.overrides.get("pb_cool").map(String::as_str),
+            Some("7")
+        );
+        assert!(s.edit.overrides.remove("pb_cool").is_some());
+    }
+
+    #[test]
+    fn mod_flag_options_toggle_shared_bitmask() {
+        let mut s = mod_scope(None);
+        let bit0 = mod_def("pb_filter", Some(0));
+        let bit1 = mod_def("pb_filter", Some(1));
+        assert!(!mod_option_modified(&s, &bit0));
+        assert!(!mod_option_modified(&s, &bit1));
+
+        assert!(set_mod_flag_value(&mut s, &bit0, true));
+        assert_eq!(
+            s.edit.overrides.get("pb_filter").map(String::as_str),
+            Some("1")
+        );
+        assert!(mod_option_modified(&s, &bit0));
+        assert!(!mod_option_modified(&s, &bit1));
+
+        assert!(set_mod_flag_value(&mut s, &bit1, true));
+        assert_eq!(
+            s.edit.overrides.get("pb_filter").map(String::as_str),
+            Some("3")
+        );
+        assert!(mod_option_modified(&s, &bit1));
+
+        // Resetting bit 0 leaves bit 1 on (value 2).
+        assert!(reset_mod_option(&mut s, &bit0));
+        assert_eq!(
+            s.edit.overrides.get("pb_filter").map(String::as_str),
+            Some("2")
+        );
+        assert!(!mod_option_modified(&s, &bit0));
+        assert!(mod_option_modified(&s, &bit1));
+
+        // Turning the last changed bit back to the baseline drops the override.
+        assert!(set_mod_flag_value(&mut s, &bit1, false));
+        assert!(s.edit.overrides.is_empty());
+        assert!(!mod_option_modified(&s, &bit1));
+    }
+
+    #[test]
+    fn mod_options_match_search_terms() {
+        let def = mod_def("pb_cool", None);
+        assert!(mod_option_matches(&def, "project-brutality.zip", "cool"));
+        assert!(mod_option_matches(&def, "Project Brutality", "brutality"));
+        assert!(mod_option_matches(&def, "mod", "spawn settings"));
+        assert!(mod_option_matches(&def, "mod", "custom mod"));
+        assert!(!mod_option_matches(&def, "mod", "unrelated"));
     }
 }

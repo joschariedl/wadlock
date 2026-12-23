@@ -12,6 +12,7 @@ pub mod download;
 pub mod engine;
 pub mod launch;
 pub mod library;
+pub mod mod_options;
 pub mod model;
 pub mod paths;
 pub mod settings;
