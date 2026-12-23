@@ -169,6 +169,12 @@ pub fn install(ctx: &egui::Context) {
     style.spacing.scroll.bar_width = 9.0;
     style.spacing.scroll.floating_width = 7.0;
     style.spacing.scroll.handle_min_length = 36.0;
+    style.spacing.scroll.dormant_handle_opacity = 0.45;
+    style.spacing.scroll.active_handle_opacity = 0.8;
+    style.spacing.scroll.interact_handle_opacity = 1.0;
+    style.spacing.scroll.dormant_background_opacity = 0.0;
+    style.spacing.scroll.active_background_opacity = 0.25;
+    style.spacing.scroll.interact_background_opacity = 0.55;
 
     let mut visuals = egui::Visuals::dark();
     visuals.override_text_color = None;
@@ -224,6 +230,31 @@ pub fn install(ctx: &egui::Context) {
     ctx.set_theme(egui::ThemePreference::Dark);
     ctx.set_style_of(egui::Theme::Dark, style.clone());
     ctx.set_style_of(egui::Theme::Light, style);
+}
+
+/// Render a scroll area with accent-coloured floating scroll bars while
+/// keeping the normal style for all content inside it.
+pub fn accent_scroll_area<R>(
+    ui: &mut egui::Ui,
+    area: egui::ScrollArea,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let base_style = ui.style().clone();
+    {
+        let style = ui.style_mut();
+        style.spacing.scroll.foreground_color = true;
+        style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, ACCENT);
+        style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, ACCENT_HOVER);
+        style.visuals.widgets.active.fg_stroke = Stroke::new(1.0, HIGHLIGHT);
+    }
+    let inner = area
+        .show(ui, |ui| {
+            ui.set_style(base_style.clone());
+            add(ui)
+        })
+        .inner;
+    ui.set_style(base_style);
+    inner
 }
 
 // ── Small color helpers ────────────────────────────────────────────────────

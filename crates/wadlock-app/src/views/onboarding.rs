@@ -55,10 +55,12 @@ impl WadlockApp {
         CentralPanel::default()
             .frame(Frame::new().fill(BG))
             .show(ui, |ui| {
-                ScrollArea::vertical()
-                    .id_salt("onboarding-scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
+                theme::accent_scroll_area(
+                    ui,
+                    ScrollArea::vertical()
+                        .id_salt("onboarding-scroll")
+                        .auto_shrink([false, false]),
+                    |ui| {
                         let avail = ui.available_width();
                         let w = avail.min(850.0);
                         let pad = ((avail - w) / 2.0).max(0.0);
@@ -85,7 +87,8 @@ impl WadlockApp {
                                 },
                             );
                         });
-                    });
+                    },
+                );
             });
     }
 

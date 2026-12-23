@@ -200,10 +200,12 @@ impl WadlockApp {
                     Layout::top_down(Align::Min),
                     |ui| {
                         ui.set_width(232.0);
-                        ScrollArea::vertical()
-                            .id_salt("options-category-rail")
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
+                        theme::accent_scroll_area(
+                            ui,
+                            ScrollArea::vertical()
+                                .id_salt("options-category-rail")
+                                .auto_shrink([false, false]),
+                            |ui| {
                                 Frame::new()
                                     .inner_margin(Margin {
                                         left: 20,
@@ -214,7 +216,8 @@ impl WadlockApp {
                                     .show(ui, |ui| {
                                         category_rail(ui, &scope, &mut local_ui.category);
                                     });
-                            });
+                            },
+                        );
                     },
                 );
                 ui.add_space(4.0);
@@ -224,10 +227,12 @@ impl WadlockApp {
                     Layout::top_down(Align::Min),
                     |ui| {
                         ui.set_width(right_w);
-                        ScrollArea::vertical()
-                            .id_salt(("options-content-scroll", category_id))
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
+                        theme::accent_scroll_area(
+                            ui,
+                            ScrollArea::vertical()
+                                .id_salt(("options-content-scroll", category_id))
+                                .auto_shrink([false, false]),
+                            |ui| {
                                 Frame::new()
                                     .inner_margin(Margin {
                                         left: 0,
@@ -239,7 +244,8 @@ impl WadlockApp {
                                         wide_changed =
                                             options_content(ui, &mut scope, &mut local_ui);
                                     });
-                            });
+                            },
+                        );
                     },
                 );
             });
@@ -262,10 +268,12 @@ impl WadlockApp {
                 vec2(ui.available_width(), body_h),
                 Layout::top_down(Align::Min),
                 |ui| {
-                    ScrollArea::vertical()
-                        .id_salt(("options-content-scroll", category_id))
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
+                    theme::accent_scroll_area(
+                        ui,
+                        ScrollArea::vertical()
+                            .id_salt(("options-content-scroll", category_id))
+                            .auto_shrink([false, false]),
+                        |ui| {
                             Frame::new()
                                 .inner_margin(Margin {
                                     left: 28,
@@ -276,7 +284,8 @@ impl WadlockApp {
                                 .show(ui, |ui| {
                                     narrow_changed = options_content(ui, &mut scope, &mut local_ui);
                                 });
-                        });
+                        },
+                    );
                 },
             );
             narrow_changed
@@ -1318,28 +1327,27 @@ fn option_control(
 
     match def.kind {
         OptionKind::Enum => {
-            if let Some((false_val, true_val)) = bool_choices(def) {
-                let is_true = parse_bool(&value).unwrap_or(false);
-                // Off / On segmented control, matching the rest of WADlock.
-                if ui
-                    .add(Btn::new("Off").small().height(30.0).kind(if !is_true {
-                        BtnKind::Primary
-                    } else {
-                        BtnKind::Secondary
-                    }))
-                    .clicked()
-                {
-                    changed |= set_option_value(scope, &def.cvar, &false_val);
-                }
-                if ui
-                    .add(Btn::new("On").small().height(30.0).kind(if is_true {
-                        BtnKind::Primary
-                    } else {
-                        BtnKind::Secondary
-                    }))
-                    .clicked()
-                {
-                    changed |= set_option_value(scope, &def.cvar, &true_val);
+            if let Some((false_choice, true_choice)) = bool_choices(def) {
+                // Use the option's own UZDoom labels (Off/On or No/Yes) and
+                // map each button to its real cvar value, including inverted
+                // boolean cvars such as sv_noautoaim or cl_capfps.
+                for choice in ordered_toggle_choices(false_choice, true_choice) {
+                    let selected = toggle_selected(&value, &choice);
+                    if ui
+                        .add(
+                            Btn::new(&choice.label)
+                                .small()
+                                .height(30.0)
+                                .kind(if selected {
+                                    BtnKind::Primary
+                                } else {
+                                    BtnKind::Secondary
+                                }),
+                        )
+                        .clicked()
+                    {
+                        changed |= set_option_value(scope, &def.cvar, &choice.value);
+                    }
                 }
             } else {
                 let combo_w = (width - 42.0).clamp(170.0, 250.0);
@@ -1488,20 +1496,58 @@ fn option_control(
     changed
 }
 
-fn bool_choices(def: &OptionDef) -> Option<(String, String)> {
-    if def.choices.len() != 2 {
+#[derive(Debug, Clone)]
+struct ToggleChoice {
+    value: String,
+    label: String,
+}
+
+fn toggle_choices(choices: &[(String, String)]) -> Option<(ToggleChoice, ToggleChoice)> {
+    if choices.len() != 2 {
         return None;
     }
-    let mut false_val = None;
-    let mut true_val = None;
-    for (value, _) in &def.choices {
+    let mut false_choice = None;
+    let mut true_choice = None;
+    for (value, label) in choices {
+        let choice = ToggleChoice {
+            value: value.clone(),
+            label: label.clone(),
+        };
         match value.as_str() {
-            "false" => false_val = Some(value.clone()),
-            "true" => true_val = Some(value.clone()),
+            "false" => false_choice = Some(choice),
+            "true" => true_choice = Some(choice),
             _ => return None,
         }
     }
-    Some((false_val?, true_val?))
+    Some((false_choice?, true_choice?))
+}
+
+fn is_yes_label(label: &str) -> bool {
+    matches!(label.trim().to_ascii_lowercase().as_str(), "on" | "yes")
+}
+
+/// Put the negative label first and the affirmative label second regardless of
+/// whether the underlying cvar stores that meaning as false or true.
+fn ordered_toggle_choices(
+    false_choice: ToggleChoice,
+    true_choice: ToggleChoice,
+) -> [ToggleChoice; 2] {
+    if is_yes_label(&false_choice.label) && !is_yes_label(&true_choice.label) {
+        [true_choice, false_choice]
+    } else {
+        [false_choice, true_choice]
+    }
+}
+
+fn toggle_selected(current: &str, choice: &ToggleChoice) -> bool {
+    match (parse_bool(current), parse_bool(&choice.value)) {
+        (Some(current), Some(choice)) => current == choice,
+        _ => current.trim().eq_ignore_ascii_case(&choice.value),
+    }
+}
+
+fn bool_choices(def: &OptionDef) -> Option<(ToggleChoice, ToggleChoice)> {
+    toggle_choices(&def.choices)
 }
 
 fn number_range(def: &OptionDef, managed: Option<ManagedField>) -> (f64, f64, f64, u8) {
@@ -2140,27 +2186,24 @@ fn mod_value_control(
     let value = current.unwrap_or(baseline).to_string();
     match def.kind {
         OptionKind::Enum => {
-            if def.choices.len() == 2 && def.choices[0].0 == "false" && def.choices[1].0 == "true" {
-                let on = parse_bool(&value).unwrap_or(false);
-                if ui
-                    .add(Btn::new("Off").small().height(30.0).kind(if !on {
-                        BtnKind::Primary
-                    } else {
-                        BtnKind::Secondary
-                    }))
-                    .clicked()
-                {
-                    changed |= set_mod_option_value(scope, def, "false");
-                }
-                if ui
-                    .add(Btn::new("On").small().height(30.0).kind(if on {
-                        BtnKind::Primary
-                    } else {
-                        BtnKind::Secondary
-                    }))
-                    .clicked()
-                {
-                    changed |= set_mod_option_value(scope, def, "true");
+            if let Some((false_choice, true_choice)) = toggle_choices(&def.choices) {
+                for choice in ordered_toggle_choices(false_choice, true_choice) {
+                    let selected = toggle_selected(&value, &choice);
+                    if ui
+                        .add(
+                            Btn::new(&choice.label)
+                                .small()
+                                .height(30.0)
+                                .kind(if selected {
+                                    BtnKind::Primary
+                                } else {
+                                    BtnKind::Secondary
+                                }),
+                        )
+                        .clicked()
+                    {
+                        changed |= set_mod_option_value(scope, def, &choice.value);
+                    }
                 }
             } else {
                 let combo_w = (width - 42.0).clamp(170.0, 250.0);
@@ -3223,6 +3266,49 @@ mod tests {
             mod_options: Vec::new(),
             mod_options_loading: false,
         }
+    }
+
+    #[test]
+    fn toggle_controls_keep_uzdoom_labels_and_polarity() {
+        let cat = catalog::catalog();
+        let labels_and_selected = |cvar: &str, raw: &str| {
+            let def = cat.option(cvar).unwrap();
+            let (false_choice, true_choice) = bool_choices(def).unwrap();
+            let ordered = ordered_toggle_choices(false_choice, true_choice);
+            let labels: Vec<String> = ordered.iter().map(|c| c.label.clone()).collect();
+            let selected: Vec<bool> = ordered
+                .iter()
+                .map(|choice| toggle_selected(raw, choice))
+                .collect();
+            (labels, selected)
+        };
+        // Defaults must highlight the button matching the real UZDoom value.
+        assert_eq!(
+            labels_and_selected("vid_fullscreen", "true"),
+            (vec!["No".to_string(), "Yes".to_string()], vec![false, true])
+        );
+        assert_eq!(
+            labels_and_selected("sv_fastmonsters", "false"),
+            (vec!["No".to_string(), "Yes".to_string()], vec![true, false])
+        );
+        // Inverted cvars (false = Yes/On, true = No/Off).
+        assert_eq!(
+            labels_and_selected("sv_noautoaim", "false"),
+            (vec!["No".to_string(), "Yes".to_string()], vec![false, true])
+        );
+        assert_eq!(
+            labels_and_selected("cl_capfps", "false"),
+            (vec!["Off".to_string(), "On".to_string()], vec![false, true])
+        );
+        assert_eq!(
+            labels_and_selected("screenshot_quiet", "false"),
+            (vec!["Off".to_string(), "On".to_string()], vec![false, true])
+        );
+        // Catalog bool defaults stored as 0/1 still select correctly.
+        assert_eq!(
+            labels_and_selected("hud_showtimestat", "0"),
+            (vec!["Off".to_string(), "On".to_string()], vec![true, false])
+        );
     }
 
     #[test]

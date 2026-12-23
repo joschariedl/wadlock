@@ -2356,7 +2356,7 @@ pub fn page_scroll_opts<R>(
     if reset {
         area = area.vertical_scroll_offset(0.0);
     }
-    area.show(ui, |ui| {
+    theme::accent_scroll_area(ui, area, |ui| {
         Frame::new()
             .inner_margin(Margin {
                 left: 28,
@@ -2370,5 +2370,4 @@ pub fn page_scroll_opts<R>(
             })
             .inner
     })
-    .inner
 }

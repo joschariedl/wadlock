@@ -27,13 +27,7 @@ impl WadlockApp {
         page_scroll(ui, "engine-scroll", |ui| {
             self.engine_header(ui);
             ui.add_space(14.0);
-            self.active_engine_card(ui);
-            ui.add_space(14.0);
-            self.strategy_card(ui);
-            ui.add_space(14.0);
-            self.engine_sources(ui, &ctx);
-            ui.add_space(14.0);
-            self.system_card(ui);
+            self.engine_cards(ui, &ctx);
             ui.add_space(26.0);
             self.game_wads_section(ui, &ctx);
             ui.add_space(16.0);
@@ -67,6 +61,42 @@ impl WadlockApp {
         });
     }
 
+    /// Two-column masonry for the engine controls: the left column stacks
+    /// the active engine, strategy and system cards; the right column holds
+    /// the two verified-download source cards. Below 980 px it falls back to
+    /// a single stacked column.
+    fn engine_cards(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        if ui.available_width() < 980.0 {
+            self.active_engine_card(ui);
+            ui.add_space(14.0);
+            self.strategy_card(ui);
+            ui.add_space(14.0);
+            self.engine_sources(ui, ctx);
+            ui.add_space(14.0);
+            self.system_card(ui);
+            return;
+        }
+        let gap = 16.0;
+        let col_w = ((ui.available_width() - gap) / 2.0).floor();
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col_w);
+                self.active_engine_card(ui);
+                ui.add_space(14.0);
+                self.strategy_card(ui);
+                ui.add_space(14.0);
+                self.system_card(ui);
+            });
+            ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col_w);
+                self.flatpak_card(ui, ctx);
+                ui.add_space(14.0);
+                self.appimage_card(ui, ctx);
+            });
+        });
+    }
+
     fn active_engine_card(&mut self, ui: &mut Ui) {
         let ready = self.engine.ready();
         let color = if ready { SUCCESS } else { WARNING };
@@ -79,7 +109,7 @@ impl WadlockApp {
             .inner_margin(Margin::same(16))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
+                ui.horizontal_top(|ui| {
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(42.0), Sense::hover());
                     ui.painter().circle_filled(rect.center(), 21.0, alpha(color, 40));
                     paint_icon(
@@ -89,45 +119,57 @@ impl WadlockApp {
                         color,
                     );
                     ui.add_space(4.0);
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("ACTIVE ENGINE")
-                                .font(theme::semibold(10.5))
-                                .color(TEXT_FAINT),
-                        );
-                        match &resolved {
-                            Ok(eng) => {
-                                ui.label(
-                                    RichText::new(&eng.description)
-                                        .font(theme::semibold(17.0))
-                                        .color(TEXT),
-                                );
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Strategy: {strategy}  ·  Profiles launched with Play use this engine."
-                                    ))
-                                    .font(theme::body(12.5))
+                    let text_w = (ui.available_width() - 82.0).max(140.0);
+                    ui.allocate_ui_with_layout(
+                        vec2(text_w, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(text_w);
+                            ui.label(
+                                RichText::new("ACTIVE ENGINE")
+                                    .font(theme::semibold(10.5))
                                     .color(TEXT_FAINT),
-                                );
-                            }
-                            Err(err) => {
-                                ui.label(
-                                    RichText::new("No usable UZDoom engine yet")
-                                        .font(theme::semibold(17.0))
-                                        .color(TEXT),
-                                );
-                                ui.add(
-                                    Label::new(
-                                        RichText::new(err)
+                            );
+                            match &resolved {
+                                Ok(eng) => {
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(&eng.description)
+                                                .font(theme::semibold(16.0))
+                                                .color(TEXT),
+                                        )
+                                        .wrap(),
+                                    );
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(format!(
+                                                "Strategy: {strategy}  ·  Profiles launched with Play use this engine."
+                                            ))
                                             .font(theme::body(12.5))
-                                            .color(TEXT_MUTED),
-                                    )
-                                    .wrap(),
-                                );
+                                            .color(TEXT_FAINT),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                                Err(err) => {
+                                    ui.label(
+                                        RichText::new("No usable UZDoom engine yet")
+                                            .font(theme::semibold(17.0))
+                                            .color(TEXT),
+                                    );
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(err)
+                                                .font(theme::body(12.5))
+                                                .color(TEXT_MUTED),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
                             }
-                        }
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        },
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                         status_badge(ui, if ready { "Ready" } else { "Not set up" }, color);
                     });
                 });
