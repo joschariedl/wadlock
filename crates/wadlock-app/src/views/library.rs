@@ -673,9 +673,12 @@ impl WadlockApp {
                 },
             ),
         );
+        // Icon::Play's triangle spans x = 0.30..0.84 inside its box (centre
+        // 0.57), so shift the 14 px box 1 px left to centre the triangle in
+        // the circle instead of pushing it to the right.
         paint_icon(
             &painter,
-            egui::Rect::from_center_size(play_center + vec2(1.5, 0.0), Vec2::splat(14.0)),
+            egui::Rect::from_center_size(play_center - vec2(1.0, 0.0), Vec2::splat(14.0)),
             Icon::Play,
             if play_hovered { ON_ACCENT } else { TEXT },
         );
