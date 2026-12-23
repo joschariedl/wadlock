@@ -44,6 +44,12 @@ struct OptionsScope {
     global: Option<GameSettings>,
     config_path: std::path::PathBuf,
     config_name: String,
+    /// Parsed UZDoom ini for this scope (read live each frame so in-game
+    /// changes appear automatically).
+    ini: IniValues,
+    /// Game section prefix (`doom`, `heretic`, ...) for a profile scope;
+    /// `None` for global defaults (GlobalSettings only).
+    game_prefix: Option<String>,
     wad_cvars: Vec<WadCvar>,
     /// Custom options declared by the enabled mods (CVARINFO/MENUDEF/
     /// LANGUAGE), discovered by the profile's background scan.
@@ -92,7 +98,7 @@ impl WadlockApp {
                         ui.add_space(1.0);
                         ui.label(
                             RichText::new(
-                                "Every engine option from UZDoom's own menus, plus WAD, game, mod and custom cvars. Changes save automatically.",
+                                "Every UZDoom engine, game, mod and custom option. In-game changes are read live from UZDoom's config; edits here save as launch overrides.",
                             )
                             .font(theme::body(13.0))
                             .color(TEXT_FAINT),
@@ -317,9 +323,9 @@ impl WadlockApp {
                     ui.add(
                         Label::new(
                             RichText::new(if scope.inherit_global {
-                                "Inherit follows your global defaults (edited in UZDoom Options, with UZDoom's own defaults below them). Changing an option creates a profile override; reset it to inherit again. Options marked Quick share their value with the Quick settings tab. Changes save automatically."
+                                "Inherit follows your global defaults and the values UZDoom saved in its config (including in-game menu changes), with engine defaults as the last fallback. Changing an option creates a profile override; reset it to inherit again. Options marked Quick share their value with the Quick settings tab. Changes save automatically."
                             } else {
-                                "Use global settings as base is off for this profile, so Default means UZDoom's own default. Changing an option stores it in this profile; reset it to return to the engine default. Options marked Quick share their value with the Quick settings tab. Changes save automatically."
+                                "Use global settings as base is off for this profile, so Default means the value UZDoom saved in its config (including in-game menu changes), or the engine default when none was saved. Changing an option stores it in this profile; reset it to return to that baseline. Options marked Quick share their value with the Quick settings tab. Changes save automatically."
                             })
                             .font(theme::body(12.5))
                             .color(TEXT_FAINT),
@@ -399,6 +405,8 @@ impl WadlockApp {
                     ConfigMode::Isolated => "profile UZDoom config".to_string(),
                 },
                 config_path,
+                ini,
+                game_prefix: Some(prefix.to_string()),
                 wad_cvars,
                 mod_options,
                 mod_options_loading,
@@ -416,6 +424,8 @@ impl WadlockApp {
                 global: None,
                 config_name: "shared UZDoom config".to_string(),
                 config_path,
+                ini,
+                game_prefix: None,
                 wad_cvars,
                 mod_options: Vec::new(),
                 mod_options_loading: false,
@@ -2424,7 +2434,7 @@ fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiStat
         ui.add(
             Label::new(
                 RichText::new(
-                    "UZDoom saves per-game, per-WAD and per-mod cvars in game sections of its config (for example [Doom.Player], [Doom.Player.Mod] and [Doom.ConsoleVariables]). Every option UZDoom has saved in those sections for this scope is listed below. Editing one adds a launch override (+cvar value), and resetting removes the override so the saved config value applies again; WADlock never rewrites these ini sections.",
+                    "UZDoom saves per-game, per-WAD and per-mod cvars in game sections of its config (for example [Doom.Player], [Doom.Player.Mod] and [Doom.ConsoleVariables]). Every option UZDoom has saved in those sections for this scope is listed below, and matching engine options use those saved values as their Inherit/Default baseline. Editing one adds a launch override (+cvar value), and resetting removes the override so the saved config value applies again; WADlock never rewrites these ini sections. In-game menu changes appear here after UZDoom saves its config.",
                 )
                 .font(theme::body(12.5))
                 .color(TEXT_MUTED),
@@ -2994,7 +3004,8 @@ fn row_modified(settings: &GameSettings, cvar: &str, managed: Option<ManagedFiel
 }
 
 /// Reset target for the current scope: inherited global value when layering,
-/// otherwise the engine default (or the saved config value for WAD cvars).
+/// then the value UZDoom saved in its config (including changes made in the
+/// in-game menu), then the saved WAD/mod entry or engine default.
 fn baseline_value(
     scope: &OptionsScope,
     cvar: &str,
@@ -3006,6 +3017,9 @@ fn baseline_value(
         && let Some(value) = effective_in_settings(global, cvar, catalog::managed_field(cvar))
     {
         return Some(value);
+    }
+    if let Some(saved) = catalog::ini_baseline(&scope.ini, scope.game_prefix.as_deref(), cvar) {
+        return Some(saved);
     }
     if let Some(wad) = wad {
         return Some(wad.value.clone());
@@ -3023,6 +3037,12 @@ fn display_value(raw: &str, def: Option<&OptionDef>) -> String {
     if let Some(def) = def
         && def.kind == OptionKind::Enum
     {
+        if let Some(flag) = parse_bool(raw) {
+            let normalized = if flag { "true" } else { "false" };
+            if def.choices.iter().any(|(value, _)| value == normalized) {
+                return choice_label(def, normalized);
+            }
+        }
         return choice_label(def, raw);
     }
     if raw.is_empty() {
@@ -3249,6 +3269,8 @@ mod tests {
             global,
             config_path: std::path::PathBuf::new(),
             config_name: String::new(),
+            ini: IniValues::default(),
+            game_prefix: None,
             wad_cvars: Vec::new(),
             mod_options: Vec::new(),
             mod_options_loading: false,
@@ -3265,10 +3287,65 @@ mod tests {
             global: None,
             config_path: std::path::PathBuf::new(),
             config_name: String::new(),
+            ini: IniValues::default(),
+            game_prefix: None,
             wad_cvars: Vec::new(),
             mod_options: Vec::new(),
             mod_options_loading: false,
         }
+    }
+
+    #[test]
+    fn saved_uzdoom_config_values_sync_catalog_baselines() {
+        let mut s = scope(None);
+        s.game_prefix = Some("doom".to_string());
+        s.ini = IniValues::parse(
+            "[GlobalSettings]\ngl_texture_filter=0\nvid_vsync=true\n[Doom.Player]\nfov=105\nhud_showtimestat=0\n[Doom.ConsoleVariables]\nhud_scalefactor=0.6\nscreenblocks=11\n[Heretic.Player]\nfov=85\n",
+        );
+        let cat = catalog::catalog();
+        let baseline = |key: &str| baseline_value(&s, key, cat.option(key), None);
+        assert_eq!(baseline("fov").as_deref(), Some("105"));
+        assert_eq!(baseline("hud_scalefactor").as_deref(), Some("0.6"));
+        assert_eq!(baseline("screenblocks").as_deref(), Some("11"));
+        assert_eq!(baseline("gl_texture_filter").as_deref(), Some("0"));
+        assert_eq!(baseline("vid_vsync").as_deref(), Some("true"));
+        // Unset cvars still fall back to the bundled engine default.
+        assert_eq!(baseline("autoaim").as_deref(), Some("35"));
+        // Saved numeric booleans render with the option's own labels.
+        let hud_show = cat.option("hud_showtimestat").unwrap();
+        assert_eq!(display_value("0", Some(hud_show)), "Off");
+        // WADlock profile override wins; typing back to the saved value clears it.
+        assert!(set_option_value(&mut s, "fov", "110"));
+        assert_eq!(current_value(&s.edit, "fov", None).as_deref(), Some("110"));
+        assert!(set_option_value(&mut s, "fov", "105"));
+        assert!(!s.edit.overrides.contains_key("fov"));
+        // Inherited global WADlock overrides win over saved config values.
+        let mut global = GameSettings::default();
+        global.overrides.insert("fov".into(), "120".into());
+        let mut inherited = scope(Some(global));
+        inherited.game_prefix = Some("doom".to_string());
+        inherited.ini = s.ini.clone();
+        assert_eq!(
+            baseline_value(&inherited, "fov", cat.option("fov"), None).as_deref(),
+            Some("120")
+        );
+        // Global defaults scope reads only [GlobalSettings].
+        let mut g = global_scope();
+        g.ini = s.ini.clone();
+        assert_eq!(
+            baseline_value(
+                &g,
+                "gl_texture_filter",
+                cat.option("gl_texture_filter"),
+                None
+            )
+            .as_deref(),
+            Some("0")
+        );
+        assert_eq!(
+            baseline_value(&g, "fov", cat.option("fov"), None).as_deref(),
+            Some("90")
+        );
     }
 
     #[test]
@@ -3489,6 +3566,8 @@ mod mod_option_tests {
             global,
             config_path: std::path::PathBuf::new(),
             config_name: String::new(),
+            ini: IniValues::default(),
+            game_prefix: None,
             wad_cvars: Vec::new(),
             mod_options: Vec::new(),
             mod_options_loading: false,

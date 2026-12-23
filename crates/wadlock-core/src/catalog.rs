@@ -280,14 +280,17 @@ pub fn wad_section_cvars(ini: &IniValues, prefix: &str) -> Vec<WadCvar> {
     let prefix = prefix.to_ascii_lowercase();
     let mut out = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
+    // Iterate in UZDoom's effective precedence (later-loaded sections first,
+    // matching the reverse of GAME_CVAR_SECTIONS) so duplicate cvars show and
+    // compare with the value the engine actually uses.
     for (suffix, label) in [
-        ("consolevariables", "Game cvars"),
-        ("player", "Player"),
-        ("player.mod", "Player · mod"),
-        ("localserverinfo", "Server info"),
-        ("localserverinfo.mod", "Server info · mod"),
-        ("configonlyvariables", "Config only"),
         ("configonlyvariables.mod", "Config only · mod"),
+        ("localserverinfo.mod", "Server info · mod"),
+        ("player.mod", "Player · mod"),
+        ("player", "Player"),
+        ("localserverinfo", "Server info"),
+        ("consolevariables", "Game cvars"),
+        ("configonlyvariables", "Config only"),
         ("unknownconsolevariables", "Other game cvars"),
     ] {
         let section = format!("{prefix}.{suffix}");
@@ -478,6 +481,20 @@ mod tests {
         assert_eq!(pb.section_label, "Player · mod");
         // Heretic sections never leak into the Doom list.
         assert!(!names.contains(&"heretic"));
+    }
+
+    #[test]
+    fn wad_sections_use_uzdoom_precedence_for_duplicate_cvars() {
+        let ini = IniValues::parse(
+            "[Doom.ConsoleVariables]\nfov=90\ncl_run=false\n[Doom.Player]\nfov=105\n[Doom.Player.Mod]\ncl_run=true\nfov=110\n[Doom.ConfigOnlyVariables.Mod]\ncl_run=false\n",
+        );
+        let cvars = wad_section_cvars(&ini, "doom");
+        let fov = cvars.iter().find(|c| c.cvar == "fov").unwrap();
+        assert_eq!(fov.value, "110");
+        assert_eq!(fov.section, "doom.player.mod");
+        let run = cvars.iter().find(|c| c.cvar == "cl_run").unwrap();
+        assert_eq!(run.value, "false");
+        assert_eq!(run.section, "doom.configonlyvariables.mod");
     }
 
     #[test]
