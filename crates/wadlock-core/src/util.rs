@@ -1,5 +1,6 @@
 //! Small, dependency-light helpers shared across Wadlock.
 
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -233,36 +234,49 @@ pub fn valid_map_name(map: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// Open a file or folder with the desktop's default handler. Never uses a shell.
-pub fn open_path(path: &Path) -> Result<()> {
+fn open_external(target: &OsStr, description: &str) -> Result<()> {
     #[cfg(target_os = "linux")]
     let mut command = {
         let mut c = Command::new("xdg-open");
-        c.arg(path);
+        c.arg(target);
         c
     };
     #[cfg(target_os = "macos")]
     let mut command = {
         let mut c = Command::new("open");
-        c.arg(path);
+        c.arg(target);
         c
     };
     #[cfg(target_os = "windows")]
     let mut command = {
         let mut c = Command::new("explorer.exe");
-        c.arg(path);
+        c.arg(target);
         c
     };
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    bail!("Opening paths is not supported on this platform");
+    bail!("Opening external targets is not supported on this platform");
 
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .with_context(|| format!("Cannot open {}", path.display()))?;
+        .with_context(|| description.to_string())?;
     Ok(())
+}
+
+/// Open a file or folder with the desktop's default handler. Never uses a shell.
+pub fn open_path(path: &Path) -> Result<()> {
+    open_external(path.as_os_str(), &format!("Cannot open {}", path.display()))
+}
+
+/// Open a plain HTTPS address in the desktop's default browser. Refuses other
+/// schemes and whitespace/control characters before invoking the handler.
+pub fn open_url(url: &str) -> Result<()> {
+    if !url.starts_with("https://") || url.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        anyhow::bail!("Refusing to open a non-HTTPS address");
+    }
+    open_external(OsStr::new(url), &format!("Cannot open {url}"))
 }
 
 /// Best-effort desktop notification for failures that happen outside the GUI
@@ -325,6 +339,14 @@ mod tests {
         assert!(!valid_map_name("MAP01; quit"));
         assert!(!valid_map_name(""));
         assert!(!valid_map_name("MAP 01"));
+    }
+
+    #[test]
+    fn external_urls_must_be_plain_https() {
+        assert!(open_url("http://github.com/joschariedl/wadlock").is_err());
+        assert!(open_url("file:///etc/passwd").is_err());
+        assert!(open_url("https://github.com/joschariedl/wadlock\n").is_err());
+        assert!(open_url("https://github.com/joschariedl/wadlock --flag").is_err());
     }
 
     #[test]

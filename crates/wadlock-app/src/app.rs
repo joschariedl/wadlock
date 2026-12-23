@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align2, Area, CornerRadius, CursorIcon, Frame, Id, Layout, Margin, Order, Panel,
+    self, Align2, Area, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin, Order, Panel,
     Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use wadlock_core::compat::{self, CompatibilityReport};
@@ -30,6 +30,8 @@ use crate::images::ImageCache;
 use crate::jobs::{self, JobHandle, JobPoll};
 use crate::theme::{self, *};
 use crate::widgets::{self, Btn, Icon, paint_icon, paint_logo, status_dot};
+
+const REPO_URL: &str = "https://github.com/joschariedl/wadlock";
 
 // ── Views & UI-only state ──────────────────────────────────────────────────
 
@@ -448,6 +450,12 @@ impl WadlockApp {
     pub(crate) fn open_path_or_toast(&mut self, path: &Path) {
         if let Err(err) = util::open_path(path) {
             self.toast_error(format!("Could not open {}: {err:#}", path.display()));
+        }
+    }
+
+    pub(crate) fn open_url_or_toast(&mut self, url: &str) {
+        if let Err(err) = util::open_url(url) {
+            self.toast_error(format!("Could not open {url}: {err:#}"));
         }
     }
 
@@ -1746,8 +1754,37 @@ impl WadlockApp {
             }
         }
 
-        // Footer engine card ───────────────────────────────────────────────
+        // Footer: version + repository link, then the engine card above it ──
         ui.with_layout(Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.horizontal(|ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                        .font(theme::medium(11.0))
+                        .color(TEXT_FAINT),
+                );
+                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                    let link = ui
+                        .add(
+                            Label::new(
+                                RichText::new("GitHub")
+                                    .font(theme::semibold(11.5))
+                                    .color(HIGHLIGHT)
+                                    .underline(),
+                            )
+                            .sense(Sense::click()),
+                        )
+                        .on_hover_text(format!("Open {REPO_URL}"));
+                    if link.hovered() {
+                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if link.clicked() {
+                        self.open_url_or_toast(REPO_URL);
+                    }
+                });
+            });
+            ui.add_space(8.0);
+
             let ready = self.engine.ready();
             let dot_color = if ready { SUCCESS } else { WARNING };
             let summary = util::truncate_chars(&self.engine.summary, 24);

@@ -32,6 +32,7 @@ Wadlock is written in Rust with `egui`/`eframe`: a single native binary, no web 
   - Settings and options are passed as `+cvar value` arguments at launch — Wadlock never rewrites your UZDoom ini. Legacy `extra_cvars` from older builds are migrated automatically into generic overrides.
 - **App settings**
   - **Compatibility:** the **Wayland / fractional-scaling window fix** toggle (on by default). It supplies UZDoom's `win_w` / `win_h` and fullscreen origin pinning so SDL windows are not clipped with black bars on scaled Wayland/XWayland desktops. The card shows the detected single display and can be switched off if you prefer UZDoom to choose its own window size and position. App settings also shows storage/logs locations and About; all UZDoom engine options are in the UZDoom Options browser.
+  - The sidebar footer shows the running Wadlock version (`v0.1.0`) and a clickable **GitHub** link to the source repository.
 - **Automatic artwork, Steam-like library**
   - Reads `TITLEPIC` / `TITLE` / `INTERPIC` and `M_DOOM` / `M_HTIC` / `M_HEXEN` / `M_STRIFE` / `M_CHEX` from enabled mods (last one wins), then the IWAD, using the game palette.
   - Composes a **1280×720 banner** and a **512×512 icon** automatically; falls back to a generated UZDoom-cyan lock emblem when no art is found.
