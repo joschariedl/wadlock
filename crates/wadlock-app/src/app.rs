@@ -919,7 +919,7 @@ impl WadlockApp {
                 }
                 if was_regen {
                     self.save_now();
-                    self.toast_success("Artwork regenerated from the WAD files.");
+                    self.toast_success("Artwork regenerated from the game and mod files.");
                 }
             }
             Err(err) => self.toast_error(format!("{err:#}")),

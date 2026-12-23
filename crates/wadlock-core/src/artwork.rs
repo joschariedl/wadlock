@@ -16,7 +16,7 @@ use crate::model::ModKind;
 use crate::paths::AppPaths;
 use crate::util::atomic_write;
 use crate::wad::{
-    decode_picture, read_lump_limited, read_wad_palette, read_zip_entry, read_zip_palette,
+    decode_picture, read_lump_limited, read_wad_palette, read_zip_entry_matching, read_zip_palette,
 };
 
 const BANNER_W: u32 = 1280;
@@ -39,7 +39,10 @@ pub fn auto_art_for_iwad(paths: &AppPaths, id: &str, iwad_path: &Path) -> Result
 
     let banner = match &title {
         Some(image) => render_banner(image),
-        None => placeholder_banner(iwad_path.to_string_lossy().as_ref()),
+        None => match &logo {
+            Some(image) => render_logo_banner(image),
+            None => placeholder_banner(iwad_path.to_string_lossy().as_ref()),
+        },
     };
     let icon = match &logo {
         Some(image) => render_icon(image),
@@ -67,36 +70,39 @@ pub fn auto_art_for_profile(
     iwad_path: Option<&Path>,
     mod_paths: &[PathBuf],
 ) -> Result<ArtworkPaths> {
-    let mut title = None;
-    let mut logo = None;
+    let mut mod_title = None;
+    let mut mod_logo = None;
 
     for path in mod_paths.iter().rev() {
-        if title.is_none() {
-            title = extract_titlepic(path, iwad_path.unwrap_or(path));
+        if mod_title.is_none() {
+            mod_title = extract_titlepic(path, iwad_path.unwrap_or(path));
         }
-        if logo.is_none() {
-            logo = extract_logo(path, iwad_path.unwrap_or(path));
+        if mod_logo.is_none() {
+            mod_logo = extract_logo(path, iwad_path.unwrap_or(path));
         }
-        if title.is_some() && logo.is_some() {
+        if mod_title.is_some() && mod_logo.is_some() {
             break;
         }
     }
 
-    if title.is_none()
-        && let Some(iwad) = iwad_path
-    {
-        title = extract_titlepic(iwad, iwad);
-    }
-    if logo.is_none()
-        && let Some(iwad) = iwad_path
-    {
-        logo = extract_logo(iwad, iwad);
-    }
+    // Mod-provided art wins over the IWAD. A mod logo such as Project
+    // Brutality's HIRES/M_DOOMPB.png can provide both icon and banner even
+    // when the mod has no TITLEPIC lump.
+    let (title, logo) = if mod_title.is_some() || mod_logo.is_some() {
+        (mod_title, mod_logo)
+    } else if let Some(iwad) = iwad_path {
+        (extract_titlepic(iwad, iwad), extract_logo(iwad, iwad))
+    } else {
+        (None, None)
+    };
 
     let seed = format!("{id}:{}", title_text(mod_paths, iwad_path));
     let banner = match &title {
         Some(image) => render_banner(image),
-        None => placeholder_banner(&seed),
+        None => match &logo {
+            Some(image) => render_logo_banner(image),
+            None => placeholder_banner(&seed),
+        },
     };
     let icon = match &logo {
         Some(image) => render_icon(image),
@@ -211,21 +217,11 @@ fn extract_from_source(
             None
         }
         ModKind::Archive => {
-            let mut candidates: Vec<String> = Vec::new();
-            for name in names {
-                let lower = name.to_ascii_lowercase();
-                candidates.push(lower.clone());
-                for dir in ["graphics/", "patches/"] {
-                    for ext in ["", ".png", ".jpg", ".jpeg", ".webp"] {
-                        candidates.push(format!("{dir}{lower}{ext}"));
-                    }
-                }
-                for ext in [".png", ".jpg", ".jpeg", ".webp"] {
-                    candidates.push(format!("{lower}{ext}"));
-                }
-            }
-            let refs: Vec<&str> = candidates.iter().map(String::as_str).collect();
-            let bytes = read_zip_entry(source, &refs).ok().flatten()?;
+            let bytes = read_zip_entry_matching(source, 32 * 1024 * 1024, |lower| {
+                archive_art_score(lower, names)
+            })
+            .ok()
+            .flatten()?;
             decode_art_bytes(&bytes, palette_path)
         }
         _ => None,
@@ -254,6 +250,99 @@ fn looks_like_image(bytes: &[u8]) -> bool {
         || (bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
         || bytes.starts_with(b"GIF87a")
         || bytes.starts_with(b"GIF89a")
+}
+
+fn art_file_parts(name: &str) -> (&str, Option<&str>) {
+    let file = name.rsplit('/').next().unwrap_or(name);
+    match file.rsplit_once('.') {
+        Some((stem, ext)) if matches!(ext, "png" | "jpg" | "jpeg" | "webp" | "bmp" | "lmp") => {
+            (stem, Some(ext))
+        }
+        _ => (file, None),
+    }
+}
+
+fn art_extension_rank(ext: Option<&str>) -> Option<u32> {
+    match ext {
+        Some("png") => Some(0),
+        Some("jpg" | "jpeg" | "webp" | "bmp") => Some(1),
+        Some("lmp") | None => Some(2),
+        _ => None,
+    }
+}
+
+/// Score zip entries by basename so nested staging folders, `graphics/` or
+/// `HIRES/` paths and mod-suffixed logos (for example `M_DOOMPB.png`) are
+/// found without trusting entry paths for filesystem access.
+fn archive_art_score(lower_name: &str, names: &[&str]) -> Option<u32> {
+    let (stem, ext) = art_file_parts(lower_name);
+    let ext_rank = art_extension_rank(ext)?;
+    if let Some(index) = names
+        .iter()
+        .position(|name| stem.eq_ignore_ascii_case(name))
+    {
+        return Some(index as u32 * 100 + ext_rank * 10);
+    }
+    let is_logo = names
+        .first()
+        .is_some_and(|name| name.len() >= 2 && name.as_bytes()[..2].eq_ignore_ascii_case(b"m_"));
+    if is_logo {
+        for (index, name) in names.iter().enumerate() {
+            if stem.len() > name.len()
+                && stem.as_bytes()[..name.len()].eq_ignore_ascii_case(name.as_bytes())
+            {
+                return Some(500 + index as u32 * 100 + ext_rank * 10);
+            }
+        }
+    }
+    None
+}
+
+/// Compose a banner from a transparent mod/game logo when no TITLEPIC exists.
+fn render_logo_banner(source: &RgbaImage) -> RgbaImage {
+    let mut canvas = RgbaImage::new(BANNER_W, BANNER_H);
+    for y in 0..BANNER_H {
+        for x in 0..BANNER_W {
+            let fx = x as f32 / BANNER_W as f32;
+            let fy = y as f32 / BANNER_H as f32;
+            let dx = (fx - 0.5) * 1.25;
+            let dy = (fy - 0.47) * 1.4;
+            let d = (dx * dx + dy * dy).sqrt().clamp(0.0, 1.0);
+            let glow = (1.0 - d).powf(2.1);
+            let r = (6.0 + glow * 12.0) as u8;
+            let g = (11.0 + glow * 44.0) as u8;
+            let b = (15.0 + glow * 58.0) as u8;
+            canvas.put_pixel(x, y, Rgba([r, g, b, 255]));
+        }
+    }
+    let center_x = (BANNER_W / 2) as i32;
+    let center_y = (BANNER_H / 2) as i32;
+    draw_circle_outline(
+        &mut canvas,
+        center_x,
+        center_y,
+        286,
+        2,
+        Rgba([46, 237, 252, 42]),
+    );
+    draw_circle_outline(
+        &mut canvas,
+        center_x,
+        center_y,
+        228,
+        1,
+        Rgba([168, 248, 255, 34]),
+    );
+    let fg = fit_into(source, 1040, 520, 4.0);
+    let x = (BANNER_W as i32 - fg.width() as i32) / 2;
+    let y = (BANNER_H as i32 - fg.height() as i32) / 2 - 6;
+    imageops::overlay(&mut canvas, &fg, x.max(0) as i64, y.max(0) as i64);
+    for y in BANNER_H - 3..BANNER_H {
+        for x in 0..BANNER_W {
+            canvas.put_pixel(x, y, Rgba([46, 237, 252, 210]));
+        }
+    }
+    canvas
 }
 
 fn render_banner(source: &RgbaImage) -> RgbaImage {
@@ -724,6 +813,48 @@ mod tests {
         let banner = placeholder_banner("test");
         assert_eq!((banner.width(), banner.height()), (BANNER_W, BANNER_H));
         let icon = placeholder_icon("test");
+        assert_eq!((icon.width(), icon.height()), (ICON_SIZE, ICON_SIZE));
+    }
+
+    #[test]
+    fn nested_mod_logo_variants_generate_banner_and_icon() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let zip_path = dir.path().join("project-brutality.zip");
+        let logo = RgbaImage::from_fn(48, 32, |x, y| {
+            if x > 6 && x < 42 && y > 5 && y < 27 {
+                Rgba([255, 80, 40, 255])
+            } else {
+                Rgba([0, 0, 0, 0])
+            }
+        });
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(logo.clone())
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        let file = std::fs::File::create(&zip_path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer
+            .start_file("Project_Brutality-PB_Staging/HIRES/M_DOOMPB.png", options)
+            .unwrap();
+        writer.write_all(png.get_ref()).unwrap();
+        writer.finish().unwrap();
+
+        let extracted = extract_logo(&zip_path, &zip_path).expect("nested HIRES logo");
+        assert_eq!(extracted.dimensions(), logo.dimensions());
+
+        let data_root = dir.path().join("data");
+        let paths = AppPaths::with_root(&data_root);
+        paths.ensure().unwrap();
+        let art = auto_art_for_profile(&paths, "pb", None, &[zip_path]).unwrap();
+        assert!(art.banner.is_file());
+        assert!(art.icon.is_file());
+        let banner = image::open(&art.banner).unwrap();
+        let icon = image::open(&art.icon).unwrap();
+        assert_eq!((banner.width(), banner.height()), (BANNER_W, BANNER_H));
         assert_eq!((icon.width(), icon.height()), (ICON_SIZE, ICON_SIZE));
     }
 

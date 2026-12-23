@@ -497,6 +497,44 @@ pub fn read_zip_entry(path: &Path, wanted_names: &[&str]) -> Result<Option<Vec<u
     Ok(None)
 }
 
+/// Read the best-scoring zip entry without using archive entry names as
+/// filesystem paths. `score` returns lower values for preferred matches;
+/// ties prefer shorter names then archive order. Bounded by entry count and
+/// `limit` bytes.
+pub fn read_zip_entry_matching(
+    path: &Path,
+    limit: usize,
+    mut score: impl FnMut(&str) -> Option<u32>,
+) -> Result<Option<Vec<u8>>> {
+    let file = File::open(path)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        return Ok(None);
+    }
+    let mut best: Option<(u32, usize, usize)> = None;
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i)?;
+        if entry.is_dir() || entry.size() == 0 || entry.size() > limit as u64 {
+            continue;
+        }
+        let raw = entry.name()?;
+        let lower = raw.replace('\\', "/").to_ascii_lowercase();
+        if let Some(score) = score(&lower) {
+            let key = (score, lower.len(), i);
+            if best.as_ref().is_none_or(|current| key < *current) {
+                best = Some(key);
+            }
+        }
+    }
+    let Some((_, _, index)) = best else {
+        return Ok(None);
+    };
+    let mut entry = archive.by_index(index)?;
+    let mut data = Vec::with_capacity(entry.size().min(limit as u64) as usize);
+    entry.by_ref().take(limit as u64).read_to_end(&mut data)?;
+    Ok(Some(data))
+}
+
 pub fn read_zip_palette(path: &Path) -> Result<Option<[[u8; 3]; 256]>> {
     let Some(bytes) = read_zip_entry(path, &["playpal", "playpal.lmp"])? else {
         return Ok(None);

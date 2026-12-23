@@ -1679,7 +1679,7 @@ impl WadlockApp {
                                 ui.add_space(1.0);
                                 ui.label(
                                     RichText::new(
-                                        "1280 × 720 PNG, shown on the library card and at the top of this page. Built from TITLEPIC, TITLE or INTERPIC of your enabled mods (last one wins), then the IWAD.",
+                                        "1280 × 720 PNG, shown on the library card and at the top of this page. Built from artwork in your enabled mods (last one wins), then the IWAD — TITLEPIC/TITLE/INTERPIC for banners, or M_DOOM*/M_HTIC/M_HEXEN/M_STRIFE/M_CHEX logos when a mod ships a logo but no title picture.",
                                     )
                                     .font(theme::body(12.5))
                                     .color(TEXT_FAINT),
@@ -1762,7 +1762,7 @@ impl WadlockApp {
                                             ui.add(
                                                 Label::new(
                                                     RichText::new(
-                                                        "Banner sources: TITLEPIC, TITLE, INTERPIC. Icon sources: M_DOOM, M_HTIC, M_HEXEN, M_STRIFE, M_CHEX. WADlock reads them from your enabled mods in reverse load order, then the IWAD, using the game palette.",
+                                                        "Banner sources: TITLEPIC, TITLE, INTERPIC, or a mod logo when no title picture exists. Icon sources: M_DOOM* (including variants such as Project Brutality's HIRES/M_DOOMPB.png), M_HTIC, M_HEXEN, M_STRIFE, M_CHEX. WADlock reads them from enabled mods in reverse load order, then the IWAD, using the game palette.",
                                                     )
                                                     .font(theme::body(13.0))
                                                     .color(TEXT_MUTED),
@@ -1806,13 +1806,13 @@ impl WadlockApp {
                                 }
                                 if ui
                                     .add(
-                                        Btn::primary("Regenerate from WADs")
+                                        Btn::primary("Regenerate from mods & WADs")
                                             .icon(Icon::Refresh)
                                             .height(34.0)
                                             .fill_width(),
                                     )
                                     .on_hover_text(
-                                        "Rebuild the banner and icon and re-enable automatic artwork",
+                                        "Rebuild the banner and icon from enabled mods and game WADs, and re-enable automatic artwork",
                                     )
                                     .clicked()
                                 {
