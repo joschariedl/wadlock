@@ -1743,11 +1743,16 @@ impl WadlockApp {
             if self.state.profiles.len() > 5 {
                 ui.add_space(4.0);
                 let more = self.state.profiles.len() - 5;
-                let resp = ui.add(
-                    Btn::ghost(format!("{more} more in Library"))
-                        .small()
-                        .font_size(12.5),
-                );
+                let resp = ui
+                    .add(
+                        Btn::ghost(format!("+{more} in Library"))
+                            .small()
+                            .font_size(12.5),
+                    )
+                    .on_hover_text(format!(
+                        "Show all {} profiles in the Library",
+                        self.state.profiles.len()
+                    ));
                 if resp.clicked() {
                     self.go(View::Library);
                 }
