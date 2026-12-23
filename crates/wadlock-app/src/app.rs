@@ -33,6 +33,29 @@ use crate::widgets::{self, Btn, Icon, paint_focus_ring, paint_icon, paint_logo, 
 
 const REPO_URL: &str = "https://github.com/joschariedl/wadlock";
 
+// Sidebar Quick Launch layout constants (logical px).
+const QUICK_LAUNCH_ROW_H: f32 = 36.0;
+const QUICK_LAUNCH_ROW_GAP: f32 = 2.0;
+const QUICK_LAUNCH_OVERFLOW_H: f32 = 30.0;
+const QUICK_LAUNCH_FOOTER_RESERVE: f32 = 24.0 + 8.0 + 62.0 + 16.0;
+
+/// How many Quick Launch profiles fit above the engine/footer block, keeping
+/// room for the `+N in Library` overflow button when profiles remain.
+fn quick_launch_visible_count(total: usize, available_height: f32, item_spacing_y: f32) -> usize {
+    if total == 0 {
+        return 0;
+    }
+    let row_step = (QUICK_LAUNCH_ROW_H + item_spacing_y + QUICK_LAUNCH_ROW_GAP).max(1.0);
+    let usable = (available_height - QUICK_LAUNCH_FOOTER_RESERVE).max(row_step);
+    let mut rows = (usable / row_step).floor().max(1.0) as usize;
+    if total > rows {
+        let overflow_step = QUICK_LAUNCH_OVERFLOW_H + item_spacing_y + QUICK_LAUNCH_ROW_GAP + 2.0;
+        let with_overflow = (usable - overflow_step).max(row_step);
+        rows = (with_overflow / row_step).floor().max(1.0) as usize;
+    }
+    total.min(rows.max(1))
+}
+
 // ── Views & UI-only state ──────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1723,6 +1746,12 @@ impl WadlockApp {
             );
             ui.add_space(22.0);
 
+            let total_profiles = self.state.profiles.len();
+            let visible = quick_launch_visible_count(
+                total_profiles,
+                ui.available_height(),
+                ui.spacing().item_spacing.y,
+            );
             let mut profiles: Vec<Profile> = self.state.profiles.clone();
             profiles.sort_by(|a, b| {
                 b.favorite
@@ -1730,7 +1759,7 @@ impl WadlockApp {
                     .then_with(|| b.last_played.unwrap_or(0).cmp(&a.last_played.unwrap_or(0)))
                     .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
             });
-            profiles.truncate(5);
+            profiles.truncate(visible);
             for profile in profiles {
                 let selected = self.view == View::Profile(profile.id.clone());
                 let ctx = ui.ctx().clone();
@@ -1738,21 +1767,18 @@ impl WadlockApp {
                 if sidebar_profile_row(ui, &profile, selected, Some(&texture)).clicked() {
                     self.go_profile(&profile.id);
                 }
-                ui.add_space(2.0);
+                ui.add_space(QUICK_LAUNCH_ROW_GAP);
             }
-            if self.state.profiles.len() > 5 {
+            if total_profiles > visible {
                 ui.add_space(4.0);
-                let more = self.state.profiles.len() - 5;
+                let more = total_profiles - visible;
                 let resp = ui
                     .add(
                         Btn::ghost(format!("+{more} in Library"))
                             .small()
                             .font_size(12.5),
                     )
-                    .on_hover_text(format!(
-                        "Show all {} profiles in the Library",
-                        self.state.profiles.len()
-                    ));
+                    .on_hover_text(format!("Show all {total_profiles} profiles in the Library"));
                 if resp.clicked() {
                     self.go(View::Library);
                 }
@@ -2370,4 +2396,24 @@ pub fn page_scroll_opts<R>(
             })
             .inner
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_launch_grows_to_fit_sidebar_height() {
+        // Six profiles fit in a default-height window with no overflow button.
+        assert_eq!(quick_launch_visible_count(6, 620.0, 8.0), 6);
+        // With many profiles, show as many rows as fit plus room for +N in Library.
+        let many = quick_launch_visible_count(30, 620.0, 8.0);
+        assert!((8..30).contains(&many));
+        assert_eq!(quick_launch_visible_count(30, 420.0, 8.0), 5);
+        // Short windows still show one row and use the overflow link.
+        assert_eq!(quick_launch_visible_count(6, 80.0, 8.0), 1);
+        assert_eq!(quick_launch_visible_count(0, 620.0, 8.0), 0);
+        // Unexpectedly L-shaped available height never drops below one row.
+        assert_eq!(quick_launch_visible_count(6, -100.0, 8.0), 1);
+    }
 }
