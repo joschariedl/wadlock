@@ -824,84 +824,121 @@ impl WadlockApp {
                 .inner_margin(Margin::symmetric(12, 10))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        let (thumb, _) = ui.allocate_exact_size(vec2(114.0, 64.0), Sense::hover());
-                        paint_cover(ui, thumb, &banner_tex, 9);
-                        ui.add_space(4.0);
-                        let text_w = (ui.available_width() - 32.0 * 3.0 - 8.0 * 4.0).max(150.0);
-                        ui.allocate_ui_with_layout(
-                            vec2(text_w, 0.0),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                ui.set_width(text_w);
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                    // Fixed 110 px inner height keeps the bubble height
+                    // unchanged (132 px with the 10 px frame padding) while
+                    // the 16:9 artwork fills it edge to edge and the text
+                    // column is vertically centred like the action buttons.
+                    const ROW_H: f32 = 110.0;
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), ROW_H),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let thumb_w = ROW_H * 16.0 / 9.0;
+                            let (thumb, _) =
+                                ui.allocate_exact_size(vec2(thumb_w, ROW_H), Sense::hover());
+                            paint_cover(ui, thumb, &banner_tex, 10);
+                            ui.add_space(4.0);
+                            let text_w = (ui.available_width() - 32.0 * 3.0 - 8.0 * 4.0).max(150.0);
+                            let name_font = theme::semibold(16.0);
+                            let meta_font = theme::body(12.5);
+                            let path_font = theme::mono(11.0);
+                            let (name_h, meta_h, path_h) = ui.ctx().fonts_mut(|fonts| {
+                                (
+                                    fonts.row_height(&name_font).max(if missing {
+                                        21.0
+                                    } else {
+                                        0.0
+                                    }),
+                                    fonts.row_height(&meta_font),
+                                    fonts.row_height(&path_font),
+                                )
+                            });
+                            let text_gap = 6.0;
+                            let text_h = name_h + text_gap + meta_h + text_gap + path_h;
+                            ui.allocate_ui_with_layout(
+                                vec2(text_w, text_h),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_width(text_w);
+                                    ui.spacing_mut().item_spacing.y = text_gap;
+                                    ui.allocate_ui_with_layout(
+                                        vec2(text_w, name_h),
+                                        Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                            ui.add(
+                                                Label::new(
+                                                    RichText::new(&iwad.name)
+                                                        .font(name_font)
+                                                        .color(if missing {
+                                                            TEXT_MUTED
+                                                        } else {
+                                                            TEXT
+                                                        }),
+                                                )
+                                                .truncate(),
+                                            );
+                                            if missing {
+                                                pill(ui, "Missing", DANGER, alpha(DANGER, 28));
+                                            }
+                                        },
+                                    );
+                                    let mut meta = format!(
+                                        "{}  ·  {}",
+                                        iwad.game.label(),
+                                        iwad.source.label()
+                                    );
+                                    if let Some(version) = &iwad.version {
+                                        meta.push_str(&format!(" {version}"));
+                                    }
+                                    meta.push_str(&format!("  ·  {}", util::human_size(iwad.size)));
                                     ui.add(
                                         Label::new(
-                                            RichText::new(&iwad.name)
-                                                .font(theme::semibold(16.0))
-                                                .color(if missing { TEXT_MUTED } else { TEXT }),
+                                            RichText::new(meta).font(meta_font).color(TEXT_FAINT),
                                         )
                                         .truncate(),
                                     );
-                                    if missing {
-                                        pill(ui, "Missing", DANGER, alpha(DANGER, 28));
-                                    }
-                                });
-                                let mut meta =
-                                    format!("{}  ·  {}", iwad.game.label(), iwad.source.label());
-                                if let Some(version) = &iwad.version {
-                                    meta.push_str(&format!(" {version}"));
-                                }
-                                meta.push_str(&format!("  ·  {}", util::human_size(iwad.size)));
-                                ui.add(
-                                    Label::new(
-                                        RichText::new(meta)
-                                            .font(theme::body(12.5))
-                                            .color(TEXT_FAINT),
-                                    )
-                                    .truncate(),
-                                );
-                                ui.add(
-                                    Label::new(
-                                        RichText::new(util::truncate_chars(
-                                            &pretty_path(&iwad.path),
-                                            ((text_w - 8.0) / 6.8).max(24.0) as usize,
-                                        ))
-                                        .font(theme::mono(11.0))
-                                        .color(alpha(TEXT_FAINT, 205)),
-                                    )
-                                    .truncate(),
-                                );
-                            },
-                        );
-                        if ui
-                            .add(IconBtn::ghost(Icon::Refresh).size(32.0))
-                            .on_hover_text("Regenerate artwork from this WAD")
-                            .clicked()
-                        {
-                            regenerate = true;
-                        }
-                        if ui
-                            .add(IconBtn::ghost(Icon::Folder).size(32.0))
-                            .on_hover_text("Open containing folder")
-                            .clicked()
-                        {
-                            open_folder = true;
-                        }
-                        if ui
-                            .add(IconBtn::ghost(Icon::Trash).size(32.0))
-                            .on_hover_text(if downloaded {
-                                "Delete the downloaded WAD file from disk and unregister it"
-                            } else {
-                                "Remove from Wadlock (the file stays on disk)"
-                            })
-                            .clicked()
-                        {
-                            ask_remove = true;
-                        }
-                    });
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(util::truncate_chars(
+                                                &pretty_path(&iwad.path),
+                                                ((text_w - 8.0) / 6.8).max(24.0) as usize,
+                                            ))
+                                            .font(path_font)
+                                            .color(alpha(TEXT_FAINT, 205)),
+                                        )
+                                        .truncate(),
+                                    );
+                                },
+                            );
+                            if ui
+                                .add(IconBtn::ghost(Icon::Refresh).size(32.0))
+                                .on_hover_text("Regenerate artwork from this WAD")
+                                .clicked()
+                            {
+                                regenerate = true;
+                            }
+                            if ui
+                                .add(IconBtn::ghost(Icon::Folder).size(32.0))
+                                .on_hover_text("Open containing folder")
+                                .clicked()
+                            {
+                                open_folder = true;
+                            }
+                            if ui
+                                .add(IconBtn::ghost(Icon::Trash).size(32.0))
+                                .on_hover_text(if downloaded {
+                                    "Delete the downloaded WAD file from disk and unregister it"
+                                } else {
+                                    "Remove from Wadlock (the file stays on disk)"
+                                })
+                                .clicked()
+                            {
+                                ask_remove = true;
+                            }
+                        },
+                    );
                 });
             ui.add_space(8.0);
 
