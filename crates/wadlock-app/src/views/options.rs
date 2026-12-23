@@ -503,6 +503,7 @@ fn search_field(ui: &mut Ui, text: &mut String, width: f32) {
                 let resp = ui.add(
                     TextEdit::singleline(text)
                         .frame(Frame::NONE)
+                        .align(Align2::LEFT_CENTER)
                         .hint_text(
                             RichText::new("Search options, cvars, descriptions").color(TEXT_FAINT),
                         )

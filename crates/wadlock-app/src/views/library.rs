@@ -240,6 +240,7 @@ impl WadlockApp {
                         let resp = ui.add(
                             egui::TextEdit::singleline(&mut self.ui.search)
                                 .frame(egui::Frame::NONE)
+                                .align(Align2::LEFT_CENTER)
                                 .hint_text(RichText::new("Search profiles").color(TEXT_FAINT))
                                 .font(theme::body(14.0))
                                 .desired_width(200.0)
