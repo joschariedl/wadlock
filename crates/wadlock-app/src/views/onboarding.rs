@@ -796,7 +796,12 @@ impl WadlockApp {
                                             .font(theme::semibold(17.0))
                                             .color(TEXT),
                                     );
-                                    pill(ui, &format!("v{}", wad.version), GOLD, alpha(GOLD, 24));
+                                    pill(
+                                        ui,
+                                        &format!("v{}", wad.version),
+                                        HIGHLIGHT,
+                                        alpha(HIGHLIGHT, 24),
+                                    );
                                     if recommended {
                                         pill(ui, "Recommended", ACCENT_HOVER, alpha(ACCENT, 36));
                                     }

@@ -1,5 +1,5 @@
-//! Wadlock's visual language: a dark "ember + obsidian" palette, Barlow
-//! typography, and compact, rounded surfaces.
+//! Wadlock's visual language: a dark blue-teal obsidian palette with UZDoom
+//! cyan accents, Barlow typography, and compact, rounded surfaces.
 
 use std::sync::Arc;
 
@@ -10,32 +10,35 @@ use eframe::egui::{
 
 // ── Palette ────────────────────────────────────────────────────────────────
 
-pub const BG: Color32 = Color32::from_rgb(10, 12, 17);
-pub const SIDEBAR: Color32 = Color32::from_rgb(13, 16, 23);
-pub const CARD: Color32 = Color32::from_rgb(20, 24, 35);
-pub const CARD_HOVER: Color32 = Color32::from_rgb(26, 31, 46);
-pub const ELEVATED: Color32 = Color32::from_rgb(29, 34, 50);
-pub const INPUT: Color32 = Color32::from_rgb(14, 17, 26);
-pub const BORDER: Color32 = Color32::from_rgb(37, 43, 60);
-pub const BORDER_STRONG: Color32 = Color32::from_rgb(54, 62, 86);
+pub const BG: Color32 = Color32::from_rgb(6, 11, 15);
+pub const SIDEBAR: Color32 = Color32::from_rgb(8, 16, 22);
+pub const CARD: Color32 = Color32::from_rgb(13, 23, 31);
+pub const CARD_HOVER: Color32 = Color32::from_rgb(18, 35, 45);
+pub const ELEVATED: Color32 = Color32::from_rgb(22, 46, 58);
+pub const INPUT: Color32 = Color32::from_rgb(7, 17, 24);
+pub const BORDER: Color32 = Color32::from_rgb(26, 48, 61);
+pub const BORDER_STRONG: Color32 = Color32::from_rgb(40, 73, 90);
 
-pub const ACCENT: Color32 = Color32::from_rgb(232, 93, 61);
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(247, 118, 84);
-pub const ACCENT_DARK: Color32 = Color32::from_rgb(160, 56, 36);
-pub const GOLD: Color32 = Color32::from_rgb(242, 184, 75);
-pub const SUCCESS: Color32 = Color32::from_rgb(87, 192, 138);
-pub const WARNING: Color32 = Color32::from_rgb(229, 180, 84);
-pub const DANGER: Color32 = Color32::from_rgb(239, 93, 93);
-pub const INFO: Color32 = Color32::from_rgb(109, 167, 245);
-
-// Official UZDoom brand colours (from UZDoom's branding/source/Color Guide).
+// Official UZDoom brand colours (UZDoom's branding/source/Color Guide):
+// cyan is the app accent, deep teal is the ink on accent and the emblem lock.
 pub const UZDOOM_CYAN: Color32 = Color32::from_rgb(46, 237, 252);
 pub const UZDOOM_TEAL: Color32 = Color32::from_rgb(3, 63, 83);
+pub const UZDOOM_OFFWHITE: Color32 = Color32::from_rgb(243, 244, 244);
 
-pub const TEXT: Color32 = Color32::from_rgb(242, 239, 233);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(164, 168, 182);
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(108, 114, 134);
-pub const ON_ACCENT: Color32 = Color32::from_rgb(255, 250, 244);
+pub const ACCENT: Color32 = UZDOOM_CYAN;
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(115, 244, 255);
+pub const ACCENT_DARK: Color32 = Color32::from_rgb(20, 180, 202);
+pub const HIGHLIGHT: Color32 = Color32::from_rgb(168, 248, 255);
+pub const SUCCESS: Color32 = Color32::from_rgb(76, 217, 164);
+pub const WARNING: Color32 = Color32::from_rgb(245, 196, 92);
+pub const DANGER: Color32 = Color32::from_rgb(255, 107, 107);
+pub const INFO: Color32 = Color32::from_rgb(110, 219, 234);
+
+pub const TEXT: Color32 = UZDOOM_OFFWHITE;
+pub const TEXT_MUTED: Color32 = Color32::from_rgb(168, 184, 194);
+pub const TEXT_FAINT: Color32 = Color32::from_rgb(112, 136, 149);
+/// Foreground for content placed on the cyan accent (buttons, pills, toggles).
+pub const ON_ACCENT: Color32 = UZDOOM_TEAL;
 
 // ── Fonts ──────────────────────────────────────────────────────────────────
 
@@ -176,7 +179,7 @@ pub fn install(ctx: &egui::Context) {
     visuals.window_stroke = Stroke::new(1.0, BORDER_STRONG);
     visuals.window_corner_radius = CornerRadius::same(14);
     visuals.menu_corner_radius = CornerRadius::same(10);
-    visuals.hyperlink_color = GOLD;
+    visuals.hyperlink_color = HIGHLIGHT;
     visuals.warn_fg_color = WARNING;
     visuals.error_fg_color = DANGER;
     visuals.selection.bg_fill =

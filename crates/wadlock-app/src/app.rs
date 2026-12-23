@@ -2108,7 +2108,7 @@ fn sidebar_profile_row(
     match texture {
         Some(tex) => widgets::paint_cover(ui, icon_rect, tex, 6),
         None => {
-            painter.rect_filled(icon_rect, CornerRadius::same(6), alpha(ACCENT, 80));
+            painter.rect_filled(icon_rect, CornerRadius::same(6), ACCENT);
             paint_icon(
                 painter,
                 egui::Rect::from_center_size(icon_rect.center(), Vec2::splat(12.0)),

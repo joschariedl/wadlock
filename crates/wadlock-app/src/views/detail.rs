@@ -115,7 +115,7 @@ impl WadlockApp {
         ui.painter().rect_stroke(
             icon_rect,
             CornerRadius::same(15),
-            Stroke::new(1.2, alpha(ON_ACCENT, 85)),
+            Stroke::new(1.2, alpha(TEXT, 85)),
             StrokeKind::Inside,
         );
 
@@ -1552,7 +1552,7 @@ impl WadlockApp {
                                         if auto {
                                             status_badge(ui, "Automatic", SUCCESS);
                                         } else {
-                                            status_badge(ui, "Custom", GOLD);
+                                            status_badge(ui, "Custom", HIGHLIGHT);
                                         }
                                     });
                                 });
@@ -1653,7 +1653,7 @@ impl WadlockApp {
                                             ui.add(
                                                 Label::new(
                                                     RichText::new(
-                                                        "Missing art becomes a generated ember emblem. Artwork refreshes automatically when the loadout changes unless custom images are active.",
+                                                        "Missing art becomes a generated cyan lock emblem. Artwork refreshes automatically when the loadout changes unless custom images are active.",
                                                     )
                                                     .font(theme::body(12.0))
                                                     .color(TEXT_FAINT),
@@ -1678,7 +1678,7 @@ impl WadlockApp {
                                                 "Custom artwork is active. Regenerating replaces both images with automatic ones.",
                                             )
                                             .font(theme::body(12.5))
-                                            .color(GOLD),
+                                            .color(HIGHLIGHT),
                                         )
                                         .wrap(),
                                     );

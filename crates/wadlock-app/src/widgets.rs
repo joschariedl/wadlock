@@ -292,8 +292,8 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
 
 // ── Brand mark ─────────────────────────────────────────────────────────────
 
-/// The Wadlock emblem: an ember tile with a cream padlock whose teal body carries
-/// the UZDoom emblem in UZDoom cyan.
+/// The Wadlock emblem: a UZDoom-cyan tile with a deep-teal padlock whose body
+/// carries the UZDoom emblem as a cyan cutout.
 ///
 /// The UZDoom glyph geometry is derived from "UZDoom Logo - Flat" (© 2025 The
 /// UZDoom Team, designed by Carlos "Cardboard Marty" Sanchez), licensed under
@@ -311,18 +311,18 @@ pub fn paint_logo(painter: &Painter, rect: Rect) {
     painter.rect_stroke(
         rect.shrink(0.5),
         corner,
-        Stroke::new(1.0, alpha(ON_ACCENT, 40)),
+        Stroke::new(1.0, alpha(TEXT, 56)),
         StrokeKind::Inside,
     );
     // Soft highlight in the top-left.
-    painter.circle_filled(p(0.28, 0.22), s * 0.30, alpha(ON_ACCENT, 16));
+    painter.circle_filled(p(0.28, 0.22), s * 0.30, alpha(Color32::WHITE, 26));
 
-    // Shackle.
+    // Shackle in deep teal, matching the lock body.
     let shackle_center = p(0.5, 0.42);
     let pts = arc_points(shackle_center, 0.17 * s, 180.0, 360.0, 18);
     painter.add(Shape::line(
         pts,
-        Stroke::new((s * 0.085).max(1.6), ON_ACCENT),
+        Stroke::new((s * 0.085).max(1.6), UZDOOM_TEAL),
     ));
 
     // Lock body in UZDoom's deep teal.
@@ -340,7 +340,7 @@ pub fn paint_logo(painter: &Painter, rect: Rect) {
     for tri in UZDOOM_LOGO_TRIANGLES {
         let base = mesh.vertices.len() as u32;
         for &(nx, ny) in tri {
-            mesh.colored_vertex(pos2(x0 + nx * logo_w, y0 + ny * logo_h), UZDOOM_CYAN);
+            mesh.colored_vertex(pos2(x0 + nx * logo_w, y0 + ny * logo_h), ACCENT);
         }
         mesh.add_triangle(base, base + 1, base + 2);
     }
@@ -485,8 +485,8 @@ impl BtnKind {
                 fill: Color32::from_rgb(198, 62, 62),
                 hover: Color32::from_rgb(222, 78, 78),
                 active: Color32::from_rgb(158, 46, 46),
-                fg: ON_ACCENT,
-                hover_fg: ON_ACCENT,
+                fg: TEXT,
+                hover_fg: TEXT,
                 stroke: Color32::TRANSPARENT,
                 hover_stroke: Color32::TRANSPARENT,
             },
@@ -989,7 +989,7 @@ pub fn favorite_button(ui: &mut Ui, favorite: bool) -> Response {
     let painter = ui.painter();
     let corner = CornerRadius::same(10);
     let fill = if favorite {
-        alpha(GOLD, 44)
+        alpha(HIGHLIGHT, 44)
     } else if response.hovered() {
         alpha(TEXT, 24)
     } else {
@@ -1004,11 +1004,11 @@ pub fn favorite_button(ui: &mut Ui, favorite: bool) -> Response {
             if response.has_focus() {
                 alpha(ACCENT_HOVER, 200)
             } else if favorite {
-                alpha(GOLD, 160)
+                alpha(HIGHLIGHT, 160)
             } else if response.hovered() {
                 alpha(TEXT, 90)
             } else {
-                alpha(ON_ACCENT, 46)
+                alpha(TEXT, 46)
             },
         ),
         StrokeKind::Inside,
@@ -1021,7 +1021,7 @@ pub fn favorite_button(ui: &mut Ui, favorite: bool) -> Response {
         } else {
             Icon::Star
         },
-        if favorite { GOLD } else { ON_ACCENT },
+        if favorite { HIGHLIGHT } else { TEXT },
     );
     response
 }

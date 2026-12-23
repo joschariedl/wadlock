@@ -23,8 +23,9 @@ const BANNER_W: u32 = 1280;
 const BANNER_H: u32 = 720;
 const ICON_SIZE: u32 = 512;
 
-const ACCENT: Rgba<u8> = Rgba([232, 93, 61, 255]);
-const GOLD: Rgba<u8> = Rgba([242, 184, 75, 255]);
+// UZDoom brand palette for generated artwork (matches the app accent).
+const ACCENT: Rgba<u8> = Rgba([46, 237, 252, 255]);
+const HIGHLIGHT: Rgba<u8> = Rgba([168, 248, 255, 255]);
 
 #[derive(Debug, Clone)]
 pub struct ArtworkPaths {
@@ -256,7 +257,7 @@ fn looks_like_image(bytes: &[u8]) -> bool {
 }
 
 fn render_banner(source: &RgbaImage) -> RgbaImage {
-    let mut canvas = RgbaImage::from_pixel(BANNER_W, BANNER_H, Rgba([8, 9, 12, 255]));
+    let mut canvas = RgbaImage::from_pixel(BANNER_W, BANNER_H, Rgba([6, 11, 15, 255]));
 
     // Soft blurred, darkened cover background.
     let bg = cover_crop(source, BANNER_W, BANNER_H);
@@ -320,9 +321,9 @@ fn icon_background() -> RgbaImage {
             let dy = (y as f32 - center) / center;
             let d = (dx * dx + dy * dy).sqrt().clamp(0.0, 1.4);
             let glow = (1.0 - d).max(0.0).powf(2.2);
-            let r = (10.0 + glow * 70.0 + dy.max(0.0) * 12.0) as u8;
-            let g = (11.0 + glow * 28.0) as u8;
-            let b = (15.0 + glow * 20.0) as u8;
+            let r = (6.0 + glow * 16.0 + dy.max(0.0) * 10.0) as u8;
+            let g = (11.0 + glow * 48.0) as u8;
+            let b = (15.0 + glow * 58.0) as u8;
             canvas.put_pixel(x, y, Rgba([r, g, b, 255]));
         }
     }
@@ -333,7 +334,7 @@ fn icon_background() -> RgbaImage {
         center as i32,
         226,
         3,
-        Rgba([232, 93, 61, 90]),
+        Rgba([46, 237, 252, 90]),
     );
     draw_circle_outline(
         &mut canvas,
@@ -341,19 +342,19 @@ fn icon_background() -> RgbaImage {
         center as i32,
         214,
         1,
-        Rgba([242, 184, 75, 55]),
+        Rgba([168, 248, 255, 55]),
     );
     canvas
 }
 
 pub fn placeholder_banner(seed: &str) -> RgbaImage {
-    let mut canvas = RgbaImage::from_pixel(BANNER_W, BANNER_H, Rgba([10, 11, 15, 255]));
+    let mut canvas = RgbaImage::from_pixel(BANNER_W, BANNER_H, Rgba([6, 11, 15, 255]));
     let hash = fnv1a(seed);
     let accent = [
-        Rgba([232, 93, 61, 255]),
-        Rgba([214, 68, 48, 255]),
-        Rgba([242, 184, 75, 255]),
-        Rgba([176, 54, 44, 255]),
+        Rgba([46, 237, 252, 255]),
+        Rgba([30, 175, 196, 255]),
+        Rgba([168, 248, 255, 255]),
+        Rgba([35, 120, 135, 255]),
     ][(hash as usize) % 4];
 
     for y in 0..BANNER_H {
@@ -361,7 +362,7 @@ pub fn placeholder_banner(seed: &str) -> RgbaImage {
             let fx = x as f32 / BANNER_W as f32;
             let fy = y as f32 / BANNER_H as f32;
             let glow = (1.0 - ((fx - 0.7).powi(2) + (fy - 0.4).powi(2)).sqrt()).max(0.0);
-            let base = 7.0 + glow * 38.0;
+            let base = 6.0 + glow * 24.0;
             let r = (base + accent.0[0] as f32 * glow * 0.22) as u8;
             let g = (base + accent.0[1] as f32 * glow * 0.12) as u8;
             let b = (base + accent.0[2] as f32 * glow * 0.10) as u8;
@@ -390,7 +391,7 @@ pub fn placeholder_banner(seed: &str) -> RgbaImage {
         2,
         Rgba([accent.0[0], accent.0[1], accent.0[2], 60]),
     );
-    draw_circle_outline(&mut canvas, 930, 330, 160, 1, Rgba([242, 184, 75, 35]));
+    draw_circle_outline(&mut canvas, 930, 330, 160, 1, Rgba([168, 248, 255, 45]));
 
     for y in BANNER_H - 3..BANNER_H {
         for x in 0..BANNER_W {
@@ -402,11 +403,17 @@ pub fn placeholder_banner(seed: &str) -> RgbaImage {
 
 pub fn placeholder_icon(seed: &str) -> RgbaImage {
     let hash = fnv1a(seed);
-    let accent = if hash.is_multiple_of(3) { GOLD } else { ACCENT };
+    let accent = if hash.is_multiple_of(3) {
+        HIGHLIGHT
+    } else if hash.is_multiple_of(5) {
+        Rgba([35, 120, 135, 255])
+    } else {
+        ACCENT
+    };
     let mut canvas = icon_background();
     let center = ICON_SIZE as i32 / 2;
 
-    // Stylized lock: shackle + body + play glyph.
+    // Stylized lock: shackle + body + play glyph in the UZDoom palette.
     draw_arc(
         &mut canvas,
         center,
@@ -424,7 +431,7 @@ pub fn placeholder_icon(seed: &str) -> RgbaImage {
         240,
         184,
         34,
-        Rgba([16, 18, 24, 255]),
+        Rgba([7, 17, 24, 255]),
         Rgba([accent.0[0], accent.0[1], accent.0[2], 230]),
         5,
     );
@@ -436,7 +443,7 @@ pub fn placeholder_icon(seed: &str) -> RgbaImage {
         center + 132,
         center + 128,
         center + 95,
-        Rgba([242, 238, 226, 235]),
+        Rgba([243, 244, 244, 235]),
     );
     draw_circle_outline(
         &mut canvas,

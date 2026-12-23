@@ -14,10 +14,10 @@ adapted version of the UZDoom logo:
   (CC BY-SA 4.0) — <https://creativecommons.org/licenses/by-sa/4.0/>
   (upstream notice:
   <https://github.com/UZDoom/UZDoom/blob/trunk/branding/BRANDING-LICENSE.md>)
-- **Changes:** The emblem was recoloured using UZDoom's official palette
-  (`#033F53` deep teal and `#2EEDFC` cyan), scaled and placed inside Wadlock's
-  padlock body in place of the original play triangle, and triangulated for
-  display in Wadlock's UI.
+- **Changes:** The icon was recoloured using UZDoom's official palette
+  (`#2EEDFC` cyan tile and emblem cutout, `#033F53` deep-teal padlock); the
+  emblem was scaled and placed inside Wadlock's padlock body in place of the
+  original play triangle, and triangulated for display in Wadlock's UI.
 
 The adapted icon artwork (including the UZDoom emblem geometry in
 `crates/wadlock-app/src/widgets.rs` and the derived files `assets/wadlock.svg`

@@ -346,12 +346,12 @@ impl WadlockApp {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
-                ui.painter().rect_filled(rect, CornerRadius::same(10), alpha(GOLD, 26));
+                ui.painter().rect_filled(rect, CornerRadius::same(10), alpha(HIGHLIGHT, 26));
                 paint_icon(
                     ui.painter(),
                     egui::Rect::from_center_size(rect.center(), Vec2::splat(19.0)),
                     Icon::Download,
-                    GOLD,
+                    HIGHLIGHT,
                 );
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
@@ -408,7 +408,7 @@ impl WadlockApp {
                         ui.label(
                             RichText::new("· update available")
                                 .font(theme::medium(12.5))
-                                .color(GOLD),
+                                .color(HIGHLIGHT),
                         );
                     }
                 } else if let Some(err) = &release_error {
@@ -975,7 +975,12 @@ impl WadlockApp {
                                         .font(theme::semibold(17.0))
                                         .color(TEXT),
                                 );
-                                pill(ui, &format!("v{}", wad.version), GOLD, alpha(GOLD, 24));
+                                pill(
+                                    ui,
+                                    &format!("v{}", wad.version),
+                                    HIGHLIGHT,
+                                    alpha(HIGHLIGHT, 24),
+                                );
                             });
                             ui.add_space(3.0);
                             ui.add(

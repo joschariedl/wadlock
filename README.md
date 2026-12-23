@@ -33,7 +33,7 @@ Wadlock is written in Rust with `egui`/`eframe`: a single native binary, no web 
   - **Wayland / fractional-scaling window fix** toggle (on by default). It supplies UZDoom's `win_w` / `win_h` and fullscreen origin pinning so SDL windows are not clipped with black bars on scaled Wayland/XWayland desktops. The card shows the detected single display and can be switched off if you prefer UZDoom to choose its own window size and position.
 - **Automatic artwork, Steam-like library**
   - Reads `TITLEPIC` / `TITLE` / `INTERPIC` and `M_DOOM` / `M_HTIC` / `M_HEXEN` / `M_STRIFE` / `M_CHEX` from enabled mods (last one wins), then the IWAD, using the game palette.
-  - Composes a **1280×720 banner** and a **512×512 icon** automatically; falls back to a generated ember emblem when no art is found.
+  - Composes a **1280×720 banner** and a **512×512 icon** automatically; falls back to a generated UZDoom-cyan lock emblem when no art is found.
   - Custom banner/icon images can be chosen (centre-cropped to fit). Artwork refreshes automatically whenever the loadout changes unless custom art is active.
   - Library home with a "Continue playing" spotlight, responsive profile cards, sorting (recently played / A–Z / recently added) and search.
 - **Desktop shortcuts**
@@ -68,28 +68,33 @@ Other legitimate ways to get a game WAD:
 ## Requirements
 
 - Linux with Wayland or X11 and working OpenGL (eframe's `glow` backend; software rendering works in headless tests).
-- A Rust toolchain 1.92 or newer if building from source (edition 2024).
+- **A Rust toolchain 1.92 or newer with Cargo** (edition 2024). Linux builds are source-only, so building locally is always required.
 - Optional: Flatpak if you want to install UZDoom from Flathub.
 - Optional: `desktop-file-validate` and `update-desktop-database` (from `desktop-file-utils`) for the strongest desktop-entry validation and immediate launcher database refresh. Without them Wadlock still writes spec-compliant entries; the validation step is skipped when the tool is absent.
 - File pickers and all downloads/installs run off the UI thread, so the window stays responsive (and free of the compositor's "not responding" prompt) while dialogs or long tasks are open.
 - On Wayland with fractional scaling, the **Wayland / fractional-scaling window fix** in Global settings → Compatibility is on by default and supplies `win_w`/`win_h` (plus fullscreen `win_x`/`win_y` origin pinning). Setting **Resolution** in Global settings / a profile's Quick settings tab to your monitor's native pixel size (for example 3840×2160) is still recommended; Wadlock forwards it as UZDoom's `vid_defwidth`/`vid_defheight` and the window fix sizes the window to match. Turn the toggle off to let UZDoom choose its own window size and position.
 - A running `xdg-desktop-portal` backend (or fallback) is normally used for file pickers on Linux.
 
-## Install
+## Install (build from source)
 
-The installer works per-user by default — **no root required**. It installs:
+**Wadlock does not distribute precompiled Linux binaries.** There are no binary release artifacts to download: Linux users always build Wadlock themselves from source with Cargo. (This applies only to Wadlock itself — the app can still download and manage upstream UZDoom engines and Freedoom WADs as described below.)
 
-- `wadlock` into `~/.local/bin`
-- a **Wadlock** entry in your application menu (`$XDG_DATA_HOME/applications/wadlock.desktop`, default `~/.local/share/applications/`)
-- 512 px PNG and scalable SVG icons in the hicolor icon theme, so the launcher, docks and menus show the Wadlock emblem (with its attribution notice under `$XDG_DATA_HOME/doc/wadlock/`)
-
-### From this checkout
+The installer works per-user by default — **no root required**. From a clone of this repository:
 
 ```bash
+git clone https://github.com/joschariedl/wadlock.git
+cd wadlock
 ./install.sh
 ```
 
-This builds the release binary with Cargo and installs it. To skip the rebuild and reuse an existing `target/release/wadlock`:
+`./install.sh` runs `cargo build --release --locked` and installs:
+
+- `wadlock` into `~/.local/bin`
+- a **Wadlock** entry in your application menu (`$XDG_DATA_HOME/applications/wadlock.desktop`, default `~/.local/share/applications/`)
+- 512 px PNG and scalable SVG icons in the hicolor icon theme, so the launcher, docks and menus show the Wadlock emblem
+- the branding attribution notice under `$XDG_DATA_HOME/doc/wadlock/`
+
+To skip only the Cargo rebuild and reuse an existing `target/release/wadlock` (still built from the same checkout, handy during development):
 
 ```bash
 ./install.sh --no-build
@@ -100,34 +105,12 @@ The script prints a hint if `~/.local/bin` is not on your `PATH`. The applicatio
 ```bash
 ./install.sh --prefix "$HOME/.local"   # custom prefix (DIR/bin + DIR/share)
 sudo ./install.sh --system             # /usr/local/bin + /usr/local/share
-./install.sh --binary ./wadlock        # install a prebuilt binary
-./install.sh --no-desktop              # CLI only, no launcher/icons
-./install.sh --uninstall               # remove binary, launcher and icons
+./install.sh --icon ./wadlock.svg      # custom .svg or .png application icon
+./install.sh --no-desktop              # CLI only, no launcher/icons/notice
+./install.sh --uninstall               # remove binary, launcher, icons and notice
 ```
 
 `--uninstall` never touches your Wadlock library — profiles, saves, configs, downloads and artwork stay exactly where they are.
-
-### From a published release
-
-When a GitHub release is available (assets built locally by `scripts/package-release.sh` and uploaded to a tag `v<version>`):
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/joschariedl/wadlock/main/install.sh | bash
-# or pick a version:
-curl -fsSL https://raw.githubusercontent.com/joschariedl/wadlock/main/install.sh | bash -s -- --version 0.1.0
-```
-
-Release mode downloads `wadlock-<version>-<arch>-linux.tar.gz` plus its `.sha256` checksum from the GitHub release, **verifies SHA-256 before extracting or installing**, then installs the same binary, launcher entry and icons. Mirrors/testing can override the download base with `WADLOCK_RELEASE_BASE_URL` (the checksum is still verified).
-
-### Preparing a release locally
-
-No release is published automatically. To build the exact assets to upload by hand:
-
-```bash
-./scripts/package-release.sh
-```
-
-It writes `dist/wadlock-<version>-<arch>-linux.tar.gz` and `.sha256` (ignored by git), containing the release binary, both icons, `README.md` and `LICENSE`. Create a GitHub release tagged `v<version>` and upload both files; the installer expects that tag and those asset names.
 
 ## Build and run
 
@@ -205,8 +188,7 @@ See [`docs/DESIGN.md`](docs/DESIGN.md) for the crate layout and data flow and [`
 - Workspace layout:
   - `crates/wadlock-core` — paths, persistent model, settings translation, the bundled UZDoom options catalog (`src/catalog.rs`, `assets/uzdoom-options.json`) and ini-section parsing, WAD/PK3/picture/palette readers, artwork pipeline, compatibility checks, launch planning, engine discovery/installation, downloads, desktop entries, library mutations and state persistence.
   - `crates/wadlock-app` — the eframe/egui binary: theme, painted widgets, image cache, background jobs, views (including the full options browser in `views/options.rs`), onboarding, overlays and CLI entry points.
-  - `install.sh` — per-user/system installer that builds from source or verifies and installs a published release, creates the application-menu `.desktop` entry and installs the hicolor icons; `--uninstall` cleans up.
-  - `scripts/package-release.sh` — builds the local release tarball and SHA-256 checksum for uploading to a GitHub release (never publishes by itself).
+  - `install.sh` — per-user/system installer that always builds from the local source checkout with Cargo (there are no precompiled Linux binaries to download), creates the application-menu `.desktop` entry, installs the hicolor icons and branding notice; `--uninstall` cleans up.
   - `assets/wadlock.svg` / `assets/wadlock.png` — the 512 px brand icon used by the installer, app menu and window icon. Its padlock contains an adapted UZDoom emblem (details in `assets/BRANDING-NOTICE.md`).
   - `tools/gen_uzdoom_options.py` — regenerates `crates/wadlock-core/assets/uzdoom-options.json` from a UZDoom source checkout's `menudef.txt`, `uzdoom.pk3`'s `language.csv` and a headless `uzdoom +cvarsearch +quit` dump. The JSON is checked in, so building and running Wadlock never needs UZDoom's sources.
 - Fonts: **Barlow** and **Barlow Condensed** are bundled under the SIL Open Font License 1.1 (`crates/wadlock-app/assets/fonts/OFL.txt`). Other icons and fallback artwork are painted or generated locally.
@@ -215,7 +197,7 @@ See [`docs/DESIGN.md`](docs/DESIGN.md) for the crate layout and data flow and [`
 
 ## Credits and attribution
 
-- **UZDoom emblem:** the Wadlock padlock icon includes an adapted version of the UZDoom logo (source: [UZDoom branding](https://github.com/UZDoom/UZDoom/tree/trunk/branding), "UZDoom Logo - Flat"/"App Icon"). Copyright © 2025 The UZDoom Team; designed by Carlos "Cardboard Marty" Sanchez. Licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Changes: recoloured with UZDoom's official palette (`#033F53` deep teal and `#2EEDFC` cyan), scaled and placed inside the Wadlock padlock body in place of the play triangle, and adapted for the UI. The adapted icon artwork (`assets/wadlock.svg`, `assets/wadlock.png`, the embedded window icon and the emblem geometry in the UI) is CC BY-SA 4.0; full notice in [`assets/BRANDING-NOTICE.md`](assets/BRANDING-NOTICE.md).
+- **UZDoom emblem:** the Wadlock padlock icon includes an adapted version of the UZDoom logo (source: [UZDoom branding](https://github.com/UZDoom/UZDoom/tree/trunk/branding), "UZDoom Logo - Flat"/"App Icon"). Copyright © 2025 The UZDoom Team; designed by Carlos "Cardboard Marty" Sanchez. Licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Changes: recoloured with UZDoom's official palette (`#2EEDFC` cyan tile and emblem cutout, `#033F53` deep-teal padlock), scaled and placed inside the Wadlock padlock body in place of the play triangle, and adapted for the UI. The adapted icon artwork (`assets/wadlock.svg`, `assets/wadlock.png`, the embedded window icon and the emblem geometry in the UI) is CC BY-SA 4.0; full notice in [`assets/BRANDING-NOTICE.md`](assets/BRANDING-NOTICE.md).
 - Wadlock is an independent project and is not affiliated with, sponsored by or endorsed by the UZDoom Team. The UZDoom name and emblem identify the engine Wadlock launches and the design lineage.
 - **Fonts:** Barlow and Barlow Condensed, SIL Open Font License 1.1 (`crates/wadlock-app/assets/fonts/OFL.txt`).
 

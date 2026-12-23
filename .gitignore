@@ -2,9 +2,6 @@
 /target/
 target/
 
-# Local release artifacts from scripts/package-release.sh
-/dist/
-
 # Local copies of screenshots, test state and scratch files
 *.png.tmp
 *.part

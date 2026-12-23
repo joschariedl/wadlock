@@ -308,7 +308,7 @@ impl WadlockApp {
                     ui.label(
                         RichText::new(format!("{changed} changed"))
                             .font(theme::semibold(12.5))
-                            .color(if changed > 0 { GOLD } else { TEXT_FAINT }),
+                            .color(if changed > 0 { HIGHLIGHT } else { TEXT_FAINT }),
                     );
                 });
             });
@@ -638,13 +638,13 @@ fn category_rail_item(ui: &mut Ui, entry: &CategoryEntry, selected: bool) -> egu
             pos2(rect.max.x - 15.0, rect.center().y),
             vec2(24.0, 19.0),
         );
-        painter.rect_filled(badge, CornerRadius::same(6), alpha(GOLD, 32));
+        painter.rect_filled(badge, CornerRadius::same(6), alpha(HIGHLIGHT, 32));
         painter.text(
             badge.center(),
             Align2::CENTER_CENTER,
             entry.changed.to_string(),
             theme::semibold(11.0),
-            GOLD,
+            HIGHLIGHT,
         );
     }
     response
@@ -799,7 +799,11 @@ fn options_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUi
                         indices.len()
                     ))
                     .font(theme::medium(12.5))
-                    .color(if changed_count > 0 { GOLD } else { TEXT_FAINT }),
+                    .color(if changed_count > 0 {
+                        HIGHLIGHT
+                    } else {
+                        TEXT_FAINT
+                    }),
                 );
             });
         });
@@ -942,7 +946,7 @@ fn options_search_results(
                         truncate(opt_ui.search.trim(), 40)
                     ))
                     .font(theme::medium(12.5))
-                    .color(if total_matches > 0 { GOLD } else { TEXT_FAINT }),
+                    .color(if total_matches > 0 { HIGHLIGHT } else { TEXT_FAINT }),
                 );
             });
         });
@@ -1186,7 +1190,7 @@ fn option_text_block(
             .wrap(),
         );
         if quick {
-            pill(ui, "Quick", GOLD, alpha(GOLD, 26))
+            pill(ui, "Quick", HIGHLIGHT, alpha(HIGHLIGHT, 26))
                 .on_hover_text("Also editable in Quick settings; both screens share this value.");
         }
         if modified {
@@ -1549,7 +1553,7 @@ fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiStat
                     ))
                     .font(theme::medium(12.5))
                     .color(if dynamic_changed + custom_changed > 0 {
-                        GOLD
+                        HIGHLIGHT
                     } else {
                         TEXT_FAINT
                     }),

@@ -639,7 +639,7 @@ impl WadlockApp {
             scrim(if star_hovered { 215 } else { 150 }),
         );
         if star_hovered {
-            painter.circle_stroke(star_center, 14.5, Stroke::new(1.0, alpha(GOLD, 170)));
+            painter.circle_stroke(star_center, 14.5, Stroke::new(1.0, alpha(HIGHLIGHT, 170)));
         }
         paint_icon(
             &painter,
@@ -650,7 +650,7 @@ impl WadlockApp {
                 Icon::Star
             },
             if profile.favorite {
-                GOLD
+                HIGHLIGHT
             } else {
                 alpha(TEXT, 225)
             },
@@ -665,13 +665,20 @@ impl WadlockApp {
         painter.circle_stroke(
             play_center,
             if play_hovered { 18.5 } else { 17.5 },
-            Stroke::new(1.0, alpha(ON_ACCENT, if play_hovered { 120 } else { 80 })),
+            Stroke::new(
+                1.0,
+                if play_hovered {
+                    alpha(ON_ACCENT, 120)
+                } else {
+                    alpha(TEXT, 80)
+                },
+            ),
         );
         paint_icon(
             &painter,
             egui::Rect::from_center_size(play_center + vec2(1.5, 0.0), Vec2::splat(14.0)),
             Icon::Play,
-            ON_ACCENT,
+            if play_hovered { ON_ACCENT } else { TEXT },
         );
 
         // Info strip.
