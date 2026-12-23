@@ -122,10 +122,12 @@ fn run_gui(
     loaded: state::LoadedState,
     initial_profile: Option<String>,
 ) -> eframe::Result<()> {
-    // The window icon reuses the same generated emblem as the artwork
-    // pipeline, so it exists even before any user art is generated.
-    let icon_image = wadlock_core::artwork::placeholder_icon("wadlock");
-    let (icon_w, icon_h) = (icon_image.width(), icon_image.height());
+    // Window icon: the same polished emblem that install.sh puts in the
+    // application menu and icon theme.
+    let icon_image = image::load_from_memory(include_bytes!("../../../assets/wadlock.png"))
+        .expect("bundled wadlock.png is a valid PNG")
+        .to_rgba8();
+    let (icon_w, icon_h) = icon_image.dimensions();
     let icon = egui::IconData {
         rgba: icon_image.into_raw(),
         width: icon_w,

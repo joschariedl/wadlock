@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>Wadlock</title>
+  <defs>
+    <clipPath id="tile">
+      <rect x="0" y="0" width="512" height="512" rx="133"/>
+    </clipPath>
+  </defs>
+  <g transform="translate(24 24) scale(0.90625)">
+    <rect x="0" y="0" width="512" height="512" rx="133" fill="#E85D3D"/>
+    <g clip-path="url(#tile)">
+      <circle cx="143.36" cy="112.64" r="153.6" fill="#FFFAF4" fill-opacity="0.07"/>
+    </g>
+    <rect x="1" y="1" width="510" height="510" rx="132" fill="none" stroke="#FFFAF4" stroke-opacity="0.18" stroke-width="2"/>
+    <path d="M 168.96 215.04 A 87.04 87.04 0 0 1 343.04 215.04" fill="none" stroke="#FFFAF4" stroke-width="43.52" stroke-linecap="round"/>
+    <rect x="138.24" y="215.04" width="235.52" height="194.56" rx="51.2" fill="#FFFAF4"/>
+    <path d="M 225.28 266.24 L 317.44 312.32 L 225.28 358.4 Z" fill="#E85D3D" stroke="#E85D3D" stroke-width="8" stroke-linejoin="round"/>
+  </g>
+</svg>
