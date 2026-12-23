@@ -444,7 +444,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(format!(
-                                    "Last played {}  ·  {} mod{} loaded  ·  {}",
+                                    "Last played: {}  ·  {} mod{} loaded  ·  {}",
                                     util::relative_time(profile.last_played),
                                     enabled_mods,
                                     if enabled_mods == 1 { "" } else { "s" },

@@ -182,7 +182,7 @@ impl WadlockApp {
             .unwrap_or_else(|| "No IWAD selected".to_owned());
         let enabled_mods = profile.mods.iter().filter(|m| m.enabled).count();
         let meta = format!(
-            "{}  ·  {} mod{} enabled  ·  Last played {}",
+            "{}  ·  {} mod{} enabled  ·  Last played: {}",
             iwad_name,
             enabled_mods,
             if enabled_mods == 1 { "" } else { "s" },
