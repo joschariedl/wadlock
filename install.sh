@@ -252,6 +252,8 @@ ICON_SVG_DIR="$DATA_DIR/icons/hicolor/scalable/apps"
 ICON_PNG_DIR="$DATA_DIR/icons/hicolor/512x512/apps"
 ICON_SVG_DEST="$ICON_SVG_DIR/wadlock.svg"
 ICON_PNG_DEST="$ICON_PNG_DIR/wadlock.png"
+DOC_DIR="$DATA_DIR/doc/wadlock"
+NOTICE_DEST="$DOC_DIR/BRANDING-NOTICE.md"
 DESKTOP_DEST="$APPS_DIR/$DESKTOP_FILE_NAME"
 
 # ── Small helpers ───────────────────────────────────────────────────────────
@@ -339,7 +341,7 @@ download_latest_json() {
 
 if [ "$UNINSTALL" -eq 1 ]; then
     removed=0
-    for target in "$BIN_DIR/$BIN_NAME" "$DESKTOP_DEST" "$ICON_SVG_DEST" "$ICON_PNG_DEST"; do
+    for target in "$BIN_DIR/$BIN_NAME" "$DESKTOP_DEST" "$ICON_SVG_DEST" "$ICON_PNG_DEST" "$NOTICE_DEST"; do
         if [ -e "$target" ] || [ -L "$target" ]; then
             rm -f -- "$target"
             info "Removed $target"
@@ -378,6 +380,7 @@ fi
 BINARY_SRC=""
 ICON_SVG_SRC=""
 ICON_PNG_SRC=""
+NOTICE_SRC=""
 
 resolve_icons_from_dir() {
     local dir="$1"
@@ -386,6 +389,13 @@ resolve_icons_from_dir() {
     fi
     if [ -f "$dir/wadlock.png" ]; then
         ICON_PNG_SRC="$dir/wadlock.png"
+    fi
+}
+
+resolve_notice_from_dir() {
+    local dir="$1"
+    if [ -z "$NOTICE_SRC" ] && [ -f "$dir/BRANDING-NOTICE.md" ]; then
+        NOTICE_SRC="$dir/BRANDING-NOTICE.md"
     fi
 }
 
@@ -413,6 +423,7 @@ if [ "$MODE" = "source" ]; then
     if [ -z "$ICON_INPUT" ]; then
         resolve_icons_from_dir "$SCRIPT_DIR/assets"
     fi
+    resolve_notice_from_dir "$SCRIPT_DIR/assets"
 fi
 
 # ── Release download ────────────────────────────────────────────────────────
@@ -486,6 +497,7 @@ if [ "$MODE" = "release" ]; then
     if [ -z "$ICON_INPUT" ]; then
         resolve_icons_from_dir "$WORK_DIR/extract"
     fi
+    resolve_notice_from_dir "$WORK_DIR/extract"
 fi
 
 # ── Binary mode ─────────────────────────────────────────────────────────────
@@ -502,6 +514,12 @@ if [ "$MODE" = "binary" ]; then
         if [ -z "$ICON_SVG_SRC" ] && [ -z "$ICON_PNG_SRC" ]; then
             resolve_icons_from_dir "$BINARY_DIR"
         fi
+    fi
+    if [ -n "$SCRIPT_DIR" ] && [ -d "$SCRIPT_DIR/assets" ]; then
+        resolve_notice_from_dir "$SCRIPT_DIR/assets"
+    fi
+    if [ -z "$NOTICE_SRC" ]; then
+        resolve_notice_from_dir "$BINARY_DIR"
     fi
 fi
 
@@ -566,6 +584,9 @@ if [ "$NO_DESKTOP" -eq 0 ]; then
     if [ -n "$ICON_PNG_SRC" ]; then
         install_file_atomic "$ICON_PNG_SRC" "$ICON_PNG_DEST" 0644
     fi
+    if [ -n "$NOTICE_SRC" ]; then
+        install_file_atomic "$NOTICE_SRC" "$NOTICE_DEST" 0644
+    fi
 
     case "$TARGET_BIN" in
         *$'\n'* | *$'\r'*) die "Cannot write a desktop entry: the install path contains a newline." ;;
@@ -610,6 +631,9 @@ if [ "$NO_DESKTOP" -eq 0 ]; then
     fi
     if [ -n "$ICON_PNG_SRC" ]; then
         printf '    Icon:    %s\n' "$ICON_PNG_DEST"
+    fi
+    if [ -n "$NOTICE_SRC" ]; then
+        printf '    Notice:  %s\n' "$NOTICE_DEST"
     fi
 else
     info "Skipped desktop entry and icons (--no-desktop)."

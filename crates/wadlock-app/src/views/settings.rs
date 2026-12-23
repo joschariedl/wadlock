@@ -297,7 +297,11 @@ impl WadlockApp {
                     );
                     about_bullet(
                         ui,
-                        "Typed typography: Barlow and Barlow Condensed, used under the SIL Open Font License 1.1. All icons and artwork fallbacks are painted or generated locally.",
+                        "Typed typography: Barlow and Barlow Condensed, used under the SIL Open Font License 1.1. Other icons and artwork fallbacks are painted or generated locally.",
+                    );
+                    about_bullet(
+                        ui,
+                        "Branding: the padlock icon contains an adapted UZDoom emblem, © 2025 The UZDoom Team (designed by Carlos \"Cardboard Marty\" Sanchez), licensed under CC BY-SA 4.0 and recoloured with UZDoom's official palette. Wadlock is an independent project, not affiliated with or endorsed by the UZDoom Team.",
                     );
                 });
                 ui.add_space(10.0);

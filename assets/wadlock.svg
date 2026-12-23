@@ -1,5 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
   <title>Wadlock</title>
+  <desc>Wadlock app icon: an ember tile with a padlock whose body contains the UZDoom emblem. The UZDoom emblem is adapted from "UZDoom Logo - Flat" by The UZDoom Team (designed by Carlos "Cardboard Marty" Sanchez), licensed CC BY-SA 4.0; see assets/BRANDING-NOTICE.md.</desc>
+  <!--
+    Adapted from UZDoom branding/UZDoom Flat.svg
+    Copyright 2025 The UZDoom Team; logo designed by Carlos "Cardboard Marty" Sanchez.
+    Licensed under CC BY-SA 4.0: https://creativecommons.org/licenses/by-sa/4.0/
+    Changes: recolored with the official UZDoom palette, scaled and embedded inside the
+    Wadlock padlock body in place of the play triangle. This icon is CC BY-SA 4.0.
+  -->
   <defs>
     <clipPath id="tile">
       <rect x="0" y="0" width="512" height="512" rx="133"/>
@@ -12,7 +20,9 @@
     </g>
     <rect x="1" y="1" width="510" height="510" rx="132" fill="none" stroke="#FFFAF4" stroke-opacity="0.18" stroke-width="2"/>
     <path d="M 168.96 215.04 A 87.04 87.04 0 0 1 343.04 215.04" fill="none" stroke="#FFFAF4" stroke-width="43.52" stroke-linecap="round"/>
-    <rect x="138.24" y="215.04" width="235.52" height="194.56" rx="51.2" fill="#FFFAF4"/>
-    <path d="M 225.28 266.24 L 317.44 312.32 L 225.28 358.4 Z" fill="#E85D3D" stroke="#E85D3D" stroke-width="8" stroke-linejoin="round"/>
+    <rect x="138.24" y="215.04" width="235.52" height="194.56" rx="51.2" fill="#033F53"/>
+    <g transform="translate(166.0851 222.3991) scale(0.0599472)" fill="#2EEDFC">
+      <path fill-rule="evenodd" d="m1500 2751.1-942.7-544.1v-1958.1l715.4 413v283.9l-257.3-148.9v1014.4l-361.5 264.4 396.7-161 449.3 259.3 449.3-259.3 396.7 161-361.5-264.4v-1014.4l-257.3 148.9v-283.9l715.4-413v1958.1l-942.5 544.1m227.3-1682.5 186.8-107.7v850.5l-414.1 239.9-414-239.9v-850.5l186.8 107.7v681.8l227.1 131 227.3-131v-681.8z"/>
+    </g>
   </g>
 </svg>

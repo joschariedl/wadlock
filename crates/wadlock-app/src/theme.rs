@@ -28,6 +28,10 @@ pub const WARNING: Color32 = Color32::from_rgb(229, 180, 84);
 pub const DANGER: Color32 = Color32::from_rgb(239, 93, 93);
 pub const INFO: Color32 = Color32::from_rgb(109, 167, 245);
 
+// Official UZDoom brand colours (from UZDoom's branding/source/Color Guide).
+pub const UZDOOM_CYAN: Color32 = Color32::from_rgb(46, 237, 252);
+pub const UZDOOM_TEAL: Color32 = Color32::from_rgb(3, 63, 83);
+
 pub const TEXT: Color32 = Color32::from_rgb(242, 239, 233);
 pub const TEXT_MUTED: Color32 = Color32::from_rgb(164, 168, 182);
 pub const TEXT_FAINT: Color32 = Color32::from_rgb(108, 114, 134);

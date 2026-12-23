@@ -1500,7 +1500,7 @@ impl WadlockApp {
         ui.painter().text(
             pos2(brand_rect.min.x + 52.5, brand_rect.min.y + 34.0),
             Align2::LEFT_TOP,
-            "UZDOOM LIBRARY",
+            "UZDOOM LIBRARY & LAUNCHER",
             theme::semibold(10.0),
             TEXT_FAINT,
         );

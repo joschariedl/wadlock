@@ -81,7 +81,7 @@ The installer works per-user by default — **no root required**. It installs:
 
 - `wadlock` into `~/.local/bin`
 - a **Wadlock** entry in your application menu (`$XDG_DATA_HOME/applications/wadlock.desktop`, default `~/.local/share/applications/`)
-- 512 px PNG and scalable SVG icons in the hicolor icon theme, so the launcher, docks and menus show the Wadlock emblem
+- 512 px PNG and scalable SVG icons in the hicolor icon theme, so the launcher, docks and menus show the Wadlock emblem (with its attribution notice under `$XDG_DATA_HOME/doc/wadlock/`)
 
 ### From this checkout
 
@@ -207,12 +207,18 @@ See [`docs/DESIGN.md`](docs/DESIGN.md) for the crate layout and data flow and [`
   - `crates/wadlock-app` — the eframe/egui binary: theme, painted widgets, image cache, background jobs, views (including the full options browser in `views/options.rs`), onboarding, overlays and CLI entry points.
   - `install.sh` — per-user/system installer that builds from source or verifies and installs a published release, creates the application-menu `.desktop` entry and installs the hicolor icons; `--uninstall` cleans up.
   - `scripts/package-release.sh` — builds the local release tarball and SHA-256 checksum for uploading to a GitHub release (never publishes by itself).
-  - `assets/wadlock.svg` / `assets/wadlock.png` — the 512 px brand icon used by the installer, app menu and window icon.
+  - `assets/wadlock.svg` / `assets/wadlock.png` — the 512 px brand icon used by the installer, app menu and window icon. Its padlock contains an adapted UZDoom emblem (details in `assets/BRANDING-NOTICE.md`).
   - `tools/gen_uzdoom_options.py` — regenerates `crates/wadlock-core/assets/uzdoom-options.json` from a UZDoom source checkout's `menudef.txt`, `uzdoom.pk3`'s `language.csv` and a headless `uzdoom +cvarsearch +quit` dump. The JSON is checked in, so building and running Wadlock never needs UZDoom's sources.
-- Fonts: **Barlow** and **Barlow Condensed** are bundled under the SIL Open Font License 1.1 (`crates/wadlock-app/assets/fonts/OFL.txt`). All icons and fallback artwork are painted or generated locally.
+- Fonts: **Barlow** and **Barlow Condensed** are bundled under the SIL Open Font License 1.1 (`crates/wadlock-app/assets/fonts/OFL.txt`). Other icons and fallback artwork are painted or generated locally.
 - Network endpoints used: `https://api.github.com/repos/UZDoom/UZDoom/releases/latest` (release metadata and asset digest), GitHub release asset URLs for the AppImage, `https://freedoom.github.io/download.json` and the Freedoom release zip URLs it lists, plus `https://flathub.org/repo/flathub.flatpakrepo` through Flatpak. A `GITHUB_TOKEN` environment variable, if set, is sent only to `api.github.com` to avoid API rate limits.
 - Logging: `env_logger`; default filter is `warn`. Set `RUST_LOG=info` or `RUST_LOG=debug` for more output.
 
+## Credits and attribution
+
+- **UZDoom emblem:** the Wadlock padlock icon includes an adapted version of the UZDoom logo (source: [UZDoom branding](https://github.com/UZDoom/UZDoom/tree/trunk/branding), "UZDoom Logo - Flat"/"App Icon"). Copyright © 2025 The UZDoom Team; designed by Carlos "Cardboard Marty" Sanchez. Licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Changes: recoloured with UZDoom's official palette (`#033F53` deep teal and `#2EEDFC` cyan), scaled and placed inside the Wadlock padlock body in place of the play triangle, and adapted for the UI. The adapted icon artwork (`assets/wadlock.svg`, `assets/wadlock.png`, the embedded window icon and the emblem geometry in the UI) is CC BY-SA 4.0; full notice in [`assets/BRANDING-NOTICE.md`](assets/BRANDING-NOTICE.md).
+- Wadlock is an independent project and is not affiliated with, sponsored by or endorsed by the UZDoom Team. The UZDoom name and emblem identify the engine Wadlock launches and the design lineage.
+- **Fonts:** Barlow and Barlow Condensed, SIL Open Font License 1.1 (`crates/wadlock-app/assets/fonts/OFL.txt`).
+
 ## License
 
-Wadlock is released under the [MIT License](LICENSE). Bundled Barlow fonts are licensed under the SIL Open Font License 1.1 (see `crates/wadlock-app/assets/fonts/OFL.txt`).
+Wadlock's source code and documentation are released under the [MIT License](LICENSE), except the adapted icon artwork and UZDoom emblem noted above. Bundled Barlow fonts are licensed under the SIL Open Font License 1.1 (see `crates/wadlock-app/assets/fonts/OFL.txt`).

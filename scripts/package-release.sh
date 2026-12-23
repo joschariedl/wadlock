@@ -25,7 +25,7 @@ Builds:
   dist/wadlock-<VERSION>-<ARCH>-linux.tar.gz
   dist/wadlock-<VERSION>-<ARCH>-linux.tar.gz.sha256
 
-The archive contains the release binary, both app icons, LICENSE and README.md.
+The archive contains the release binary, both app icons, BRANDING-NOTICE.md, LICENSE and README.md.
 
 Options:
   --output-dir DIR   Write artifacts to DIR instead of ./dist
@@ -80,7 +80,7 @@ if [ -z "$ARCH" ]; then
     esac
 fi
 
-for required in "$REPO_ROOT/assets/wadlock.svg" "$REPO_ROOT/assets/wadlock.png" "$REPO_ROOT/LICENSE" "$REPO_ROOT/README.md"; do
+for required in "$REPO_ROOT/assets/wadlock.svg" "$REPO_ROOT/assets/wadlock.png" "$REPO_ROOT/assets/BRANDING-NOTICE.md" "$REPO_ROOT/LICENSE" "$REPO_ROOT/README.md"; do
     [ -f "$required" ] || die "Missing required file: $required"
 done
 
@@ -115,6 +115,7 @@ mkdir -p -- "$PKG_DIR"
 install -m 0755 -- "$BIN" "$PKG_DIR/wadlock"
 install -m 0644 -- "$REPO_ROOT/assets/wadlock.svg" "$PKG_DIR/wadlock.svg"
 install -m 0644 -- "$REPO_ROOT/assets/wadlock.png" "$PKG_DIR/wadlock.png"
+install -m 0644 -- "$REPO_ROOT/assets/BRANDING-NOTICE.md" "$PKG_DIR/BRANDING-NOTICE.md"
 install -m 0644 -- "$REPO_ROOT/LICENSE" "$PKG_DIR/LICENSE"
 install -m 0644 -- "$REPO_ROOT/README.md" "$PKG_DIR/README.md"
 
