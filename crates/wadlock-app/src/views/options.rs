@@ -1425,19 +1425,23 @@ fn option_control(
             let slider = ui.add(
                 Slider::new(&mut val, min..=max)
                     .show_value(false)
+                    // Keep a finer typed value intact; only user edits snap
+                    // the slider back to its declared step.
+                    .clamping(egui::SliderClamping::Edits)
                     .step_by(step.max(1e-6)),
             );
             if slider.changed() {
                 changed |= set_option_value(scope, &def.cvar, &format_number(val, decimals));
             }
+            let text_decimals = numeric_text_decimals(decimals);
             let drag = ui.add(
                 DragValue::new(&mut val)
                     .range(min..=max)
                     .speed(speed)
-                    .fixed_decimals(decimals as usize),
+                    .max_decimals(text_decimals as usize),
             );
             if drag.changed() {
-                changed |= set_option_value(scope, &def.cvar, &format_number(val, decimals));
+                changed |= set_option_value(scope, &def.cvar, &format_number(val, text_decimals));
             }
         }
         OptionKind::Text => {
@@ -2236,22 +2240,26 @@ fn mod_value_control(
                 .add(
                     Slider::new(&mut val, min..=max)
                         .show_value(false)
+                        // Typed values can be finer than the slider step;
+                        // clamping here would round them before display.
+                        .clamping(egui::SliderClamping::Edits)
                         .step_by(step.max(1e-6)),
                 )
                 .changed()
             {
                 changed |= set_mod_option_value(scope, def, &format_number(val, def.decimals));
             }
+            let text_decimals = numeric_text_decimals(def.decimals);
             if ui
                 .add(
                     DragValue::new(&mut val)
                         .range(min..=max)
                         .speed(speed)
-                        .fixed_decimals(def.decimals as usize),
+                        .max_decimals(text_decimals as usize),
                 )
                 .changed()
             {
-                changed |= set_mod_option_value(scope, def, &format_number(val, def.decimals));
+                changed |= set_mod_option_value(scope, def, &format_number(val, text_decimals));
             }
         }
         OptionKind::Text => {
@@ -2833,13 +2841,20 @@ fn format_float(value: f32) -> String {
     }
 }
 
+/// Sliders snap to the declared step, while the numeric text field beside
+/// them always accepts finer precision (up to six decimals for non-integer
+/// options). Integer options stay integer-only.
+fn numeric_text_decimals(slider_decimals: u8) -> u8 {
+    if slider_decimals == 0 { 0 } else { 6 }
+}
+
 fn format_number(value: f64, decimals: u8) -> String {
     if decimals == 0 {
         format!("{:.0}", value.round())
     } else {
         let s = format!("{:.*}", decimals as usize, value);
         let trimmed = s.trim_end_matches('0').trim_end_matches('.');
-        if trimmed.is_empty() || trimmed == "-" {
+        if trimmed.is_empty() || trimmed == "-" || trimmed == "-0" {
             "0".to_string()
         } else {
             trimmed.to_string()
@@ -3500,6 +3515,20 @@ mod mod_option_tests {
         assert!(set_mod_flag_value(&mut s, &bit1, false));
         assert!(s.edit.overrides.is_empty());
         assert!(!mod_option_modified(&s, &bit1));
+    }
+
+    #[test]
+    fn numeric_text_precision_keeps_finer_values_than_slider_step() {
+        assert_eq!(numeric_text_decimals(0), 0);
+        assert_eq!(numeric_text_decimals(1), 6);
+        assert_eq!(format_number(0.16, 1), "0.2");
+        assert_eq!(format_number(0.16, numeric_text_decimals(1)), "0.16");
+        assert_eq!(
+            format_number(0.123456, numeric_text_decimals(2)),
+            "0.123456"
+        );
+        assert_eq!(format_number(2.0, numeric_text_decimals(1)), "2");
+        assert_eq!(format_number(-0.0000001, numeric_text_decimals(1)), "0");
     }
 
     #[test]
