@@ -231,14 +231,20 @@ impl WadlockApp {
                     self.start_new_profile();
                 }
                 ui.add_space(4.0);
+                let search_id = egui::Id::unique("wadlock-library-search");
+                let focused = ui.memory(|memory| memory.has_focus(search_id));
                 egui::Frame::new()
-                    .fill(INPUT)
-                    .stroke(Stroke::new(1.0, BORDER))
+                    .fill(if focused { alpha(ACCENT, 18) } else { INPUT })
+                    .stroke(Stroke::new(
+                        if focused { 1.5 } else { 1.0 },
+                        if focused { ACCENT } else { BORDER },
+                    ))
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(egui::Margin::symmetric(10, 8))
                     .show(ui, |ui| {
-                        let resp = ui.add(
+                        ui.add(
                             egui::TextEdit::singleline(&mut self.ui.search)
+                                .id(search_id)
                                 .frame(egui::Frame::NONE)
                                 .align(Align2::LEFT_CENTER)
                                 .hint_text(RichText::new("Search profiles").color(TEXT_FAINT))
@@ -246,14 +252,6 @@ impl WadlockApp {
                                 .desired_width(200.0)
                                 .margin(egui::Margin::symmetric(2, 0)),
                         );
-                        if resp.has_focus() {
-                            ui.painter().rect_stroke(
-                                resp.rect.expand(9.0),
-                                CornerRadius::same(11),
-                                Stroke::new(1.0, alpha(ACCENT, 140)),
-                                StrokeKind::Outside,
-                            );
-                        }
                     });
             });
         });

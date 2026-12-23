@@ -1,26 +1,24 @@
-//! Global settings: defaults shared by every profile, storage locations,
-//! and an about card.
+//! App settings: application-level preferences (the Wayland window fix),
+//! storage locations and an about card. UZDoom engine options live in the
+//! UZDoom Options browser, not here.
 
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align, Label, Layout, RichText, Sense, Ui, Vec2, vec2};
-use wadlock_core::settings::validate_settings;
 
 use crate::app::{WadlockApp, page_scroll};
-use crate::options::{setting_row, settings_controls};
+use crate::options::setting_row;
 use crate::theme::{self, *};
-use crate::widgets::{
-    self, Btn, Icon, callout, card_frame, h1, paint_icon, paint_logo, pretty_path,
-};
+use crate::widgets::{self, Btn, Icon, card_frame, h1, paint_icon, paint_logo, pretty_path};
 
 impl WadlockApp {
     pub(crate) fn settings_view(&mut self, ui: &mut Ui) {
         page_scroll(ui, "settings-scroll", |ui| {
-            h1(ui, "Global settings");
+            h1(ui, "App settings");
             ui.add_space(1.0);
             ui.label(
                 RichText::new(
-                    "Defaults for every profile that inherits them, plus where Wadlock keeps your library on disk.",
+                    "Application preferences, where Wadlock keeps your library on disk, and information about the app. UZDoom engine and profile options live in UZDoom Options.",
                 )
                 .font(theme::body(13.5))
                 .color(TEXT_FAINT),
@@ -91,83 +89,6 @@ impl WadlockApp {
                 });
                 ui.add_space(14.0);
 
-                // ── Default game settings ─────────────────────────────────
-                let mut settings = self.state.global_settings.clone();
-                let mut changed = false;
-                card_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(
-                        RichText::new("Default game settings")
-                            .font(theme::display(21.0))
-                            .color(TEXT),
-                    );
-                    ui.add_space(1.0);
-                    ui.label(
-                        RichText::new(
-                            "Used by every profile that has \"Use global settings as base\" switched on. A profile can override any single value, and values left on Default here fall back to UZDoom's own defaults.",
-                        )
-                        .font(theme::body(12.5))
-                        .color(TEXT_FAINT),
-                    );
-                    ui.add_space(10.0);
-                    changed = settings_controls(ui, &mut settings, None);
-                });
-                if changed {
-                    self.state.global_settings = settings.clone();
-                    self.dirty();
-                }
-                let errors = validate_settings(&settings);
-                if !errors.is_empty() {
-                    ui.add_space(12.0);
-                    callout(
-                        ui,
-                        DANGER,
-                        Icon::Warning,
-                        "Fix these settings before launching",
-                        &errors.join("\n"),
-                    );
-                }
-                ui.add_space(14.0);
-
-                // ── How overrides work ────────────────────────────────────
-                let mut info_card = false;
-                card_frame().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 12.0;
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-                        ui.painter().circle_filled(rect.center(), 18.0, alpha(ACCENT, 34));
-                        paint_icon(
-                            ui.painter(),
-                            egui::Rect::from_center_size(rect.center(), Vec2::splat(19.0)),
-                            Icon::Info,
-                            ACCENT_HOVER,
-                        );
-                        let w = ui.available_width().max(120.0);
-                        ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| {
-                            ui.set_width(w);
-                            ui.label(
-                                RichText::new("Settings are launch overrides, not ini edits")
-                                    .font(theme::semibold(15.0))
-                                    .color(TEXT),
-                            );
-                            ui.add_space(2.0);
-                            ui.add(
-                                Label::new(
-                                    RichText::new(
-                                        "When a profile launches, Wadlock passes each active setting to UZDoom as a +cvar value argument. Your ini file is never rewritten by these controls, so UZDoom's own menu still saves whatever you change in-game into the config selected for that profile. The quick controls here and the full UZDoom Options browser share the same values; the browser can also edit every engine option plus WAD, game, mod and custom cvars. A profile with \"Use global settings as base\" off ignores the global defaults entirely; values left on Default use the engine's own defaults.",
-                                    )
-                                    .font(theme::body(13.0))
-                                    .color(TEXT_MUTED),
-                                )
-                                .wrap(),
-                            );
-                        });
-                    });
-                });
-                let _ = &mut info_card;
-                ui.add_space(14.0);
-
                 // ── Storage & logs ────────────────────────────────────────
                 let paths = self.paths.clone();
                 let log_file = paths.log_file.clone();
@@ -210,7 +131,8 @@ impl WadlockApp {
                         &paths.cache_dir,
                         &mut open_target,
                     );
-                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
                     ui.painter().rect_filled(rect, 0, alpha(BORDER, 160));
                     ui.add_space(8.0);
                     ui.label(
@@ -240,7 +162,12 @@ impl WadlockApp {
                     );
                     ui.add_space(8.0);
                     if ui
-                        .add(Btn::new("Open logs folder").small().height(30.0).icon(Icon::Folder))
+                        .add(
+                            Btn::new("Open logs folder")
+                                .small()
+                                .height(30.0)
+                                .icon(Icon::Folder),
+                        )
                         .clicked()
                     {
                         open_target = Some(paths.logs_dir.clone());

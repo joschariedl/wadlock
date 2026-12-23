@@ -1644,7 +1644,7 @@ impl WadlockApp {
         if nav_item(
             ui,
             Icon::Settings,
-            "Global settings",
+            "App settings",
             self.view == View::Settings,
             None,
         )

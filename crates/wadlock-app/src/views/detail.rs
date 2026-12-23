@@ -629,7 +629,10 @@ impl WadlockApp {
                     .inner_margin(egui::Margin::symmetric(10, 10))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), 54.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             // Reorder controls.
                             ui.vertical(|ui| {
@@ -671,13 +674,22 @@ impl WadlockApp {
                             {
                                 row_action = Some(LoadoutAction::Toggle(m.index, !enabled));
                             }
-                            // Text column.
+                            // Text column: both lines are measured so the two-line
+                            // block is vertically centred in the 54 px row, just
+                            // like the enable toggle and action icons.
                             let text_w = (ui.available_width() - 30.0 - 10.0).max(120.0);
+                            let text_gap = 2.0;
+                            let text_h = ui.ctx().fonts_mut(|fonts| {
+                                fonts.row_height(&theme::semibold(15.0))
+                                    + text_gap
+                                    + fonts.row_height(&theme::body(12.5))
+                            });
                             ui.allocate_ui_with_layout(
-                                vec2(text_w, 0.0),
+                                vec2(text_w, text_h),
                                 Layout::top_down(Align::Min),
                                 |ui| {
                                     ui.set_width(text_w);
+                                    ui.spacing_mut().item_spacing.y = text_gap;
                                     let name_color = if m.missing {
                                         DANGER
                                     } else if m.enabled {
@@ -738,7 +750,8 @@ impl WadlockApp {
                             {
                                 row_action = Some(LoadoutAction::Remove(m.index));
                             }
-                        });
+                        },
+                        );
                     });
                 if let Some(action) = row_action {
                     self.apply_loadout_action(&profile.id, action);
@@ -1531,7 +1544,7 @@ impl WadlockApp {
                 ui.add_space(1.0);
                 ui.label(
                     RichText::new(
-                        "Choose whether this profile builds on your global settings or starts from the engine defaults.",
+                        "Choose whether this profile builds on your global defaults or starts from the engine defaults.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -1539,8 +1552,8 @@ impl WadlockApp {
                 ui.add_space(8.0);
                 setting_row(
                     ui,
-                    "Use global settings as base",
-                    "On: every value left on Inherit follows the global default, and this profile only sends its own overrides. Off: this profile ignores the global settings; Inherit becomes Default.",
+                    "Use global defaults as base",
+                    "On: every value left on Inherit follows the global default, and this profile only sends its own overrides. Off: this profile ignores the global defaults; Inherit becomes Default.",
                     |ui| {
                         let value = inherit;
                         if widgets::toggle(ui, value).clicked() {
@@ -1578,7 +1591,7 @@ impl WadlockApp {
                     RichText::new(if inherit {
                         "Only values switched to On or Override are sent for this profile. Inherit follows the global defaults."
                     } else {
-                        "Global settings are ignored for this profile. Values left on Default use the engine defaults."
+                        "Global defaults are ignored for this profile. Values left on Default use the engine defaults."
                     })
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),

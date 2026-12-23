@@ -37,7 +37,7 @@ struct OptionsScope {
     inherit_global: bool,
     /// Working copy of the settings being edited.
     edit: GameSettings,
-    /// Global settings when this profile inherits them (used for labels and
+    /// Global defaults when this profile inherits them (used for labels and
     /// "Inherit" reset semantics).
     global: Option<GameSettings>,
     config_path: std::path::PathBuf,
@@ -293,7 +293,7 @@ impl WadlockApp {
                     ui.add(
                         Label::new(
                             RichText::new(if scope.inherit_global {
-                                "Inherit follows your Global settings (and UZDoom's defaults below them). Changing an option creates a profile override; reset it to inherit again. Options marked Quick share their value with the Quick settings tab. Changes save automatically."
+                                "Inherit follows your global defaults (edited in UZDoom Options, with UZDoom's own defaults below them). Changing an option creates a profile override; reset it to inherit again. Options marked Quick share their value with the Quick settings tab. Changes save automatically."
                             } else {
                                 "Use global settings as base is off for this profile, so Default means UZDoom's own default. Changing an option stores it in this profile; reset it to return to the engine default. Options marked Quick share their value with the Quick settings tab. Changes save automatically."
                             })
@@ -490,9 +490,14 @@ fn explorer_controls(
 }
 
 fn search_field(ui: &mut Ui, text: &mut String, width: f32) {
+    let field_id = egui::Id::unique("wadlock-options-search");
+    let focused = ui.memory(|memory| memory.has_focus(field_id));
     Frame::new()
-        .fill(INPUT)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(if focused { alpha(ACCENT, 18) } else { INPUT })
+        .stroke(Stroke::new(
+            if focused { 1.5 } else { 1.0 },
+            if focused { ACCENT } else { BORDER },
+        ))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(10, 7))
         .show(ui, |ui| {
@@ -500,8 +505,9 @@ fn search_field(ui: &mut Ui, text: &mut String, width: f32) {
                 ui.spacing_mut().item_spacing.x = 7.0;
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
                 paint_icon(ui.painter(), rect, Icon::Search, TEXT_FAINT);
-                let resp = ui.add(
+                ui.add(
                     TextEdit::singleline(text)
+                        .id(field_id)
                         .frame(Frame::NONE)
                         .align(Align2::LEFT_CENTER)
                         .hint_text(
@@ -511,14 +517,6 @@ fn search_field(ui: &mut Ui, text: &mut String, width: f32) {
                         .desired_width(width)
                         .margin(Margin::symmetric(2, 0)),
                 );
-                if resp.has_focus() {
-                    ui.painter().rect_stroke(
-                        resp.rect.expand(9.0),
-                        CornerRadius::same(11),
-                        Stroke::new(1.0, alpha(ACCENT, 140)),
-                        StrokeKind::Outside,
-                    );
-                }
                 if !text.is_empty()
                     && ui
                         .add(IconBtn::ghost(Icon::Close).size(22.0).icon_scale(0.38))
