@@ -4248,18 +4248,22 @@ fn keymap_row_impl(
     if stacked {
         keymap_row_text(ui, scope, row, modified, in_game);
         ui.add_space(4.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            changed |= keymap_row_controls(
-                ui,
-                scope,
-                row,
-                opt_ui,
-                baseline,
-                &effective_keys,
-                modified,
-                avail - 8.0,
-            );
-        });
+        ui.allocate_ui_with_layout(
+            vec2(avail, 28.0),
+            Layout::right_to_left(Align::Center),
+            |ui| {
+                changed |= keymap_row_controls(
+                    ui,
+                    scope,
+                    row,
+                    opt_ui,
+                    baseline,
+                    &effective_keys,
+                    modified,
+                    avail - 8.0,
+                );
+            },
+        );
     } else {
         let text_w = (avail - control_w - 18.0).max(180.0);
         ui.horizontal_top(|ui| {
@@ -4267,23 +4271,29 @@ fn keymap_row_impl(
                 ui.set_width(text_w);
                 keymap_row_text(ui, scope, row, modified, in_game);
             });
+            let controls_w = control_w.min(ui.available_width().max(200.0));
             ui.allocate_ui_with_layout(
-                vec2(control_w.min(ui.available_width().max(200.0)), 0.0),
-                Layout::top_down(Align::Min),
+                vec2(
+                    controls_w,
+                    ui.ctx().fonts_mut(|fonts| {
+                        fonts.row_height(&theme::semibold(14.5))
+                            + 1.0
+                            + fonts.row_height(&theme::mono(11.5))
+                    }),
+                ),
+                Layout::right_to_left(Align::Center),
                 |ui| {
-                    ui.set_width(control_w);
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        changed |= keymap_row_controls(
-                            ui,
-                            scope,
-                            row,
-                            opt_ui,
-                            baseline,
-                            &effective_keys,
-                            modified,
-                            control_w,
-                        );
-                    });
+                    ui.set_width(controls_w);
+                    changed |= keymap_row_controls(
+                        ui,
+                        scope,
+                        row,
+                        opt_ui,
+                        baseline,
+                        &effective_keys,
+                        modified,
+                        controls_w,
+                    );
                 },
             );
         });
@@ -4384,40 +4394,38 @@ fn keymap_row_controls(
         });
     }
     let _ = width;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.0;
-        if effective_keys.is_empty() {
-            ui.label(
-                RichText::new("Not bound")
-                    .font(theme::body(12.5))
-                    .color(TEXT_FAINT),
-            );
+    if effective_keys.is_empty() {
+        ui.label(
+            RichText::new("Not bound")
+                .font(theme::body(12.5))
+                .color(TEXT_FAINT),
+        );
+    }
+    for key in effective_keys {
+        let label = keymap::display_key_label(key);
+        // Inside the RTL control slot, add the remove button before the key
+        // chip so the visual pair reads [Key] [×]. All controls are direct
+        // children of the fixed-height RTL row, so their centres align exactly.
+        if ui
+            .add(IconBtn::ghost(Icon::Close).size(22.0).icon_scale(0.34))
+            .on_hover_text("Unbind this key")
+            .clicked()
+        {
+            changed |= keymap_unbind_key(scope, baseline, row.kind, key, &row.command);
         }
-        for key in effective_keys {
-            let label = keymap::display_key_label(key);
-            // Inside the RTL control slot, add the remove button before the
-            // key chip so the visual pair reads [Key] [×].
-            if ui
-                .add(IconBtn::ghost(Icon::Close).size(22.0).icon_scale(0.34))
-                .on_hover_text("Unbind this key")
-                .clicked()
-            {
-                changed |= keymap_unbind_key(scope, baseline, row.kind, key, &row.command);
-            }
-            let key_button = ui
-                .add(Btn::new(label).small().height(28.0))
-                .on_hover_text("Click to capture a replacement key (Esc cancels)");
-            if key_button.clicked() {
-                opt_ui.keymap_capture = Some(KeymapCapture {
-                    kind: row.kind,
-                    command: row.command.clone(),
-                    action_label: row.label.clone(),
-                    replace_key: Some(key.clone()),
-                    started_frame: ui.ctx().cumulative_frame_nr(),
-                });
-            }
+        let key_button = ui
+            .add(Btn::new(label).small().height(28.0))
+            .on_hover_text("Click to capture a replacement key (Esc cancels)");
+        if key_button.clicked() {
+            opt_ui.keymap_capture = Some(KeymapCapture {
+                kind: row.kind,
+                command: row.command.clone(),
+                action_label: row.label.clone(),
+                replace_key: Some(key.clone()),
+                started_frame: ui.ctx().cumulative_frame_nr(),
+            });
         }
-    });
+    }
     changed
 }
 
