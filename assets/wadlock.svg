@@ -1,28 +1,73 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
   <title>WADlock</title>
-  <desc>WADlock app icon: a UZDoom-cyan tile with a deep-teal padlock whose body contains the UZDoom emblem. The UZDoom emblem is adapted from "UZDoom Logo - Flat" by The UZDoom Team (designed by Carlos "Cardboard Marty" Sanchez), licensed CC BY-SA 4.0; see assets/BRANDING-NOTICE.md.</desc>
+  <desc>WADlock app icon: a chunky pixel-built cyan W on a deep-teal tile, using the WADlock palette inspired by UZDoom cyan (#2EEDFC), deep teal (#033F53) and pale cyan (#A8F8FF). Original WADlock artwork, MIT licensed.</desc>
   <!--
-    Adapted from UZDoom branding/UZDoom Flat.svg
-    Copyright 2025 The UZDoom Team; logo designed by Carlos "Cardboard Marty" Sanchez.
-    Licensed under CC BY-SA 4.0: https://creativecommons.org/licenses/by-sa/4.0/
-    Changes: recolored with the official UZDoom palette, scaled and embedded inside the
-    WADlock padlock body in place of the play triangle. This icon is CC BY-SA 4.0.
+    Original WADlock pixel-W mark. Colour theme: deep-teal tile (#033F53),
+    UZDoom-cyan accent (#2EEDFC), pale-cyan secondary (#A8F8FF).
+    Keep geometry/colours in sync with paint_logo in crates/wadlock-app/src/widgets.rs.
   -->
-  <defs>
-    <clipPath id="tile">
-      <rect x="0" y="0" width="512" height="512" rx="133"/>
-    </clipPath>
-  </defs>
-  <g transform="translate(24 24) scale(0.90625)">
-    <rect x="0" y="0" width="512" height="512" rx="133" fill="#2EEDFC"/>
-    <g clip-path="url(#tile)">
-      <circle cx="143.36" cy="112.64" r="153.6" fill="#FFFFFF" fill-opacity="0.10"/>
-    </g>
-    <rect x="1" y="1" width="510" height="510" rx="132" fill="none" stroke="#F3F4F4" stroke-opacity="0.22" stroke-width="2"/>
-    <path d="M 168.96 215.04 A 87.04 87.04 0 0 1 343.04 215.04" fill="none" stroke="#033F53" stroke-width="43.52" stroke-linecap="round"/>
-    <rect x="138.24" y="215.04" width="235.52" height="194.56" rx="51.2" fill="#033F53"/>
-    <g transform="translate(166.0851 222.3991) scale(0.0599472)" fill="#2EEDFC">
-      <path fill-rule="evenodd" d="m1500 2751.1-942.7-544.1v-1958.1l715.4 413v283.9l-257.3-148.9v1014.4l-361.5 264.4 396.7-161 449.3 259.3 449.3-259.3 396.7 161-361.5-264.4v-1014.4l-257.3 148.9v-283.9l715.4-413v1958.1l-942.5 544.1m227.3-1682.5 186.8-107.7v850.5l-414.1 239.9-414-239.9v-850.5l186.8 107.7v681.8l227.1 131 227.3-131v-681.8z"/>
-    </g>
-  </g>
+  <rect x="0" y="0" width="512" height="512" rx="128" fill="#033F53"/>
+  <circle cx="148.48" cy="138.24" r="122.88" fill="#2EEDFC" fill-opacity="0.13"/>
+  <circle cx="363.52" cy="373.76" r="122.88" fill="#A8F8FF" fill-opacity="0.05"/>
+  <rect x="9" y="9" width="494" height="494" rx="120" fill="none" stroke="#2EEDFC" stroke-opacity="0.85" stroke-width="8"/>
+  <rect x="71" y="105" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="105" y="105" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="241" y="105" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="377" y="105" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="411" y="105" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="71" y="139" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="105" y="139" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="207" y="139" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="241" y="139" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="275" y="139" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="377" y="139" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="411" y="139" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="71" y="173" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="105" y="173" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="139" y="173" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="207" y="173" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="241" y="173" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="275" y="173" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="343" y="173" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="377" y="173" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="411" y="173" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="105" y="207" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="139" y="207" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="207" y="207" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="241" y="207" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="275" y="207" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="343" y="207" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="377" y="207" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="105" y="241" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="139" y="241" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="173" y="241" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="207" y="241" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="275" y="241" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="309" y="241" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="343" y="241" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="377" y="241" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="105" y="275" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="139" y="275" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="173" y="275" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="207" y="275" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="275" y="275" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="309" y="275" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="343" y="275" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="377" y="275" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="105" y="309" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="139" y="309" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="173" y="309" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="207" y="309" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="275" y="309" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="309" y="309" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="343" y="309" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="377" y="309" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="139" y="343" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="173" y="343" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="309" y="343" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="343" y="343" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="139" y="377" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="173" y="377" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="309" y="377" width="30" height="30" rx="6" fill="#2EEDFC"/>
+  <rect x="343" y="377" width="30" height="30" rx="6" fill="#2EEDFC"/>
 </svg>

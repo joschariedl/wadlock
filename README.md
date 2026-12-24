@@ -109,6 +109,6 @@ See [`docs/DESIGN.md`](docs/DESIGN.md) for architecture, [`docs/SECURITY.md`](do
 ## Credits and license
 
 - **Creator:** WADlock is created and maintained by **Joscha Riedl**.
-- **UZDoom emblem:** the WADlock padlock icon includes an adapted version of the UZDoom logo (© 2025 The UZDoom Team; designed by Carlos "Cardboard Marty" Sanchez), used under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) and recoloured with UZDoom's official palette. See [`assets/BRANDING-NOTICE.md`](assets/BRANDING-NOTICE.md). WADlock is an independent project, not affiliated with, sponsored by or endorsed by the UZDoom Team.
+- **Branding & UZDoom:** the WADlock icon is an original pixel-built cyan **W** on a deep-teal tile, using a palette inspired by UZDoom's official cyan and deep teal. WADlock is an independent project, not affiliated with, sponsored by or endorsed by the UZDoom Team. See [`assets/BRANDING-NOTICE.md`](assets/BRANDING-NOTICE.md).
 - **Fonts:** Barlow and Barlow Condensed are bundled under the SIL Open Font License 1.1 (`crates/wadlock-app/assets/fonts/OFL.txt`).
-- **License:** WADlock source code and documentation are MIT-licensed (`LICENSE`), except the adapted UZDoom emblem artwork (CC BY-SA 4.0) and bundled fonts.
+- **License:** WADlock source code, documentation and icon artwork are MIT-licensed (`LICENSE`), except the bundled Barlow/Barlow Condensed fonts (SIL OFL 1.1).

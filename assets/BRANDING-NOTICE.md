@@ -1,32 +1,29 @@
 # WADlock branding and third-party notice
 
-## UZDoom emblem
+## WADlock icon
 
 The WADlock application icon (`assets/wadlock.svg`, `assets/wadlock.png`, the
-embedded window icon and the UZDoom emblem drawn in the app UI) includes an
-adapted version of the UZDoom logo:
+embedded window icon and the brand mark painted by `paint_logo` in
+`crates/wadlock-app/src/widgets.rs`) is original WADlock artwork: a chunky,
+pixel-built cyan **W** on a deep-teal rounded tile with a cyan rim.
 
-- **Source:** "UZDoom Logo - Flat" and "UZDoom Logo - App Icon" from
-  <https://github.com/UZDoom/UZDoom/tree/trunk/branding>
-- **Copyright:** © 2025 The UZDoom Team
-- **Designer:** Carlos "Cardboard Marty" Sanchez
-- **License:** Creative Commons Attribution-ShareAlike 4.0 International
-  (CC BY-SA 4.0) — <https://creativecommons.org/licenses/by-sa/4.0/>
-  (upstream notice:
-  <https://github.com/UZDoom/UZDoom/blob/trunk/branding/BRANDING-LICENSE.md>)
-- **Changes:** The icon was recoloured using UZDoom's official palette
-  (`#2EEDFC` cyan tile and emblem cutout, `#033F53` deep-teal padlock); the
-  emblem was scaled and placed inside WADlock's padlock body in place of the
-  original play triangle, and triangulated for display in WADlock's UI.
+It uses the cyan (`#2EEDFC`), deep-teal (`#033F53`) and pale-cyan (`#A8F8FF`)
+colours of WADlock's theme, which is inspired by UZDoom's official palette. The
+current icon contains no UZDoom emblem artwork. The WADlock icon and the rest of
+WADlock's source code and documentation are licensed under the MIT License (see
+`LICENSE`).
 
-The adapted icon artwork (including the UZDoom emblem geometry in
-`crates/wadlock-app/src/widgets.rs` and the derived files `assets/wadlock.svg`
-and `assets/wadlock.png`) is licensed under CC BY-SA 4.0. The rest of WADlock's
-source code and documentation remain under the MIT License (see `LICENSE`).
+Keep `paint_logo`, `assets/wadlock.svg` and `assets/wadlock.png` in sync when
+changing the mark: the SVG geometry is a 512×512 rounded tile (`rx=128`) with
+the 9×11 pixel-W grid encoded by `PIXEL_W_ROWS` in `widgets.rs`, and the PNG is
+rasterized from the SVG with `rsvg-convert -w 512 -h 512`.
+
+## UZDoom
 
 WADlock is an independent project and is not affiliated with, sponsored by or
-endorsed by the UZDoom Team. The UZDoom name and emblem are used to identify the
-engine that WADlock launches and to show the design lineage.
+endorsed by the UZDoom Team. "UZDoom" is used only to identify the engine that
+WADlock manages and launches. UZDoom's name and palette are credited as design
+lineage; no UZDoom logo artwork is included in the current icon.
 
 ## Fonts
 

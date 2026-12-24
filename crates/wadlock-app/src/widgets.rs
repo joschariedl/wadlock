@@ -338,134 +338,57 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
 
 // ── Brand mark ─────────────────────────────────────────────────────────────
 
-/// The WADlock emblem: a UZDoom-cyan tile with a deep-teal padlock whose body
-/// carries the UZDoom emblem as a cyan cutout.
+/// The WADlock mark: a deep-teal rounded tile with a chunky, pixel-built cyan
+/// W, matching `assets/wadlock.svg` and `assets/wadlock.png`.
 ///
-/// The UZDoom glyph geometry is derived from "UZDoom Logo - Flat" (© 2025 The
-/// UZDoom Team, designed by Carlos "Cardboard Marty" Sanchez), licensed under
-/// CC BY-SA 4.0. Changes: recoloured to the official UZDoom palette, scaled and
-/// placed inside the padlock body in place of the play triangle. This adapted
-/// emblem is CC BY-SA 4.0; see `assets/BRANDING-NOTICE.md`. The rest of WADlock
-/// stays MIT-licensed.
+/// Original WADlock artwork (MIT-licensed); the palette uses UZDoom cyan
+/// (`#2EEDFC`), deep teal (`#033F53`) and pale cyan (`#A8F8FF`). See
+/// `assets/BRANDING-NOTICE.md`.
 pub fn paint_logo(painter: &Painter, rect: Rect) {
     let s = rect.width().min(rect.height());
     let rect = Rect::from_center_size(rect.center(), vec2(s, s));
     let p = |x: f32, y: f32| pos2(rect.min.x + x * s, rect.min.y + y * s);
-    let corner = CornerRadius::same((s * 0.26) as u8);
 
-    painter.rect_filled(rect, corner, ACCENT);
-    painter.rect_stroke(
-        rect.shrink(0.5),
-        corner,
-        Stroke::new(1.0, alpha(TEXT, 56)),
-        StrokeKind::Inside,
+    // Deep-teal rounded tile with two soft, unclipped glow discs.
+    painter.rect_filled(
+        rect,
+        CornerRadius::same((s * (128.0 / 512.0)).round() as u8),
+        UZDOOM_TEAL,
     );
-    // Soft highlight in the top-left.
-    painter.circle_filled(p(0.28, 0.22), s * 0.30, alpha(Color32::WHITE, 26));
+    painter.circle_filled(p(0.29, 0.27), s * 0.24, alpha(ACCENT, 33));
+    painter.circle_filled(p(0.71, 0.73), s * 0.24, alpha(HIGHLIGHT, 13));
 
-    // Shackle in deep teal, matching the lock body.
-    let shackle_center = p(0.5, 0.42);
-    let pts = arc_points(shackle_center, 0.17 * s, 180.0, 360.0, 18);
-    painter.add(Shape::line(
-        pts,
-        Stroke::new((s * 0.085).max(1.6), UZDOOM_TEAL),
-    ));
+    // Cyan rim (rect x/y/w/h = 9/9/494/494, rx 120, stroke 8 in the SVG).
+    let inset = 9.0 / 512.0;
+    painter.rect_stroke(
+        Rect::from_min_max(p(inset, inset), p(1.0 - inset, 1.0 - inset)),
+        CornerRadius::same((s * (120.0 / 512.0)).round() as u8),
+        Stroke::new(s * (8.0 / 512.0), alpha(ACCENT, 217)),
+        StrokeKind::Middle,
+    );
 
-    // Lock body in UZDoom's deep teal.
-    let body = Rect::from_min_max(p(0.27, 0.42), p(0.73, 0.80));
-    painter.rect_filled(body, CornerRadius::same((s * 0.10) as u8), UZDOOM_TEAL);
-
-    // UZDoom emblem in UZDoom cyan, centred in the lock body at 150/512 of the
-    // tile height (matching assets/wadlock.svg).
-    let logo_h = s * (150.0 / 512.0);
-    let logo_w = logo_h * (1885.2 / 2502.2);
-    let center = p(0.5, 0.61);
-    let x0 = center.x - logo_w * 0.5;
-    let y0 = center.y - logo_h * 0.5;
-    let mut mesh = Mesh::default();
-    for tri in UZDOOM_LOGO_TRIANGLES {
-        let base = mesh.vertices.len() as u32;
-        for &(nx, ny) in tri {
-            mesh.colored_vertex(pos2(x0 + nx * logo_w, y0 + ny * logo_h), ACCENT);
+    // 9 × 11 grid of rounded cyan pixel blocks forming the W. Each row's set
+    // bits are the occupied columns (71 + col*34, 105 + row*34, 30 px cells,
+    // 6 px corner radius in the 512 px artwork).
+    const PIXEL_W_ROWS: [u16; 9] = [1571, 1651, 1911, 886, 990, 990, 990, 396, 396];
+    let cell = s * (30.0 / 512.0);
+    let step = s * (34.0 / 512.0);
+    let radius = CornerRadius::same((s * (6.0 / 512.0)).round().max(1.0) as u8);
+    for (row, &mask) in PIXEL_W_ROWS.iter().enumerate() {
+        for col in 0..11 {
+            if mask & (1 << col) == 0 {
+                continue;
+            }
+            let x = rect.min.x + s * (71.0 / 512.0) + col as f32 * step;
+            let y = rect.min.y + s * (105.0 / 512.0) + row as f32 * step;
+            painter.rect_filled(
+                Rect::from_min_size(pos2(x, y), vec2(cell, cell)),
+                radius,
+                ACCENT,
+            );
         }
-        mesh.add_triangle(base, base + 1, base + 2);
     }
-    painter.add(Shape::mesh(mesh));
 }
-
-/// UZDoom emblem triangles normalised to 0..=1 over its natural bounding box
-/// (width:height = 1885.2:2502.2), triangulated offline from the official flat
-/// logo path. See `paint_logo` for attribution and licensing.
-const UZDOOM_LOGO_TRIANGLES: &[[(f32, f32); 3]] = &[
-    [(0.00000, 0.00000), (0.05124, 0.02229), (0.05124, 0.80483)],
-    [(0.00000, 0.00000), (0.05124, 0.80483), (0.00000, 0.78255)],
-    [(0.05124, 0.02229), (0.24300, 0.10569), (0.24300, 0.62441)],
-    [(0.05124, 0.02229), (0.24300, 0.62441), (0.05124, 0.73008)],
-    [(0.05124, 0.73008), (0.24300, 0.67144), (0.24300, 0.88822)],
-    [(0.05124, 0.73008), (0.24300, 0.88822), (0.05124, 0.80483)],
-    [(0.24300, 0.10569), (0.26167, 0.11381), (0.26167, 0.22715)],
-    [(0.24300, 0.10569), (0.26167, 0.22715), (0.24300, 0.21901)],
-    [(0.24300, 0.67144), (0.26167, 0.66573), (0.26167, 0.89634)],
-    [(0.24300, 0.67144), (0.26167, 0.89634), (0.24300, 0.88822)],
-    [(0.26167, 0.11381), (0.28045, 0.12198), (0.28045, 0.23534)],
-    [(0.26167, 0.11381), (0.28045, 0.23534), (0.26167, 0.22715)],
-    [(0.26167, 0.66573), (0.28045, 0.67390), (0.28045, 0.90450)],
-    [(0.26167, 0.66573), (0.28045, 0.90450), (0.26167, 0.89634)],
-    [(0.28045, 0.12198), (0.37948, 0.16505), (0.37948, 0.27851)],
-    [(0.28045, 0.12198), (0.37948, 0.27851), (0.28045, 0.23534)],
-    [(0.28045, 0.28455), (0.37948, 0.32757), (0.37948, 0.66769)],
-    [(0.28045, 0.28455), (0.37948, 0.66769), (0.28045, 0.62445)],
-    [(0.28045, 0.67390), (0.37948, 0.71696), (0.37948, 0.94757)],
-    [(0.28045, 0.67390), (0.37948, 0.94757), (0.28045, 0.90450)],
-    [(0.37948, 0.32757), (0.37954, 0.32759), (0.37954, 0.66771)],
-    [(0.37948, 0.32757), (0.37954, 0.66771), (0.37948, 0.66769)],
-    [(0.37948, 0.71696), (0.37954, 0.71698), (0.37954, 0.94759)],
-    [(0.37948, 0.71696), (0.37954, 0.94759), (0.37948, 0.94757)],
-    [(0.37954, 0.60007), (0.50000, 0.65243), (0.50000, 0.72030)],
-    [(0.37954, 0.60007), (0.50000, 0.72030), (0.37954, 0.66771)],
-    [(0.37954, 0.71698), (0.50000, 0.76936), (0.50000, 0.99998)],
-    [(0.37954, 0.71698), (0.50000, 0.99998), (0.37954, 0.94759)],
-    [(0.50000, 0.65243), (0.50005, 0.65240), (0.50005, 0.72033)],
-    [(0.50000, 0.65243), (0.50005, 0.72033), (0.50000, 0.72030)],
-    [(0.50000, 0.76936), (0.50005, 0.76934), (0.50005, 1.00000)],
-    [(0.50000, 0.76936), (0.50005, 1.00000), (0.50000, 0.99998)],
-    [(0.50005, 0.65240), (0.62052, 0.60009), (0.62052, 0.66775)],
-    [(0.50005, 0.65240), (0.62052, 0.66775), (0.50005, 0.72033)],
-    [(0.50005, 0.76934), (0.62052, 0.71696), (0.62052, 0.94760)],
-    [(0.50005, 0.76934), (0.62052, 0.94760), (0.50005, 1.00000)],
-    [(0.62052, 0.16505), (0.62057, 0.16503), (0.62057, 0.27849)],
-    [(0.62052, 0.16505), (0.62057, 0.27849), (0.62052, 0.27851)],
-    [(0.62052, 0.60009), (0.62057, 0.60007), (0.62057, 0.66772)],
-    [(0.62052, 0.60009), (0.62057, 0.66772), (0.62052, 0.66775)],
-    [(0.62052, 0.71696), (0.62057, 0.71694), (0.62057, 0.94758)],
-    [(0.62052, 0.71696), (0.62057, 0.94758), (0.62052, 0.94760)],
-    [(0.62057, 0.16503), (0.62062, 0.16501), (0.62062, 0.27847)],
-    [(0.62057, 0.16503), (0.62062, 0.27847), (0.62057, 0.27849)],
-    [(0.62057, 0.32759), (0.62062, 0.32759), (0.62062, 0.66770)],
-    [(0.62057, 0.32759), (0.62062, 0.66770), (0.62057, 0.66772)],
-    [(0.62057, 0.71694), (0.62062, 0.71691), (0.62062, 0.94756)],
-    [(0.62057, 0.71694), (0.62062, 0.94756), (0.62057, 0.94758)],
-    [(0.62062, 0.16501), (0.71971, 0.12191), (0.71971, 0.23527)],
-    [(0.62062, 0.16501), (0.71971, 0.23527), (0.62062, 0.27847)],
-    [(0.62062, 0.32759), (0.71971, 0.28455), (0.71971, 0.62445)],
-    [(0.62062, 0.32759), (0.71971, 0.62445), (0.62062, 0.66770)],
-    [(0.62062, 0.71691), (0.71971, 0.67383), (0.71971, 0.90446)],
-    [(0.62062, 0.71691), (0.71971, 0.90446), (0.62062, 0.94756)],
-    [(0.71971, 0.12191), (0.73833, 0.11381), (0.73833, 0.22715)],
-    [(0.71971, 0.12191), (0.73833, 0.22715), (0.71971, 0.23527)],
-    [(0.71971, 0.67383), (0.73833, 0.66573), (0.73833, 0.89636)],
-    [(0.71971, 0.67383), (0.73833, 0.89636), (0.71971, 0.90446)],
-    [(0.73833, 0.11381), (0.75700, 0.10569), (0.75700, 0.21901)],
-    [(0.73833, 0.11381), (0.75700, 0.21901), (0.73833, 0.22715)],
-    [(0.73833, 0.66573), (0.75700, 0.67144), (0.75700, 0.88824)],
-    [(0.73833, 0.66573), (0.75700, 0.88824), (0.73833, 0.89636)],
-    [(0.75700, 0.10569), (0.94876, 0.02229), (0.94876, 0.73008)],
-    [(0.75700, 0.10569), (0.94876, 0.73008), (0.75700, 0.62441)],
-    [(0.75700, 0.67144), (0.94876, 0.73008), (0.94876, 0.80484)],
-    [(0.75700, 0.67144), (0.94876, 0.80484), (0.75700, 0.88824)],
-    [(0.94876, 0.02229), (1.00000, 0.00000), (1.00000, 0.78255)],
-    [(0.94876, 0.02229), (1.00000, 0.78255), (0.94876, 0.80484)],
-];
 
 /// WCAG-friendly 2 px keyboard focus ring drawn just outside a control.
 pub fn paint_focus_ring(painter: &Painter, rect: Rect, corner: u8) {

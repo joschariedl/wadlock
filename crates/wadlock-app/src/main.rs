@@ -123,7 +123,7 @@ fn run_gui(
     loaded: state::LoadedState,
     initial_profile: Option<String>,
 ) -> eframe::Result<()> {
-    // Window icon: the same polished emblem that install.sh puts in the
+    // Window icon: the same pixel-W mark that install.sh puts in the
     // application menu and icon theme.
     let icon_image = image::load_from_memory(include_bytes!("../../../assets/wadlock.png"))
         .expect("bundled wadlock.png is a valid PNG")

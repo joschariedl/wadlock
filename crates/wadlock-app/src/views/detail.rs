@@ -1625,7 +1625,7 @@ impl WadlockApp {
                                             ui.add(
                                                 Label::new(
                                                     RichText::new(
-                                                        "Missing art becomes a generated cyan lock emblem. Artwork refreshes automatically when the loadout changes unless custom images are active.",
+                                                        "Missing art becomes a generated cyan lock icon. Artwork refreshes automatically when the loadout changes unless custom images are active.",
                                                     )
                                                     .font(theme::body(12.0))
                                                     .color(TEXT_FAINT),

@@ -20,7 +20,7 @@ pub const BORDER: Color32 = Color32::from_rgb(26, 48, 61);
 pub const BORDER_STRONG: Color32 = Color32::from_rgb(40, 73, 90);
 
 // Official UZDoom brand colours (UZDoom's branding/source/Color Guide):
-// cyan is the app accent, deep teal is the ink on accent and the emblem lock.
+// cyan is the app accent, deep teal is the ink on accent and the brand tile.
 pub const UZDOOM_CYAN: Color32 = Color32::from_rgb(46, 237, 252);
 pub const UZDOOM_TEAL: Color32 = Color32::from_rgb(3, 63, 83);
 pub const UZDOOM_OFFWHITE: Color32 = Color32::from_rgb(243, 244, 244);

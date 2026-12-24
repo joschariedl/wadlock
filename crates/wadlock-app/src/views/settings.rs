@@ -228,7 +228,7 @@ impl WadlockApp {
                     );
                     about_bullet(
                         ui,
-                        "Branding: the padlock icon contains an adapted UZDoom emblem, © 2025 The UZDoom Team (designed by Carlos \"Cardboard Marty\" Sanchez), licensed under CC BY-SA 4.0 and recoloured with UZDoom's official palette. WADlock is an independent project, not affiliated with or endorsed by the UZDoom Team.",
+                        "Branding: the WADlock icon is an original pixel-built cyan W on a deep-teal tile, inspired by UZDoom's official cyan and deep-teal palette. WADlock is an independent project, not affiliated with or endorsed by the UZDoom Team.",
                     );
                     ui.add_space(10.0);
                     let (divider, _) =
