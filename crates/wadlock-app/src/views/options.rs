@@ -520,7 +520,7 @@ fn explorer_controls(
                     }),
             )
             .on_hover_text(
-                "Show only options that are overridden or changed in-game in this scope (or set in Quick settings).",
+                "Show only options that are overridden or changed in-game in this scope.",
             )
             .clicked()
         {
@@ -3190,7 +3190,7 @@ fn parse_color(value: &str) -> Option<[u8; 3]> {
     None
 }
 
-/// Value stored in the dedicated quick-settings field for a managed option.
+/// Value stored in the dedicated managed field for an option.
 fn managed_get(settings: &GameSettings, field: ManagedField) -> Option<String> {
     match field {
         ManagedField::Fullscreen => settings.fullscreen.map(bool_text).map(str::to_string),
@@ -3216,7 +3216,7 @@ fn managed_get(settings: &GameSettings, field: ManagedField) -> Option<String> {
 }
 
 /// Effective value of a cvar in `settings` alone, honouring launch order:
-/// generic overrides win over curated quick-settings fields.
+/// generic overrides win over curated managed fields.
 fn effective_in_settings(
     settings: &GameSettings,
     cvar: &str,
@@ -3237,7 +3237,7 @@ fn effective_in_settings(
     None
 }
 
-/// Value shown in the control: override if present, otherwise the quick-settings
+/// Value shown in the control: override if present, otherwise the managed
 /// field, otherwise the scope's baseline.
 #[cfg(test)]
 fn current_value(
@@ -3306,7 +3306,7 @@ fn engine_default(def: Option<&OptionDef>) -> Option<String> {
     })
 }
 
-/// The profile's own explicit value (WADlock override/quick field, including
+/// The profile's own explicit value (WADlock managed option, including
 /// in-game values captured from the runtime config). `None` means inherit the
 /// scope baseline. On the Global defaults screen only explicit edits count.
 fn profile_value_info(
@@ -3390,7 +3390,7 @@ fn format_reset_note(label: &str, def: Option<&OptionDef>, baseline: &Option<Str
     }
 }
 
-/// Drop a managed quick field when its explicit value matches the current
+/// Drop a managed field when its explicit value matches the current
 /// Global/Default baseline, so the row is treated as inherited/default again
 /// and does not show an unnecessary reset button.
 fn normalize_managed_baseline(scope: &mut OptionsScope, field: ManagedField) -> bool {
@@ -3945,7 +3945,7 @@ mod tests {
     }
 
     #[test]
-    fn quick_fields_are_shared_with_the_browser() {
+    fn managed_fields_are_shared_with_the_browser() {
         let mut s = global_scope();
         assert!(!row_modified(
             &s.edit,

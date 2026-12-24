@@ -30,7 +30,7 @@ WADlock is written in Rust with `egui`/`eframe` as a single native binary — no
          -savedir <profile>/saves [+cvar value ...] [+map MAP01] [extra args]
 ```
 
-Options set in the browser and Quick settings become launch-time `+cvar value` pairs; profile overrides layer over global defaults. Game output and the exact command are written to WADlock's launch log. Compatibility checks run in the background so opening large mod archives stays responsive.
+Options set in the browser become launch-time `+cvar value` pairs; profile overrides layer over global defaults. Game output and the exact command are written to WADlock's launch log. Compatibility checks run in the background so opening large mod archives stays responsive.
 
 ## Install (source-only)
 

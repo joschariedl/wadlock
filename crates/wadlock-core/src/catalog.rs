@@ -3,8 +3,8 @@
 //! The catalog is generated from UZDoom's own menu definitions, English
 //! language table and a `+cvarsearch` dump (`tools/gen_uzdoom_options.py`). It
 //! powers the full options browser in the GUI and also tells us which cvars
-//! are managed by the curated quick-settings fields. The JSON asset is compiled
-//! into the binary, so no UZDoom installation is needed at runtime.
+//! are stored in curated managed fields on `GameSettings`. The JSON asset is
+//! compiled into the binary, so no UZDoom installation is needed at runtime.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
@@ -119,7 +119,7 @@ pub fn catalog() -> &'static Catalog {
 // ── Curated settings mapping ───────────────────────────────────────────────
 
 /// Catalog cvars whose value is stored in a dedicated [`GameSettings`] field
-/// and edited through the quick-settings controls. Everything else in the
+/// and edited through the managed option controls. Everything else in the
 /// catalog is stored in `GameSettings::overrides`.
 ///
 /// [`GameSettings`]: crate::model::GameSettings
@@ -138,7 +138,7 @@ pub enum ManagedField {
     Crosshair,
 }
 
-/// Quick-settings cvars owned by a managed field. Resolution fields own both
+/// Cvars owned by a managed field. Resolution fields own both
 /// paired cvars; every other field maps one-to-one.
 pub fn managed_cvars(field: ManagedField) -> &'static [&'static str] {
     match field {
@@ -157,7 +157,7 @@ pub fn managed_cvars(field: ManagedField) -> &'static [&'static str] {
     }
 }
 
-/// Returns which quick-settings field owns `cvar`, if any.
+/// Returns which managed field owns `cvar`, if any.
 pub fn managed_field(cvar: &str) -> Option<ManagedField> {
     match cvar.trim().to_ascii_lowercase().as_str() {
         "vid_fullscreen" => Some(ManagedField::Fullscreen),

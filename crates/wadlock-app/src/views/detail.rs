@@ -1,5 +1,5 @@
 //! Profile detail page: hero banner, tabs for loadout, launch & desktop,
-//! per-profile settings and artwork.
+//! all options and artwork.
 
 use std::path::{Path, PathBuf};
 
@@ -11,13 +11,12 @@ use wadlock_core::compat::{CheckedMod, CompatibilityReport, LaunchStatus, Severi
 use wadlock_core::desktop;
 use wadlock_core::launch;
 use wadlock_core::model::{Iwad, LaunchOptions, Profile};
-use wadlock_core::settings::validate_settings;
 use wadlock_core::util;
 
 use crate::app::{
     DetailTab, LoadoutAction, ModalState, ReportState, View, WadlockApp, page_scroll_opts,
 };
-use crate::options::{panel_card, row_divider, setting_row, settings_controls};
+use crate::options::{panel_card, row_divider, setting_row};
 use crate::theme::{self, *};
 use crate::widgets::{
     self, Btn, BtnKind, Icon, IconBtn, R_LG, R_MD, callout, card_frame, paint_cover, paint_icon,
@@ -79,7 +78,6 @@ impl WadlockApp {
                         self.detail_loadout(ui, &profile, &report, report_pending)
                     }
                     DetailTab::Launch => self.detail_launch(ui, &profile, &report),
-                    DetailTab::Settings => self.detail_settings(ui, &profile),
                     DetailTab::Options => self.detail_options(ui, &profile),
                     DetailTab::Artwork => self.detail_artwork(ui, &profile),
                 }
@@ -1471,114 +1469,6 @@ impl WadlockApp {
     }
 
     // ── Settings tab ───────────────────────────────────────────────────────
-
-    fn detail_settings(&mut self, ui: &mut Ui, profile: &Profile) {
-        let profile = profile.clone();
-        let col_w = ui.available_width().min(940.0);
-        let pad = ((ui.available_width() - col_w) / 2.0).max(0.0);
-        ui.horizontal_top(|ui| {
-            ui.add_space(pad);
-            ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
-            ui.set_width(col_w);
-
-            let mut inherit = profile.inherit_global_settings;
-            let mut toggle_clicked = false;
-            card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new("Layering").font(theme::display(21.0)).color(TEXT),
-                );
-                ui.add_space(1.0);
-                ui.label(
-                    RichText::new(
-                        "Choose whether this profile builds on your global defaults or starts from the engine defaults.",
-                    )
-                    .font(theme::body(12.5))
-                    .color(TEXT_FAINT),
-                );
-                ui.add_space(8.0);
-                setting_row(
-                    ui,
-                    "Use global defaults as base",
-                    "On: every value left on Inherit follows the global default, and this profile only sends its own overrides. Off: this profile ignores the global defaults; Inherit becomes Default.",
-                    |ui| {
-                        let value = inherit;
-                        if widgets::toggle(ui, value).clicked() {
-                            inherit = !value;
-                            toggle_clicked = true;
-                        }
-                    },
-                );
-            });
-            if toggle_clicked {
-                if let Some(p) = self.state.profile_mut(&profile.id) {
-                    p.inherit_global_settings = inherit;
-                    p.touch();
-                }
-                self.dirty();
-            }
-            ui.add_space(14.0);
-
-            let mut settings = profile.settings.clone();
-            let global_for_controls = if inherit {
-                Some(self.state.global_settings.clone())
-            } else {
-                None
-            };
-            let mut changed = false;
-            card_frame().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new("Profile settings")
-                        .font(theme::display(21.0))
-                        .color(TEXT),
-                );
-                ui.add_space(1.0);
-                ui.label(
-                    RichText::new(if inherit {
-                        "Only values switched to On or Override are sent for this profile. Inherit follows the global defaults."
-                    } else {
-                        "Global defaults are ignored for this profile. Values left on Default use the engine defaults."
-                    })
-                    .font(theme::body(12.5))
-                    .color(TEXT_FAINT),
-                );
-                ui.add_space(10.0);
-                changed = settings_controls(ui, &mut settings, global_for_controls.as_ref());
-            });
-            if changed {
-                if let Some(p) = self.state.profile_mut(&profile.id) {
-                    let old_settings = p.settings.clone();
-                    p.settings = settings.clone();
-                    wadlock_core::sync::clear_ingame_markers_for_changes(
-                        p,
-                        &old_settings,
-                        &settings,
-                    );
-                    p.touch();
-                }
-                self.dirty();
-            }
-
-            let effective = match &global_for_controls {
-                Some(global) => global.overlay(&settings),
-                None => settings.clone(),
-            };
-            let errors = validate_settings(&effective);
-            if !errors.is_empty() {
-                ui.add_space(12.0);
-                callout(
-                    ui,
-                    DANGER,
-                    Icon::Warning,
-                    "Fix these settings before launching",
-                    &errors.join("\n"),
-                );
-            }
-            ui.add_space(4.0);
-            });
-        });
-    }
 
     // ── Artwork tab ────────────────────────────────────────────────────────
 

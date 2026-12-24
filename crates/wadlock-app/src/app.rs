@@ -72,16 +72,14 @@ pub enum View {
 pub enum DetailTab {
     Loadout,
     Launch,
-    Settings,
     Options,
     Artwork,
 }
 
 impl DetailTab {
-    pub const ALL: [DetailTab; 5] = [
+    pub const ALL: [DetailTab; 4] = [
         DetailTab::Loadout,
         DetailTab::Launch,
-        DetailTab::Settings,
         DetailTab::Options,
         DetailTab::Artwork,
     ];
@@ -89,7 +87,6 @@ impl DetailTab {
         match self {
             Self::Loadout => "Loadout",
             Self::Launch => "Launch & desktop",
-            Self::Settings => "Quick settings",
             Self::Options => "All options",
             Self::Artwork => "Artwork",
         }
@@ -98,7 +95,6 @@ impl DetailTab {
         match self {
             Self::Loadout => Icon::Library,
             Self::Launch => Icon::Desktop,
-            Self::Settings => Icon::Settings,
             Self::Options => Icon::Options,
             Self::Artwork => Icon::Picture,
         }

@@ -253,7 +253,7 @@ fn managed_is_set(settings: &GameSettings, field: ManagedField) -> bool {
     }
 }
 
-/// Cvars currently explicitly set in `settings` (managed quick fields, mouse
+/// Cvars currently explicitly set in `settings` (managed fields, mouse
 /// axis aliases and generic overrides).
 pub fn explicit_cvars(settings: &GameSettings) -> Vec<String> {
     let mut out = BTreeSet::new();
@@ -547,7 +547,7 @@ pub fn add_snapshot_overrides(
     write_snapshot(&snapshot_path, &snapshot)
 }
 
-/// Set a cvar in `GameSettings`, routing managed quick-field cvars to their
+/// Set a cvar in `GameSettings`, routing managed cvars to their
 /// structured fields where possible.
 pub fn apply_cvar_to_settings(settings: &mut GameSettings, cvar: &str, value: &str) {
     let key = cvar.to_ascii_lowercase();
@@ -687,7 +687,7 @@ fn apply_profile_changes(
     let mut changed = false;
     let mut handled: BTreeSet<String> = BTreeSet::new();
 
-    // Resolution is a paired quick field: compare both final values to the
+    // Resolution is a paired managed field: compare both final values to the
     // baseline and set/clear the pair together.
     if changes.contains_key("vid_defwidth") || changes.contains_key("vid_defheight") {
         handled.insert("vid_defwidth".to_string());
@@ -729,7 +729,7 @@ fn apply_profile_changes(
     }
 
     // Mouse sensitivity: if both final axes are equal, keep it in the shared
-    // mouse_sensitivity quick field; otherwise store per-axis overrides.
+    // mouse_sensitivity managed field; otherwise store per-axis overrides.
     if changes.contains_key("m_sensitivity_x") || changes.contains_key("m_sensitivity_y") {
         handled.insert("m_sensitivity_x".to_string());
         handled.insert("m_sensitivity_y".to_string());
@@ -939,38 +939,6 @@ pub fn clear_runtime_cvar(
         }
     }
     changed
-}
-
-/// Clear in-game source markers for cvars changed by WADlock Quick settings.
-pub fn clear_ingame_markers_for_changes(
-    profile: &mut Profile,
-    old: &GameSettings,
-    new: &GameSettings,
-) {
-    let old_vars = explicit_cvars(old);
-    let new_vars = explicit_cvars(new);
-    let mut all: BTreeSet<String> = old_vars.iter().cloned().collect();
-    all.extend(new_vars.iter().cloned());
-    for key in all {
-        let old_val = old
-            .overrides
-            .get(&key)
-            .cloned()
-            .or_else(|| explicit_cvar_value(old, &key));
-        let new_val = new
-            .overrides
-            .get(&key)
-            .cloned()
-            .or_else(|| explicit_cvar_value(new, &key));
-        let changed = match (&old_val, &new_val) {
-            (Some(a), Some(b)) => !catalog::values_equivalent(a, b),
-            (None, None) => false,
-            _ => true,
-        };
-        if changed {
-            profile.ingame_cvars.remove(&key);
-        }
-    }
 }
 
 fn collapse_equal_mouse_axes(settings: &mut GameSettings) -> bool {
