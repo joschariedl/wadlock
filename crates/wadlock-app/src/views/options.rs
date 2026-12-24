@@ -1475,7 +1475,9 @@ fn option_control(
                         }
                         ui.separator();
                         for (choice_value, label) in &def.choices {
-                            let selected = current.as_deref() == Some(choice_value.as_str());
+                            let selected = current
+                                .as_deref()
+                                .is_some_and(|v| catalog::values_equivalent(v, choice_value));
                             if ui
                                 .selectable_label(
                                     selected,
@@ -1654,11 +1656,18 @@ fn number_range(def: &OptionDef, managed: Option<ManagedField>) -> (f64, f64, f6
 }
 
 fn choice_label(def: &OptionDef, raw: &str) -> String {
-    def.choices
+    let raw = raw.trim();
+    if let Some((_, label)) = def.choices.iter().find(|(value, _)| value == raw) {
+        return label.clone();
+    }
+    if let Some((_, label)) = def
+        .choices
         .iter()
-        .find(|(value, _)| value == raw)
-        .map(|(_, label)| label.clone())
-        .unwrap_or_else(|| raw.to_string())
+        .find(|(value, _)| catalog::values_equivalent(value, raw))
+    {
+        return label.clone();
+    }
+    raw.to_string()
 }
 
 fn capitalize_first(text: &str) -> String {
@@ -1757,11 +1766,18 @@ fn mod_option_modified(scope: &OptionsScope, def: &ModOptionDef) -> bool {
 }
 
 fn mod_choice_label(def: &ModOptionDef, raw: &str) -> String {
-    def.choices
+    let raw = raw.trim();
+    if let Some((_, label)) = def.choices.iter().find(|(value, _)| value == raw) {
+        return label.clone();
+    }
+    if let Some((_, label)) = def
+        .choices
         .iter()
-        .find(|(value, _)| value == raw)
-        .map(|(_, label)| label.clone())
-        .unwrap_or_else(|| raw.to_string())
+        .find(|(value, _)| catalog::values_equivalent(value, raw))
+    {
+        return label.clone();
+    }
+    raw.to_string()
 }
 
 fn mod_display_value(def: &ModOptionDef, raw: &str) -> String {
@@ -2354,7 +2370,8 @@ fn mod_value_control(
                         }
                         ui.separator();
                         for (choice_value, label) in &def.choices {
-                            let selected = current == Some(choice_value.as_str());
+                            let selected = current
+                                .is_some_and(|v| catalog::values_equivalent(v, choice_value));
                             if ui
                                 .selectable_label(
                                     selected,
@@ -3286,22 +3303,15 @@ fn baseline_value(
 }
 
 fn display_value(raw: &str, def: Option<&OptionDef>) -> String {
+    if raw.is_empty() {
+        return "(empty)".to_string();
+    }
     if let Some(def) = def
         && def.kind == OptionKind::Enum
     {
-        if let Some(flag) = parse_bool(raw) {
-            let normalized = if flag { "true" } else { "false" };
-            if def.choices.iter().any(|(value, _)| value == normalized) {
-                return choice_label(def, normalized);
-            }
-        }
         return choice_label(def, raw);
     }
-    if raw.is_empty() {
-        "(empty)".to_string()
-    } else {
-        raw.to_string()
-    }
+    raw.to_string()
 }
 
 fn format_reset_note(label: &str, def: Option<&OptionDef>, baseline: &Option<String>) -> String {
@@ -3696,6 +3706,46 @@ mod tests {
         assert!(shows_quick_badge(&profile, "m_sensitivity_x"));
         assert!(shows_quick_badge(&profile, "m_sensitivity_y"));
         assert!(!shows_quick_badge(&profile, "fov"));
+    }
+
+    #[test]
+    fn enum_defaults_display_matching_choice_labels() {
+        let cat = catalog::catalog();
+        for def in &cat.options {
+            if def.kind != OptionKind::Enum {
+                continue;
+            }
+            assert!(!def.default.is_empty(), "{} has no default", def.cvar);
+            let matched = def
+                .choices
+                .iter()
+                .find(|(value, _)| catalog::values_equivalent(value, &def.default));
+            assert!(
+                matched.is_some(),
+                "{} default {:?} has no equivalent choice in {:?}",
+                def.cvar,
+                def.default,
+                def.choices
+            );
+            assert_eq!(
+                display_value(&def.default, Some(def)),
+                matched.unwrap().1,
+                "{} default display",
+                def.cvar
+            );
+        }
+        let cat = catalog::catalog();
+        let quality = cat.option("gl_seamless").unwrap();
+        assert_eq!(display_value("true", Some(quality)), "Quality");
+        assert_eq!(display_value("1", Some(quality)), "Quality");
+        let speed = cat.option("gl_seamless").unwrap();
+        assert_eq!(choice_label(speed, "false"), "Speed");
+        let hud = cat.option("hud_showtimestat").unwrap();
+        assert_eq!(display_value("0", Some(hud)), "Off");
+        let rocket = cat.option("addrocketexplosion").unwrap();
+        assert_eq!(display_value("true", Some(rocket)), "Additive");
+        let crop = cat.option("vid_cropaspect").unwrap();
+        assert_eq!(display_value("false", Some(crop)), "Stretch");
     }
 
     #[test]
