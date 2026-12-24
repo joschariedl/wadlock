@@ -306,6 +306,16 @@ pub struct Profile {
     pub last_played: Option<u64>,
     #[serde(default)]
     pub playtime_secs: u64,
+    /// Unix nanoseconds of the latest WADlock launch of this profile.
+    #[serde(default)]
+    pub last_played_at: u64,
+    /// Per-cvar Unix nanoseconds when WADlock last set an explicit profile
+    /// value. Used for last-writer-wins against UZDoom's saved game sections.
+    #[serde(default)]
+    pub setting_written_at: BTreeMap<String, u64>,
+    /// Per-cvar game-section value observed when WADlock last set that cvar.
+    #[serde(default)]
+    pub game_values_at_setting: BTreeMap<String, Option<String>>,
 }
 
 fn default_true() -> bool {

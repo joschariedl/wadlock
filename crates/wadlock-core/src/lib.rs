@@ -17,5 +17,6 @@ pub mod model;
 pub mod paths;
 pub mod settings;
 pub mod state;
+pub mod sync;
 pub mod util;
 pub mod wad;

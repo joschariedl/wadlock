@@ -17,6 +17,26 @@ pub fn now_unix() -> u64 {
         .unwrap_or(0)
 }
 
+/// Unix timestamp with nanosecond precision (for last-writer-wins settings
+/// comparisons against file modification times).
+pub fn now_unix_nanos() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos().min(u64::MAX as u128) as u64)
+        .unwrap_or(0)
+}
+
+/// Modification time of a file in Unix nanoseconds, if it exists.
+pub fn file_mtime_nanos(path: &Path) -> Option<u64> {
+    fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_nanos().min(u64::MAX as u128) as u64)
+}
+
 /// Lowercase ASCII slug used for file names and desktop entries.
 /// Never returns an empty string and never contains path separators.
 pub fn slugify(input: &str) -> String {

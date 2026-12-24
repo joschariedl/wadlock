@@ -186,6 +186,9 @@ mod tests {
             updated_at: now_unix(),
             last_played: None,
             playtime_secs: 0,
+            last_played_at: 0,
+            setting_written_at: Default::default(),
+            game_values_at_setting: Default::default(),
         });
         save_state(&paths, &mut state).unwrap();
         let loaded = load_state(&paths).unwrap();

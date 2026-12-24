@@ -17,6 +17,7 @@ use crate::engine::{ResolvedEngine, flatpak_apply_overrides, resolve_engine};
 use crate::model::{AppState, ConfigMode, EngineKind, GameFamily, GameSettings, ModKind, Profile};
 use crate::paths::AppPaths;
 use crate::settings::to_cvar_args;
+use crate::sync::{self, ProfileSync};
 use crate::util::{atomic_write, ensure_dir, now_unix, valid_id, valid_map_name};
 use crate::wad::{WadKind, inspect_iwad, read_wad_info};
 
@@ -123,6 +124,14 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
                         paths.global_config.display()
                     )
                 })?;
+                // Keep the source mtime so a fresh copy is not mistaken for
+                // a newer in-game save over explicit profile settings.
+                if let Ok(meta) = fs::metadata(&paths.global_config)
+                    && let Ok(modified) = meta.modified()
+                    && let Ok(file) = OpenOptions::new().write(true).open(&isolated)
+                {
+                    let _ = file.set_modified(modified);
+                }
             }
             isolated
         }
@@ -174,16 +183,19 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
     } else {
         profile.settings.clone()
     };
-    // A value saved by UZDoom in this game family's sections (for example a
-    // setting changed in the in-game menu) is a profile-level value and beats
-    // inherited global defaults, while explicit WADlock profile overrides
-    // still win. Engine-default archive entries are ignored so untouched ini
-    // values never mask a global default.
+    // Last-writer-wins between explicit WADlock profile settings and values
+    // UZDoom saved in this game family's sections. When no explicit profile
+    // value exists, a non-default in-game value beats inherited Global
+    // defaults; engine-default archive entries are ignored so untouched ini
+    // values never mask a global default. When an explicit profile value
+    // exists, the newer side (tracked via ProfileSync) wins.
+    let profile_sync = ProfileSync::for_profile(state, profile, paths);
     apply_in_game_profile_overrides(
         &mut merged_settings,
         &profile.settings,
         &config_path,
         iwad.game,
+        &profile_sync,
     );
     for arg in to_cvar_args(&merged_settings)? {
         args.push(arg.into());
@@ -289,40 +301,12 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
     })
 }
 
-/// True when `settings` explicitly sets `cvar` (quick field, mouse alias or
-/// generic override), independent of engine/config defaults.
-fn settings_explicitly_sets(settings: &GameSettings, cvar: &str) -> bool {
-    let key = cvar.to_ascii_lowercase();
-    if settings.overrides.contains_key(&key) {
-        return true;
-    }
-    if matches!(key.as_str(), "m_sensitivity_x" | "m_sensitivity_y")
-        && settings.mouse_sensitivity.is_some()
-    {
-        return true;
-    }
-    match catalog::managed_field(&key) {
-        Some(catalog::ManagedField::Fullscreen) => settings.fullscreen.is_some(),
-        Some(catalog::ManagedField::ResolutionWidth | catalog::ManagedField::ResolutionHeight) => {
-            settings.width.is_some() || settings.height.is_some()
-        }
-        Some(catalog::ManagedField::Vsync) => settings.vsync.is_some(),
-        Some(catalog::ManagedField::MaxFps) => settings.max_fps.is_some(),
-        Some(catalog::ManagedField::TextureFilter) => settings.texture_filter.is_some(),
-        Some(catalog::ManagedField::MusicVolume) => settings.music_volume.is_some(),
-        Some(catalog::ManagedField::SfxVolume) => settings.sfx_volume.is_some(),
-        Some(catalog::ManagedField::AlwaysRun) => settings.always_run.is_some(),
-        Some(catalog::ManagedField::DynamicLights) => settings.dynamic_lights.is_some(),
-        Some(catalog::ManagedField::Crosshair) => settings.crosshair.is_some(),
-        None => false,
-    }
-}
-
 fn apply_in_game_profile_overrides(
     merged: &mut GameSettings,
     profile: &GameSettings,
     config_path: &Path,
     family: GameFamily,
+    profile_sync: &ProfileSync,
 ) {
     let Ok(text) = fs::read_to_string(config_path) else {
         return;
@@ -335,17 +319,25 @@ fn apply_in_game_profile_overrides(
     let cat = catalog::catalog();
     for def in &cat.options {
         let key = def.cvar.to_ascii_lowercase();
-        // Explicit WADlock profile settings are the highest priority.
-        if settings_explicitly_sets(profile, &key) {
+        let saved = catalog::ini_game_value(&ini, Some(prefix), &key);
+        if let Some(explicit) = sync::explicit_cvar_value(profile, &key) {
+            // Explicit WADlock profile setting: normally wins, unless the
+            // game saved a newer value for this cvar (last writer wins).
+            if profile_sync.game_wins_over_explicit(&key, &explicit, saved.as_deref())
+                && let Some(saved) = saved
+                && !saved.trim().is_empty()
+            {
+                merged.overrides.insert(key, saved.trim().to_string());
+            }
             continue;
         }
-        // Only synthesize an override when the merged WADlock settings
-        // already supply a value (normally an inherited global default) that
-        // would otherwise be applied after the ini and mask the saved value.
-        if !settings_explicitly_sets(merged, &key) {
+        // No explicit profile value: only synthesize an override when the
+        // merged WADlock settings already supply a value (normally an
+        // inherited global default) that would mask the saved in-game value.
+        if sync::explicit_cvar_value(merged, &key).is_none() {
             continue;
         }
-        let Some(saved) = catalog::ini_game_value(&ini, Some(prefix), &key) else {
+        let Some(saved) = saved else {
             continue;
         };
         let saved = saved.trim();
@@ -356,6 +348,23 @@ fn apply_in_game_profile_overrides(
             continue;
         }
         merged.overrides.insert(key, saved.to_string());
+    }
+    // Explicit profile overrides for mod/custom cvars not in the catalog also
+    // participate in last-writer-wins against saved game-section values.
+    for key in sync::explicit_cvars(profile) {
+        if cat.has_cvar(&key) {
+            continue;
+        }
+        let Some(explicit) = sync::explicit_cvar_value(profile, &key) else {
+            continue;
+        };
+        let saved = catalog::ini_game_value(&ini, Some(prefix), &key);
+        if profile_sync.game_wins_over_explicit(&key, &explicit, saved.as_deref())
+            && let Some(saved) = saved
+            && !saved.trim().is_empty()
+        {
+            merged.overrides.insert(key, saved.trim().to_string());
+        }
     }
 }
 
@@ -642,6 +651,7 @@ pub fn probe_engine_version(resolved: &ResolvedEngine) -> Option<String> {
 mod tests {
     use super::*;
     use crate::model::{GameSettings, Iwad, IwadSource, LaunchOptions, ModEntry};
+    use crate::util;
     use std::os::unix::fs::PermissionsExt;
 
     fn write_minimal_wad(path: &Path, header: &[u8; 4]) {
@@ -736,6 +746,9 @@ mod tests {
             updated_at: 0,
             last_played: None,
             playtime_secs: 0,
+            last_played_at: 0,
+            setting_written_at: Default::default(),
+            game_values_at_setting: Default::default(),
         };
         state.global_settings = GameSettings {
             fullscreen: Some(true),
@@ -969,6 +982,55 @@ mod tests {
         let fov = args.iter().position(|a| a == "+fov").unwrap();
         assert_eq!(args[fov + 1], "110");
         assert_eq!(args.iter().filter(|a| *a == "+fov").count(), 1);
+    }
+
+    #[test]
+    fn last_writer_wins_between_profile_override_and_in_game_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, state, mut profile) = state_with_profile(dir.path());
+        fs::create_dir_all(paths.global_config.parent().unwrap()).unwrap();
+        fs::write(&paths.global_config, "[Doom.Player]\nfov=105\n").unwrap();
+        profile
+            .settings
+            .overrides
+            .insert("fov".into(), "110".into());
+        profile.last_played_at = 1;
+        // WADlock explicit setting newer than the saved config -> 110 wins.
+        let mtime = util::file_mtime_nanos(&paths.global_config).unwrap();
+        profile
+            .setting_written_at
+            .insert("fov".into(), mtime + 10_000);
+        profile
+            .game_values_at_setting
+            .insert("fov".into(), Some("105".into()));
+        let args = args_strings(&build_plan(&state, &profile, &paths).unwrap());
+        let fov = args.iter().position(|a| a == "+fov").unwrap();
+        assert_eq!(args[fov + 1], "110");
+        assert_eq!(args.iter().filter(|a| *a == "+fov").count(), 1);
+
+        // In-game saved value newer than the WADlock setting -> 120 wins.
+        profile.setting_written_at.insert("fov".into(), 1);
+        profile
+            .game_values_at_setting
+            .insert("fov".into(), Some("105".into()));
+        fs::write(&paths.global_config, "[Doom.Player]\nfov=120\n").unwrap();
+        profile.last_played_at = util::now_unix_nanos();
+        let args = args_strings(&build_plan(&state, &profile, &paths).unwrap());
+        let fov = args.iter().position(|a| a == "+fov").unwrap();
+        assert_eq!(args[fov + 1], "120");
+        assert_eq!(args.iter().filter(|a| *a == "+fov").count(), 1);
+
+        // Changing back in-game to the remembered old value also wins after a
+        // launch + config save cycle (file mtime > launch > setting write).
+        fs::write(&paths.global_config, "[Doom.Player]\nfov=105\n").unwrap();
+        profile.setting_written_at.insert("fov".into(), 1);
+        profile.last_played_at = 2;
+        profile
+            .game_values_at_setting
+            .insert("fov".into(), Some("105".into()));
+        let args = args_strings(&build_plan(&state, &profile, &paths).unwrap());
+        let fov = args.iter().position(|a| a == "+fov").unwrap();
+        assert_eq!(args[fov + 1], "105");
     }
 
     #[test]

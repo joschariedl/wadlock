@@ -1600,8 +1600,24 @@ impl WadlockApp {
                 changed = settings_controls(ui, &mut settings, global_for_controls.as_ref());
             });
             if changed {
+                let prefix = profile
+                    .iwad_id
+                    .as_deref()
+                    .and_then(|id| self.state.iwad(id))
+                    .map(|iwad| wadlock_core::catalog::config_section_prefix(iwad.game))
+                    .unwrap_or("doom");
+                let config_path =
+                    wadlock_core::sync::active_config_path(&profile, &self.paths);
                 if let Some(p) = self.state.profile_mut(&profile.id) {
+                    let old_settings = p.settings.clone();
                     p.settings = settings.clone();
+                    wadlock_core::sync::record_setting_changes(
+                        p,
+                        &old_settings,
+                        &settings,
+                        &config_path,
+                        prefix,
+                    );
                     p.touch();
                 }
                 self.dirty();

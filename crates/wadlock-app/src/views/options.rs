@@ -17,6 +17,7 @@ use wadlock_core::catalog::{self, IniValues, ManagedField, OptionDef, OptionKind
 use wadlock_core::mod_options::{ModOptionDef, ModOptionSource};
 use wadlock_core::model::{ConfigMode, GameFamily, GameSettings, Profile};
 use wadlock_core::settings::{validate_cvar_name, validate_cvar_value};
+use wadlock_core::sync::ProfileSync;
 use wadlock_core::util;
 
 use crate::app::{OptionsUiState, WadlockApp};
@@ -59,6 +60,9 @@ struct OptionsScope {
     /// whose private config has not been created yet and falls back to the
     /// shared file for display).
     can_clear_saved_config: bool,
+    /// Last-writer-wins metadata between WADlock profile settings and game
+    /// config saved values (owner, config mtime, per-cvar timestamps/base).
+    sync: ProfileSync,
     wad_cvars: Vec<WadCvar>,
     /// Custom options declared by the enabled mods (CVARINFO/MENUDEF/
     /// LANGUAGE), discovered by the profile's background scan.
@@ -413,6 +417,7 @@ impl WadlockApp {
                 game_prefix: Some(prefix.to_string()),
                 global_ini,
                 can_clear_saved_config,
+                sync: ProfileSync::for_profile(&self.state, &profile, &self.paths),
                 wad_cvars,
                 mod_options,
                 mod_options_loading,
@@ -432,6 +437,7 @@ impl WadlockApp {
                 config_path,
                 global_ini: ini.clone(),
                 can_clear_saved_config: false,
+                sync: ProfileSync::default(),
                 ini,
                 game_prefix: None,
                 wad_cvars,
@@ -443,12 +449,18 @@ impl WadlockApp {
 
     fn commit_options_scope(&mut self, scope: &OptionsScope) {
         if let Some(profile_id) = &scope.profile_id {
-            if let Some(profile) = self.state.profile_mut(profile_id)
-                && profile.settings != scope.edit
-            {
-                profile.settings = scope.edit.clone();
-                profile.touch();
-                self.dirty();
+            if let Some(profile) = self.state.profile_mut(profile_id) {
+                let settings_changed = profile.settings != scope.edit;
+                let sync_changed = !scope.is_global
+                    && (profile.setting_written_at != scope.sync.setting_written_at
+                        || profile.game_values_at_setting != scope.sync.game_values_at_setting);
+                if settings_changed || sync_changed {
+                    profile.settings = scope.edit.clone();
+                    profile.setting_written_at = scope.sync.setting_written_at.clone();
+                    profile.game_values_at_setting = scope.sync.game_values_at_setting.clone();
+                    profile.touch();
+                    self.dirty();
+                }
             }
         } else if self.state.global_settings != scope.edit {
             self.state.global_settings = scope.edit.clone();
@@ -484,14 +496,48 @@ fn clear_saved_profile_cvar(scope: &mut OptionsScope, cvar: &str) -> bool {
     if !changed {
         return false;
     }
+    // Preserve the config's modification time: a WADlock-side reset write must
+    // not look like a newer in-game save to last-writer-wins comparisons for
+    // other options in the same shared config.
+    let original_mtime = std::fs::metadata(&path)
+        .and_then(|meta| meta.modified())
+        .ok();
     if util::atomic_write(&path, updated.as_bytes()).is_err() {
         return false;
     }
+    if let Some(modified) = original_mtime
+        && let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path)
+    {
+        let _ = file.set_modified(modified);
+    }
+    scope.sync.config_mtime = util::file_mtime_nanos(&path);
     scope.ini = IniValues::parse(&updated);
     scope
         .wad_cvars
         .retain(|w| !w.cvar.eq_ignore_ascii_case(cvar));
     true
+}
+
+fn raw_game_value(scope: &OptionsScope, cvar: &str) -> Option<String> {
+    let prefix = scope.game_prefix.as_deref()?;
+    catalog::ini_game_value(&scope.ini, Some(prefix), cvar)
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+fn mark_scope_written(scope: &mut OptionsScope, cvar: &str) {
+    if scope.is_global {
+        return;
+    }
+    let base = raw_game_value(scope, cvar);
+    let mtime = scope.sync.config_mtime;
+    scope.sync.mark_written(cvar, base, mtime);
+}
+
+fn clear_scope_written(scope: &mut OptionsScope, cvar: &str) {
+    if !scope.is_global {
+        scope.sync.clear_written(cvar);
+    }
 }
 
 // ── Header controls, rail and chips ────────────────────────────────────────
@@ -1736,9 +1782,21 @@ fn mod_saved_profile_value(scope: &OptionsScope, def: &ModOptionDef) -> Option<S
 
 fn mod_profile_value_info(scope: &OptionsScope, def: &ModOptionDef) -> Option<ProfileValue> {
     let key = def.cvar.to_ascii_lowercase();
-    if let Some(value) = scope.edit.overrides.get(&key) {
+    if let Some(explicit) = scope.edit.overrides.get(&key) {
+        let game = raw_game_value(scope, &def.cvar);
+        if !scope.is_global
+            && scope
+                .sync
+                .game_wins_over_explicit(&key, explicit, game.as_deref())
+            && let Some(game) = game
+        {
+            return Some(ProfileValue {
+                value: game,
+                in_game: true,
+            });
+        }
         return Some(ProfileValue {
-            value: value.clone(),
+            value: explicit.clone(),
             in_game: false,
         });
     }
@@ -1867,16 +1925,19 @@ fn set_mod_option_value(scope: &mut OptionsScope, def: &ModOptionDef, value: &st
         && catalog::values_equivalent(&saved, new_value)
     {
         scope.edit.overrides.remove(&key);
+        clear_scope_written(scope, &key);
     } else if catalog::values_equivalent(new_value, &baseline) {
         scope.edit.overrides.remove(&key);
         if !scope.is_global {
             clear_saved_profile_cvar(scope, &key);
         }
+        clear_scope_written(scope, &key);
     } else {
         scope
             .edit
             .overrides
             .insert(key.clone(), new_value.to_string());
+        mark_scope_written(scope, &key);
     }
     let after = mod_profile_value_info(scope, def);
     before != after
@@ -1909,8 +1970,10 @@ fn set_mod_flag_value(scope: &mut OptionsScope, def: &ModOptionDef, on: bool) ->
         if !scope.is_global {
             clear_saved_profile_cvar(scope, &key);
         }
+        clear_scope_written(scope, &key);
     } else {
         scope.edit.overrides.insert(key.clone(), number.to_string());
+        mark_scope_written(scope, &key);
     }
     let after = mod_profile_value_info(scope, def);
     before_info != after
@@ -1929,6 +1992,7 @@ fn reset_mod_option(scope: &mut OptionsScope, def: &ModOptionDef) -> bool {
     if !scope.is_global {
         changed |= clear_saved_profile_cvar(scope, &key);
     }
+    clear_scope_written(scope, &key);
     changed
 }
 
@@ -3319,9 +3383,22 @@ fn profile_value_info(
     def: Option<&OptionDef>,
     managed: Option<ManagedField>,
 ) -> Option<ProfileValue> {
-    if let Some(value) = effective_in_settings(&scope.edit, cvar, managed) {
+    if let Some(explicit) = effective_in_settings(&scope.edit, cvar, managed) {
+        if !scope.is_global {
+            let game = raw_game_value(scope, cvar);
+            if scope
+                .sync
+                .game_wins_over_explicit(cvar, &explicit, game.as_deref())
+                && let Some(game) = game
+            {
+                return Some(ProfileValue {
+                    value: game,
+                    in_game: true,
+                });
+            }
+        }
         return Some(ProfileValue {
-            value,
+            value: explicit,
             in_game: false,
         });
     }
@@ -3464,7 +3541,12 @@ fn set_option_value(scope: &mut OptionsScope, cvar: &str, value: &str) -> bool {
                     || scope.edit.overrides.remove("vid_defheight").is_some();
                 scope.edit.width = Some(w);
                 scope.edit.height = Some(h);
-                return changed;
+                if !scope.is_global {
+                    mark_scope_written(scope, "vid_defwidth");
+                    mark_scope_written(scope, "vid_defheight");
+                }
+                let after = profile_value_info(scope, &key, def, managed);
+                return changed || before != after;
             }
             ManagedField::Crosshair => {
                 let Ok(number) = new_value.parse::<i64>() else {
@@ -3544,6 +3626,11 @@ fn set_option_value(scope: &mut OptionsScope, cvar: &str, value: &str) -> bool {
                 scope.edit.overrides.remove(&key);
             }
         }
+        if !scope.is_global {
+            for cvar in catalog::managed_cvars(field) {
+                mark_scope_written(scope, cvar);
+            }
+        }
         let after = profile_value_info(scope, &key, def, managed);
         return before != after;
     }
@@ -3553,7 +3640,9 @@ fn set_option_value(scope: &mut OptionsScope, cvar: &str, value: &str) -> bool {
     if let Some(saved) = saved_profile_value(scope, &key, def)
         && catalog::values_equivalent(&saved, &new_value)
     {
-        return scope.edit.overrides.remove(&key).is_some();
+        let removed = scope.edit.overrides.remove(&key).is_some();
+        clear_scope_written(scope, &key);
+        return removed;
     }
     // Generic override. If the new value matches the Global/engine baseline,
     // drop the profile override and any saved in-game value so the baseline
@@ -3572,9 +3661,11 @@ fn set_option_value(scope: &mut OptionsScope, cvar: &str, value: &str) -> bool {
         if !scope.is_global {
             cleared |= clear_saved_profile_cvar(scope, &key);
         }
+        clear_scope_written(scope, &key);
         return cleared;
     }
-    scope.edit.overrides.insert(key, new_value);
+    scope.edit.overrides.insert(key.clone(), new_value);
+    mark_scope_written(scope, &key);
     let after = profile_value_info(scope, cvar, def, managed);
     before != after
 }
@@ -3611,6 +3702,13 @@ fn reset_option(scope: &mut OptionsScope, cvar: &str) -> bool {
     changed |= scope.edit.overrides.remove(&key).is_some();
     if !scope.is_global {
         changed |= clear_saved_profile_cvar(scope, &key);
+    }
+    if let Some(field) = managed {
+        for cvar in catalog::managed_cvars(field) {
+            clear_scope_written(scope, cvar);
+        }
+    } else {
+        clear_scope_written(scope, &key);
     }
     changed
 }
@@ -3670,6 +3768,7 @@ mod tests {
             game_prefix: None,
             global_ini: IniValues::default(),
             can_clear_saved_config: false,
+            sync: ProfileSync::default(),
             wad_cvars: Vec::new(),
             mod_options: Vec::new(),
             mod_options_loading: false,
@@ -3690,6 +3789,7 @@ mod tests {
             game_prefix: None,
             global_ini: IniValues::default(),
             can_clear_saved_config: false,
+            sync: ProfileSync::default(),
             wad_cvars: Vec::new(),
             mod_options: Vec::new(),
             mod_options_loading: false,
@@ -3899,6 +3999,64 @@ mod tests {
             baseline_info(&s, "fov", Some(fov), None).0.as_deref(),
             Some("120")
         );
+    }
+
+    #[test]
+    fn last_writer_wins_between_profile_setting_and_in_game_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("global.ini");
+        std::fs::write(&path, "[Doom.Player]\nfov=105\n").unwrap();
+        let mut global = GameSettings::default();
+        global.overrides.insert("fov".into(), "100".into());
+        let mut s = scope(Some(global));
+        s.game_prefix = Some("doom".into());
+        s.config_path = path.clone();
+        s.can_clear_saved_config = true;
+        s.ini = IniValues::parse("[Doom.Player]\nfov=105\n");
+        s.wad_cvars = catalog::wad_section_cvars(&s.ini, "doom");
+        s.sync.owner = true;
+        s.sync.config_mtime = util::file_mtime_nanos(&path);
+        let fov = catalog::catalog().option("fov").unwrap();
+
+        // WADlock edit -> explicit profile value wins and tracking is stored.
+        assert!(set_option_value(&mut s, "fov", "110"));
+        let info = profile_value_info(&s, "fov", Some(fov), None).unwrap();
+        assert_eq!(info.value, "110");
+        assert!(!info.in_game);
+        let written = *s.sync.setting_written_at.get("fov").unwrap();
+        assert_eq!(
+            s.sync.game_values_at_setting.get("fov"),
+            Some(&Some("105".to_string()))
+        );
+
+        // UZDoom saves a newer value in-game -> it wins over the old explicit
+        // WADlock setting.
+        s.ini = IniValues::parse("[Doom.Player]\nfov=120\n");
+        s.sync.config_mtime = Some(written + 100_000_000);
+        s.sync.last_launch_at = written + 50_000_000;
+        let info = profile_value_info(&s, "fov", Some(fov), None).unwrap();
+        assert_eq!(info.value, "120");
+        assert!(info.in_game);
+        assert!(option_modified(&s, "fov", Some(fov)));
+
+        // Editing in WADlock again becomes the newest write and wins.
+        assert!(set_option_value(&mut s, "fov", "130"));
+        let info = profile_value_info(&s, "fov", Some(fov), None).unwrap();
+        assert_eq!(info.value, "130");
+        assert!(!info.in_game);
+        assert!(s.sync.setting_written_at["fov"] > s.sync.config_mtime.unwrap());
+        assert_eq!(
+            s.sync.game_values_at_setting.get("fov"),
+            Some(&Some("120".to_string()))
+        );
+
+        // Reset clears the explicit override, saved game section and tracking.
+        assert!(reset_option(&mut s, "fov"));
+        assert!(profile_value_info(&s, "fov", Some(fov), None).is_none());
+        assert!(!s.sync.setting_written_at.contains_key("fov"));
+        assert!(!s.sync.game_values_at_setting.contains_key("fov"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("fov="));
     }
 
     #[test]
@@ -4123,6 +4281,7 @@ mod mod_option_tests {
             game_prefix: None,
             global_ini: IniValues::default(),
             can_clear_saved_config: false,
+            sync: ProfileSync::default(),
             wad_cvars: Vec::new(),
             mod_options: Vec::new(),
             mod_options_loading: false,
@@ -4296,6 +4455,44 @@ mod mod_option_tests {
         let info = mod_profile_value_info(&s, &def).unwrap();
         assert_eq!(info.value, "9");
         assert!(info.in_game);
+    }
+
+    #[test]
+    fn mod_last_writer_wins_between_profile_setting_and_in_game_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("global.ini");
+        std::fs::write(&path, "[Doom.Player.Mod]\npb_cool=5\n").unwrap();
+        let mut s = mod_scope(None);
+        s.game_prefix = Some("doom".into());
+        s.config_path = path.clone();
+        s.can_clear_saved_config = true;
+        s.ini = IniValues::parse("[Doom.Player.Mod]\npb_cool=5\n");
+        s.wad_cvars = catalog::wad_section_cvars(&s.ini, "doom");
+        s.sync.owner = true;
+        s.sync.config_mtime = util::file_mtime_nanos(&path);
+        let def = ModOptionDef {
+            kind: OptionKind::Number,
+            default: "1".to_string(),
+            ..mod_def("pb_cool", None)
+        };
+        assert!(set_mod_option_value(&mut s, &def, "7"));
+        let written = *s.sync.setting_written_at.get("pb_cool").unwrap();
+        let info = mod_profile_value_info(&s, &def).unwrap();
+        assert_eq!(info.value, "7");
+        assert!(!info.in_game);
+        // Game saved a newer in-game value -> wins over the explicit setting.
+        s.ini = IniValues::parse("[Doom.Player.Mod]\npb_cool=9\n");
+        s.sync.config_mtime = Some(written + 100_000_000);
+        s.sync.last_launch_at = written + 50_000_000;
+        let info = mod_profile_value_info(&s, &def).unwrap();
+        assert_eq!(info.value, "9");
+        assert!(info.in_game);
+        // WADlock edit again overrules the game value and updates tracking.
+        assert!(set_mod_option_value(&mut s, &def, "11"));
+        let info = mod_profile_value_info(&s, &def).unwrap();
+        assert_eq!(info.value, "11");
+        assert!(!info.in_game);
+        assert!(s.sync.setting_written_at["pb_cool"] > s.sync.config_mtime.unwrap());
     }
 
     #[test]

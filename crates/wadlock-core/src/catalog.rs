@@ -138,6 +138,25 @@ pub enum ManagedField {
     Crosshair,
 }
 
+/// Quick-settings cvars owned by a managed field. Resolution fields own both
+/// paired cvars; every other field maps one-to-one.
+pub fn managed_cvars(field: ManagedField) -> &'static [&'static str] {
+    match field {
+        ManagedField::Fullscreen => &["vid_fullscreen"],
+        ManagedField::ResolutionWidth | ManagedField::ResolutionHeight => {
+            &["vid_defwidth", "vid_defheight"]
+        }
+        ManagedField::Vsync => &["vid_vsync"],
+        ManagedField::MaxFps => &["vid_maxfps"],
+        ManagedField::TextureFilter => &["gl_texture_filter"],
+        ManagedField::MusicVolume => &["snd_musicvolume"],
+        ManagedField::SfxVolume => &["snd_sfxvolume"],
+        ManagedField::AlwaysRun => &["cl_run"],
+        ManagedField::DynamicLights => &["r_dynlights"],
+        ManagedField::Crosshair => &["crosshair"],
+    }
+}
+
 /// Returns which quick-settings field owns `cvar`, if any.
 pub fn managed_field(cvar: &str) -> Option<ManagedField> {
     match cvar.trim().to_ascii_lowercase().as_str() {

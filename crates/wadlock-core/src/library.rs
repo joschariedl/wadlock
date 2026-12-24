@@ -236,6 +236,9 @@ pub fn create_profile(
         updated_at: now,
         last_played: None,
         playtime_secs: 0,
+        last_played_at: 0,
+        setting_written_at: Default::default(),
+        game_values_at_setting: Default::default(),
     };
     refresh_auto_art(&mut profile, &iwad, paths);
     state.profiles.push(profile.clone());

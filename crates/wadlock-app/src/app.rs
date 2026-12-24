@@ -767,6 +767,7 @@ impl WadlockApp {
             Ok(_child) => {
                 if let Some(p) = self.state.profile_mut(profile_id) {
                     p.last_played = Some(util::now_unix());
+                    p.last_played_at = util::now_unix_nanos();
                 }
                 self.dirty();
                 self.save_now();
