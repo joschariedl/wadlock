@@ -1380,6 +1380,53 @@ fn option_text_block(
     );
 }
 
+/// Single-line text control used by catalog and mod options. When the value
+/// is inherited (not overridden), the edit buffer starts empty and shows a
+/// muted placeholder `Global · value` / `Default · value`; typing creates an
+/// override. A focused draft is kept in egui temp memory so clearing the field
+/// while editing does not immediately snap back to the old value.
+fn option_text_edit(
+    ui: &mut Ui,
+    text_id: egui::Id,
+    current: Option<&str>,
+    baseline_word: &str,
+    baseline: &str,
+    width: f32,
+) -> (String, egui::Response) {
+    let focused = ui.memory(|memory| memory.has_focus(text_id));
+    let mut text = if focused {
+        ui.data(|data| data.get_temp::<String>(text_id))
+            .unwrap_or_else(|| current.unwrap_or("").to_string())
+    } else {
+        current.unwrap_or("").to_string()
+    };
+    let hint = if current.is_none() {
+        let shown = if baseline.is_empty() {
+            "(empty)"
+        } else {
+            baseline
+        };
+        format!("{baseline_word} · {shown}")
+    } else {
+        "value".to_string()
+    };
+    let resp = ui.add(
+        TextEdit::singleline(&mut text)
+            .id(text_id)
+            .hint_text(RichText::new(hint).color(TEXT_FAINT))
+            .font(theme::mono(12.5))
+            .desired_width(width)
+            .margin(Margin::symmetric(8, 6)),
+    );
+    if resp.gained_focus() || resp.changed() {
+        ui.data_mut(|data| data.insert_temp(text_id, text.clone()));
+    }
+    if resp.lost_focus() {
+        ui.data_mut(|data| data.remove_temp::<String>(text_id));
+    }
+    (text, resp)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn option_control(
     ui: &mut Ui,
@@ -1532,20 +1579,26 @@ fn option_control(
             }
         }
         OptionKind::Text => {
-            let mut text = current
-                .clone()
-                .or_else(|| baseline.clone())
-                .unwrap_or_default();
             let desired = (width - 42.0).clamp(150.0, 246.0);
-            let resp = ui.add(
-                TextEdit::singleline(&mut text)
-                    .hint_text(RichText::new("value").color(TEXT_FAINT))
-                    .font(theme::mono(12.5))
-                    .desired_width(desired)
-                    .margin(Margin::symmetric(8, 6)),
+            let baseline_text = baseline.as_deref().unwrap_or("");
+            let text_id = ui.make_persistent_id(("text-option", def.cvar.as_str()));
+            let (text, resp) = option_text_edit(
+                ui,
+                text_id,
+                current.as_deref(),
+                baseline_word,
+                baseline_text,
+                desired,
             );
-            if resp.changed() && validate_cvar_value(text.trim()) {
-                changed |= set_option_value(scope, &def.cvar, text.trim());
+            if resp.changed() {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    if baseline_text.trim().is_empty() {
+                        changed |= reset_option(scope, &def.cvar);
+                    }
+                } else if validate_cvar_value(trimmed) {
+                    changed |= set_option_value(scope, &def.cvar, trimmed);
+                }
             }
         }
         OptionKind::Color => {
@@ -2428,17 +2481,20 @@ fn mod_value_control(
             }
         }
         OptionKind::Text => {
-            let mut text = value.clone();
             let desired = (width - 42.0).clamp(150.0, 246.0);
-            let resp = ui.add(
-                TextEdit::singleline(&mut text)
-                    .hint_text(RichText::new("value").color(TEXT_FAINT))
-                    .font(theme::mono(12.5))
-                    .desired_width(desired)
-                    .margin(Margin::symmetric(8, 6)),
-            );
-            if resp.changed() && validate_cvar_value(text.trim()) {
-                changed |= set_mod_option_value(scope, def, text.trim());
+            let text_id =
+                ui.make_persistent_id(("mod-text-option", def.cvar.as_str(), def.flag_bit));
+            let (text, resp) =
+                option_text_edit(ui, text_id, current, baseline_word, baseline, desired);
+            if resp.changed() {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    if baseline.trim().is_empty() {
+                        changed |= reset_mod_option(scope, def);
+                    }
+                } else if validate_cvar_value(trimmed) {
+                    changed |= set_mod_option_value(scope, def, trimmed);
+                }
             }
         }
         OptionKind::Color => {
