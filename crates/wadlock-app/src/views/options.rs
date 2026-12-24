@@ -1275,9 +1275,16 @@ fn option_row(ui: &mut Ui, scope: &mut OptionsScope, def: &OptionDef) -> bool {
     .inner
 }
 
+/// The Quick badge marks profile options that are also exposed by the
+/// profile-scoped Quick settings tab. Global defaults have no Quick tab, so
+/// their rows are never marked Quick.
+fn shows_quick_badge(scope: &OptionsScope, cvar: &str) -> bool {
+    !scope.is_global && (catalog::managed_field(cvar).is_some() || is_mouse_alias(cvar))
+}
+
 fn option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &OptionDef) -> bool {
     let managed = catalog::managed_field(&def.cvar);
-    let quick = managed.is_some() || is_mouse_alias(&def.cvar);
+    let quick = shows_quick_badge(scope, &def.cvar);
     let value_info = profile_value_info(scope, &def.cvar, Some(def), managed);
     let modified = value_info.is_some();
     let in_game = value_info.as_ref().is_some_and(|v| v.in_game);
@@ -1420,13 +1427,16 @@ fn option_text_block(
         def.cvar.to_ascii_lowercase().as_str(),
         "m_sensitivity_x" | "m_sensitivity_y"
     ) {
+        let help = if quick {
+            "Quick mouse sensitivity sets both axes together; override one axis here to tune it separately."
+        } else {
+            "Mouse sensitivity sets both axes together; set one axis here to tune it separately."
+        };
         ui.add(
             Label::new(
-                RichText::new(
-                    "Quick mouse sensitivity sets both axes together; override one axis here to tune it separately.",
-                )
-                .font(theme::body(12.0))
-                .color(TEXT_FAINT),
+                RichText::new(help)
+                    .font(theme::body(12.0))
+                    .color(TEXT_FAINT),
             )
             .wrap(),
         );
@@ -4057,6 +4067,24 @@ mod tests {
         assert!(!s.sync.game_values_at_setting.contains_key("fov"));
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(!text.contains("fov="));
+    }
+
+    #[test]
+    fn quick_badge_is_profile_only() {
+        let global = global_scope();
+        let profile = scope(None);
+        for cvar in [
+            "vid_fullscreen",
+            "m_sensitivity_x",
+            "m_sensitivity_y",
+            "fov",
+        ] {
+            assert!(!shows_quick_badge(&global, cvar), "global row {cvar}");
+        }
+        assert!(shows_quick_badge(&profile, "vid_fullscreen"));
+        assert!(shows_quick_badge(&profile, "m_sensitivity_x"));
+        assert!(shows_quick_badge(&profile, "m_sensitivity_y"));
+        assert!(!shows_quick_badge(&profile, "fov"));
     }
 
     #[test]
