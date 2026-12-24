@@ -349,6 +349,7 @@ impl WadlockApp {
             if let Some(draft) = self.ui.draft.as_mut() {
                 let resp = ui.add(
                     TextEdit::singleline(&mut draft.title)
+                        .align(egui::Align2::LEFT_CENTER)
                         .char_limit(80)
                         .hint_text("Profile title")
                         .font(theme::body(14.5))
@@ -1091,6 +1092,7 @@ impl WadlockApp {
                         if ui
                             .add(
                                 TextEdit::singleline(&mut launch.map)
+                                    .align(egui::Align2::LEFT_CENTER)
                                     .hint_text("MAP01")
                                     .font(theme::mono(13.0))
                                     .desired_width(116.0)
@@ -1149,6 +1151,7 @@ impl WadlockApp {
                 if ui
                     .add(
                         TextEdit::singleline(&mut launch.extra_args)
+                            .align(egui::Align2::LEFT_CENTER)
                             .hint_text("-fast +set sv_cheats 1")
                             .font(theme::mono(13.0))
                             .margin(egui::Margin::symmetric(10, 8))

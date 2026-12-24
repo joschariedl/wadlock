@@ -1412,6 +1412,7 @@ fn option_text_edit(
     };
     let resp = ui.add(
         TextEdit::singleline(&mut text)
+            .align(egui::Align2::LEFT_CENTER)
             .id(text_id)
             .hint_text(RichText::new(hint).color(TEXT_FAINT))
             .font(theme::mono(12.5))
@@ -2874,6 +2875,7 @@ fn wad_option_row(ui: &mut Ui, scope: &mut OptionsScope, cvar: &WadCvar) -> bool
             let desired = (control_w - 42.0).clamp(150.0, 246.0);
             let resp = ui.add(
                 TextEdit::singleline(&mut text)
+                    .align(egui::Align2::LEFT_CENTER)
                     .hint_text(RichText::new("value").color(TEXT_FAINT))
                     .font(theme::mono(12.5))
                     .desired_width(desired)
@@ -2979,6 +2981,7 @@ fn custom_overrides_card(
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.add(
                 TextEdit::singleline(&mut opt_ui.custom_name)
+                .align(egui::Align2::LEFT_CENTER)
                     .hint_text("cvar_name")
                     .font(theme::mono(12.5))
                     .desired_width(170.0)
@@ -2986,6 +2989,7 @@ fn custom_overrides_card(
             );
             ui.add(
                 TextEdit::singleline(&mut opt_ui.custom_value)
+                .align(egui::Align2::LEFT_CENTER)
                     .hint_text("value")
                     .font(theme::mono(12.5))
                     .desired_width(130.0)
@@ -3088,6 +3092,7 @@ fn custom_override_row(ui: &mut Ui, scope: &mut OptionsScope, key: &str, value: 
             let desired = (control_w - 42.0).clamp(150.0, 246.0);
             let resp = ui.add(
                 TextEdit::singleline(&mut text)
+                    .align(egui::Align2::LEFT_CENTER)
                     .hint_text(RichText::new("value").color(TEXT_FAINT))
                     .font(theme::mono(12.5))
                     .desired_width(desired)

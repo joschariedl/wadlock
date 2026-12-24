@@ -155,6 +155,7 @@ impl WadlockApp {
             ui.add_space(2.0);
             let title_resp = ui.add(
                 TextEdit::singleline(&mut self.ui.create.title)
+                .align(egui::Align2::LEFT_CENTER)
                     .char_limit(80)
                     .hint_text("e.g. Freedoom: Phase 2 with maps")
                     .font(theme::body(14.5))
