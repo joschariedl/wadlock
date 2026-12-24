@@ -316,9 +316,9 @@ impl WadlockApp {
                     ui.add(
                         Label::new(
                             RichText::new(if scope.inherit_global {
-                                "Rows use bundled vanilla UZDoom defaults as the baseline, overridden by your Global defaults. Profile edits and In-game changes override Global; Reset to Global removes the profile value so Global applies again. Each launch materializes a fresh per-profile config from these layers. Options marked Quick share their value with the Quick settings tab. Changes save automatically."
+                                "Rows use bundled vanilla UZDoom defaults as the baseline, overridden by your Global defaults. Profile edits and In-game changes override Global; Reset to Global removes the profile value so Global applies again. Each launch materializes a fresh per-profile config from these layers. Changes save automatically."
                             } else {
-                                "Use global settings as base is off for this profile, so vanilla UZDoom defaults are the baseline. Profile edits and In-game changes override them; reset one to return to the vanilla baseline. Options marked Quick share their value with the Quick settings tab. Changes save automatically."
+                                "Use global settings as base is off for this profile, so vanilla UZDoom defaults are the baseline. Profile edits and In-game changes override them; reset one to return to the vanilla baseline. Changes save automatically."
                             })
                             .font(theme::body(12.5))
                             .color(TEXT_FAINT),
@@ -1214,16 +1214,8 @@ fn option_row(ui: &mut Ui, scope: &mut OptionsScope, def: &OptionDef) -> bool {
     .inner
 }
 
-/// The Quick badge marks profile options that are also exposed by the
-/// profile-scoped Quick settings tab. Global defaults have no Quick tab, so
-/// their rows are never marked Quick.
-fn shows_quick_badge(scope: &OptionsScope, cvar: &str) -> bool {
-    !scope.is_global && (catalog::managed_field(cvar).is_some() || is_mouse_alias(cvar))
-}
-
 fn option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &OptionDef) -> bool {
     let managed = catalog::managed_field(&def.cvar);
-    let quick = shows_quick_badge(scope, &def.cvar);
     let value_info = profile_value_info(scope, &def.cvar, Some(def), managed);
     let modified = value_info.is_some();
     let in_game = value_info.as_ref().is_some_and(|v| v.in_game);
@@ -1237,7 +1229,7 @@ fn option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &OptionDef) -> bo
     let avail = ui.available_width();
     let stacked = avail < 610.0;
     if stacked {
-        option_text_block(ui, scope, def, quick, modified, in_game, &baseline_note);
+        option_text_block(ui, scope, def, modified, in_game, &baseline_note);
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             changed |= option_control(
@@ -1258,7 +1250,7 @@ fn option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &OptionDef) -> bo
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(vec2(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(text_w);
-                option_text_block(ui, scope, def, quick, modified, in_game, &baseline_note);
+                option_text_block(ui, scope, def, modified, in_game, &baseline_note);
             });
             ui.allocate_ui_with_layout(
                 vec2(control_w.min(ui.available_width().max(200.0)), 0.0),
@@ -1320,7 +1312,6 @@ fn option_text_block(
     ui: &mut Ui,
     scope: &OptionsScope,
     def: &OptionDef,
-    quick: bool,
     modified: bool,
     in_game: bool,
     baseline_note: &str,
@@ -1335,10 +1326,6 @@ fn option_text_block(
             )
             .wrap(),
         );
-        if quick {
-            pill(ui, "Quick", HIGHLIGHT, alpha(HIGHLIGHT, 26))
-                .on_hover_text("Also editable in Quick settings; both screens share this value.");
-        }
         if modified {
             let (label, tip) = if in_game {
                 (
@@ -1372,11 +1359,8 @@ fn option_text_block(
         def.cvar.to_ascii_lowercase().as_str(),
         "m_sensitivity_x" | "m_sensitivity_y"
     ) {
-        let help = if quick {
-            "Quick mouse sensitivity sets both axes together; override one axis here to tune it separately."
-        } else {
-            "Mouse sensitivity sets both axes together; set one axis here to tune it separately."
-        };
+        let help =
+            "Mouse sensitivity sets both axes together; set one axis here to tune it separately.";
         ui.add(
             Label::new(
                 RichText::new(help)
@@ -3074,13 +3058,6 @@ fn custom_override_row(ui: &mut Ui, scope: &mut OptionsScope, key: &str, value: 
 
 // ── Settings/cvar value helpers ─────────────────────────────────────────────
 
-fn is_mouse_alias(cvar: &str) -> bool {
-    matches!(
-        cvar.to_ascii_lowercase().as_str(),
-        "m_sensitivity_x" | "m_sensitivity_y"
-    )
-}
-
 fn bool_text(value: bool) -> &'static str {
     if value { "true" } else { "false" }
 }
@@ -3702,24 +3679,6 @@ mod tests {
         let profile = scope(None);
         assert_eq!(scope_control_width(&global), OPTION_CONTROL_WIDTH);
         assert_eq!(scope_control_width(&profile), OPTION_CONTROL_WIDTH);
-    }
-
-    #[test]
-    fn quick_badge_is_profile_only() {
-        let global = global_scope();
-        let profile = scope(None);
-        for cvar in [
-            "vid_fullscreen",
-            "m_sensitivity_x",
-            "m_sensitivity_y",
-            "fov",
-        ] {
-            assert!(!shows_quick_badge(&global, cvar), "global row {cvar}");
-        }
-        assert!(shows_quick_badge(&profile, "vid_fullscreen"));
-        assert!(shows_quick_badge(&profile, "m_sensitivity_x"));
-        assert!(shows_quick_badge(&profile, "m_sensitivity_y"));
-        assert!(!shows_quick_badge(&profile, "fov"));
     }
 
     #[test]
