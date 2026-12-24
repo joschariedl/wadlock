@@ -1286,8 +1286,14 @@ fn option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &OptionDef) -> bo
     changed
 }
 
-fn scope_control_width(scope: &OptionsScope) -> f32 {
-    if scope.is_global { 304.0 } else { 392.0 }
+/// Shared width of the right-hand control column in every scope. Profiles
+/// reserve room for the labelled Reset to Global/Default button; Global
+/// defaults uses the same column width so labels, controls and page margins
+/// stay aligned when switching between Global defaults and a profile.
+const OPTION_CONTROL_WIDTH: f32 = 392.0;
+
+fn scope_control_width(_scope: &OptionsScope) -> f32 {
+    OPTION_CONTROL_WIDTH
 }
 
 /// Reset button beside a changed option. Profiles get a clear labelled button
@@ -3688,6 +3694,14 @@ mod tests {
         let text = std::fs::read_to_string(&runtime).unwrap();
         assert!(!text.contains("fov="));
         assert!(text.contains("autoaim=0"));
+    }
+
+    #[test]
+    fn option_control_column_width_is_consistent_across_scopes() {
+        let global = global_scope();
+        let profile = scope(None);
+        assert_eq!(scope_control_width(&global), OPTION_CONTROL_WIDTH);
+        assert_eq!(scope_control_width(&profile), OPTION_CONTROL_WIDTH);
     }
 
     #[test]
