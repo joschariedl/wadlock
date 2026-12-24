@@ -1231,7 +1231,7 @@ fn option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &OptionDef) -> bo
     if stacked {
         option_text_block(ui, scope, def, modified, in_game, &baseline_note);
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             changed |= option_control(
                 ui,
                 scope,
@@ -1257,7 +1257,7 @@ fn option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &OptionDef) -> bo
                 Layout::top_down(Align::Min),
                 |ui| {
                     ui.set_width(control_w);
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         changed |= option_control(
                             ui,
                             scope,
@@ -1441,6 +1441,14 @@ fn option_control(
     width: f32,
 ) -> bool {
     let mut changed = false;
+    // Controls are laid out right-to-left inside the right-aligned control
+    // column; the reset button is added first so it sits at the far right.
+    if modified {
+        let tooltip = format!("Reset to {}", baseline_note);
+        if reset_button(ui, scope, &tooltip) {
+            changed |= reset_option(scope, &def.cvar);
+        }
+    }
     let value = current
         .clone()
         .or_else(|| baseline.clone())
@@ -1452,7 +1460,10 @@ fn option_control(
                 // Use the option's own UZDoom labels (Off/On or No/Yes) and
                 // map each button to its real cvar value, including inverted
                 // boolean cvars such as sv_noautoaim or cl_capfps.
-                for choice in ordered_toggle_choices(false_choice, true_choice) {
+                for choice in ordered_toggle_choices(false_choice, true_choice)
+                    .into_iter()
+                    .rev()
+                {
                     let selected = toggle_selected(&value, &choice);
                     if ui
                         .add(
@@ -1556,6 +1567,17 @@ fn option_control(
             };
             let slider_w = (width - 132.0).clamp(64.0, 130.0);
             ui.spacing_mut().slider_width = slider_w;
+            // Right-to-left order: value box on the right, slider on its left.
+            let text_decimals = numeric_text_decimals(decimals);
+            let drag = ui.add(
+                DragValue::new(&mut val)
+                    .range(min..=max)
+                    .speed(speed)
+                    .max_decimals(text_decimals as usize),
+            );
+            if drag.changed() {
+                changed |= set_option_value(scope, &def.cvar, &format_number(val, text_decimals));
+            }
             let slider = ui.add(
                 Slider::new(&mut val, min..=max)
                     .show_value(false)
@@ -1566,16 +1588,6 @@ fn option_control(
             );
             if slider.changed() {
                 changed |= set_option_value(scope, &def.cvar, &format_number(val, decimals));
-            }
-            let text_decimals = numeric_text_decimals(decimals);
-            let drag = ui.add(
-                DragValue::new(&mut val)
-                    .range(min..=max)
-                    .speed(speed)
-                    .max_decimals(text_decimals as usize),
-            );
-            if drag.changed() {
-                changed |= set_option_value(scope, &def.cvar, &format_number(val, text_decimals));
             }
         }
         OptionKind::Text => {
@@ -1603,25 +1615,20 @@ fn option_control(
         }
         OptionKind::Color => {
             let mut rgb = parse_color(&value).unwrap_or([0, 0, 0]);
-            let resp = egui::color_picker::color_edit_button_srgb(ui, &mut rgb);
-            if resp.changed() {
-                let formatted = format!("{:02x} {:02x} {:02x}", rgb[0], rgb[1], rgb[2]);
-                changed |= set_option_value(scope, &def.cvar, &formatted);
-            }
+            // Right-to-left: hex label on the right, colour swatch on its left.
             ui.label(
                 RichText::new(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]))
                     .font(theme::mono(11.5))
                     .color(TEXT_MUTED),
             );
+            let resp = egui::color_picker::color_edit_button_srgb(ui, &mut rgb);
+            if resp.changed() {
+                let formatted = format!("{:02x} {:02x} {:02x}", rgb[0], rgb[1], rgb[2]);
+                changed |= set_option_value(scope, &def.cvar, &formatted);
+            }
         }
     }
 
-    if modified {
-        let tooltip = format!("Reset to {}", baseline_note);
-        if reset_button(ui, scope, &tooltip) {
-            changed |= reset_option(scope, &def.cvar);
-        }
-    }
     changed
 }
 
@@ -2221,7 +2228,7 @@ fn mod_option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &ModOptionDef
     if stacked {
         mod_option_text_block(ui, def, modified, pill_label, &desc, &info_line);
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             changed |= mod_control_and_reset(ui, scope, def, control_w);
         });
     } else {
@@ -2233,7 +2240,7 @@ fn mod_option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &ModOptionDef
             });
             ui.allocate_ui_with_layout(vec2(control_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(control_w);
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     changed |= mod_control_and_reset(ui, scope, def, control_w);
                 });
             });
@@ -2292,42 +2299,7 @@ fn mod_control_and_reset(
     width: f32,
 ) -> bool {
     let mut changed = false;
-    if def.flag_bit.is_some() {
-        let (current_on, _, _) = mod_flag_state(scope, def);
-        if ui
-            .add(Btn::new("Off").small().height(30.0).kind(if !current_on {
-                BtnKind::Primary
-            } else {
-                BtnKind::Secondary
-            }))
-            .clicked()
-        {
-            changed |= set_mod_flag_value(scope, def, false);
-        }
-        if ui
-            .add(Btn::new("On").small().height(30.0).kind(if current_on {
-                BtnKind::Primary
-            } else {
-                BtnKind::Secondary
-            }))
-            .clicked()
-        {
-            changed |= set_mod_flag_value(scope, def, true);
-        }
-    } else {
-        let (baseline, source) = mod_baseline_info(scope, def);
-        let current = mod_profile_value_info(scope, def).map(|v| v.value);
-        changed |= mod_value_control(
-            ui,
-            scope,
-            def,
-            current.as_deref(),
-            &baseline,
-            baseline_label(scope, source),
-            width,
-        );
-    }
-
+    // Right-to-left column: reset button first (far right).
     if mod_option_modified(scope, def) {
         let reset_tip = if let Some(bit) = def.flag_bit {
             let (_, baseline_on, _) = mod_flag_state(scope, def);
@@ -2349,6 +2321,42 @@ fn mod_control_and_reset(
             changed |= reset_mod_option(scope, def);
         }
     }
+    if def.flag_bit.is_some() {
+        let (current_on, _, _) = mod_flag_state(scope, def);
+        // Right-to-left: On added first (right), then Off (left).
+        if ui
+            .add(Btn::new("On").small().height(30.0).kind(if current_on {
+                BtnKind::Primary
+            } else {
+                BtnKind::Secondary
+            }))
+            .clicked()
+        {
+            changed |= set_mod_flag_value(scope, def, true);
+        }
+        if ui
+            .add(Btn::new("Off").small().height(30.0).kind(if !current_on {
+                BtnKind::Primary
+            } else {
+                BtnKind::Secondary
+            }))
+            .clicked()
+        {
+            changed |= set_mod_flag_value(scope, def, false);
+        }
+    } else {
+        let (baseline, source) = mod_baseline_info(scope, def);
+        let current = mod_profile_value_info(scope, def).map(|v| v.value);
+        changed |= mod_value_control(
+            ui,
+            scope,
+            def,
+            current.as_deref(),
+            &baseline,
+            baseline_label(scope, source),
+            width,
+        );
+    }
     changed
 }
 
@@ -2367,7 +2375,10 @@ fn mod_value_control(
     match def.kind {
         OptionKind::Enum => {
             if let Some((false_choice, true_choice)) = toggle_choices(&def.choices) {
-                for choice in ordered_toggle_choices(false_choice, true_choice) {
+                for choice in ordered_toggle_choices(false_choice, true_choice)
+                    .into_iter()
+                    .rev()
+                {
                     let selected = toggle_selected(&value, &choice);
                     if ui
                         .add(
@@ -2460,6 +2471,18 @@ fn mod_value_control(
             };
             let slider_w = (width - 132.0).clamp(64.0, 130.0);
             ui.spacing_mut().slider_width = slider_w;
+            let text_decimals = numeric_text_decimals(def.decimals);
+            if ui
+                .add(
+                    DragValue::new(&mut val)
+                        .range(min..=max)
+                        .speed(speed)
+                        .max_decimals(text_decimals as usize),
+                )
+                .changed()
+            {
+                changed |= set_mod_option_value(scope, def, &format_number(val, text_decimals));
+            }
             if ui
                 .add(
                     Slider::new(&mut val, min..=max)
@@ -2472,18 +2495,6 @@ fn mod_value_control(
                 .changed()
             {
                 changed |= set_mod_option_value(scope, def, &format_number(val, def.decimals));
-            }
-            let text_decimals = numeric_text_decimals(def.decimals);
-            if ui
-                .add(
-                    DragValue::new(&mut val)
-                        .range(min..=max)
-                        .speed(speed)
-                        .max_decimals(text_decimals as usize),
-                )
-                .changed()
-            {
-                changed |= set_mod_option_value(scope, def, &format_number(val, text_decimals));
             }
         }
         OptionKind::Text => {
@@ -2505,16 +2516,16 @@ fn mod_value_control(
         }
         OptionKind::Color => {
             let mut rgb = parse_color(&value).unwrap_or([0, 0, 0]);
-            let resp = egui::color_picker::color_edit_button_srgb(ui, &mut rgb);
-            if resp.changed() {
-                let formatted = format!("{:02x} {:02x} {:02x}", rgb[0], rgb[1], rgb[2]);
-                changed |= set_mod_option_value(scope, def, &formatted);
-            }
             ui.label(
                 RichText::new(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]))
                     .font(theme::mono(11.5))
                     .color(TEXT_MUTED),
             );
+            let resp = egui::color_picker::color_edit_button_srgb(ui, &mut rgb);
+            if resp.changed() {
+                let formatted = format!("{:02x} {:02x} {:02x}", rgb[0], rgb[1], rgb[2]);
+                changed |= set_mod_option_value(scope, def, &formatted);
+            }
         }
     }
     changed
@@ -2849,6 +2860,16 @@ fn wad_option_row(ui: &mut Ui, scope: &mut OptionsScope, cvar: &WadCvar) -> bool
         };
         let baseline_for_edit = baseline.clone();
         let mut control_block = |ui: &mut Ui| {
+            if modified {
+                let tooltip = format!("Reset to {}", baseline_note);
+                if reset_button(ui, scope, &tooltip) {
+                    if has_known_baseline {
+                        changed |= reset_option(scope, &cvar.cvar);
+                    } else {
+                        changed |= scope.edit.overrides.remove(&cvar.cvar).is_some();
+                    }
+                }
+            }
             let mut text = current.clone();
             let desired = (control_w - 42.0).clamp(150.0, 246.0);
             let resp = ui.add(
@@ -2874,21 +2895,11 @@ fn wad_option_row(ui: &mut Ui, scope: &mut OptionsScope, cvar: &WadCvar) -> bool
                     }
                 }
             }
-            if modified {
-                let tooltip = format!("Reset to {}", baseline_note);
-                if reset_button(ui, scope, &tooltip) {
-                    if has_known_baseline {
-                        changed |= reset_option(scope, &cvar.cvar);
-                    } else {
-                        changed |= scope.edit.overrides.remove(&cvar.cvar).is_some();
-                    }
-                }
-            }
         };
         if stacked {
             text_block(ui);
             ui.add_space(4.0);
-            ui.horizontal(|ui| control_block(ui));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| control_block(ui));
         } else {
             let text_w = (avail - control_w - 18.0).max(180.0);
             ui.horizontal_top(|ui| {
@@ -2901,7 +2912,7 @@ fn wad_option_row(ui: &mut Ui, scope: &mut OptionsScope, cvar: &WadCvar) -> bool
                     Layout::top_down(Align::Min),
                     |ui| {
                         ui.set_width(control_w);
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             control_block(ui);
                         });
                     },
@@ -3066,6 +3077,14 @@ fn custom_override_row(ui: &mut Ui, scope: &mut OptionsScope, key: &str, value: 
             );
         };
         let mut control_block = |ui: &mut Ui| {
+            if ui
+                .add(IconBtn::ghost(Icon::Trash).size(28.0))
+                .on_hover_text("Remove this custom override")
+                .clicked()
+            {
+                scope.edit.overrides.remove(key);
+                changed = true;
+            }
             let desired = (control_w - 42.0).clamp(150.0, 246.0);
             let resp = ui.add(
                 TextEdit::singleline(&mut text)
@@ -3081,19 +3100,11 @@ fn custom_override_row(ui: &mut Ui, scope: &mut OptionsScope, key: &str, value: 
                     changed = true;
                 }
             }
-            if ui
-                .add(IconBtn::ghost(Icon::Trash).size(28.0))
-                .on_hover_text("Remove this custom override")
-                .clicked()
-            {
-                scope.edit.overrides.remove(key);
-                changed = true;
-            }
         };
         if stacked {
             text_block(ui);
             ui.add_space(4.0);
-            ui.horizontal(|ui| control_block(ui));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| control_block(ui));
         } else {
             let text_w = (avail - control_w - 18.0).max(180.0);
             ui.horizontal_top(|ui| {
@@ -3106,7 +3117,7 @@ fn custom_override_row(ui: &mut Ui, scope: &mut OptionsScope, key: &str, value: 
                     Layout::top_down(Align::Min),
                     |ui| {
                         ui.set_width(control_w);
-                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             control_block(ui);
                         });
                     },
