@@ -11,9 +11,10 @@ WADlock is written in Rust with `egui`/`eframe` as a single native binary — no
 - **UZDoom engine management** — install UZDoom per-user from Flathub or download the official AppImage after SHA-256 verification; also detects and uses an existing `uzdoom` binary.
 - **Game WADs and mods** — install Freedoom (Phase 2, Phase 1, FreeDM) with hash verification, import IWADs you own, and manage WAD, PK3/ZIP, PK7 and DeHackEd mods per profile.
 - **Profiles and load order** — enable, disable, reorder and suggest a load order (maps → resources → gameplay/conversions → DeHackEd), with layered per-profile UZDoom configs and per-profile saves.
-- **Compatibility checks** — background checks for missing or invalid files, mixed map families, IWAD/GAMEINFO mismatches, overlapping actors/resources and detected maps. Results (plus discovered mod options) are cached per profile on disk and only rescanned when the loadout or files change, so reopening large mod packs stays instant.
+- **Compatibility checks** — background checks for missing or invalid files, mixed map families, IWAD/GAMEINFO mismatches, overlapping actors/resources and detected maps. Results (plus discovered mod options and mod key actions) are cached per profile on disk and only rescanned when the loadout or files change, so reopening large mod packs stays instant.
 - **Layered UZDoom configs** — WADlock keeps an immutable vanilla UZDoom 5.0.4 baseline and layers **Global defaults** then **profile settings** on top, writing a fresh per-profile runtime config before each launch. In-game changes saved by UZDoom are diffed against what was launched and synced back into that profile as **In-game** values, so edit → play → edit works in both directions and profiles never pollute each other's config. **Reset to Global** removes the profile layer again.
 - **Full options browser** — edit all 538 bundled UZDoom 5.0.4 options, saved game/mod config entries, unlimited custom cvars and auto-discovered **mod options** such as Project Brutality's settings. Every row has a clear baseline: **Global** (your UZDoom Options default) or **Default** (stock vanilla engine/mod value).
+- **Key bindings** — customize keyboard, mouse and gamepad bindings for **Global defaults** and each profile with the same vanilla → Global → profile/in-game hierarchy. A dedicated **Keymap** tab and the options browser's **Key bindings** category support press-to-capture rebinding, unbinding, resetting, custom console commands and auto-discovered mod key actions from `KEYCONF` lumps (Project Brutality, Ashes 2063, …).
 - **Automatic artwork** — generates a 1280×720 banner and 512×512 icon from enabled mods, then the IWAD. Reads Doom `TITLEPIC`/`M_DOOM*` artwork, including nested mod assets such as Project Brutality's logo, and can compose a banner from a mod logo when no title picture exists. Custom images can be selected manually.
 - **Clean desktop integration** — Start from the Library spotlight/profile cards, the quick-launch sidebar, CLI or a validated `.desktop` shortcut. No shell is used when launching.
 - **Accessible, polished UI** — UZDoom cyan theme, keyboard focus rings, clear disabled states, accent scrollbars, responsive layouts and clear search/filter controls.
@@ -30,7 +31,7 @@ WADlock is written in Rust with `egui`/`eframe` as a single native binary — no
          -savedir <profile>/saves [+cvar value ...] [+map MAP01] [extra args]
 ```
 
-Options set in the browser become launch-time `+cvar value` pairs; profile overrides layer over global defaults. Game output and the exact command are written to WADlock's launch log. Compatibility checks run in the background so opening large mod archives stays responsive.
+Options set in the browser become launch-time `+cvar value` pairs, while key bindings are written into the per-profile layered UZDoom config; profile overrides layer over global defaults in both cases. Game output and the exact command are written to WADlock's launch log. Compatibility checks run in the background so opening large mod archives stays responsive.
 
 ## Install (source-only)
 
@@ -76,7 +77,7 @@ wadlock --version          Print version
 wadlock --help             Show help
 ```
 
-On first run, the setup wizard can install an engine, install Freedoom and create a first profile. After that, manage engines/WADs in **Engine & WADs**, build profiles from **Library → New profile**, and edit options in **UZDoom Options** or a profile's **All options** tab.
+On first run, the setup wizard can install an engine, install Freedoom and create a first profile. After that, manage engines/WADs in **Engine & WADs**, build profiles from **Library → New profile**, and edit options in **UZDoom Options** or a profile's **All options** tab, and edit controls in a profile's **Keymap** tab or **UZDoom Options → Key bindings**.
 
 ### Where WADlock keeps files
 

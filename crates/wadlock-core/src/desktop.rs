@@ -253,6 +253,7 @@ mod tests {
             last_played: None,
             playtime_secs: 0,
             ingame_cvars: Default::default(),
+            ingame_bindings: Default::default(),
         }
     }
 

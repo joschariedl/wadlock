@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
 use crate::catalog::OptionKind;
+use crate::keymap::{self, ModKeybindAction, ModKeybindSource};
 use crate::model::{ModEntry, ModKind};
 use crate::settings::validate_cvar_name;
 use crate::wad::read_lump_limited;
@@ -22,7 +23,9 @@ use crate::wad::read_lump_limited;
 const MAX_CVARINFO_BYTES: usize = 512 * 1024;
 const MAX_MENUDEF_BYTES: usize = 2 * 1024 * 1024;
 const MAX_LANGUAGE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_KEYCONF_BYTES: usize = 512 * 1024;
 const MAX_LANGUAGE_FILES: usize = 24;
+const MAX_KEYCONF_FILES: usize = 16;
 const MAX_ZIP_ENTRIES: usize = 200_000;
 
 /// One mod-defined option, in a form the options browser can render.
@@ -58,7 +61,16 @@ pub struct ModOptionSource {
 /// Scan enabled WAD/PK3/ZIP mods and return their declared custom options.
 /// Missing or unreadable files are skipped; PK7 is not inspected.
 pub fn discover_mod_options(mods: &[ModEntry]) -> Vec<ModOptionSource> {
+    discover_mod_configuration(mods).0
+}
+
+/// Scan enabled WAD/PK3/ZIP mods once for both CVARINFO/MENUDEF options and
+/// KEYCONF key-binding actions.
+pub fn discover_mod_configuration(
+    mods: &[ModEntry],
+) -> (Vec<ModOptionSource>, Vec<ModKeybindSource>) {
     let mut out = Vec::new();
+    let mut out_keybinds = Vec::new();
     let mut claimed_cvars: HashSet<String> = HashSet::new();
 
     for entry in mods {
@@ -83,25 +95,34 @@ pub fn discover_mod_options(mods: &[ModEntry]) -> Vec<ModOptionSource> {
         // presentation so the profile override is only shown once. Flag rows
         // within the current mod share their underlying cvar and are all kept.
         options.retain(|option| !claimed_cvars.contains(&option.cvar.to_ascii_lowercase()));
-        if options.is_empty() {
-            continue;
+        if !options.is_empty() {
+            for option in &options {
+                claimed_cvars.insert(option.cvar.to_ascii_lowercase());
+            }
+            out.push(ModOptionSource {
+                mod_name: entry.display_name(),
+                mod_path: entry.path.clone(),
+                options,
+            });
         }
-        for option in &options {
-            claimed_cvars.insert(option.cvar.to_ascii_lowercase());
+        let actions =
+            parse_keyconf_actions(&entry.display_name(), &texts.keyconf, &texts.languages);
+        if !actions.is_empty() {
+            out_keybinds.push(ModKeybindSource {
+                mod_name: entry.display_name(),
+                mod_path: entry.path.clone(),
+                actions,
+            });
         }
-        out.push(ModOptionSource {
-            mod_name: entry.display_name(),
-            mod_path: entry.path.clone(),
-            options,
-        });
     }
-    out
+    (out, out_keybinds)
 }
 
 struct ModTexts {
     cvarinfo: Vec<String>,
     menudef: Vec<String>,
     languages: Vec<String>,
+    keyconf: Vec<String>,
 }
 
 fn read_wad_texts(path: &Path) -> Option<ModTexts> {
@@ -117,13 +138,18 @@ fn read_wad_texts(path: &Path) -> Option<ModTexts> {
         .ok()
         .flatten()
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-    if cvarinfo.is_none() && menudef.is_none() && language.is_none() {
+    let keyconf = read_lump_limited(path, "KEYCONF", MAX_KEYCONF_BYTES)
+        .ok()
+        .flatten()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    if cvarinfo.is_none() && menudef.is_none() && language.is_none() && keyconf.is_none() {
         return None;
     }
     Some(ModTexts {
         cvarinfo: cvarinfo.into_iter().collect(),
         menudef: menudef.into_iter().collect(),
         languages: language.into_iter().collect(),
+        keyconf: keyconf.into_iter().collect(),
     })
 }
 
@@ -137,6 +163,7 @@ fn read_zip_texts(path: &Path) -> Option<ModTexts> {
     let mut cvar_indices = Vec::new();
     let mut menu_indices = Vec::new();
     let mut language_indices = Vec::new();
+    let mut keyconf_indices = Vec::new();
     for i in 0..archive.len() {
         let Ok(entry) = archive.by_index(i) else {
             continue;
@@ -157,9 +184,18 @@ fn read_zip_texts(path: &Path) -> Option<ModTexts> {
             && language_indices.len() < MAX_LANGUAGE_FILES
         {
             language_indices.push(i);
+        } else if (base == "keyconf" || base.starts_with("keyconf."))
+            && entry.size() <= MAX_KEYCONF_BYTES as u64
+            && keyconf_indices.len() < MAX_KEYCONF_FILES
+        {
+            keyconf_indices.push(i);
         }
     }
-    if cvar_indices.is_empty() && menu_indices.is_empty() && language_indices.is_empty() {
+    if cvar_indices.is_empty()
+        && menu_indices.is_empty()
+        && language_indices.is_empty()
+        && keyconf_indices.is_empty()
+    {
         return None;
     }
 
@@ -167,11 +203,13 @@ fn read_zip_texts(path: &Path) -> Option<ModTexts> {
         cvarinfo: Vec::new(),
         menudef: Vec::new(),
         languages: Vec::new(),
+        keyconf: Vec::new(),
     };
     for (indices, limit, dest) in [
         (cvar_indices, MAX_CVARINFO_BYTES, &mut texts.cvarinfo),
         (menu_indices, MAX_MENUDEF_BYTES, &mut texts.menudef),
         (language_indices, MAX_LANGUAGE_BYTES, &mut texts.languages),
+        (keyconf_indices, MAX_KEYCONF_BYTES, &mut texts.keyconf),
     ] {
         for i in indices {
             if let Some(text) = read_zip_entry_text(&mut archive, i, limit) {
@@ -258,6 +296,162 @@ struct MenuBlock {
 struct ParsedMenuDef {
     choices: HashMap<String, Vec<RawChoice>>,
     menus: Vec<MenuBlock>,
+}
+
+fn keyconf_tokens(input: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_string = false;
+    let mut escape = false;
+    for ch in input.chars() {
+        if in_string {
+            if escape {
+                match ch {
+                    'n' => current.push('\n'),
+                    't' => current.push('\t'),
+                    '"' => current.push('"'),
+                    '\\' => current.push('\\'),
+                    other => {
+                        current.push('\\');
+                        current.push(other);
+                    }
+                }
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            } else {
+                current.push(ch);
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        current.push(ch);
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn parse_keyconf_actions(
+    mod_name: &str,
+    keyconf_texts: &[String],
+    language_texts: &[String],
+) -> Vec<ModKeybindAction> {
+    if keyconf_texts.is_empty() {
+        return Vec::new();
+    }
+    let mut language: HashMap<String, String> = HashMap::new();
+    for text in language_texts {
+        parse_language(text, &mut language);
+    }
+    let mut out: Vec<ModKeybindAction> = Vec::new();
+    let mut current_group: Option<String> = None;
+    for text in keyconf_texts {
+        let cleaned = strip_comments(text);
+        for line in cleaned.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let tokens = keyconf_tokens(line);
+            if tokens.is_empty() {
+                continue;
+            }
+            match tokens[0].to_ascii_lowercase().as_str() {
+                "addkeysection" => {
+                    if tokens.len() >= 2 {
+                        let title = resolve_text(&tokens[1], &language);
+                        current_group = Some(if title.is_empty() {
+                            mod_name.to_string()
+                        } else {
+                            title
+                        });
+                    }
+                }
+                "addmenukey" => {
+                    if tokens.len() < 3 {
+                        continue;
+                    }
+                    let label = resolve_text(&tokens[1], &language);
+                    let command = tokens[2..].join(" ");
+                    let command = command.trim();
+                    if command.is_empty() {
+                        continue;
+                    }
+                    let group = current_group
+                        .clone()
+                        .unwrap_or_else(|| mod_name.to_string());
+                    if let Some(existing) = out
+                        .iter_mut()
+                        .find(|action| keymap::commands_equal(&action.command, command))
+                    {
+                        if !label.is_empty() {
+                            existing.label = label;
+                        }
+                        continue;
+                    }
+                    out.push(ModKeybindAction {
+                        label: if label.is_empty() {
+                            command.to_string()
+                        } else {
+                            label
+                        },
+                        command: command.to_string(),
+                        group,
+                        default_key: None,
+                    });
+                }
+                "defaultbind" => {
+                    if tokens.len() < 3 {
+                        continue;
+                    }
+                    let Some(key) = keymap::key_id_from_config(&tokens[1]) else {
+                        continue;
+                    };
+                    let command = tokens[2..].join(" ");
+                    let command = command.trim();
+                    if command.is_empty() {
+                        continue;
+                    }
+                    if let Some(existing) = out
+                        .iter_mut()
+                        .find(|action| keymap::commands_equal(&action.command, command))
+                    {
+                        if existing.default_key.is_none() {
+                            existing.default_key = Some(key);
+                        }
+                    } else {
+                        let group = current_group
+                            .clone()
+                            .unwrap_or_else(|| mod_name.to_string());
+                        out.push(ModKeybindAction {
+                            label: command.to_string(),
+                            command: command.to_string(),
+                            group,
+                            default_key: Some(key),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 fn parse_mod_texts(
@@ -1458,6 +1652,57 @@ TIP_PB_SIMPLE = "Simplify the monster behaviours.";
         assert_eq!(discovered[0].mod_name, "Cool Mod");
         assert!(discovered[0].options.iter().any(|o| o.cvar == "cool_mode"));
         assert!(discovered[0].options.iter().any(|o| o.cvar == "cool_level"));
+    }
+
+    #[test]
+    fn discovers_mod_keybinds_and_resolves_language_labels() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keys.wad");
+        let lumps: [(&str, &[u8]); 3] = [
+            (
+                "KEYCONF",
+                b"addkeysection \"Test Mod\" TestMod\n\
+                  addmenukey \"$PB_SPECIAL\" +special\n\
+                  alias +special \"event special\"\n\
+                  defaultbind U +special\n\
+                  addmenukey \"Kick\" +Kick\n\
+                  defaultbind Q +Kick\n\
+                  defaultbind L \"netevent EV_ClearGore\"\n",
+            ),
+            (
+                "LANGUAGE",
+                b"[enu default]\nPB_SPECIAL = \"Special attack\";\n",
+            ),
+            ("CVARINFO", b"user bool unused = false;\n"),
+        ];
+        write_wad(&path, &lumps);
+        let mods = vec![ModEntry {
+            path: path.clone(),
+            enabled: true,
+            kind: ModKind::Wad,
+            title: Some("Key Mod".into()),
+            sha256: None,
+            size: 0,
+            note: String::new(),
+        }];
+        let (_options, keybinds) = discover_mod_configuration(&mods);
+        assert_eq!(keybinds.len(), 1);
+        let actions = &keybinds[0].actions;
+        let special = actions
+            .iter()
+            .find(|a| a.command == "+special")
+            .expect("special action");
+        assert_eq!(special.label, "Special attack");
+        assert_eq!(special.group, "Test Mod");
+        assert_eq!(special.default_key.as_deref(), Some("u"));
+        let kick = actions.iter().find(|a| a.command == "+Kick").unwrap();
+        assert_eq!(kick.label, "Kick");
+        assert_eq!(kick.default_key.as_deref(), Some("q"));
+        let clear = actions
+            .iter()
+            .find(|a| a.command == "netevent EV_ClearGore")
+            .unwrap();
+        assert_eq!(clear.default_key.as_deref(), Some("l"));
     }
 
     fn write_wad(path: &Path, lumps: &[(&str, &[u8])]) {

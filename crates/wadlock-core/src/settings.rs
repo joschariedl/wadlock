@@ -79,6 +79,7 @@ pub fn validate_settings(settings: &GameSettings) -> Vec<String> {
     {
         errors.push("Unknown texture filter value.".to_string());
     }
+    errors.extend(crate::keymap::validate_keymap(&settings.keymap));
     // Generic options-browser overrides.
     for (name, value) in &settings.overrides {
         if !validate_cvar_name(name) {

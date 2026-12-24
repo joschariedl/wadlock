@@ -16,6 +16,7 @@ use wadlock_core::compat::{self, CompatibilityReport};
 use wadlock_core::desktop;
 use wadlock_core::download::{self, FreedoomWad, UzdoomRelease};
 use wadlock_core::engine::{self, ResolvedEngine};
+use wadlock_core::keymap::{BindingKind, ModKeybindSource};
 use wadlock_core::launch;
 use wadlock_core::library;
 use wadlock_core::mod_options::{self, ModOptionSource};
@@ -72,14 +73,16 @@ pub enum View {
 pub enum DetailTab {
     Loadout,
     Launch,
+    Keymap,
     Options,
     Artwork,
 }
 
 impl DetailTab {
-    pub const ALL: [DetailTab; 4] = [
+    pub const ALL: [DetailTab; 5] = [
         DetailTab::Loadout,
         DetailTab::Launch,
+        DetailTab::Keymap,
         DetailTab::Options,
         DetailTab::Artwork,
     ];
@@ -87,6 +90,7 @@ impl DetailTab {
         match self {
             Self::Loadout => "Loadout",
             Self::Launch => "Launch & desktop",
+            Self::Keymap => "Keymap",
             Self::Options => "All options",
             Self::Artwork => "Artwork",
         }
@@ -95,6 +99,7 @@ impl DetailTab {
         match self {
             Self::Loadout => Icon::Library,
             Self::Launch => Icon::Desktop,
+            Self::Keymap => Icon::Keyboard,
             Self::Options => Icon::Options,
             Self::Artwork => Icon::Picture,
         }
@@ -174,6 +179,16 @@ impl Default for OnboardingState {
     }
 }
 
+/// A pending key capture for rebinding an action in the keymap editor.
+#[derive(Debug, Clone)]
+pub struct KeymapCapture {
+    pub kind: BindingKind,
+    pub command: String,
+    pub action_label: String,
+    pub replace_key: Option<String>,
+    pub started_frame: u64,
+}
+
 /// Transient state for the full UZDoom options browser.
 pub struct OptionsUiState {
     /// Selected catalog category id (or "wad" for WAD & custom options).
@@ -186,6 +201,13 @@ pub struct OptionsUiState {
     pub custom_name: String,
     pub custom_value: String,
     pub custom_error: Option<String>,
+    /// Keymap editor transient state.
+    pub keymap_capture: Option<KeymapCapture>,
+    pub keymap_custom_open: bool,
+    pub keymap_custom_kind: BindingKind,
+    pub keymap_custom_key: String,
+    pub keymap_custom_command: String,
+    pub keymap_custom_error: Option<String>,
 }
 
 impl Default for OptionsUiState {
@@ -198,6 +220,12 @@ impl Default for OptionsUiState {
             custom_name: String::new(),
             custom_value: String::new(),
             custom_error: None,
+            keymap_capture: None,
+            keymap_custom_open: false,
+            keymap_custom_kind: BindingKind::Game,
+            keymap_custom_key: String::new(),
+            keymap_custom_command: String::new(),
+            keymap_custom_error: None,
         }
     }
 }
@@ -296,6 +324,8 @@ struct ReportCache {
     /// Mod-defined options discovered from the enabled mods in the same
     /// background scan (CVARINFO/MENUDEF/LANGUAGE).
     mod_options: Vec<ModOptionSource>,
+    /// Mod-defined key actions discovered from enabled mods' KEYCONF lumps.
+    mod_keybinds: Vec<ModKeybindSource>,
 }
 
 /// A background profile scan (compatibility + mod options). Reading large mod
@@ -304,7 +334,11 @@ struct ReportCache {
 struct PendingReport {
     profile_id: String,
     key: u64,
-    receiver: mpsc::Receiver<(CompatibilityReport, Vec<ModOptionSource>)>,
+    receiver: mpsc::Receiver<(
+        CompatibilityReport,
+        Vec<ModOptionSource>,
+        Vec<ModKeybindSource>,
+    )>,
 }
 
 /// Result of asking for a profile's compatibility report.
@@ -678,7 +712,7 @@ impl WadlockApp {
             .map(|pending| pending.receiver.try_recv());
         match polled {
             None | Some(Err(TryRecvError::Empty)) => {}
-            Some(Ok((report, mod_options))) => {
+            Some(Ok((report, mod_options, mod_keybinds))) => {
                 if let Some(pending) = self.pending_report.take() {
                     let cached = compat::CachedReport {
                         version: compat::REPORT_CACHE_VERSION,
@@ -686,6 +720,7 @@ impl WadlockApp {
                         key: pending.key,
                         report: report.clone(),
                         mod_options: mod_options.clone(),
+                        mod_keybinds: mod_keybinds.clone(),
                     };
                     if let Err(err) = compat::save_cached_report(&self.paths, &cached) {
                         eprintln!("Could not write compatibility cache: {err:#}");
@@ -695,6 +730,7 @@ impl WadlockApp {
                         key: pending.key,
                         report,
                         mod_options,
+                        mod_keybinds,
                     });
                 }
             }
@@ -728,6 +764,7 @@ impl WadlockApp {
                 key,
                 report: cached.report,
                 mod_options: cached.mod_options,
+                mod_keybinds: cached.mod_keybinds,
             });
             return ReportState::Ready(report);
         }
@@ -757,8 +794,9 @@ impl WadlockApp {
                     iwad_info.as_ref(),
                     &checked,
                 );
-                let mod_options = mod_options::discover_mod_options(&profile_owned.mods);
-                let _ = sender.send((report, mod_options));
+                let (mod_options, mod_keybinds) =
+                    mod_options::discover_mod_configuration(&profile_owned.mods);
+                let _ = sender.send((report, mod_options, mod_keybinds));
                 ctx.request_repaint();
             });
         match spawned {
@@ -780,13 +818,15 @@ impl WadlockApp {
                     .and_then(|id| self.state.iwad(id));
                 let iwad_info = iwad.map(|w| inspect_mod(&w.path));
                 let report = compat::check_profile(profile, iwad, iwad_info.as_ref(), &checked);
-                let mod_options = mod_options::discover_mod_options(&profile.mods);
+                let (mod_options, mod_keybinds) =
+                    mod_options::discover_mod_configuration(&profile.mods);
                 let cached = compat::CachedReport {
                     version: compat::REPORT_CACHE_VERSION,
                     profile_id: profile.id.clone(),
                     key,
                     report: report.clone(),
                     mod_options: mod_options.clone(),
+                    mod_keybinds: mod_keybinds.clone(),
                 };
                 let _ = compat::save_cached_report(&self.paths, &cached);
                 self.report_cache = Some(ReportCache {
@@ -794,6 +834,7 @@ impl WadlockApp {
                     key,
                     report: report.clone(),
                     mod_options,
+                    mod_keybinds,
                 });
                 ReportState::Ready(report)
             }
@@ -809,6 +850,23 @@ impl WadlockApp {
             && cache.key == key
         {
             return (cache.mod_options.clone(), false);
+        }
+        let loading = self
+            .pending_report
+            .as_ref()
+            .is_some_and(|pending| pending.profile_id == profile.id && pending.key == key);
+        (Vec::new(), loading)
+    }
+
+    /// Mod-defined key actions from the profile's background scan, plus
+    /// whether that scan is still running.
+    pub(crate) fn mod_keybinds_for(&self, profile: &Profile) -> (Vec<ModKeybindSource>, bool) {
+        let key = self.report_key(profile);
+        if let Some(cache) = &self.report_cache
+            && cache.profile_id == profile.id
+            && cache.key == key
+        {
+            return (cache.mod_keybinds.clone(), false);
         }
         let loading = self
             .pending_report

@@ -14,12 +14,14 @@ use eframe::egui::{
     ScrollArea, Sense, Slider, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2,
 };
 use wadlock_core::catalog::{self, IniValues, ManagedField, OptionDef, OptionKind, WadCvar};
+use wadlock_core::keymap::{self, BindingKind, Keymap, ModKeybindSource};
 use wadlock_core::mod_options::{ModOptionDef, ModOptionSource};
 use wadlock_core::model::{GameFamily, GameSettings, Profile};
 use wadlock_core::settings::{validate_cvar_name, validate_cvar_value};
+use wadlock_core::sync;
 use wadlock_core::util;
 
-use crate::app::{OptionsUiState, WadlockApp};
+use crate::app::{KeymapCapture, OptionsUiState, WadlockApp};
 use crate::options::row_divider;
 use crate::theme::{self, *};
 use crate::widgets::{
@@ -28,6 +30,7 @@ use crate::widgets::{
 
 const MODS_CATEGORY: &str = "mods";
 const WAD_CATEGORY: &str = "wad";
+const KEYMAP_CATEGORY: &str = "keymap";
 
 /// Everything the explorer needs while editing either global defaults or one
 /// profile's settings.
@@ -53,6 +56,13 @@ struct OptionsScope {
     snapshot_path: std::path::PathBuf,
     /// Cvars whose profile value came from an in-game change (In-game badge).
     ingame_cvars: BTreeSet<String>,
+    /// Key bindings captured from in-game changes.
+    ingame_bindings: BTreeSet<String>,
+    /// Game family prefix for config sections / vanilla keymap defaults.
+    keymap_prefix: String,
+    /// Mod-defined key actions discovered from enabled mods' KEYCONF lumps.
+    mod_keybinds: Vec<ModKeybindSource>,
+    mod_keybinds_loading: bool,
     wad_cvars: Vec<WadCvar>,
     /// Custom options declared by the enabled mods (CVARINFO/MENUDEF/
     /// LANGUAGE), discovered by the profile's background scan.
@@ -91,7 +101,7 @@ impl WadlockApp {
                         ui.add_space(1.0);
                         ui.label(
                             RichText::new(
-                                "Every UZDoom engine, game, mod and custom option. Vanilla UZDoom defaults are the baseline; Global defaults override vanilla, and profile edits or In-game changes override Global until reset.",
+                                "Every UZDoom engine, game, mod and custom option plus key bindings. Vanilla UZDoom defaults are the baseline; Global defaults override vanilla, and profile edits or In-game changes override Global until reset.",
                             )
                             .font(theme::body(13.0))
                             .color(TEXT_FAINT),
@@ -356,6 +366,55 @@ impl WadlockApp {
         }
     }
 
+    /// Embedded "Keymap" tab in the profile detail page. Uses the same
+    /// layered keymap model as the Key bindings category in the options
+    /// browser and Global defaults.
+    pub(crate) fn detail_keymap(&mut self, ui: &mut Ui, profile: &Profile) {
+        let mut scope = self.build_options_scope(Some(profile.id.clone()));
+        let mut local_ui = std::mem::take(&mut self.ui.options);
+
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Key bindings")
+                        .font(theme::display(23.0))
+                        .color(TEXT),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let changed = keymap_changed_count(&scope);
+                    ui.label(
+                        RichText::new(format!("{changed} changed"))
+                            .font(theme::semibold(12.5))
+                            .color(if changed > 0 { HIGHLIGHT } else { TEXT_FAINT }),
+                    );
+                });
+            });
+            ui.add_space(1.0);
+            ui.add(
+                Label::new(
+                    RichText::new(if scope.inherit_global {
+                        "Vanilla UZDoom bindings are the baseline, overridden by your Global defaults. Profile edits and In-game changes override Global; Reset to Global restores the inherited binding. Mod actions declared in enabled mods' KEYCONF lumps appear automatically below. Changes save automatically."
+                    } else {
+                        "Use global settings as base is off for this profile, so vanilla UZDoom bindings are the baseline. Profile edits and In-game changes override them; reset one to return to the vanilla binding. Mod actions declared in enabled mods' KEYCONF lumps appear automatically below. Changes save automatically."
+                    })
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+            ui.add_space(10.0);
+            keymap_toolbar(ui, &mut local_ui, &scope);
+        });
+        ui.add_space(12.0);
+
+        let changed = keymap_content(ui, &mut scope, &mut local_ui, false, false);
+        self.ui.options = local_ui;
+        if changed {
+            self.commit_options_scope(&scope);
+        }
+    }
+
     // ── Scope construction & persistence ──────────────────────────────────
 
     fn build_options_scope(&self, profile_id: Option<String>) -> OptionsScope {
@@ -377,6 +436,7 @@ impl WadlockApp {
             let ini = read_ini(&config_path);
             let wad_cvars = catalog::wad_section_cvars(&ini, prefix);
             let (mod_options, mod_options_loading) = self.mod_options_for(&profile);
+            let (mod_keybinds, mod_keybinds_loading) = self.mod_keybinds_for(&profile);
             OptionsScope {
                 profile_id: Some(profile.id.clone()),
                 title: profile.title.clone(),
@@ -388,9 +448,13 @@ impl WadlockApp {
                 config_path,
                 ini,
                 game_prefix: Some(prefix.to_string()),
+                keymap_prefix: prefix.to_string(),
                 snapshot_path,
                 ingame_cvars: profile.ingame_cvars.clone(),
+                ingame_bindings: profile.ingame_bindings.clone(),
                 wad_cvars,
+                mod_keybinds,
+                mod_keybinds_loading,
                 mod_options,
                 mod_options_loading,
             }
@@ -409,9 +473,13 @@ impl WadlockApp {
                 config_path,
                 ini,
                 game_prefix: None,
+                keymap_prefix: "doom".to_string(),
                 snapshot_path: std::path::PathBuf::new(),
                 ingame_cvars: BTreeSet::new(),
+                ingame_bindings: BTreeSet::new(),
                 wad_cvars,
+                mod_keybinds: Vec::new(),
+                mod_keybinds_loading: false,
                 mod_options: Vec::new(),
                 mod_options_loading: false,
             }
@@ -422,12 +490,14 @@ impl WadlockApp {
         if let Some(profile_id) = &scope.profile_id {
             if let Some(profile) = self.state.profile_mut(profile_id) {
                 let settings_changed = profile.settings != scope.edit;
-                let markers_changed =
-                    !scope.is_global && profile.ingame_cvars != scope.ingame_cvars;
+                let markers_changed = !scope.is_global
+                    && (profile.ingame_cvars != scope.ingame_cvars
+                        || profile.ingame_bindings != scope.ingame_bindings);
                 if settings_changed || markers_changed {
                     profile.settings = scope.edit.clone();
                     if !scope.is_global {
                         profile.ingame_cvars = scope.ingame_cvars.clone();
+                        profile.ingame_bindings = scope.ingame_bindings.clone();
                     }
                     profile.touch();
                     self.dirty();
@@ -476,6 +546,14 @@ fn clear_saved_profile_cvar(scope: &mut OptionsScope, cvar: &str) -> bool {
 fn clear_ingame_marker(scope: &mut OptionsScope, cvar: &str) {
     if !scope.is_global {
         scope.ingame_cvars.remove(&cvar.to_ascii_lowercase());
+    }
+}
+
+fn clear_ingame_binding_marker(scope: &mut OptionsScope, kind: BindingKind, key: &str) {
+    if !scope.is_global {
+        scope
+            .ingame_bindings
+            .remove(&keymap::binding_marker(kind, key));
     }
 }
 
@@ -574,7 +652,8 @@ fn search_field(ui: &mut Ui, text: &mut String, width: f32) {
                         .frame(Frame::NONE)
                         .align(Align2::LEFT_CENTER)
                         .hint_text(
-                            RichText::new("Search options, cvars, descriptions").color(TEXT_FAINT),
+                            RichText::new("Search options, cvars, keys, descriptions")
+                                .color(TEXT_FAINT),
                         )
                         .font(theme::body(13.5))
                         .desired_width(width)
@@ -621,6 +700,12 @@ fn category_entries(scope: &OptionsScope) -> Vec<CategoryEntry> {
             total: indices.len(),
         });
     }
+    out.push(CategoryEntry {
+        id: KEYMAP_CATEGORY.to_string(),
+        name: "Key bindings".to_string(),
+        changed: keymap_changed_count(scope),
+        total: keymap_total_count(scope),
+    });
     if scope.profile_id.is_some() {
         out.push(CategoryEntry {
             id: MODS_CATEGORY.to_string(),
@@ -807,6 +892,10 @@ fn truncate_fit(painter: &egui::Painter, text: &str, font: egui::FontId, max_wid
 
 fn options_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiState) -> bool {
     let mut changed = false;
+    if opt_ui.keymap_capture.is_some() {
+        let baseline = keymap_baseline(scope);
+        changed |= process_keymap_capture(ui, scope, opt_ui, &baseline);
+    }
     let effective = match &scope.global {
         Some(global) if scope.inherit_global => global.overlay(&scope.edit),
         _ => scope.edit.clone(),
@@ -825,10 +914,15 @@ fn options_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUi
 
     let query = opt_ui.search.trim().to_lowercase();
     if !query.is_empty() {
-        return options_search_results(ui, scope, opt_ui, &query);
+        changed |= options_search_results(ui, scope, opt_ui, &query);
+        return changed;
     }
 
     let cat = catalog::catalog();
+    if opt_ui.category == KEYMAP_CATEGORY {
+        changed |= keymap_content(ui, scope, opt_ui, true, true);
+        return changed;
+    }
     if opt_ui.category == MODS_CATEGORY {
         if scope.profile_id.is_some() {
             changed |= mods_content(ui, scope, opt_ui);
@@ -913,7 +1007,9 @@ fn validate_cvar_settings(settings: &GameSettings) -> Vec<String> {
 
 fn content_breadcrumb(ui: &mut Ui, scope: &OptionsScope, opt_ui: &OptionsUiState) {
     let cat = catalog::catalog();
-    let category_name = if opt_ui.category == MODS_CATEGORY {
+    let category_name = if opt_ui.category == KEYMAP_CATEGORY {
+        "Key bindings".to_string()
+    } else if opt_ui.category == MODS_CATEGORY {
         "Mod options".to_string()
     } else if opt_ui.category == WAD_CATEGORY {
         "WAD & custom".to_string()
@@ -1021,8 +1117,21 @@ fn options_search_results(
                 .map(|def| (source.mod_name.clone(), def))
         })
         .collect();
-    total_matches +=
-        catalog_matches.len() + wad_matches.len() + custom_matches.len() + mod_matches.len();
+    let keymap_baseline_map = keymap_baseline(scope);
+    let keymap_effective_map = keymap_effective(scope, &keymap_baseline_map);
+    let keymap_matches: Vec<KeymapActionRow> = keymap_actions(scope)
+        .into_iter()
+        .filter(|row| keymap_row_matches(row, query, &keymap_baseline_map, &keymap_effective_map))
+        .filter(|row| {
+            !opt_ui.modified_only
+                || keymap_row_modified(row, &keymap_baseline_map, &keymap_effective_map)
+        })
+        .collect();
+    total_matches += catalog_matches.len()
+        + wad_matches.len()
+        + custom_matches.len()
+        + mod_matches.len()
+        + keymap_matches.len();
 
     content_breadcrumb(ui, scope, opt_ui);
     card_frame().show(ui, |ui| {
@@ -1072,7 +1181,7 @@ fn options_search_results(
                 ui.add_space(2.0);
                 ui.label(
                     RichText::new(
-                        "Try a shorter word or a cvar name like vid_vsync, snd_musicvolume or cl_run. If Changed only is on, turn it off to search all options.",
+                        "Try a shorter word or a name like vid_vsync, snd_musicvolume, +forward or Kick. If Changed only is on, turn it off to search all options.",
                     )
                     .font(theme::body(13.0))
                     .color(TEXT_FAINT),
@@ -1105,6 +1214,12 @@ fn options_search_results(
     if !mod_matches.is_empty() {
         search_section_heading(ui, &format!("Mod options  ·  {}", mod_matches.len()));
         changed |= render_mod_search_results(ui, scope, &mod_matches);
+    }
+
+    // Key bindings.
+    if !keymap_matches.is_empty() {
+        search_section_heading(ui, &format!("Key bindings  ·  {}", keymap_matches.len()));
+        changed |= render_keymap_groups(ui, scope, &keymap_matches, opt_ui, &keymap_baseline_map);
     }
 
     // WAD / mod config options.
@@ -3659,7 +3774,1025 @@ fn total_changed_count(scope: &OptionsScope) -> usize {
         .keys()
         .filter(|key| !cat.has_cvar(key))
         .count();
-    catalog_changed + other_overrides
+    catalog_changed + other_overrides + keymap_changed_count(scope)
+}
+
+// ── Keymap editor ──────────────────────────────────────────────────────────
+
+#[derive(Clone)]
+struct KeymapActionRow {
+    kind: BindingKind,
+    command: String,
+    label: String,
+    group: String,
+    mod_default_key: Option<String>,
+    from_mod: bool,
+}
+
+fn keymap_baseline(scope: &OptionsScope) -> Keymap {
+    let mut base = sync::vanilla_keymap(&scope.keymap_prefix);
+    if !scope.is_global
+        && scope.inherit_global
+        && let Some(global) = &scope.global
+    {
+        base = base.overlaid(&global.keymap);
+    }
+    base
+}
+
+fn keymap_effective(scope: &OptionsScope, baseline: &Keymap) -> Keymap {
+    baseline.overlaid(&scope.edit.keymap)
+}
+
+fn keymap_actions(scope: &OptionsScope) -> Vec<KeymapActionRow> {
+    let mut rows: Vec<KeymapActionRow> = Vec::new();
+    let mut push_or_merge = |row: KeymapActionRow| {
+        if let Some(existing) = rows
+            .iter_mut()
+            .find(|r| r.kind == row.kind && keymap::commands_equal(&r.command, &row.command))
+        {
+            if row.from_mod {
+                if !existing.from_mod {
+                    existing.label = row.label;
+                    existing.group = row.group;
+                    existing.mod_default_key = row.mod_default_key;
+                    existing.from_mod = true;
+                } else if existing.mod_default_key.is_none() {
+                    existing.mod_default_key = row.mod_default_key;
+                }
+            }
+            return;
+        }
+        rows.push(row);
+    };
+    for action in keymap::builtin_key_actions() {
+        push_or_merge(KeymapActionRow {
+            kind: action.kind,
+            command: action.command.to_string(),
+            label: action.label.to_string(),
+            group: action.group.to_string(),
+            mod_default_key: None,
+            from_mod: false,
+        });
+    }
+    for source in &scope.mod_keybinds {
+        for action in &source.actions {
+            let group = if action.group.trim().is_empty()
+                || action.group.eq_ignore_ascii_case(&source.mod_name)
+            {
+                source.mod_name.clone()
+            } else {
+                format!("{} · {}", source.mod_name, action.group)
+            };
+            push_or_merge(KeymapActionRow {
+                kind: BindingKind::Game,
+                command: action.command.clone(),
+                label: action.label.clone(),
+                group,
+                mod_default_key: action.default_key.clone(),
+                from_mod: true,
+            });
+        }
+    }
+    // Any additional commands already present in the layers (for example
+    // hand-written cvars/config bindings or unknown mod commands) remain
+    // visible and editable as custom bindings.
+    let baseline = keymap_baseline(scope);
+    let effective = keymap_effective(scope, &baseline);
+    let mut commands = baseline.commands();
+    for command in effective.commands() {
+        if !commands.iter().any(|(kind, existing)| {
+            *kind == command.0 && keymap::commands_equal(existing, &command.1)
+        }) {
+            commands.push(command);
+        }
+    }
+    for (kind, command) in commands {
+        if rows
+            .iter()
+            .any(|r| r.kind == kind && keymap::commands_equal(&r.command, &command))
+        {
+            continue;
+        }
+        rows.push(KeymapActionRow {
+            kind,
+            label: command.clone(),
+            command,
+            group: "Custom bindings".to_string(),
+            mod_default_key: None,
+            from_mod: false,
+        });
+    }
+    rows
+}
+
+fn keymap_row_matches(
+    row: &KeymapActionRow,
+    query: &str,
+    baseline: &Keymap,
+    effective: &Keymap,
+) -> bool {
+    let query = query.to_lowercase();
+    if row.label.to_lowercase().contains(&query)
+        || row.command.to_lowercase().contains(&query)
+        || row.group.to_lowercase().contains(&query)
+        || row.kind.label().to_lowercase().contains(&query)
+    {
+        return true;
+    }
+    if let Some(key) = &row.mod_default_key
+        && keymap::display_key_label(key)
+            .to_lowercase()
+            .contains(&query)
+    {
+        return true;
+    }
+    let keys = baseline
+        .keys_for_command(row.kind, &row.command)
+        .into_iter()
+        .chain(effective.keys_for_command(row.kind, &row.command));
+    for key in keys {
+        if keymap::display_key_label(&key)
+            .to_lowercase()
+            .contains(&query)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn keymap_row_modified(row: &KeymapActionRow, baseline: &Keymap, effective: &Keymap) -> bool {
+    baseline.keys_for_command(row.kind, &row.command)
+        != effective.keys_for_command(row.kind, &row.command)
+}
+
+fn keymap_row_in_game(scope: &OptionsScope, row: &KeymapActionRow, baseline: &Keymap) -> bool {
+    if scope.is_global {
+        return false;
+    }
+    let mut keys: BTreeSet<String> = baseline
+        .keys_for_command(row.kind, &row.command)
+        .into_iter()
+        .collect();
+    if let Some(layer) = scope.edit.keymap.section(row.kind) {
+        for (key, command) in layer {
+            if keymap::commands_equal(command, &row.command)
+                || (command.is_empty()
+                    && baseline
+                        .get(row.kind, key)
+                        .is_some_and(|b| keymap::commands_equal(b, &row.command)))
+            {
+                keys.insert(key.clone());
+            }
+        }
+    }
+    keys.iter().any(|key| {
+        scope
+            .ingame_bindings
+            .contains(&keymap::binding_marker(row.kind, key))
+    })
+}
+
+fn keymap_changed_count(scope: &OptionsScope) -> usize {
+    let baseline = keymap_baseline(scope);
+    let effective = keymap_effective(scope, &baseline);
+    keymap_actions(scope)
+        .iter()
+        .filter(|row| keymap_row_modified(row, &baseline, &effective))
+        .count()
+}
+
+fn keymap_total_count(scope: &OptionsScope) -> usize {
+    keymap_actions(scope).len()
+}
+
+fn keymap_toolbar(ui: &mut Ui, opt_ui: &mut OptionsUiState, scope: &OptionsScope) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.spacing_mut().item_spacing.y = 8.0;
+        search_field(ui, &mut opt_ui.search, 260.0);
+        let changed = keymap_changed_count(scope);
+        let mut filter_label = "Changed only".to_string();
+        if opt_ui.modified_only {
+            filter_label = format!("Changed only ({changed})");
+        }
+        if ui
+            .add(
+                Btn::new(filter_label)
+                    .small()
+                    .height(34.0)
+                    .icon(if opt_ui.modified_only {
+                        Icon::Check
+                    } else {
+                        Icon::Options
+                    })
+                    .kind(if opt_ui.modified_only {
+                        BtnKind::Primary
+                    } else {
+                        BtnKind::Secondary
+                    }),
+            )
+            .on_hover_text("Show only actions whose keys differ from the baseline.")
+            .clicked()
+        {
+            opt_ui.modified_only = !opt_ui.modified_only;
+        }
+        if !opt_ui.search.is_empty()
+            && ui
+                .add(Btn::ghost("Clear search").small().height(34.0))
+                .clicked()
+        {
+            opt_ui.search.clear();
+        }
+        ui.label(
+            RichText::new(format!(
+                "{} changed  ·  {} actions  ·  {}",
+                changed,
+                keymap_total_count(scope),
+                if scope.is_global {
+                    "Global defaults".to_string()
+                } else if scope.inherit_global {
+                    "inheriting global".to_string()
+                } else {
+                    "profile only".to_string()
+                }
+            ))
+            .font(theme::body(12.0))
+            .color(TEXT_FAINT),
+        );
+    });
+}
+
+fn keymap_content(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    opt_ui: &mut OptionsUiState,
+    show_header: bool,
+    show_breadcrumb: bool,
+) -> bool {
+    let mut changed = false;
+    let baseline = keymap_baseline(scope);
+    if opt_ui.keymap_capture.is_some() {
+        changed |= process_keymap_capture(ui, scope, opt_ui, &baseline);
+    }
+    if show_breadcrumb {
+        content_breadcrumb(ui, scope, opt_ui);
+    }
+    if show_header {
+        let effective = keymap_effective(scope, &baseline);
+        let actions = keymap_actions(scope);
+        let changed_count = actions
+            .iter()
+            .filter(|row| keymap_row_modified(row, &baseline, &effective))
+            .count();
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Key bindings")
+                        .font(theme::display(24.0))
+                        .color(TEXT),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} changed  ·  {} actions",
+                            changed_count,
+                            actions.len()
+                        ))
+                        .font(theme::medium(12.5))
+                        .color(if changed_count > 0 {
+                            HIGHLIGHT
+                        } else {
+                            TEXT_FAINT
+                        }),
+                    );
+                });
+            });
+            ui.add_space(2.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Click a key chip to rebind it, use × to unbind, or press + Key and then the key or mouse button you want. Vanilla UZDoom bindings < Global defaults < profile and In-game changes. Mods that declare KEYCONF actions appear here automatically; use Custom binding for any other console command.",
+                    )
+                    .font(theme::body(13.0))
+                    .color(TEXT_MUTED),
+                )
+                .wrap(),
+            );
+        });
+        ui.add_space(14.0);
+    }
+    if opt_ui.keymap_capture.is_some() {
+        keymap_capture_banner(ui, opt_ui);
+        ui.add_space(10.0);
+    }
+    if scope.mod_keybinds_loading && !scope.is_global {
+        ui.label(
+            RichText::new("Looking for mod key actions in the background…")
+                .font(theme::body(12.5))
+                .color(INFO),
+        );
+        ui.add_space(8.0);
+    }
+    let effective = keymap_effective(scope, &baseline);
+    let query = opt_ui.search.trim().to_lowercase();
+    let actions: Vec<KeymapActionRow> = keymap_actions(scope)
+        .into_iter()
+        .filter(|row| {
+            (query.is_empty() || keymap_row_matches(row, &query, &baseline, &effective))
+                && (!opt_ui.modified_only || keymap_row_modified(row, &baseline, &effective))
+        })
+        .collect();
+    if actions.is_empty() {
+        if query.is_empty() {
+            empty_changed_card(ui, opt_ui, "keymap");
+        } else {
+            card_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.vertical_centered(|ui| {
+                    ui.add_space(12.0);
+                    ui.label(
+                        RichText::new("No key actions match your search")
+                            .font(theme::semibold(16.0))
+                            .color(TEXT),
+                    );
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new(
+                            "Try an action name, a command like +use, or a key name like G or Mouse4.",
+                        )
+                        .font(theme::body(13.0))
+                        .color(TEXT_FAINT),
+                    );
+                    ui.add_space(10.0);
+                    if ui.add(Btn::new("Clear search").small()).clicked() {
+                        opt_ui.search.clear();
+                    }
+                    ui.add_space(12.0);
+                });
+            });
+        }
+    } else {
+        changed |= render_keymap_groups(ui, scope, &actions, opt_ui, &baseline);
+    }
+    if query.is_empty() && !opt_ui.modified_only {
+        ui.add_space(2.0);
+        changed |= keymap_custom_binding_card(ui, scope, opt_ui, &baseline);
+    }
+    changed
+}
+
+fn keymap_capture_banner(ui: &mut Ui, opt_ui: &OptionsUiState) {
+    if let Some(capture) = &opt_ui.keymap_capture {
+        let text = if let Some(old) = &capture.replace_key {
+            format!(
+                "Press a new key or mouse button for \u{201c}{}\u{201d} (replacing {}) — Esc cancels.",
+                capture.action_label,
+                keymap::display_key_label(old)
+            )
+        } else {
+            format!(
+                "Press a key or mouse button for \u{201c}{}\u{201d} — Esc cancels.",
+                capture.action_label
+            )
+        };
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                paint_icon(ui.painter(), rect, Icon::Keyboard, ACCENT_HOVER);
+                ui.label(
+                    RichText::new(text)
+                        .font(theme::semibold(13.5))
+                        .color(HIGHLIGHT),
+                );
+            });
+        });
+    }
+}
+
+fn render_keymap_groups(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    rows: &[KeymapActionRow],
+    opt_ui: &mut OptionsUiState,
+    baseline: &Keymap,
+) -> bool {
+    let mut changed = false;
+    let mut index = 0;
+    while index < rows.len() {
+        let group = rows[index].group.as_str();
+        let mut end = index + 1;
+        while end < rows.len() && rows[end].group == group {
+            end += 1;
+        }
+        if index > 0 {
+            ui.add_space(4.0);
+        }
+        ui.label(
+            RichText::new(group.to_uppercase())
+                .font(theme::semibold(11.5))
+                .color(TEXT_FAINT),
+        );
+        ui.add_space(4.0);
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for (offset, row) in rows[index..end].iter().enumerate() {
+                if offset > 0 {
+                    row_divider(ui);
+                }
+                changed |= keymap_row(ui, scope, row, opt_ui, baseline);
+            }
+        });
+        ui.add_space(12.0);
+        index = end;
+    }
+    changed
+}
+
+fn keymap_row(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    row: &KeymapActionRow,
+    opt_ui: &mut OptionsUiState,
+    baseline: &Keymap,
+) -> bool {
+    ui.push_id(
+        (
+            "keymap-row",
+            row.kind.section_suffix(),
+            row.command.as_str(),
+        ),
+        |ui| keymap_row_impl(ui, scope, row, opt_ui, baseline),
+    )
+    .inner
+}
+
+fn keymap_row_impl(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    row: &KeymapActionRow,
+    opt_ui: &mut OptionsUiState,
+    baseline: &Keymap,
+) -> bool {
+    let effective = keymap_effective(scope, baseline);
+    let effective_keys = effective.keys_for_command(row.kind, &row.command);
+    let modified = keymap_row_modified(row, baseline, &effective);
+    let in_game = keymap_row_in_game(scope, row, baseline);
+    let mut changed = false;
+    let control_w = scope_control_width(scope);
+    let avail = ui.available_width();
+    let stacked = avail < 610.0;
+    if stacked {
+        keymap_row_text(ui, scope, row, modified, in_game);
+        ui.add_space(4.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            changed |= keymap_row_controls(
+                ui,
+                scope,
+                row,
+                opt_ui,
+                baseline,
+                &effective_keys,
+                modified,
+                avail - 8.0,
+            );
+        });
+    } else {
+        let text_w = (avail - control_w - 18.0).max(180.0);
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(vec2(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(text_w);
+                keymap_row_text(ui, scope, row, modified, in_game);
+            });
+            ui.allocate_ui_with_layout(
+                vec2(control_w.min(ui.available_width().max(200.0)), 0.0),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_width(control_w);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        changed |= keymap_row_controls(
+                            ui,
+                            scope,
+                            row,
+                            opt_ui,
+                            baseline,
+                            &effective_keys,
+                            modified,
+                            control_w,
+                        );
+                    });
+                },
+            );
+        });
+    }
+    changed
+}
+
+fn keymap_row_text(
+    ui: &mut Ui,
+    scope: &OptionsScope,
+    row: &KeymapActionRow,
+    modified: bool,
+    in_game: bool,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.add(
+            Label::new(
+                RichText::new(truncate(&row.label, 56))
+                    .font(theme::semibold(14.5))
+                    .color(TEXT),
+            )
+            .wrap(),
+        );
+        if let Some(key) = &row.mod_default_key {
+            pill(
+                ui,
+                &format!("Mod default · {}", keymap::display_key_label(key)),
+                TEXT_MUTED,
+                alpha(TEXT, 16),
+            )
+            .on_hover_text(
+                "Suggested by the mod's KEYCONF. UZDoom applies it at runtime when the key and command are free; it is captured into this profile after you play.",
+            );
+        }
+        if modified {
+            let (label, tip) = if in_game {
+                (
+                    "In-game",
+                    "Changed in UZDoom and saved into this profile's runtime config; overrides Global until reset.",
+                )
+            } else if !scope.is_global && scope.inherit_global {
+                (
+                    "Profile override",
+                    "Set in this profile; overrides the Global default until reset.",
+                )
+            } else {
+                ("Override", "Overrides the default until reset.")
+            };
+            pill(ui, label, ACCENT_HOVER, alpha(ACCENT, 36)).on_hover_text(tip);
+        }
+    });
+    ui.add_space(1.0);
+    ui.add(
+        Label::new(
+            RichText::new(format!("{}  ·  {}", row.kind.label(), row.command))
+                .font(theme::mono(11.5))
+                .color(TEXT_FAINT),
+        )
+        .wrap(),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn keymap_row_controls(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    row: &KeymapActionRow,
+    opt_ui: &mut OptionsUiState,
+    baseline: &Keymap,
+    effective_keys: &[String],
+    modified: bool,
+    width: f32,
+) -> bool {
+    let mut changed = false;
+    if modified {
+        let tooltip = if scope.is_global {
+            "Reset this action to vanilla UZDoom defaults".to_string()
+        } else if scope.inherit_global {
+            "Reset this action to the Global binding".to_string()
+        } else {
+            "Reset this action to the default binding".to_string()
+        };
+        if reset_button(ui, scope, &tooltip) {
+            changed |= keymap_reset_action(scope, baseline, row.kind, &row.command);
+        }
+    }
+    let capture_button = ui
+        .add(Btn::new("Key").icon(Icon::Plus).small().height(28.0))
+        .on_hover_text("Capture a key or mouse button for this action");
+    if capture_button.clicked() {
+        opt_ui.keymap_capture = Some(KeymapCapture {
+            kind: row.kind,
+            command: row.command.clone(),
+            action_label: row.label.clone(),
+            replace_key: None,
+            started_frame: ui.ctx().cumulative_frame_nr(),
+        });
+    }
+    let _ = width;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        if effective_keys.is_empty() {
+            ui.label(
+                RichText::new("Not bound")
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
+            );
+        }
+        for key in effective_keys {
+            let label = keymap::display_key_label(key);
+            // Inside the RTL control slot, add the remove button before the
+            // key chip so the visual pair reads [Key] [×].
+            if ui
+                .add(IconBtn::ghost(Icon::Close).size(22.0).icon_scale(0.34))
+                .on_hover_text("Unbind this key")
+                .clicked()
+            {
+                changed |= keymap_unbind_key(scope, baseline, row.kind, key, &row.command);
+            }
+            let key_button = ui
+                .add(Btn::new(label).small().height(28.0))
+                .on_hover_text("Click to capture a replacement key (Esc cancels)");
+            if key_button.clicked() {
+                opt_ui.keymap_capture = Some(KeymapCapture {
+                    kind: row.kind,
+                    command: row.command.clone(),
+                    action_label: row.label.clone(),
+                    replace_key: Some(key.clone()),
+                    started_frame: ui.ctx().cumulative_frame_nr(),
+                });
+            }
+        }
+    });
+    changed
+}
+
+fn keymap_bind_key(
+    scope: &mut OptionsScope,
+    baseline: &Keymap,
+    kind: BindingKind,
+    key: &str,
+    command: &str,
+) -> bool {
+    let command = command.trim();
+    if command.is_empty() || !keymap::validate_binding_command(command, false) {
+        return false;
+    }
+    if baseline
+        .get(kind, key)
+        .is_some_and(|existing| keymap::commands_equal(existing, command))
+    {
+        if scope.edit.keymap.get(kind, key).is_some() {
+            scope.edit.keymap.remove(kind, key);
+            clear_ingame_binding_marker(scope, kind, key);
+            return true;
+        }
+        return false;
+    }
+    if scope
+        .edit
+        .keymap
+        .get(kind, key)
+        .is_some_and(|existing| keymap::commands_equal(existing, command))
+    {
+        return false;
+    }
+    scope.edit.keymap.set(kind, key, command);
+    clear_ingame_binding_marker(scope, kind, key);
+    true
+}
+
+fn keymap_unbind_key(
+    scope: &mut OptionsScope,
+    baseline: &Keymap,
+    kind: BindingKind,
+    key: &str,
+    command: &str,
+) -> bool {
+    if baseline
+        .get(kind, key)
+        .is_some_and(|existing| keymap::commands_equal(existing, command))
+    {
+        if scope.edit.keymap.get(kind, key) == Some("") {
+            return false;
+        }
+        scope.edit.keymap.set(kind, key, "");
+        clear_ingame_binding_marker(scope, kind, key);
+        return true;
+    }
+    if scope
+        .edit
+        .keymap
+        .get(kind, key)
+        .is_some_and(|existing| keymap::commands_equal(existing, command))
+    {
+        scope.edit.keymap.remove(kind, key);
+        clear_ingame_binding_marker(scope, kind, key);
+        return true;
+    }
+    false
+}
+
+fn keymap_reset_action(
+    scope: &mut OptionsScope,
+    baseline: &Keymap,
+    kind: BindingKind,
+    command: &str,
+) -> bool {
+    let mut keys: BTreeSet<String> = baseline
+        .keys_for_command(kind, command)
+        .into_iter()
+        .collect();
+    if let Some(layer) = scope.edit.keymap.section(kind) {
+        for (key, value) in layer {
+            if keymap::commands_equal(value, command) {
+                keys.insert(key.clone());
+            }
+        }
+    }
+    let mut changed = false;
+    for key in keys {
+        let base_has = baseline
+            .get(kind, &key)
+            .is_some_and(|v| keymap::commands_equal(v, command));
+        let layer_has = scope
+            .edit
+            .keymap
+            .get(kind, &key)
+            .is_some_and(|v| keymap::commands_equal(v, command));
+        if (base_has || layer_has) && scope.edit.keymap.get(kind, &key).is_some() {
+            scope.edit.keymap.remove(kind, &key);
+            clear_ingame_binding_marker(scope, kind, &key);
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn keymap_custom_binding_card(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    opt_ui: &mut OptionsUiState,
+    baseline: &Keymap,
+) -> bool {
+    let mut changed = false;
+    card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new("Custom binding")
+                        .font(theme::display(18.0))
+                        .color(TEXT),
+                );
+                ui.add_space(1.0);
+                ui.label(
+                    RichText::new(
+                        "Bind any UZDoom console command or mod action to a key — for example +user1 or a mod's netevent command.",
+                    )
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
+                );
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add(
+                        Btn::new(if opt_ui.keymap_custom_open {
+                            "Close"
+                        } else {
+                            "Add custom binding"
+                        })
+                        .icon(if opt_ui.keymap_custom_open {
+                            Icon::Close
+                        } else {
+                            Icon::Plus
+                        })
+                        .small()
+                        .height(30.0),
+                    )
+                    .clicked()
+                {
+                    opt_ui.keymap_custom_open = !opt_ui.keymap_custom_open;
+                    opt_ui.keymap_custom_error = None;
+                }
+            });
+        });
+        if !opt_ui.keymap_custom_open {
+            return;
+        }
+        ui.add_space(8.0);
+        row_divider(ui);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ComboBox::from_id_salt("keymap-custom-kind")
+                .selected_text(
+                    RichText::new(opt_ui.keymap_custom_kind.label())
+                        .font(theme::medium(13.0))
+                        .color(TEXT),
+                )
+                .width(135.0)
+                .show_ui(ui, |ui| {
+                    for kind in BindingKind::ALL {
+                        if ui
+                            .selectable_label(
+                                opt_ui.keymap_custom_kind == kind,
+                                RichText::new(kind.label()).font(theme::body(13.0)),
+                            )
+                            .clicked()
+                        {
+                            opt_ui.keymap_custom_kind = kind;
+                        }
+                    }
+                });
+            ui.add(
+                TextEdit::singleline(&mut opt_ui.keymap_custom_key)
+                    .align(Align2::LEFT_CENTER)
+                    .hint_text("Key (e.g. G, Mouse4, KP+)")
+                    .font(theme::mono(12.5))
+                    .desired_width(170.0)
+                    .margin(Margin::symmetric(8, 7)),
+            );
+            ui.add(
+                TextEdit::singleline(&mut opt_ui.keymap_custom_command)
+                    .align(Align2::LEFT_CENTER)
+                    .hint_text("Command (e.g. +user1)")
+                    .font(theme::mono(12.5))
+                    .desired_width(260.0)
+                    .margin(Margin::symmetric(8, 7)),
+            );
+            if ui
+                .add(
+                    Btn::primary("Bind key")
+                        .icon(Icon::Check)
+                        .small()
+                        .height(32.0),
+                )
+                .clicked()
+            {
+                let key = keymap::normalize_key_input(&opt_ui.keymap_custom_key);
+                let command = opt_ui.keymap_custom_command.trim().to_string();
+                match key {
+                    None => {
+                        opt_ui.keymap_custom_error = Some(
+                            "Enter a valid key name such as G, Mouse4, KP+ or Space.".to_string(),
+                        );
+                    }
+                    Some(_) if !keymap::validate_binding_command(&command, false) => {
+                        opt_ui.keymap_custom_error =
+                            Some("Enter a single-line command (up to 512 characters).".to_string());
+                    }
+                    Some(key) => {
+                        let kind = opt_ui.keymap_custom_kind;
+                        let _ = keymap_bind_key(scope, baseline, kind, &key, &command);
+                        changed = true;
+                        opt_ui.keymap_custom_key.clear();
+                        opt_ui.keymap_custom_command.clear();
+                        opt_ui.keymap_custom_error = None;
+                    }
+                }
+            }
+        });
+        if let Some(error) = &opt_ui.keymap_custom_error {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(error)
+                    .font(theme::body(12.5))
+                    .color(DANGER),
+            );
+        }
+    });
+    changed
+}
+
+fn egui_key_to_binding_id(key: egui::Key) -> Option<String> {
+    use egui::Key;
+    let id = match key {
+        Key::ArrowUp => "uparrow",
+        Key::ArrowDown => "downarrow",
+        Key::ArrowLeft => "leftarrow",
+        Key::ArrowRight => "rightarrow",
+        Key::Escape => "escape",
+        Key::Tab => "tab",
+        Key::Backspace => "backspace",
+        Key::Enter => "enter",
+        Key::Space => "space",
+        Key::Insert => "ins",
+        Key::Delete => "del",
+        Key::Home => "home",
+        Key::End => "end",
+        Key::PageUp => "pgup",
+        Key::PageDown => "pgdn",
+        Key::Minus => "-",
+        Key::Equals => "equals",
+        Key::OpenBracket => "leftbracket",
+        Key::CloseBracket => "rightbracket",
+        Key::Backslash => "\\",
+        Key::Slash => "/",
+        Key::Backtick => "`",
+        Key::Semicolon => ";",
+        Key::Quote => "'",
+        Key::Comma => ",",
+        Key::Period => ".",
+        Key::CapsLock => "capslock",
+        Key::NumLock => "numlock",
+        Key::ScrollLock => "scroll",
+        Key::PrintScreen => "sysrq",
+        Key::Pause => "pause",
+        Key::ControlLeft => "ctrl",
+        Key::ControlRight => "rctrl",
+        Key::ShiftLeft => "shift",
+        Key::ShiftRight => "rshift",
+        Key::AltLeft => "alt",
+        Key::AltRight => "ralt",
+        Key::SuperLeft => "lwin",
+        Key::SuperRight => "rwin",
+        Key::Menu => "apps",
+        Key::IntlBackslash => "oem102",
+        _ => {
+            let name = key.name();
+            if name.len() == 1 && name.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return Some(name.to_ascii_lowercase());
+            }
+            if let Some(rest) = name.strip_prefix('F')
+                && rest.parse::<u8>().is_ok_and(|n| (1..=35).contains(&n))
+            {
+                return Some(name.to_ascii_lowercase());
+            }
+            return None;
+        }
+    };
+    Some(id.to_string())
+}
+
+fn process_keymap_capture(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    opt_ui: &mut OptionsUiState,
+    baseline: &Keymap,
+) -> bool {
+    let Some(capture) = opt_ui.keymap_capture.clone() else {
+        return false;
+    };
+    let frame = ui.ctx().cumulative_frame_nr();
+    if capture.started_frame >= frame {
+        return false;
+    }
+    let mut captured: Option<String> = None;
+    let mut cancel = false;
+    ui.input_mut(|input| {
+        let events = std::mem::take(&mut input.events);
+        let mut keep = Vec::with_capacity(events.len());
+        for event in events {
+            if captured.is_none() && !cancel {
+                match &event {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    } => {
+                        if *key == egui::Key::Escape {
+                            cancel = true;
+                            continue;
+                        }
+                        if let Some(id) = egui_key_to_binding_id(*key) {
+                            captured = Some(id);
+                            continue;
+                        }
+                    }
+                    egui::Event::PointerButton {
+                        button,
+                        pressed: true,
+                        ..
+                    } => {
+                        let id = match button {
+                            egui::PointerButton::Primary => "mouse1",
+                            egui::PointerButton::Secondary => "mouse2",
+                            egui::PointerButton::Middle => "mouse3",
+                            egui::PointerButton::Extra1 => "mouse4",
+                            egui::PointerButton::Extra2 => "mouse5",
+                        };
+                        captured = Some(id.to_string());
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            keep.push(event);
+        }
+        input.events = keep;
+    });
+    if cancel {
+        opt_ui.keymap_capture = None;
+        return false;
+    }
+    let Some(key) = captured else {
+        return false;
+    };
+    let mut changed = false;
+    if let Some(old) = capture.replace_key.as_deref()
+        && old != key
+    {
+        changed |= keymap_unbind_key(scope, baseline, capture.kind, old, &capture.command);
+    }
+    changed |= keymap_bind_key(scope, baseline, capture.kind, &key, &capture.command);
+    opt_ui.keymap_capture = None;
+    changed
 }
 
 #[cfg(test)]
@@ -3678,9 +4811,13 @@ mod tests {
             config_name: String::new(),
             ini: IniValues::default(),
             game_prefix: None,
+            keymap_prefix: "doom".into(),
             snapshot_path: std::path::PathBuf::new(),
             ingame_cvars: BTreeSet::new(),
+            ingame_bindings: BTreeSet::new(),
             wad_cvars: Vec::new(),
+            mod_keybinds: Vec::new(),
+            mod_keybinds_loading: false,
             mod_options: Vec::new(),
             mod_options_loading: false,
         }
@@ -3698,9 +4835,13 @@ mod tests {
             config_name: String::new(),
             ini: IniValues::default(),
             game_prefix: None,
+            keymap_prefix: "doom".into(),
             snapshot_path: std::path::PathBuf::new(),
             ingame_cvars: BTreeSet::new(),
+            ingame_bindings: BTreeSet::new(),
             wad_cvars: Vec::new(),
+            mod_keybinds: Vec::new(),
+            mod_keybinds_loading: false,
             mod_options: Vec::new(),
             mod_options_loading: false,
         }
@@ -4126,9 +5267,13 @@ mod mod_option_tests {
             config_name: String::new(),
             ini: IniValues::default(),
             game_prefix: None,
+            keymap_prefix: "doom".into(),
             snapshot_path: std::path::PathBuf::new(),
             ingame_cvars: BTreeSet::new(),
+            ingame_bindings: BTreeSet::new(),
             wad_cvars: Vec::new(),
+            mod_keybinds: Vec::new(),
+            mod_keybinds_loading: false,
             mod_options: Vec::new(),
             mod_options_loading: false,
         }
@@ -4316,5 +5461,183 @@ mod mod_option_tests {
         assert!(mod_option_matches(&def, "mod", "spawn settings"));
         assert!(mod_option_matches(&def, "mod", "custom mod"));
         assert!(!mod_option_matches(&def, "mod", "unrelated"));
+    }
+}
+
+#[cfg(test)]
+mod keymap_ui_tests {
+    use super::*;
+
+    fn keymap_scope(global: Option<GameSettings>) -> OptionsScope {
+        OptionsScope {
+            profile_id: Some("p1".into()),
+            title: "Test".into(),
+            is_global: false,
+            inherit_global: global.is_some(),
+            edit: GameSettings::default(),
+            global,
+            config_path: std::path::PathBuf::new(),
+            config_name: String::new(),
+            ini: IniValues::default(),
+            game_prefix: None,
+            keymap_prefix: "doom".into(),
+            snapshot_path: std::path::PathBuf::new(),
+            ingame_cvars: BTreeSet::new(),
+            ingame_bindings: BTreeSet::new(),
+            wad_cvars: Vec::new(),
+            mod_keybinds: Vec::new(),
+            mod_keybinds_loading: false,
+            mod_options: Vec::new(),
+            mod_options_loading: false,
+        }
+    }
+
+    #[test]
+    fn keymap_bind_unbind_reset_and_layer_inheritance() {
+        let mut global_settings = GameSettings::default();
+        global_settings.keymap.set(BindingKind::Game, "w", "+use");
+        let mut s = keymap_scope(Some(global_settings));
+        let baseline = keymap_baseline(&s);
+        assert_eq!(baseline.get(BindingKind::Game, "w"), Some("+use"));
+        assert_eq!(baseline.get(BindingKind::Game, "e"), Some("+use"));
+        assert_eq!(baseline.get(BindingKind::Game, "q"), None);
+
+        // Rebinding an inherited Global key creates a profile override; adding
+        // another key to the action works without clearing the first.
+        assert!(keymap_bind_key(
+            &mut s,
+            &baseline,
+            BindingKind::Game,
+            "q",
+            "+forward"
+        ));
+        assert_eq!(s.edit.keymap.get(BindingKind::Game, "q"), Some("+forward"));
+        assert!(keymap_bind_key(
+            &mut s,
+            &baseline,
+            BindingKind::Game,
+            "w",
+            "+forward"
+        ));
+        assert_eq!(s.edit.keymap.get(BindingKind::Game, "w"), Some("+forward"));
+
+        // Removing a key that exists in the baseline stores a tombstone so the
+        // inherited binding does not come back.
+        assert!(keymap_unbind_key(
+            &mut s,
+            &baseline,
+            BindingKind::Game,
+            "w",
+            "+use"
+        ));
+        assert_eq!(s.edit.keymap.get(BindingKind::Game, "w"), Some(""));
+        assert!(keymap_unbind_key(
+            &mut s,
+            &baseline,
+            BindingKind::Game,
+            "q",
+            "+forward"
+        ));
+        assert_eq!(s.edit.keymap.get(BindingKind::Game, "q"), None);
+
+        // Set an in-game marker and make sure resetting the action clears both
+        // the override and the marker.
+        s.edit.keymap.set(BindingKind::Game, "y", "+jump");
+        s.ingame_bindings
+            .insert(keymap::binding_marker(BindingKind::Game, "y"));
+        assert!(keymap_reset_action(
+            &mut s,
+            &baseline,
+            BindingKind::Game,
+            "+jump"
+        ));
+        assert!(!s.ingame_bindings.contains("bindings:y"));
+    }
+
+    #[test]
+    fn keymap_capture_maps_keys_and_mouse_buttons() {
+        assert_eq!(egui_key_to_binding_id(egui::Key::W).as_deref(), Some("w"));
+        assert_eq!(
+            egui_key_to_binding_id(egui::Key::OpenBracket).as_deref(),
+            Some("leftbracket")
+        );
+        assert_eq!(
+            egui_key_to_binding_id(egui::Key::ControlLeft).as_deref(),
+            Some("ctrl")
+        );
+        assert_eq!(
+            egui_key_to_binding_id(egui::Key::F12).as_deref(),
+            Some("f12")
+        );
+        assert_eq!(keymap::display_key_label("mouse1"), "Mouse 1");
+        assert_eq!(keymap::config_key_name("equals"), "Equals");
+    }
+
+    #[test]
+    fn keymap_capture_consumes_the_key_event_and_replaces_the_key() {
+        let mut scope = keymap_scope(None);
+        let baseline = keymap_baseline(&scope);
+        let mut opt_ui = OptionsUiState {
+            keymap_capture: Some(KeymapCapture {
+                kind: BindingKind::Game,
+                command: "+reload".into(),
+                action_label: "Reload".into(),
+                replace_key: Some("r".into()),
+                started_frame: 0,
+            }),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut changed = false;
+        let mut events_left = 0;
+        for frame in 0..2 {
+            let mut raw = egui::RawInput::default();
+            if frame == 1 {
+                raw.events.push(egui::Event::Key {
+                    key: egui::Key::K,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::default(),
+                });
+            }
+            let mut output = ctx.run_ui(raw, |ui| {
+                changed = process_keymap_capture(ui, &mut scope, &mut opt_ui, &baseline);
+                events_left = ui.input(|i| i.events.len());
+            });
+            output.textures_delta.clear();
+        }
+        assert!(changed);
+        assert!(opt_ui.keymap_capture.is_none());
+        assert_eq!(events_left, 0);
+        assert_eq!(
+            scope.edit.keymap.get(BindingKind::Game, "k"),
+            Some("+reload")
+        );
+        // R was the vanilla reload key, so replacing it stores an unbind tombstone.
+        assert_eq!(scope.edit.keymap.get(BindingKind::Game, "r"), Some(""));
+    }
+
+    #[test]
+    fn keymap_actions_include_mod_keyconf_actions() {
+        let mut s = keymap_scope(None);
+        s.mod_keybinds.push(ModKeybindSource {
+            mod_name: "Cool Mod".into(),
+            mod_path: std::path::PathBuf::from("/tmp/cool.pk3"),
+            actions: vec![wadlock_core::keymap::ModKeybindAction {
+                label: "Kick".into(),
+                command: "+kick".into(),
+                group: "Cool Controls".into(),
+                default_key: Some("q".into()),
+            }],
+        });
+        let actions = keymap_actions(&s);
+        let kick = actions
+            .iter()
+            .find(|row| row.command == "+kick")
+            .expect("kick action");
+        assert_eq!(kick.label, "Kick");
+        assert_eq!(kick.group, "Cool Mod · Cool Controls");
+        assert_eq!(kick.mod_default_key.as_deref(), Some("q"));
     }
 }

@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::keymap::ModKeybindSource;
 use crate::mod_options::ModOptionSource;
 use crate::model::{GameFamily, Iwad, ModKind, Profile};
 use crate::paths::AppPaths;
@@ -156,7 +157,7 @@ impl CompatibilityReport {
 
 /// Version of the on-disk compatibility/mod-options cache. Bump when the
 /// inspection or option-discovery format/logic changes so old caches refetch.
-pub const REPORT_CACHE_VERSION: u32 = 1;
+pub const REPORT_CACHE_VERSION: u32 = 2;
 
 /// Persisted result of one background profile scan (compatibility report +
 /// discovered mod options), keyed by the profile's loadout fingerprint.
@@ -168,6 +169,8 @@ pub struct CachedReport {
     pub report: CompatibilityReport,
     #[serde(default)]
     pub mod_options: Vec<ModOptionSource>,
+    #[serde(default)]
+    pub mod_keybinds: Vec<ModKeybindSource>,
 }
 
 pub fn report_cache_path(paths: &AppPaths, profile_id: &str) -> Option<PathBuf> {
@@ -650,6 +653,7 @@ mod tests {
             last_played: None,
             playtime_secs: 0,
             ingame_cvars: Default::default(),
+            ingame_bindings: Default::default(),
         }
     }
 
@@ -746,6 +750,7 @@ mod tests {
             key: 42,
             report,
             mod_options: Vec::new(),
+            mod_keybinds: Vec::new(),
         };
         save_cached_report(&paths, &cached).unwrap();
         let loaded = load_cached_report(&paths, "profile1", 42).unwrap();

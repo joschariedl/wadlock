@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::keymap::Keymap;
 use crate::util::now_unix;
 
 pub const STATE_VERSION: u32 = 1;
@@ -316,6 +317,10 @@ pub struct Profile {
     /// cvar in WADlock clears its marker.
     #[serde(default)]
     pub ingame_cvars: BTreeSet<String>,
+    /// Key bindings captured from in-game changes, keyed as
+    /// `<section>:<key-id>` (see `keymap::binding_marker`).
+    #[serde(default)]
+    pub ingame_bindings: BTreeSet<String>,
 }
 
 fn default_true() -> bool {
@@ -509,6 +514,10 @@ pub struct GameSettings {
     /// the same key when settings are layered.
     #[serde(default)]
     pub overrides: BTreeMap<String, String>,
+    /// Layered key bindings (gameplay / automap / double-tap), stored in the
+    /// same vanilla < Global < profile hierarchy as cvars.
+    #[serde(default)]
+    pub keymap: Keymap,
     /// Legacy free-form cvar list from versions before the full options
     /// browser. Migrated into `overrides` when state is loaded.
     #[serde(default, skip_serializing)]
@@ -565,6 +574,7 @@ impl GameSettings {
         for (name, value) in &override_values.overrides {
             out.overrides.insert(name.clone(), value.clone());
         }
+        out.keymap = self.keymap.overlaid(&override_values.keymap);
         out.extra_cvars
             .extend(override_values.extra_cvars.iter().cloned());
         out

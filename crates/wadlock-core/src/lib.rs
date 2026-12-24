@@ -10,6 +10,7 @@ pub mod compat;
 pub mod desktop;
 pub mod download;
 pub mod engine;
+pub mod keymap;
 pub mod launch;
 pub mod library;
 pub mod mod_options;

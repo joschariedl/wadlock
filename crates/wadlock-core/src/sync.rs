@@ -21,6 +21,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::{self, ManagedField};
+use crate::keymap::{self, BindingKind, Keymap};
 use crate::model::{AppState, GameSettings, Profile};
 use crate::paths::AppPaths;
 use crate::util;
@@ -41,6 +42,16 @@ pub struct RuntimeSnapshot {
     /// Effective values after vanilla + Global layers only (no profile layer).
     #[serde(default)]
     pub baseline: BTreeMap<String, String>,
+    /// Whether key bindings were part of this snapshot. Older snapshots lack
+    /// it and are migrated once from the existing runtime config.
+    #[serde(default)]
+    pub keymap_initialized: bool,
+    /// Effective key bindings after vanilla + Global + profile layers.
+    #[serde(default)]
+    pub expected_keymap: Keymap,
+    /// Effective key bindings after vanilla + Global layers only.
+    #[serde(default)]
+    pub baseline_keymap: Keymap,
 }
 
 #[derive(Debug, Clone)]
@@ -217,6 +228,179 @@ fn effective_values_from_doc(doc: &ConfigDoc, prefix: &str) -> BTreeMap<String, 
         }
     }
     out
+}
+
+fn game_prefix_display(prefix: &str) -> String {
+    match prefix.to_ascii_lowercase().as_str() {
+        "doom" => "Doom".to_string(),
+        "heretic" => "Heretic".to_string(),
+        "hexen" => "Hexen".to_string(),
+        "strife" => "Strife".to_string(),
+        "chex" => "Chex".to_string(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => "Doom".to_string(),
+            }
+        }
+    }
+}
+
+fn parse_binding_section(section: &Section, kind: BindingKind, out: &mut Keymap) {
+    for (raw_key, value) in section_entries(section) {
+        let Some(key_id) = keymap::key_id_from_config(&raw_key) else {
+            continue;
+        };
+        let value = value.trim();
+        if value.is_empty() {
+            if let Some(map) = out.sections.get_mut(kind.section_suffix()) {
+                map.remove(&key_id);
+            }
+        } else {
+            out.sections
+                .entry(kind.section_suffix().to_string())
+                .or_default()
+                .insert(key_id, value.to_string());
+        }
+    }
+}
+
+fn parse_base_keymap_from_doc(doc: &ConfigDoc, prefix: &str) -> Keymap {
+    let prefix = prefix.to_ascii_lowercase();
+    let mut out = Keymap::default();
+    for kind in BindingKind::ALL {
+        let name = format!("{prefix}.{}", kind.section_suffix());
+        if let Some(section) = doc.section(&name) {
+            parse_binding_section(section, kind, &mut out);
+        }
+    }
+    out
+}
+
+/// Parse the effective key bindings for `prefix` from config text. UZDoom
+/// stores normal bindings in `<game>.Bindings` and mod-key-section bindings in
+/// `<game>.<Section>.Bindings`; the latter are loaded after the base section
+/// and override matching keys. Both are normalised into one effective map.
+pub fn effective_keymap(doc_text: &str, prefix: &str) -> Keymap {
+    let doc = ConfigDoc::parse(doc_text);
+    effective_keymap_from_doc(&doc, prefix)
+}
+
+fn effective_keymap_from_doc(doc: &ConfigDoc, prefix: &str) -> Keymap {
+    let prefix = prefix.to_ascii_lowercase();
+    let mut out = parse_base_keymap_from_doc(doc, &prefix);
+    let prefix_dot = format!("{prefix}.");
+    for section in &doc.sections {
+        let Some(rest) = section.name.strip_prefix(&prefix_dot) else {
+            continue;
+        };
+        let kind = if rest == "bindings"
+            || (!rest.starts_with("bindings") && rest.ends_with(".bindings"))
+        {
+            Some(BindingKind::Game)
+        } else if rest == "doublebindings"
+            || (!rest.starts_with("doublebindings") && rest.ends_with(".doublebindings"))
+        {
+            Some(BindingKind::Double)
+        } else if rest == "automapbindings" {
+            Some(BindingKind::Automap)
+        } else {
+            None
+        };
+        if let Some(kind) = kind {
+            parse_binding_section(section, kind, &mut out);
+        }
+    }
+    out
+}
+
+/// Immutable vanilla key bindings for a game family. The bundled vanilla
+/// config was generated from Doom, whose binding sections are the generic
+/// fallback for other families; any family-specific section present wins.
+pub fn vanilla_keymap(prefix: &str) -> Keymap {
+    static CACHE: OnceLock<Vec<(String, Keymap)>> = OnceLock::new();
+    let prefix = prefix.to_ascii_lowercase();
+    let cache = CACHE.get_or_init(|| {
+        ["doom", "heretic", "hexen", "strife", "chex"]
+            .iter()
+            .map(|name| {
+                let doc = vanilla_doc();
+                let mut out = parse_base_keymap_from_doc(doc, "doom");
+                if *name != "doom" {
+                    let family = parse_base_keymap_from_doc(doc, name);
+                    out = out.overlaid(&family);
+                }
+                ((*name).to_string(), out)
+            })
+            .collect()
+    });
+    cache
+        .iter()
+        .find(|(name, _)| *name == prefix)
+        .or_else(|| cache.first())
+        .map(|(_, map)| map.clone())
+        .unwrap_or_default()
+}
+
+fn is_mod_binding_section(section_name: &str, prefix: &str) -> bool {
+    let prefix_dot = format!("{}.", prefix.to_ascii_lowercase());
+    let Some(rest) = section_name.strip_prefix(&prefix_dot) else {
+        return false;
+    };
+    if rest == "bindings" || rest == "doublebindings" || rest == "automapbindings" {
+        return false;
+    }
+    rest.ends_with(".bindings") || rest.ends_with(".doublebindings")
+}
+
+fn binding_section_lines(keymap: &Keymap, kind: BindingKind) -> Vec<String> {
+    let Some(entries) = keymap.section(kind) else {
+        return Vec::new();
+    };
+    let mut keys: Vec<&String> = entries.keys().collect();
+    keys.sort_by(|a, b| {
+        keymap_display_order(a)
+            .cmp(&keymap_display_order(b))
+            .then_with(|| a.cmp(b))
+    });
+    keys.into_iter()
+        .filter_map(|key| {
+            let command = entries.get(key)?.trim();
+            if command.is_empty() {
+                return None;
+            }
+            Some(format!("{}={}", keymap::config_key_name(key), command))
+        })
+        .collect()
+}
+
+fn keymap_display_order(id: &str) -> (u8, String) {
+    let rank = if id.starts_with("mouse") {
+        2
+    } else if id.starts_with("mwheel") {
+        3
+    } else if id.starts_with("joy")
+        || id.starts_with("pad")
+        || id.starts_with("pov")
+        || id.starts_with("axis")
+        || id.starts_with("dpad")
+        || id.starts_with("lstick")
+        || id.starts_with("rstick")
+        || id.starts_with("lshoulder")
+        || id.starts_with("rshoulder")
+        || id.starts_with("ltrigger")
+        || id.starts_with("rtrigger")
+        || id.starts_with("guide")
+        || id.starts_with("paddle")
+        || id.starts_with("lthumb")
+        || id.starts_with("rthumb")
+    {
+        4
+    } else {
+        1
+    };
+    (rank, keymap::display_key_label(id).to_ascii_lowercase())
 }
 
 pub fn parse_bool_value(value: &str) -> Option<bool> {
@@ -396,12 +580,20 @@ fn merge_base_and_existing(
     update_entry_lines(&lines, expected)
 }
 
+struct ComposedRuntime {
+    text: String,
+    expected_cvars: BTreeMap<String, String>,
+    baseline_cvars: BTreeMap<String, String>,
+    expected_keymap: Keymap,
+    baseline_keymap: Keymap,
+}
+
 fn compose_runtime_doc(
     existing_text: Option<&str>,
     prefix: &str,
     global_layer: Option<&GameSettings>,
     profile_layer: &GameSettings,
-) -> (String, BTreeMap<String, String>, BTreeMap<String, String>) {
+) -> ComposedRuntime {
     let existing_doc = existing_text.map(ConfigDoc::parse);
     let mut baseline = vanilla_baseline_map(prefix);
     if let Some(doc) = &existing_doc {
@@ -415,6 +607,12 @@ fn compose_runtime_doc(
     }
     let mut expected = baseline.clone();
     apply_layer(&mut expected, profile_layer);
+
+    let mut keymap_baseline = vanilla_keymap(prefix);
+    if let Some(global) = global_layer {
+        keymap_baseline = keymap_baseline.overlaid(&global.keymap);
+    }
+    let keymap_expected = keymap_baseline.overlaid(&profile_layer.keymap);
 
     let mut doc = existing_doc
         .clone()
@@ -464,7 +662,28 @@ fn compose_runtime_doc(
             vanilla_section.is_some() || existing.is_some(),
         );
     }
-    (doc.render(), expected, baseline)
+    // Key bindings: UZDoom writes mod-key-section bindings into separate
+    // `<game>.<Section>.Bindings` sections on save; normalise by removing those
+    // stale sections and writing the composed layers into the three canonical
+    // sections. UZDoom still loads mod actions from these base bindings and
+    // re-applies mod-specific sections only when it saves again.
+    let prefix_lower = prefix.to_ascii_lowercase();
+    doc.sections
+        .retain(|section| !is_mod_binding_section(&section.name, &prefix_lower));
+    let prefix_display = game_prefix_display(prefix);
+    for kind in BindingKind::ALL {
+        let name = format!("{prefix_lower}.{}", kind.section_suffix());
+        let display = format!("{prefix_display}.{}", kind.config_suffix());
+        let lines = binding_section_lines(&keymap_expected, kind);
+        doc.upsert_section(&name, &display, lines, true);
+    }
+    ComposedRuntime {
+        text: doc.render(),
+        expected_cvars: expected,
+        baseline_cvars: baseline,
+        expected_keymap: keymap_expected,
+        baseline_keymap: keymap_baseline,
+    }
 }
 
 fn read_snapshot(path: &Path) -> Option<RuntimeSnapshot> {
@@ -505,18 +724,21 @@ pub fn prepare_runtime_config(
     )?;
     let existing_text = fs::read_to_string(&config_path).ok();
     let global_layer = profile_layer_for_launch(state, profile);
-    let (merged, expected, baseline) = compose_runtime_doc(
+    let composed = compose_runtime_doc(
         existing_text.as_deref(),
         prefix,
         global_layer.as_ref(),
         &profile.settings,
     );
-    util::atomic_write(&config_path, merged.as_bytes())?;
+    util::atomic_write(&config_path, composed.text.as_bytes())?;
     let snapshot = RuntimeSnapshot {
         runtime_mtime: util::file_mtime_nanos(&config_path),
         prefix: prefix.to_string(),
-        expected,
-        baseline,
+        expected: composed.expected_cvars,
+        baseline: composed.baseline_cvars,
+        keymap_initialized: true,
+        expected_keymap: composed.expected_keymap,
+        baseline_keymap: composed.baseline_keymap,
     };
     write_snapshot(&snapshot_path, &snapshot)?;
     Ok(PreparedRuntime {
@@ -830,6 +1052,70 @@ fn apply_profile_changes(
     changed
 }
 
+fn apply_profile_binding_changes(
+    profile: &mut Profile,
+    baseline: &Keymap,
+    final_map: &Keymap,
+    expected: &Keymap,
+) -> bool {
+    let mut changed = false;
+    for kind in BindingKind::ALL {
+        let base = baseline.section(kind).cloned().unwrap_or_default();
+        let exp = expected.section(kind).cloned().unwrap_or_default();
+        let fin = final_map.section(kind).cloned().unwrap_or_default();
+        let mut keys: BTreeSet<String> = base.keys().cloned().collect();
+        keys.extend(exp.keys().cloned());
+        keys.extend(fin.keys().cloned());
+        for key in keys {
+            let exp_val = exp.get(&key).map(String::as_str);
+            let fin_val = fin.get(&key).map(String::as_str);
+            let unchanged = match (exp_val, fin_val) {
+                (None, None) => true,
+                (Some(a), Some(b)) => keymap::commands_equal(a, b),
+                _ => false,
+            };
+            if unchanged {
+                continue;
+            }
+            let base_val = base.get(&key).map(String::as_str);
+            let marker = keymap::binding_marker(kind, &key);
+            match fin_val {
+                None | Some("") => {
+                    if base_val.is_some() {
+                        if profile.settings.keymap.get(kind, &key) != Some("") {
+                            profile.settings.keymap.set(kind, &key, "");
+                            changed = true;
+                        }
+                        changed |= profile.ingame_bindings.insert(marker);
+                    } else {
+                        if profile.settings.keymap.get(kind, &key).is_some() {
+                            profile.settings.keymap.remove(kind, &key);
+                            changed = true;
+                        }
+                        changed |= profile.ingame_bindings.remove(&marker);
+                    }
+                }
+                Some(command) => {
+                    if base_val.is_some_and(|b| keymap::commands_equal(b, command)) {
+                        if profile.settings.keymap.get(kind, &key).is_some() {
+                            profile.settings.keymap.remove(kind, &key);
+                            changed = true;
+                        }
+                        changed |= profile.ingame_bindings.remove(&marker);
+                    } else {
+                        if profile.settings.keymap.get(kind, &key) != Some(command) {
+                            profile.settings.keymap.set(kind, &key, command);
+                            changed = true;
+                        }
+                        changed |= profile.ingame_bindings.insert(marker);
+                    }
+                }
+            }
+        }
+    }
+    changed
+}
+
 /// Read the runtime config saved by UZDoom and fold any changes versus the
 /// pre-launch expected values into the profile settings layer.
 pub fn extract_profile_changes(profile: &mut Profile, paths: &AppPaths) -> Result<bool> {
@@ -872,10 +1158,86 @@ pub fn extract_profile_changes(profile: &mut Profile, paths: &AppPaths) -> Resul
         }
     }
     let changed = apply_profile_changes(profile, &changes, &final_map, &snapshot.baseline);
+    let final_keymap = effective_keymap(&text, &snapshot.prefix);
+    let bindings_changed = apply_profile_binding_changes(
+        profile,
+        &snapshot.baseline_keymap,
+        &final_keymap,
+        &snapshot.expected_keymap,
+    );
     snapshot.runtime_mtime = Some(runtime_mtime);
     snapshot.expected = final_map;
+    snapshot.keymap_initialized = true;
+    snapshot.expected_keymap = final_keymap;
     write_snapshot(&snapshot_path, &snapshot)?;
-    Ok(changed)
+    Ok(changed || bindings_changed)
+}
+
+/// One-time migration for runtimes created before WADlock managed key bindings:
+/// import any binding differences already present in each profile's runtime
+/// config into its profile keymap layer, then mark the snapshot as migrated.
+pub fn migrate_runtime_keybinds(state: &mut AppState, paths: &AppPaths) -> bool {
+    let mut changed = false;
+    for index in 0..state.profiles.len() {
+        let profile_id = state.profiles[index].id.clone();
+        let runtime_path = paths.profile_runtime_config(&profile_id);
+        let Ok(text) = fs::read_to_string(&runtime_path) else {
+            continue;
+        };
+        let snapshot_path = paths.profile_snapshot(&profile_id);
+        let mut snapshot = read_snapshot(&snapshot_path).unwrap_or_default();
+        if snapshot.keymap_initialized {
+            continue;
+        }
+        let prefix = state.profiles[index]
+            .iwad_id
+            .as_deref()
+            .and_then(|id| state.iwads.iter().find(|w| w.id == id))
+            .map(|iwad| catalog::config_section_prefix(iwad.game).to_string())
+            .unwrap_or_else(|| "doom".to_string());
+        let existing = effective_keymap(&text, &prefix);
+        let vanilla = vanilla_keymap(&prefix);
+        let profile = &mut state.profiles[index];
+        for kind in BindingKind::ALL {
+            let base = vanilla.section(kind).cloned().unwrap_or_default();
+            let current = existing.section(kind).cloned().unwrap_or_default();
+            let mut keys: BTreeSet<String> = base.keys().cloned().collect();
+            keys.extend(current.keys().cloned());
+            for key in keys {
+                let base_val = base.get(&key).map(String::as_str);
+                let cur_val = current.get(&key).map(String::as_str);
+                if match (base_val, cur_val) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => keymap::commands_equal(a, b),
+                    _ => false,
+                } {
+                    continue;
+                }
+                match cur_val {
+                    None => {
+                        if base_val.is_some() && profile.settings.keymap.get(kind, &key) != Some("")
+                        {
+                            profile.settings.keymap.set(kind, &key, "");
+                            changed = true;
+                        }
+                    }
+                    Some(command) => {
+                        if profile.settings.keymap.get(kind, &key) != Some(command) {
+                            profile.settings.keymap.set(kind, &key, command);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        snapshot.prefix = prefix;
+        snapshot.runtime_mtime = util::file_mtime_nanos(&runtime_path);
+        snapshot.keymap_initialized = true;
+        snapshot.baseline_keymap = vanilla;
+        snapshot.expected_keymap = existing;
+        let _ = write_snapshot(&snapshot_path, &snapshot);
+    }
+    changed
 }
 
 /// Remove a cvar from the profile runtime config and its snapshot so an
@@ -1131,6 +1493,7 @@ mod tests {
             last_played: None,
             playtime_secs: 0,
             ingame_cvars: Default::default(),
+            ingame_bindings: Default::default(),
         }
     }
 
@@ -1247,6 +1610,154 @@ mod tests {
         assert_eq!(prof.settings.mouse_sensitivity, Some(0.5));
         assert!(prof.ingame_cvars.contains("m_sensitivity_x"));
         assert!(prof.ingame_cvars.contains("m_sensitivity_y"));
+    }
+
+    #[test]
+    fn keymap_layers_order_vanilla_global_profile_and_remove_stale_mod_sections() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        let mut state = state_with_iwad();
+        state
+            .global_settings
+            .keymap
+            .set(BindingKind::Game, "e", "+reload");
+        state
+            .global_settings
+            .keymap
+            .set(BindingKind::Game, "f", "+use");
+        let mut prof = profile("p1", "Test");
+        prof.settings.keymap.set(BindingKind::Game, "e", "");
+        prof.settings.keymap.set(BindingKind::Game, "x", "+forward");
+
+        // Seed a stale UZDoom mod-section binding to make sure composition
+        // normalises it away into the base bindings section.
+        let config_path = paths.profile_runtime_config(&prof.id);
+        fs::create_dir_all(config_path.parent().unwrap()).unwrap();
+        let mut seeded = VANILLA_CONFIG.to_string();
+        seeded.push_str("\n[Doom.OldMod.Bindings]\nG=+oldmod\n");
+        fs::write(&config_path, seeded).unwrap();
+
+        let prepared = prepare_runtime_config(&state, &prof, &paths).unwrap();
+        let text = fs::read_to_string(&prepared.config_path).unwrap();
+        let bindings = effective_keymap(&text, "doom");
+        // Vanilla W/forward survives; Global rebinds E and adds F; profile
+        // unbinds E and adds X.
+        assert_eq!(bindings.get(BindingKind::Game, "w"), Some("+forward"));
+        assert_eq!(bindings.get(BindingKind::Game, "e"), None);
+        assert_eq!(bindings.get(BindingKind::Game, "f"), Some("+use"));
+        assert_eq!(bindings.get(BindingKind::Game, "x"), Some("+forward"));
+        assert!(!text.contains("[Doom.OldMod.Bindings]"));
+        // Base bindings were written into the canonical section.
+        assert!(text.contains("[Doom.Bindings]"));
+        assert!(text.contains("F=+use"));
+        assert!(text.contains("X=+forward"));
+
+        // Removing the profile tombstone lets the Global binding apply again.
+        prof.settings.keymap.remove(BindingKind::Game, "e");
+        let prepared = prepare_runtime_config(&state, &prof, &paths).unwrap();
+        let text = fs::read_to_string(&prepared.config_path).unwrap();
+        let bindings = effective_keymap(&text, "doom");
+        assert_eq!(bindings.get(BindingKind::Game, "e"), Some("+reload"));
+
+        // Without inherit_global_settings the Global keymap is ignored.
+        prof.inherit_global_settings = false;
+        prof.settings.keymap.remove(BindingKind::Game, "x");
+        let prepared = prepare_runtime_config(&state, &prof, &paths).unwrap();
+        let text = fs::read_to_string(&prepared.config_path).unwrap();
+        let bindings = effective_keymap(&text, "doom");
+        assert_eq!(bindings.get(BindingKind::Game, "e"), Some("+use"));
+        assert_eq!(bindings.get(BindingKind::Game, "f"), None);
+        assert_eq!(bindings.get(BindingKind::Game, "x"), Some("crouch"));
+    }
+
+    #[test]
+    fn extraction_captures_and_reverts_in_game_key_bindings() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        let state = state_with_iwad();
+        let mut prof = profile("p1", "Test");
+        let prepared = prepare_runtime_config(&state, &prof, &paths).unwrap();
+        let original = fs::read_to_string(&prepared.config_path).unwrap();
+
+        let edited = original
+            .replace("W=+forward", "W=+back")
+            .replace("E=+use\n", "")
+            .to_string();
+        // UZDoom archives mod-key bindings in their own section on save.
+        let edited = format!("{edited}\n[Doom.TestMod.Bindings]\nG=+testaction\n");
+        assert_ne!(original, edited);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        fs::write(&prepared.config_path, &edited).unwrap();
+
+        assert!(extract_profile_changes(&mut prof, &paths).unwrap());
+        assert_eq!(
+            prof.settings.keymap.get(BindingKind::Game, "w"),
+            Some("+back")
+        );
+        assert_eq!(prof.settings.keymap.get(BindingKind::Game, "e"), Some(""));
+        assert_eq!(
+            prof.settings.keymap.get(BindingKind::Game, "g"),
+            Some("+testaction")
+        );
+        assert!(
+            prof.ingame_bindings
+                .contains(&keymap::binding_marker(BindingKind::Game, "w"))
+        );
+        assert!(
+            prof.ingame_bindings
+                .contains(&keymap::binding_marker(BindingKind::Game, "e"))
+        );
+
+        // Re-materialise with the captured values, then put every binding
+        // back to the vanilla baseline in-game: the profile keymap returns to
+        // empty and all in-game markers disappear.
+        let prepared = prepare_runtime_config(&state, &prof, &paths).unwrap();
+        let rendered = fs::read_to_string(&prepared.config_path).unwrap();
+        let reverted = rendered
+            .replace("W=+back", "W=+forward")
+            .replace("G=+testaction\n", "")
+            .replace("[Doom.Bindings]\n", "[Doom.Bindings]\nE=+use\n");
+        assert_ne!(rendered, reverted);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        fs::write(&prepared.config_path, reverted).unwrap();
+        assert!(extract_profile_changes(&mut prof, &paths).unwrap());
+        assert!(prof.settings.keymap.is_empty());
+        assert!(prof.ingame_bindings.is_empty());
+    }
+
+    #[test]
+    fn migration_imports_existing_runtime_key_bindings_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        let mut state = state_with_iwad();
+        state.profiles.push(profile("p1", "Test"));
+        let runtime_path = paths.profile_runtime_config("p1");
+        fs::create_dir_all(runtime_path.parent().unwrap()).unwrap();
+        let old = VANILLA_CONFIG
+            .replace("W=+forward", "W=+back")
+            .replace("E=+use\n", "");
+        fs::write(&runtime_path, old).unwrap();
+
+        assert!(migrate_runtime_keybinds(&mut state, &paths));
+        let prof = &state.profiles[0];
+        assert_eq!(
+            prof.settings.keymap.get(BindingKind::Game, "w"),
+            Some("+back")
+        );
+        assert_eq!(prof.settings.keymap.get(BindingKind::Game, "e"), Some(""));
+        assert!(!migrate_runtime_keybinds(&mut state, &paths));
+
+        let snapshot_path = paths.profile_snapshot("p1");
+        let snapshot: RuntimeSnapshot =
+            serde_json::from_str(&fs::read_to_string(snapshot_path).unwrap()).unwrap();
+        assert!(snapshot.keymap_initialized);
+        assert_eq!(
+            snapshot.expected_keymap.get(BindingKind::Game, "w"),
+            Some("+back")
+        );
     }
 
     #[test]

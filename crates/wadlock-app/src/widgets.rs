@@ -46,6 +46,7 @@ pub enum Icon {
     Picture,
     Options,
     Link,
+    Keyboard,
 }
 
 fn arc_points(center: Pos2, radius: f32, start_deg: f32, end_deg: f32, steps: usize) -> Vec<Pos2> {
@@ -297,6 +298,21 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             );
             dot(0.5, 0.60, 0.06);
             seg(0.5, 0.62, 0.5, 0.72);
+        }
+        Icon::Keyboard => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.08, 0.24), p(0.92, 0.76)),
+                CornerRadius::same((s * 0.09) as u8),
+                stroke,
+                StrokeKind::Middle,
+            );
+            for (row, y) in [(0.0, 0.38), (0.5, 0.56)] {
+                for col in 0..4 {
+                    let x = 0.21 + col as f32 * 0.155 + row * 0.03;
+                    dot(x, y, 0.045);
+                }
+            }
+            seg(0.30, 0.67, 0.70, 0.67);
         }
         Icon::Picture => {
             painter.rect_stroke(

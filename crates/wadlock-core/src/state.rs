@@ -66,7 +66,9 @@ pub fn load_state(paths: &AppPaths) -> Result<LoadedState> {
     }
 
     normalize(&mut state, &mut warnings);
-    if crate::sync::migrate_legacy_layered(&mut state, paths) {
+    let mut migrated = crate::sync::migrate_legacy_layered(&mut state, paths);
+    migrated |= crate::sync::migrate_runtime_keybinds(&mut state, paths);
+    if migrated {
         // Persist the migration marker and migrated layers immediately.
         save_state(paths, &mut state)?;
     }
@@ -191,6 +193,7 @@ mod tests {
             last_played: None,
             playtime_secs: 0,
             ingame_cvars: Default::default(),
+            ingame_bindings: Default::default(),
         });
         save_state(&paths, &mut state).unwrap();
         let loaded = load_state(&paths).unwrap();

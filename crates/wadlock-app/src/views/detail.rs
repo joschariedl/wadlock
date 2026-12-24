@@ -78,6 +78,7 @@ impl WadlockApp {
                         self.detail_loadout(ui, &profile, &report, report_pending)
                     }
                     DetailTab::Launch => self.detail_launch(ui, &profile, &report),
+                    DetailTab::Keymap => self.detail_keymap(ui, &profile),
                     DetailTab::Options => self.detail_options(ui, &profile),
                     DetailTab::Artwork => self.detail_artwork(ui, &profile),
                 }
@@ -259,6 +260,7 @@ impl WadlockApp {
                         self.commit_draft_if_dirty();
                     }
                     self.ui.detail_tab = tab;
+                    self.ui.options.keymap_capture = None;
                     self.ui.reset_scroll = true;
                 }
             }
