@@ -1086,6 +1086,36 @@ impl WadlockApp {
         self.apply_loadout_action(profile_id, LoadoutAction::RegenerateArt);
     }
 
+    /// Lazily extract banner choices for profiles created before choice
+    /// extraction existed (one-time scan when opening the Artwork tab).
+    pub(crate) fn ensure_artwork_choices(&mut self, profile_id: &str) {
+        let needs_scan = self
+            .state
+            .profile(profile_id)
+            .is_some_and(|profile| !profile.banner_choices_scanned);
+        if !needs_scan {
+            return;
+        }
+        match library::ensure_profile_banner_choices(&mut self.state, &self.paths, profile_id) {
+            Ok(()) => {
+                self.dirty();
+                self.save_now();
+            }
+            Err(err) => self.toast_error(format!("Couldn't scan banner artwork: {err:#}")),
+        }
+    }
+
+    pub(crate) fn select_profile_banner(&mut self, profile_id: &str, choice_id: &str) {
+        match library::select_profile_banner(&mut self.state, &self.paths, profile_id, choice_id) {
+            Ok(()) => {
+                self.dirty();
+                self.save_now();
+                self.toast_success("Profile banner updated from WAD artwork.");
+            }
+            Err(err) => self.toast_error(format!("Couldn't switch banner: {err:#}")),
+        }
+    }
+
     pub(crate) fn choose_custom_art(&mut self, profile_id: &str, banner: bool) {
         let profile_id = profile_id.to_owned();
         self.start_dialog(move || {

@@ -6,22 +6,30 @@
 //! banner and a square launcher icon. Missing art gets a deterministic,
 //! generated fallback instead of a network request.
 
+use std::collections::HashSet;
+use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use image::{ImageFormat, Rgba, RgbaImage, imageops};
+use sha2::{Digest, Sha256};
 
-use crate::model::ModKind;
+use crate::model::{BannerChoice, ModKind};
 use crate::paths::AppPaths;
-use crate::util::atomic_write;
+use crate::util::{atomic_write, ensure_dir};
 use crate::wad::{
-    decode_picture, read_lump_limited, read_wad_palette, read_zip_entry_matching, read_zip_palette,
+    decode_picture, list_wad_lump_names, read_lump_limited, read_wad_palette,
+    read_zip_entries_matching, read_zip_entry_matching, read_zip_palette,
 };
 
 const BANNER_W: u32 = 1280;
 const BANNER_H: u32 = 720;
 const ICON_SIZE: u32 = 512;
+const MAX_BANNER_CHOICES: usize = 24;
+const MAX_CHOICES_PER_SOURCE: usize = 12;
+const MAX_MOD_BANNER_CHOICES: usize = 18;
+const MAX_ART_ENTRY_BYTES: usize = 32 * 1024 * 1024;
 
 // UZDoom brand palette for generated artwork (matches the app accent).
 const ACCENT: Rgba<u8> = Rgba([46, 237, 252, 255]);
@@ -62,67 +70,451 @@ pub fn auto_art_for_iwad(paths: &AppPaths, id: &str, iwad_path: &Path) -> Result
     })
 }
 
-/// Generate art for a profile. `mod_paths` should be in load order; later files
-/// win, so we walk them backwards when looking for a TITLEPIC.
+/// One WAD/mod source contributing banner candidates and icon artwork.
+#[derive(Debug, Clone)]
+pub struct ArtSource {
+    pub name: String,
+    pub path: PathBuf,
+}
+
+/// Auto artwork for a profile plus all extracted banner choices.
+#[derive(Debug, Clone)]
+pub struct ProfileArtwork {
+    pub banner: PathBuf,
+    pub icon: PathBuf,
+    pub choices: Vec<BannerChoice>,
+    pub selected_banner: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BannerCategory {
+    Title,
+    Logo,
+    Extra,
+}
+
+struct BannerAssetDef {
+    prefix: &'static str,
+    label: &'static str,
+    rank: u32,
+    category: BannerCategory,
+}
+
+/// Recognised WAD lump / archive basename prefixes that make good banners.
+/// Ordered by priority within a source: title screens, logos, then other
+/// full-screen backdrops.
+const BANNER_ASSETS: &[BannerAssetDef] = &[
+    BannerAssetDef {
+        prefix: "TITLEPIC",
+        label: "Title screen",
+        rank: 0,
+        category: BannerCategory::Title,
+    },
+    BannerAssetDef {
+        prefix: "TITLE",
+        label: "Title screen",
+        rank: 10,
+        category: BannerCategory::Title,
+    },
+    BannerAssetDef {
+        prefix: "INTERPIC",
+        label: "Intermission screen",
+        rank: 20,
+        category: BannerCategory::Title,
+    },
+    BannerAssetDef {
+        prefix: "M_DOOM",
+        label: "Logo",
+        rank: 30,
+        category: BannerCategory::Logo,
+    },
+    BannerAssetDef {
+        prefix: "M_HTIC",
+        label: "Logo",
+        rank: 31,
+        category: BannerCategory::Logo,
+    },
+    BannerAssetDef {
+        prefix: "M_HEXEN",
+        label: "Logo",
+        rank: 32,
+        category: BannerCategory::Logo,
+    },
+    BannerAssetDef {
+        prefix: "M_STRIFE",
+        label: "Logo",
+        rank: 33,
+        category: BannerCategory::Logo,
+    },
+    BannerAssetDef {
+        prefix: "M_CHEX",
+        label: "Logo",
+        rank: 34,
+        category: BannerCategory::Logo,
+    },
+    BannerAssetDef {
+        prefix: "BOSSBACK",
+        label: "Boss backdrop",
+        rank: 50,
+        category: BannerCategory::Extra,
+    },
+    BannerAssetDef {
+        prefix: "CREDIT",
+        label: "Credits screen",
+        rank: 60,
+        category: BannerCategory::Extra,
+    },
+    BannerAssetDef {
+        prefix: "HELP",
+        label: "Help screen",
+        rank: 70,
+        category: BannerCategory::Extra,
+    },
+    BannerAssetDef {
+        prefix: "VICTORY2",
+        label: "Victory screen",
+        rank: 80,
+        category: BannerCategory::Extra,
+    },
+    BannerAssetDef {
+        prefix: "ENDPIC",
+        label: "Ending screen",
+        rank: 90,
+        category: BannerCategory::Extra,
+    },
+    BannerAssetDef {
+        prefix: "PFUB1",
+        label: "Ending screen",
+        rank: 95,
+        category: BannerCategory::Extra,
+    },
+    BannerAssetDef {
+        prefix: "PFUB2",
+        label: "Ending screen",
+        rank: 96,
+        category: BannerCategory::Extra,
+    },
+    BannerAssetDef {
+        prefix: "WIMAP",
+        label: "Intermission map",
+        rank: 100,
+        category: BannerCategory::Extra,
+    },
+    BannerAssetDef {
+        prefix: "DMENUPIC",
+        label: "Menu background",
+        rank: 110,
+        category: BannerCategory::Extra,
+    },
+    BannerAssetDef {
+        prefix: "STARTUP",
+        label: "Startup screen",
+        rank: 120,
+        category: BannerCategory::Extra,
+    },
+    BannerAssetDef {
+        prefix: "LOADSCREEN",
+        label: "Loading screen",
+        rank: 130,
+        category: BannerCategory::Extra,
+    },
+    BannerAssetDef {
+        prefix: "MENUBG",
+        label: "Menu background",
+        rank: 140,
+        category: BannerCategory::Extra,
+    },
+];
+
+fn banner_asset_for_stem(stem: &str) -> Option<&'static BannerAssetDef> {
+    let upper = stem.to_ascii_uppercase();
+    for asset in BANNER_ASSETS {
+        let Some(suffix) = upper.strip_prefix(asset.prefix) else {
+            continue;
+        };
+        // Logos commonly carry mod suffixes (M_DOOMPB); other asset families
+        // allow numbers/separators (HELP2, STARTUP_10th) but not unrelated
+        // words.
+        if asset.prefix.starts_with("M_")
+            || suffix.is_empty()
+            || !suffix.as_bytes()[0].is_ascii_alphabetic()
+        {
+            return Some(asset);
+        }
+    }
+    None
+}
+
+fn excluded_archive_asset_path(lower_name: &str) -> bool {
+    lower_name.split('/').any(|part| {
+        matches!(
+            part,
+            "sprites" | "brightmaps" | "filter" | "models" | "voxels" | "sounds" | "music"
+        )
+    })
+}
+
+fn banner_archive_score(lower_name: &str) -> Option<u32> {
+    if excluded_archive_asset_path(lower_name) {
+        return None;
+    }
+    let (stem, ext) = art_file_parts(lower_name);
+    let ext_rank = art_extension_rank(ext)?;
+    let asset = banner_asset_for_stem(stem)?;
+    Some(asset.rank * 100 + ext_rank * 10)
+}
+
+#[derive(Clone)]
+struct CandidateImage {
+    id: String,
+    label: String,
+    asset: String,
+    source: String,
+    category: BannerCategory,
+    image: RgbaImage,
+}
+
+fn candidate_id(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    hex::encode(&digest[..8])
+}
+
+fn decode_art_bytes_with_palette(
+    bytes: &[u8],
+    palette: Option<&[[u8; 3]; 256]>,
+) -> Option<RgbaImage> {
+    if looks_like_image(bytes) {
+        return image::load_from_memory(bytes).ok().map(|i| i.to_rgba8());
+    }
+    let palette = palette?;
+    decode_picture(bytes, palette).ok()
+}
+
+fn candidate_from_bytes(
+    raw_name: &str,
+    bytes: &[u8],
+    source: &ArtSource,
+    asset_def: &BannerAssetDef,
+    palette: Option<&[[u8; 3]; 256]>,
+) -> Option<CandidateImage> {
+    let image = decode_art_bytes_with_palette(bytes, palette)?;
+    let asset = raw_name
+        .rsplit('/')
+        .next()
+        .unwrap_or(raw_name)
+        .rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .unwrap_or_else(|| raw_name.rsplit('/').next().unwrap_or(raw_name))
+        .to_ascii_uppercase();
+    Some(CandidateImage {
+        id: candidate_id(bytes),
+        label: asset_def.label.to_string(),
+        asset,
+        source: source.name.clone(),
+        category: asset_def.category,
+        image,
+    })
+}
+
+fn candidates_from_source(source: &ArtSource, palette_path: &Path) -> Vec<CandidateImage> {
+    let kind = ModKind::from_path(&source.path);
+    let palette = palette_for(palette_path);
+    let mut candidates = Vec::new();
+    match kind {
+        ModKind::Wad => {
+            let names = list_wad_lump_names(&source.path).unwrap_or_default();
+            let mut matches: Vec<(u32, String, &'static BannerAssetDef)> = names
+                .into_iter()
+                .filter_map(|name| {
+                    banner_asset_for_stem(&name).map(|asset| (asset.rank, name, asset))
+                })
+                .collect();
+            matches.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+            matches.truncate(MAX_CHOICES_PER_SOURCE);
+            for (_, name, asset_def) in matches {
+                let Ok(Some(bytes)) = read_lump_limited(&source.path, &name, MAX_ART_ENTRY_BYTES)
+                else {
+                    continue;
+                };
+                if let Some(candidate) =
+                    candidate_from_bytes(&name, &bytes, source, asset_def, palette.as_ref())
+                {
+                    candidates.push(candidate);
+                }
+            }
+        }
+        ModKind::Archive => {
+            let entries = read_zip_entries_matching(
+                &source.path,
+                MAX_ART_ENTRY_BYTES,
+                MAX_CHOICES_PER_SOURCE,
+                banner_archive_score,
+            )
+            .unwrap_or_default();
+            for (raw_name, bytes) in entries {
+                let lower = raw_name.replace('\\', "/").to_ascii_lowercase();
+                let (stem, _) = art_file_parts(&lower);
+                let Some(asset_def) = banner_asset_for_stem(stem) else {
+                    continue;
+                };
+                if let Some(candidate) =
+                    candidate_from_bytes(&raw_name, &bytes, source, asset_def, palette.as_ref())
+                {
+                    candidates.push(candidate);
+                }
+            }
+        }
+        _ => {}
+    }
+    candidates
+}
+
+fn render_candidate_banner(candidate: &CandidateImage) -> RgbaImage {
+    match candidate.category {
+        BannerCategory::Logo => render_logo_banner(&candidate.image),
+        BannerCategory::Title | BannerCategory::Extra => render_banner(&candidate.image),
+    }
+}
+
+/// Generate art for a profile and enumerate all banner-like artwork from the
+/// enabled mods (reverse load order) and IWAD. `preferred_banner` is the id of
+/// a previously chosen extracted banner, if any.
 pub fn auto_art_for_profile(
     paths: &AppPaths,
     id: &str,
-    iwad_path: Option<&Path>,
-    mod_paths: &[PathBuf],
-) -> Result<ArtworkPaths> {
-    let mut mod_title = None;
-    let mut mod_logo = None;
-
-    for path in mod_paths.iter().rev() {
-        if mod_title.is_none() {
-            mod_title = extract_titlepic(path, iwad_path.unwrap_or(path));
+    iwad: Option<&ArtSource>,
+    mods: &[ArtSource],
+    preferred_banner: Option<&str>,
+) -> Result<ProfileArtwork> {
+    let mut seen = HashSet::new();
+    let mut mod_candidates: Vec<CandidateImage> = Vec::new();
+    for source in mods.iter().rev() {
+        let palette_path = iwad.map(|w| w.path.as_path()).unwrap_or(&source.path);
+        for candidate in candidates_from_source(source, palette_path) {
+            if mod_candidates.len() >= MAX_MOD_BANNER_CHOICES {
+                break;
+            }
+            if seen.insert(candidate.id.clone()) {
+                mod_candidates.push(candidate);
+            }
         }
-        if mod_logo.is_none() {
-            mod_logo = extract_logo(path, iwad_path.unwrap_or(path));
-        }
-        if mod_title.is_some() && mod_logo.is_some() {
+        if mod_candidates.len() >= MAX_MOD_BANNER_CHOICES {
             break;
         }
     }
+    let mut iwad_candidates: Vec<CandidateImage> = Vec::new();
+    if let Some(iwad) = iwad {
+        for candidate in candidates_from_source(iwad, &iwad.path) {
+            if mod_candidates.len() + iwad_candidates.len() >= MAX_BANNER_CHOICES {
+                break;
+            }
+            if seen.insert(candidate.id.clone()) {
+                iwad_candidates.push(candidate);
+            }
+        }
+    }
 
-    // Mod-provided art wins over the IWAD. A mod logo such as Project
-    // Brutality's HIRES/M_DOOMPB.png can provide both icon and banner even
-    // when the mod has no TITLEPIC lump.
-    let (title, logo) = if mod_title.is_some() || mod_logo.is_some() {
-        (mod_title, mod_logo)
-    } else if let Some(iwad) = iwad_path {
-        (extract_titlepic(iwad, iwad), extract_logo(iwad, iwad))
+    let mod_title = mod_candidates
+        .iter()
+        .find(|c| c.category == BannerCategory::Title);
+    let mod_logo = mod_candidates
+        .iter()
+        .find(|c| c.category == BannerCategory::Logo);
+    let iwad_title = iwad_candidates
+        .iter()
+        .find(|c| c.category == BannerCategory::Title);
+    let iwad_logo = iwad_candidates
+        .iter()
+        .find(|c| c.category == BannerCategory::Logo);
+
+    let default_candidate = mod_title
+        .or(mod_logo)
+        .or(iwad_title)
+        .or(iwad_logo)
+        .or_else(|| mod_candidates.first())
+        .or_else(|| iwad_candidates.first());
+    let icon_candidate = if mod_title.is_some() || mod_logo.is_some() {
+        mod_logo.or(mod_title)
     } else {
-        (None, None)
+        iwad_logo.or(iwad_title)
     };
 
-    let seed = format!("{id}:{}", title_text(mod_paths, iwad_path));
-    let banner = match &title {
-        Some(image) => render_banner(image),
-        None => match &logo {
-            Some(image) => render_logo_banner(image),
-            None => placeholder_banner(&seed),
-        },
-    };
-    let icon = match &logo {
-        Some(image) => render_icon(image),
-        None => match &title {
-            Some(image) => render_icon(image),
-            None => placeholder_icon(&seed),
-        },
-    };
+    let choice_dir = paths.artwork_dir.join(format!("profile-{id}-banners"));
+    ensure_dir(&choice_dir)?;
+    let mut choices = Vec::new();
+    let mut kept_ids = HashSet::new();
+    for candidate in mod_candidates.iter().chain(iwad_candidates.iter()) {
+        let rendered = render_candidate_banner(candidate);
+        let path = choice_dir.join(format!("{}.png", candidate.id));
+        write_png(&path, &rendered)?;
+        kept_ids.insert(candidate.id.clone());
+        choices.push(BannerChoice {
+            id: candidate.id.clone(),
+            label: candidate.label.clone(),
+            asset: candidate.asset.clone(),
+            source: candidate.source.clone(),
+            path,
+        });
+    }
+    // Remove stale rendered choices from earlier loadouts.
+    if let Ok(entries) = fs::read_dir(&choice_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("png")
+                && path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|stem| !kept_ids.contains(stem))
+            {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
 
-    let banner_path = paths
-        .artwork_dir
-        .join(format!("profile-{id}-banner-auto.png"));
+    let selected_banner = preferred_banner
+        .filter(|wanted| choices.iter().any(|choice| choice.id == *wanted))
+        .map(str::to_string);
+    let chosen = preferred_banner
+        .and_then(|wanted| choices.iter().find(|choice| choice.id == wanted))
+        .or_else(|| {
+            default_candidate
+                .and_then(|default| choices.iter().find(|choice| choice.id == default.id))
+        });
+
+    let seed_name = mods
+        .last()
+        .and_then(|s| s.path.file_name())
+        .and_then(|n| n.to_str())
+        .or_else(|| {
+            iwad.and_then(|w| w.path.file_name())
+                .and_then(|n| n.to_str())
+        })
+        .unwrap_or("WADlock");
+    let seed = format!("{id}:{seed_name}");
+    let banner_path = match chosen {
+        Some(choice) => choice.path.clone(),
+        None => {
+            let path = paths
+                .artwork_dir
+                .join(format!("profile-{id}-banner-auto.png"));
+            write_png(&path, &placeholder_banner(&seed))?;
+            path
+        }
+    };
+    let icon_image = match icon_candidate {
+        Some(candidate) => render_icon(&candidate.image),
+        None => placeholder_icon(&seed),
+    };
     let icon_path = paths
         .artwork_dir
         .join(format!("profile-{id}-icon-auto.png"));
-    write_png(&banner_path, &banner)?;
-    write_png(&icon_path, &icon)?;
-    Ok(ArtworkPaths {
+    write_png(&icon_path, &icon_image)?;
+
+    Ok(ProfileArtwork {
         banner: banner_path,
         icon: icon_path,
+        choices,
+        selected_banner,
     })
 }
 
@@ -173,20 +565,6 @@ fn write_png(path: &Path, image: &RgbaImage) -> Result<()> {
     atomic_write(path, &bytes)
 }
 
-fn title_text(mod_paths: &[PathBuf], iwad_path: Option<&Path>) -> String {
-    mod_paths
-        .last()
-        .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-        .or_else(|| {
-            iwad_path
-                .and_then(|p| p.file_name())
-                .and_then(|n| n.to_str())
-        })
-        .unwrap_or("WADlock")
-        .to_string()
-}
-
 fn extract_titlepic(source: &Path, palette_path: &Path) -> Option<RgbaImage> {
     let kind = ModKind::from_path(source);
     let names = ["TITLEPIC", "TITLE", "INTERPIC"];
@@ -229,11 +607,8 @@ fn extract_from_source(
 }
 
 fn decode_art_bytes(bytes: &[u8], palette_path: &Path) -> Option<RgbaImage> {
-    if looks_like_image(bytes) {
-        return image::load_from_memory(bytes).ok().map(|i| i.to_rgba8());
-    }
-    let palette = palette_for(palette_path)?;
-    decode_picture(bytes, &palette).ok()
+    let palette = palette_for(palette_path);
+    decode_art_bytes_with_palette(bytes, palette.as_ref())
 }
 
 fn palette_for(path: &Path) -> Option<[[u8; 3]; 256]> {
@@ -849,13 +1224,101 @@ mod tests {
         let data_root = dir.path().join("data");
         let paths = AppPaths::with_root(&data_root);
         paths.ensure().unwrap();
-        let art = auto_art_for_profile(&paths, "pb", None, &[zip_path]).unwrap();
+        let art = auto_art_for_profile(
+            &paths,
+            "pb",
+            None,
+            &[ArtSource {
+                name: "Project Brutality".into(),
+                path: zip_path,
+            }],
+            None,
+        )
+        .unwrap();
         assert!(art.banner.is_file());
         assert!(art.icon.is_file());
         let banner = image::open(&art.banner).unwrap();
         let icon = image::open(&art.icon).unwrap();
         assert_eq!((banner.width(), banner.height()), (BANNER_W, BANNER_H));
         assert_eq!((icon.width(), icon.height()), (ICON_SIZE, ICON_SIZE));
+        assert_eq!(art.choices.len(), 1);
+        assert_eq!(art.choices[0].label, "Logo");
+        assert_eq!(art.choices[0].source, "Project Brutality");
+        assert_eq!(art.banner, art.choices[0].path);
+    }
+
+    #[test]
+    fn extracts_multiple_banner_choices_and_switches_selection() {
+        use std::io::Write;
+
+        fn png_bytes(image: &RgbaImage) -> Vec<u8> {
+            let mut png = Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(image.clone())
+                .write_to(&mut png, ImageFormat::Png)
+                .unwrap();
+            png.into_inner()
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let zip_path = dir.path().join("art-mod.pk3");
+        let title = RgbaImage::from_pixel(160, 100, Rgba([180, 40, 40, 255]));
+        let inter = RgbaImage::from_pixel(160, 100, Rgba([40, 90, 200, 255]));
+        let credit = RgbaImage::from_pixel(160, 100, Rgba([40, 180, 80, 255]));
+        let logo = RgbaImage::from_fn(64, 48, |x, y| {
+            if x > 8 && x < 56 && y > 6 && y < 42 {
+                Rgba([255, 240, 200, 255])
+            } else {
+                Rgba([0, 0, 0, 0])
+            }
+        });
+        let file = std::fs::File::create(&zip_path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, image) in [
+            ("Graphics/TITLEPIC.png", &title),
+            ("Graphics/INTERPIC.png", &inter),
+            ("Graphics/CREDIT.png", &credit),
+            ("Graphics/CREDIT2.png", &credit),
+            ("Graphics/M_DOOM.png", &logo),
+            ("filter/chex/Graphics/WIMAP0.png", &inter),
+        ] {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(&png_bytes(image)).unwrap();
+        }
+        writer.finish().unwrap();
+
+        let data_root = dir.path().join("data");
+        let paths = AppPaths::with_root(&data_root);
+        paths.ensure().unwrap();
+        let mods = [ArtSource {
+            name: "Art Mod".into(),
+            path: zip_path.clone(),
+        }];
+        let inter_id = candidate_id(&png_bytes(&inter));
+        let art = auto_art_for_profile(&paths, "multi", None, &mods, Some(&inter_id)).unwrap();
+        // Duplicate CREDIT bytes and filtered WIMAP entries are not repeated.
+        assert_eq!(art.choices.len(), 4);
+        let labels: Vec<&str> = art.choices.iter().map(|c| c.label.as_str()).collect();
+        assert!(labels.contains(&"Title screen"));
+        assert!(labels.contains(&"Intermission screen"));
+        assert!(labels.contains(&"Credits screen"));
+        assert!(labels.contains(&"Logo"));
+        assert_eq!(art.choices[0].asset, "TITLEPIC");
+        assert_eq!(art.selected_banner.as_deref(), Some(inter_id.as_str()));
+        let selected = art
+            .choices
+            .iter()
+            .find(|choice| choice.id == inter_id)
+            .unwrap();
+        assert_eq!(art.banner, selected.path);
+        assert!(art.choices.iter().all(|choice| {
+            if !choice.path.is_file() {
+                return false;
+            }
+            let img = image::open(&choice.path).unwrap();
+            (img.width(), img.height()) == (BANNER_W, BANNER_H)
+        }));
     }
 
     #[test]

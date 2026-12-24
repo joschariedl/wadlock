@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    self, Align, Align2, ComboBox, CornerRadius, Label, Layout, RichText, Sense, Stroke,
-    StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2,
+    self, Align, Align2, ComboBox, CornerRadius, CursorIcon, Label, Layout, RichText, Sense,
+    Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 use wadlock_core::compat::{CheckedMod, CompatibilityReport, LaunchStatus, Severity};
 use wadlock_core::desktop;
@@ -54,11 +54,17 @@ fn instant_report(profile: &Profile) -> CompatibilityReport {
 
 impl WadlockApp {
     pub(crate) fn detail_view(&mut self, ui: &mut Ui, profile_id: &str) {
-        let Some(profile) = self.state.profile(profile_id).cloned() else {
+        let Some(mut profile) = self.state.profile(profile_id).cloned() else {
             self.go(View::Library);
             return;
         };
         self.sync_profile_draft(&profile);
+        if self.ui.detail_tab == DetailTab::Artwork && !profile.banner_choices_scanned {
+            self.ensure_artwork_choices(profile_id);
+            if let Some(updated) = self.state.profile(profile_id).cloned() {
+                profile = updated;
+            }
+        }
         let (report, report_pending) = match self.report_for(&profile) {
             ReportState::Ready(report) => (report, false),
             ReportState::Pending => (instant_report(&profile), true),
@@ -1486,6 +1492,7 @@ impl WadlockApp {
         let mut regenerate = false;
         let mut choose_banner = false;
         let mut choose_icon = false;
+        let mut choose_extracted_banner: Option<String> = None;
 
         let col_w = ui.available_width().min(1100.0);
         let pad = ((ui.available_width() - col_w) / 2.0).max(0.0);
@@ -1524,7 +1531,7 @@ impl WadlockApp {
                                 ui.add_space(1.0);
                                 ui.label(
                                     RichText::new(
-                                        "1280 × 720 PNG, shown on the library card and at the top of this page. Built from artwork in your enabled mods (last one wins), then the IWAD — TITLEPIC/TITLE/INTERPIC for banners, or M_DOOM*/M_HTIC/M_HEXEN/M_STRIFE/M_CHEX logos when a mod ships a logo but no title picture.",
+                                        "1280 × 720 PNG, shown on the library card and at the top of this page. WADlock extracts title screens, logos, intermission/credit/help backdrops and more from your enabled mods and game WAD — pick any option below, or choose your own image.",
                                     )
                                     .font(theme::body(12.5))
                                     .color(TEXT_FAINT),
@@ -1607,7 +1614,7 @@ impl WadlockApp {
                                             ui.add(
                                                 Label::new(
                                                     RichText::new(
-                                                        "Banner sources: TITLEPIC, TITLE, INTERPIC, or a mod logo when no title picture exists. Icon sources: M_DOOM* (including variants such as Project Brutality's HIRES/M_DOOMPB.png), M_HTIC, M_HEXEN, M_STRIFE, M_CHEX. WADlock reads them from enabled mods in reverse load order, then the IWAD, using the game palette.",
+                                                        "Automatic default: the latest mod's title screen (TITLEPIC/TITLE/INTERPIC) or logo, then the game WAD's. Icon sources: M_DOOM* (including variants such as Project Brutality's HIRES/M_DOOMPB.png), M_HTIC, M_HEXEN, M_STRIFE, M_CHEX. WADlock reads them from enabled mods in reverse load order, then the IWAD, using the game palette.",
                                                     )
                                                     .font(theme::body(13.0))
                                                     .color(TEXT_MUTED),
@@ -1702,6 +1709,8 @@ impl WadlockApp {
                         },
                     );
                 });
+                ui.add_space(16.0);
+                choose_extracted_banner = self.banner_choices_card(ui, &profile);
             });
         });
 
@@ -1714,6 +1723,207 @@ impl WadlockApp {
         if choose_icon {
             self.choose_custom_art(&profile.id, false);
         }
+        if let Some(choice_id) = choose_extracted_banner {
+            self.select_profile_banner(&profile.id, &choice_id);
+        }
+    }
+
+    /// Grid of banner options extracted from enabled mods and the game WAD.
+    fn banner_choices_card(&mut self, ui: &mut Ui, profile: &Profile) -> Option<String> {
+        let ctx = ui.ctx().clone();
+        let mut chosen = None;
+        let choices = profile.banner_choices.clone();
+        let banner_is_custom = profile.banner.is_some()
+            && !choices
+                .iter()
+                .any(|choice| profile.banner.as_deref() == Some(choice.path.as_path()));
+        let custom_art_active = !profile.artwork_auto;
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Banner options")
+                        .font(theme::display(21.0))
+                        .color(TEXT),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if !choices.is_empty() {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} extracted from your WADs",
+                                choices.len()
+                            ))
+                            .font(theme::medium(12.5))
+                            .color(TEXT_FAINT),
+                        );
+                    }
+                });
+            });
+            ui.add_space(1.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "More banner-like artwork found inside your enabled mods (last loaded first) and game WAD. Click any preview to make it this profile's banner; extracted banners are cropped and composed to 1280 × 720 like the automatic one.",
+                    )
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+            if custom_art_active {
+                ui.add_space(6.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(if banner_is_custom {
+                            "A custom banner image is active. Picking an extracted banner below switches back to WAD artwork (and re-enables automatic artwork)."
+                        } else {
+                            "A custom icon is active. Picking an extracted banner below restores automatic banner and icon artwork."
+                        })
+                        .font(theme::body(12.0))
+                        .color(HIGHLIGHT),
+                    )
+                    .wrap(),
+                );
+            }
+            ui.add_space(12.0);
+            if choices.is_empty() {
+                ui.label(
+                    RichText::new(
+                        "No banner-like artwork was found in the enabled mods or game WAD yet. Use \"Regenerate from mods & WADs\" to scan again.",
+                    )
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
+                );
+                return;
+            }
+            let gap = 12.0;
+            let avail = ui.available_width();
+            let cols = if avail >= 860.0 {
+                4
+            } else if avail >= 620.0 {
+                3
+            } else {
+                2
+            };
+            let tile_w = ((avail - gap * (cols - 1) as f32) / cols as f32)
+                .floor()
+                .max(140.0);
+            let thumb_h = (tile_w * 9.0 / 16.0).round();
+            for (row_index, row) in choices.chunks(cols).enumerate() {
+                if row_index > 0 {
+                    ui.add_space(gap);
+                }
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for choice in row {
+                        let active =
+                            profile.banner.as_deref() == Some(choice.path.as_path());
+                        let texture = self.images.banner(
+                            &ctx,
+                            Some(choice.path.as_path()),
+                            &choice.id,
+                            0.0,
+                        );
+                        ui.push_id(("banner-choice", choice.id.as_str()), |ui| {
+                            ui.allocate_ui_with_layout(
+                                vec2(tile_w, 0.0),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_width(tile_w);
+                                    let (rect, response) = ui
+                                        .allocate_exact_size(vec2(tile_w, thumb_h), Sense::click());
+                                    if response.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    let hovered = response.hovered();
+                                    ui.painter().rect_filled(
+                                        rect.expand(3.0),
+                                        CornerRadius::same(R_MD + 3),
+                                        INPUT,
+                                    );
+                                    paint_cover(ui, rect, &texture, R_MD);
+                                    let border = if active {
+                                        Stroke::new(2.4, ACCENT_HOVER)
+                                    } else if hovered {
+                                        Stroke::new(1.6, alpha(ACCENT_HOVER, 175))
+                                    } else {
+                                        Stroke::new(1.0, BORDER)
+                                    };
+                                    ui.painter().rect_stroke(
+                                        rect,
+                                        CornerRadius::same(R_MD),
+                                        border,
+                                        StrokeKind::Inside,
+                                    );
+                                    if active {
+                                        let font = theme::semibold(10.0);
+                                        let galley = ui.painter().layout_no_wrap(
+                                            "ACTIVE".to_string(),
+                                            font,
+                                            HIGHLIGHT,
+                                        );
+                                        let badge = egui::Rect::from_min_size(
+                                            pos2(rect.min.x + 8.0, rect.min.y + 8.0),
+                                            vec2(galley.size().x + 14.0, 20.0),
+                                        );
+                                        ui.painter().rect_filled(
+                                            badge,
+                                            CornerRadius::same(6),
+                                            scrim(210),
+                                        );
+                                        ui.painter().rect_stroke(
+                                            badge,
+                                            CornerRadius::same(6),
+                                            Stroke::new(1.0, alpha(ACCENT, 150)),
+                                            StrokeKind::Inside,
+                                        );
+                                        ui.painter().galley(
+                                            pos2(
+                                                badge.center().x - galley.size().x / 2.0,
+                                                badge.center().y - galley.size().y / 2.0 + 0.5,
+                                            ),
+                                            galley,
+                                            HIGHLIGHT,
+                                        );
+                                    }
+                                    let response = response.on_hover_text(format!(
+                                        "Use \u{201c}{}\u{201d} from {} ({})",
+                                        choice.label, choice.source, choice.asset
+                                    ));
+                                    if response.clicked()
+                                        && (!active || custom_art_active)
+                                    {
+                                        chosen = Some(choice.id.clone());
+                                    }
+                                    ui.add_space(2.0);
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(&choice.label)
+                                                .font(theme::semibold(13.5))
+                                                .color(if active { HIGHLIGHT } else { TEXT }),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add_space(1.0);
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(format!(
+                                                "{}  ·  {}",
+                                                choice.asset, choice.source
+                                            ))
+                                            .font(theme::body(11.5))
+                                            .color(TEXT_FAINT),
+                                        )
+                                        .truncate(),
+                                    );
+                                },
+                            );
+                        });
+                    }
+                });
+            }
+        });
+        chosen
     }
 
     fn delete_profile_card(&mut self, ui: &mut Ui, profile: &Profile) {

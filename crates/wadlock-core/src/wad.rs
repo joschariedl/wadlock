@@ -467,6 +467,42 @@ pub fn read_wad_palette(path: &Path) -> Result<Option<[[u8; 3]; 256]>> {
     Ok(Some(palette))
 }
 
+/// List the lump names of a WAD in directory order. Header and directory
+/// bounds are validated like the other bounded readers.
+pub fn list_wad_lump_names(path: &Path) -> Result<Vec<String>> {
+    let mut file = File::open(path)?;
+    let file_len = file.metadata()?.len();
+    if file_len < 12 {
+        return Ok(Vec::new());
+    }
+    let mut header = [0u8; 12];
+    file.read_exact(&mut header)?;
+    if &header[0..4] != b"IWAD" && &header[0..4] != b"PWAD" {
+        return Ok(Vec::new());
+    }
+    let num_lumps = i32::from_le_bytes(header[4..8].try_into().unwrap());
+    let dir_offset = i32::from_le_bytes(header[8..12].try_into().unwrap());
+    if num_lumps < 0 || dir_offset < 12 {
+        return Ok(Vec::new());
+    }
+    let num_lumps = num_lumps as usize;
+    if num_lumps > MAX_WAD_LUMPS || dir_offset as u64 + (num_lumps as u64) * 16 > file_len {
+        return Ok(Vec::new());
+    }
+    file.seek(SeekFrom::Start(dir_offset as u64))?;
+    let mut names = Vec::with_capacity(num_lumps);
+    for _ in 0..num_lumps {
+        let mut entry = [0u8; 16];
+        file.read_exact(&mut entry)?;
+        names.push(
+            String::from_utf8_lossy(&entry[8..16])
+                .trim_end_matches('\0')
+                .to_ascii_uppercase(),
+        );
+    }
+    Ok(names)
+}
+
 /// Read a zip entry case-insensitively. The entry is only read, never extracted.
 pub fn read_zip_entry(path: &Path, wanted_names: &[&str]) -> Result<Option<Vec<u8>>> {
     let file = File::open(path)?;
@@ -534,6 +570,47 @@ pub fn read_zip_entry_matching(
     let mut data = Vec::with_capacity(entry.size().min(limit as u64) as usize);
     entry.by_ref().take(limit as u64).read_to_end(&mut data)?;
     Ok(Some(data))
+}
+
+/// Read multiple matching zip entries without using archive entry names as
+/// filesystem paths. Candidates are scored by the caller (`None` = ignore),
+/// ordered by `(score, lower_name_len, archive_index)`, and capped by
+/// `max_entries`; every read is bounded by `limit` bytes. Returned names keep
+/// their original archive path (with `/` separators) for display.
+pub fn read_zip_entries_matching(
+    path: &Path,
+    limit: usize,
+    max_entries: usize,
+    mut score: impl FnMut(&str) -> Option<u32>,
+) -> Result<Vec<(String, Vec<u8>)>> {
+    let file = File::open(path)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+    if archive.len() > MAX_ZIP_ENTRIES || max_entries == 0 {
+        return Ok(Vec::new());
+    }
+    let mut candidates: Vec<(u32, usize, usize, String, String)> = Vec::new();
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i)?;
+        if entry.is_dir() || entry.size() == 0 || entry.size() > limit as u64 {
+            continue;
+        }
+        let raw = entry.name()?.replace('\\', "/");
+        let lower = raw.to_ascii_lowercase();
+        let Some(entry_score) = score(&lower) else {
+            continue;
+        };
+        candidates.push((entry_score, lower.len(), i, raw, lower));
+    }
+    candidates.sort_by_key(|a| (a.0, a.1, a.2));
+    candidates.truncate(max_entries);
+    let mut out = Vec::with_capacity(candidates.len());
+    for (_, _, index, display_name, _) in candidates {
+        let mut entry = archive.by_index(index)?;
+        let mut data = Vec::with_capacity(entry.size().min(limit as u64) as usize);
+        entry.by_ref().take(limit as u64).read_to_end(&mut data)?;
+        out.push((display_name, data));
+    }
+    Ok(out)
 }
 
 pub fn read_zip_palette(path: &Path) -> Result<Option<[[u8; 3]; 256]>> {

@@ -287,6 +287,16 @@ pub struct Profile {
     /// If true, auto-generated artwork is refreshed when the loadout changes.
     #[serde(default = "default_true")]
     pub artwork_auto: bool,
+    /// Banner options extracted from the enabled mods and IWAD.
+    #[serde(default)]
+    pub banner_choices: Vec<BannerChoice>,
+    /// Explicitly selected extracted banner option (None = automatic best).
+    #[serde(default)]
+    pub selected_banner: Option<String>,
+    /// Whether `banner_choices` has been scanned at least once (legacy
+    /// profiles are lazily scanned when their Artwork tab is opened).
+    #[serde(default)]
+    pub banner_choices_scanned: bool,
     #[serde(default)]
     pub config_mode: ConfigMode,
     /// When false, per-profile settings are used on their own instead of being
@@ -331,6 +341,21 @@ impl Profile {
     pub fn touch(&mut self) {
         self.updated_at = now_unix();
     }
+}
+
+/// One WAD/mod artwork candidate rendered to a 1280×720 banner image.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BannerChoice {
+    /// Stable content-derived id used to remember the selection.
+    pub id: String,
+    /// Friendly type label, for example "Title screen" or "Logo".
+    pub label: String,
+    /// Source lump / archive entry basename, for example "TITLEPIC".
+    pub asset: String,
+    /// Mod display name or IWAD name the asset came from.
+    pub source: String,
+    /// Rendered banner PNG in the profile artwork folder.
+    pub path: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]

@@ -9,7 +9,7 @@ use log::warn;
 use uuid::Uuid;
 
 use crate::artwork::{
-    auto_art_for_iwad, auto_art_for_profile, save_custom_banner, save_custom_icon,
+    ArtSource, auto_art_for_iwad, auto_art_for_profile, save_custom_banner, save_custom_icon,
 };
 use crate::model::{
     AppState, GameFamily, Iwad, IwadSource, ModEntry, ModKind, Profile, ProfileSource,
@@ -216,6 +216,9 @@ pub fn create_profile(
         banner: None,
         icon: None,
         artwork_auto: true,
+        banner_choices: Vec::new(),
+        selected_banner: None,
+        banner_choices_scanned: false,
         config_mode: Default::default(),
         inherit_global_settings: true,
         settings: Default::default(),
@@ -244,27 +247,142 @@ pub fn create_profile(
     Ok(profile)
 }
 
-/// Replace banner/icon with freshly generated art. Callers check
-/// `artwork_auto`; this function itself always writes auto art.
-pub fn refresh_auto_art(profile: &mut Profile, iwad: &Iwad, paths: &AppPaths) {
-    let mods: Vec<PathBuf> = profile
+fn enabled_art_sources(profile: &Profile) -> Vec<ArtSource> {
+    profile
         .mods
         .iter()
         .filter(|m| m.enabled)
-        .map(|m| m.path.clone())
-        .collect();
-    match auto_art_for_profile(paths, &profile.id, Some(&iwad.path), &mods) {
+        .map(|m| ArtSource {
+            name: m.display_name(),
+            path: m.path.clone(),
+        })
+        .collect()
+}
+
+/// Replace banner/icon with freshly generated art and refresh the extracted
+/// banner choices. Callers check `artwork_auto`; this function itself always
+/// writes auto art. A previously chosen banner option is preserved when its
+/// asset is still present after a loadout change.
+pub fn refresh_auto_art(profile: &mut Profile, iwad: &Iwad, paths: &AppPaths) {
+    refresh_auto_art_with_iwad(profile, Some(iwad), paths);
+}
+
+fn refresh_auto_art_with_iwad(profile: &mut Profile, iwad: Option<&Iwad>, paths: &AppPaths) {
+    let mods = enabled_art_sources(profile);
+    let iwad_source = iwad.map(|iwad| ArtSource {
+        name: iwad.name.clone(),
+        path: iwad.path.clone(),
+    });
+    match auto_art_for_profile(
+        paths,
+        &profile.id,
+        iwad_source.as_ref(),
+        &mods,
+        profile.selected_banner.as_deref(),
+    ) {
         Ok(art) => {
             profile.banner = Some(art.banner);
             profile.icon = Some(art.icon);
+            profile.banner_choices = art.choices;
+            profile.selected_banner = art.selected_banner;
+            profile.banner_choices_scanned = true;
         }
         Err(err) => {
+            profile.banner_choices_scanned = true;
             warn!(
                 "Could not generate artwork for profile '{}': {err:#}",
                 profile.title
             );
         }
     }
+}
+
+/// Lazily scan banner choices for profiles created before banner-choice
+/// extraction existed. Custom banner/icon files and `artwork_auto` are kept
+/// untouched when custom art is active.
+pub fn ensure_profile_banner_choices(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+) -> Result<()> {
+    let Some(profile) = state.profile(profile_id) else {
+        return Ok(());
+    };
+    if profile.banner_choices_scanned {
+        return Ok(());
+    }
+    let auto = profile.artwork_auto;
+    let iwad = iwad_for(state, profile).cloned();
+    if auto && let Some(iwad) = &iwad {
+        let profile = state.profile_mut(profile_id).context("Profile not found")?;
+        refresh_auto_art(profile, iwad, paths);
+        profile.touch();
+        return Ok(());
+    }
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
+    let mods = enabled_art_sources(profile);
+    let iwad_source = iwad.as_ref().map(|w| ArtSource {
+        name: w.name.clone(),
+        path: w.path.clone(),
+    });
+    let art = auto_art_for_profile(
+        paths,
+        &profile.id,
+        iwad_source.as_ref(),
+        &mods,
+        profile.selected_banner.as_deref(),
+    )?;
+    profile.banner_choices = art.choices;
+    profile.selected_banner = art.selected_banner;
+    if profile.banner.as_ref().is_none_or(|path| !path.is_file()) {
+        profile.banner = Some(art.banner);
+    }
+    if profile.icon.as_ref().is_none_or(|path| !path.is_file()) {
+        profile.icon = Some(art.icon);
+    }
+    profile.banner_choices_scanned = true;
+    profile.touch();
+    Ok(())
+}
+
+/// Switch a profile to one of its extracted banner options. Choosing extracted
+/// artwork returns the profile to automatic artwork mode.
+pub fn select_profile_banner(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    choice_id: &str,
+) -> Result<()> {
+    let iwad = state.profile(profile_id).and_then(|profile| {
+        profile
+            .iwad_id
+            .as_deref()
+            .and_then(|id| state.iwad(id))
+            .cloned()
+    });
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
+    let Some(choice) = profile
+        .banner_choices
+        .iter()
+        .find(|choice| choice.id == choice_id)
+        .cloned()
+    else {
+        bail!("That banner option is no longer available. Regenerate artwork and try again.");
+    };
+    let was_auto = profile.artwork_auto;
+    profile.selected_banner = Some(choice_id.to_string());
+    profile.artwork_auto = true;
+    if was_auto {
+        // Already in automatic mode: switch instantly between the extracted
+        // banners without rescanning mods or re-rendering every choice.
+        profile.banner = Some(choice.path);
+    } else {
+        // Leaving custom artwork: also restore the automatic icon. The just
+        // selected banner id is preserved by the refresh.
+        refresh_auto_art_with_iwad(profile, iwad.as_ref(), paths);
+    }
+    profile.touch();
+    Ok(())
 }
 
 fn refresh_if_auto(profile: &mut Profile, iwad: Option<&Iwad>, paths: &AppPaths) {
@@ -414,6 +532,7 @@ pub fn regenerate_art(state: &mut AppState, paths: &AppPaths, profile_id: &str) 
     .cloned();
     let profile = state.profile_mut(profile_id).context("Profile not found")?;
     profile.artwork_auto = true;
+    profile.selected_banner = None;
     refresh_if_auto(profile, iwad.as_ref(), paths);
     profile.touch();
     Ok(())
@@ -435,6 +554,7 @@ pub fn apply_custom_art(
     if let Some(src) = banner_src {
         let dest = save_custom_banner(paths, &profile.id, src)?;
         profile.banner = Some(dest);
+        profile.selected_banner = None;
     }
     if let Some(src) = icon_src {
         let dest = save_custom_icon(paths, &profile.id, src)?;
@@ -601,6 +721,120 @@ mod tests {
         move_mod(&mut state, &paths, &id, 1, -1).unwrap();
         set_mod_enabled(&mut state, &paths, &id, 0, false).unwrap();
         assert!(!state.profile(&id).unwrap().mods[0].enabled);
+    }
+
+    #[test]
+    fn selecting_extracted_banner_updates_profile_and_auto_mode() {
+        use std::io::{Cursor, Write};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        let mut state = AppState::default();
+        let iwad_path = dir.path().join("doom2.wad");
+        write_minimal_wad(&iwad_path, b"IWAD");
+        let iwad = add_iwad(
+            &mut state,
+            &paths,
+            &iwad_path,
+            IwadSource::Imported,
+            Some("Doom II"),
+            None,
+        )
+        .unwrap();
+        let zip_path = dir.path().join("art.pk3");
+        let file = std::fs::File::create(&zip_path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, color) in [
+            ("Graphics/TITLEPIC.png", [200, 30, 30, 255]),
+            ("Graphics/INTERPIC.png", [30, 60, 200, 255]),
+        ] {
+            let img = image::RgbaImage::from_pixel(80, 50, image::Rgba(color));
+            let mut png = Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(img)
+                .write_to(&mut png, image::ImageFormat::Png)
+                .unwrap();
+            writer.start_file(name, options).unwrap();
+            writer.write_all(png.get_ref()).unwrap();
+        }
+        writer.finish().unwrap();
+
+        let profile = create_profile(
+            &mut state,
+            &paths,
+            Some("Art Test"),
+            None,
+            &iwad.id,
+            std::slice::from_ref(&zip_path),
+            ProfileSource::Custom,
+        )
+        .unwrap();
+        assert!(profile.banner_choices_scanned);
+        assert_eq!(profile.banner_choices.len(), 2);
+        assert_eq!(profile.banner_choices[0].asset, "TITLEPIC");
+        assert_eq!(profile.banner, Some(profile.banner_choices[0].path.clone()));
+        let chosen = profile
+            .banner_choices
+            .iter()
+            .find(|choice| choice.asset == "INTERPIC")
+            .unwrap()
+            .clone();
+
+        select_profile_banner(&mut state, &paths, &profile.id, &chosen.id).unwrap();
+        let updated = state.profile(&profile.id).unwrap();
+        assert_eq!(updated.selected_banner.as_deref(), Some(chosen.id.as_str()));
+        assert_eq!(updated.banner.as_ref(), Some(&chosen.path));
+        assert!(updated.artwork_auto);
+        assert!(select_profile_banner(&mut state, &paths, &profile.id, "missing").is_err());
+
+        // Picking an extracted banner while custom artwork is active returns
+        // the profile to automatic mode and restores the automatic icon.
+        {
+            let current = state.profile_mut(&profile.id).unwrap();
+            current.artwork_auto = false;
+            current.banner = Some(dir.path().join("custom-banner.png"));
+        }
+        select_profile_banner(&mut state, &paths, &profile.id, &chosen.id).unwrap();
+        let restored = state.profile(&profile.id).unwrap();
+        assert!(restored.artwork_auto);
+        assert_eq!(
+            restored.selected_banner.as_deref(),
+            Some(chosen.id.as_str())
+        );
+        assert_eq!(restored.banner.as_ref(), Some(&chosen.path));
+        assert_eq!(
+            restored.icon,
+            Some(
+                paths
+                    .artwork_dir
+                    .join(format!("profile-{}-icon-auto.png", profile.id))
+            )
+        );
+
+        // Explicit regeneration returns to the automatic default banner.
+        regenerate_art(&mut state, &paths, &profile.id).unwrap();
+        let regenerated = state.profile(&profile.id).unwrap();
+        assert_eq!(regenerated.selected_banner, None);
+        assert_eq!(
+            regenerated.banner.as_ref(),
+            Some(&regenerated.banner_choices[0].path)
+        );
+
+        // Disabling the only source removes the chosen option and clears the
+        // stale preference, falling back to generated artwork.
+        set_mod_enabled(&mut state, &paths, &profile.id, 0, false).unwrap();
+        let refreshed = state.profile(&profile.id).unwrap();
+        assert!(refreshed.banner_choices.is_empty());
+        assert_eq!(refreshed.selected_banner, None);
+        assert_eq!(
+            refreshed.banner,
+            Some(
+                paths
+                    .artwork_dir
+                    .join(format!("profile-{}-banner-auto.png", profile.id))
+            )
+        );
     }
 
     #[test]
