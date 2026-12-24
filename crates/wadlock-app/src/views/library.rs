@@ -12,7 +12,8 @@ use wadlock_core::util;
 use crate::app::{OnboardingStep, View, WadlockApp, page_scroll, sort_profiles};
 use crate::theme::{self, *};
 use crate::widgets::{
-    Btn, BtnKind, Icon, IconBtn, R_LG, R_MD, callout, card_frame, h1, paint_cover, paint_icon,
+    Btn, BtnKind, Icon, IconBtn, R_LG, R_MD, callout, card_frame, h1, paint_bottom_scrim,
+    paint_cover, paint_icon, paint_play_triangle,
 };
 
 const SORTS: [(LibrarySort, &str); 3] = [
@@ -580,16 +581,28 @@ impl WadlockApp {
             .banner(&ctx, profile.banner.as_deref(), &profile.id, 1.0);
         let icon_tex = self.images.icon(&ctx, profile.icon.as_deref(), &profile.id);
 
-        let img_h = (width * 9.0 / 16.0).round();
-        let info_h = 72.0;
-        let card_h = img_h + info_h;
-
+        // Cinematic overlay card: exact 16:9 like the 1280×720 banner, so
+        // the artwork fills the whole card without cropping or letterboxing.
+        let card_h = width * 9.0 / 16.0;
         let (rect, _) = ui.allocate_exact_size(vec2(width, card_h), Sense::hover());
-        let image_rect = egui::Rect::from_min_size(rect.min, vec2(width, img_h));
-        let play_center = pos2(image_rect.max.x - 30.0, image_rect.max.y - 30.0);
-        let play_rect = egui::Rect::from_center_size(play_center, Vec2::splat(36.0));
-        let star_center = pos2(image_rect.max.x - 25.0, image_rect.min.y + 25.0);
-        let star_rect = egui::Rect::from_center_size(star_center, Vec2::splat(30.0));
+
+        let margin = (width * 0.035).clamp(9.5, 12.0);
+        let star_r = (width * 0.044).clamp(12.0, 15.0);
+        let top_center_y = rect.min.y + margin + star_r;
+        let star_center = pos2(rect.max.x - margin - star_r, top_center_y);
+        let star_hit = (star_r * 2.0).max(28.0);
+        let star_rect = egui::Rect::from_center_size(star_center, Vec2::splat(star_hit));
+
+        let icon_s = (width * 0.112).clamp(30.0, 40.0);
+        let icon_rect = egui::Rect::from_min_size(
+            pos2(rect.min.x + margin, rect.max.y - margin - icon_s),
+            Vec2::splat(icon_s),
+        );
+        let title_size = (width * 0.049).clamp(13.8, 16.8);
+        let meta_size = (width * 0.037).clamp(10.8, 12.2);
+        let play_r = (width * 0.052).clamp(15.0, 19.0);
+        let play_center = pos2(rect.max.x - margin - play_r, rect.max.y - margin - play_r);
+        let play_rect = egui::Rect::from_center_size(play_center, Vec2::splat(play_r * 2.0));
 
         let card_resp = ui.interact(
             rect,
@@ -625,43 +638,93 @@ impl WadlockApp {
         let painter = ui.painter_at(rect.expand(1.0));
         let corner = CornerRadius::same(R_LG);
         let focused = card_resp.has_focus();
-        painter.rect(
+
+        // Full-bleed 16:9 artwork, then the bottom/top readability scrims.
+        paint_cover(ui, rect, &banner_tex, R_LG);
+        paint_bottom_scrim(&painter, rect, R_LG, 0.38, 130);
+
+        // Card outline / focus state.
+        painter.rect_stroke(
             rect,
             corner,
-            if hovered { CARD_HOVER } else { CARD },
             Stroke::new(
-                if focused { 2.0 } else { 1.0 },
+                if focused {
+                    2.0
+                } else if hovered {
+                    1.4
+                } else {
+                    1.0
+                },
                 if focused {
                     HIGHLIGHT
                 } else if hovered {
-                    alpha(ACCENT, 130)
+                    alpha(ACCENT_HOVER, 195)
                 } else {
-                    BORDER
+                    alpha(TEXT, 38)
                 },
             ),
             StrokeKind::Inside,
         );
 
-        let top_only = CornerRadius {
-            nw: R_LG,
-            ne: R_LG,
-            sw: 0,
-            se: 0,
+        // Top-left status chip.
+        let chip_text = if profile.last_played.is_some() {
+            "CONTINUE"
+        } else {
+            "READY"
         };
-        paint_cover(ui, image_rect, &banner_tex, top_only);
+        let chip_font = theme::semibold((width * 0.028).clamp(8.8, 9.8));
+        let chip_galley = painter.layout_no_wrap(chip_text.to_string(), chip_font, HIGHLIGHT);
+        let chip_h = (width * 0.064).clamp(20.0, 23.0);
+        let chip_pad = (width * 0.023).clamp(7.0, 8.5);
+        let chip_dot = 2.5;
+        let chip_gap = 5.0;
+        let chip_w = chip_pad + chip_dot * 2.0 + chip_gap + chip_galley.size().x + chip_pad;
+        let chip_rect = egui::Rect::from_min_size(
+            pos2(rect.min.x + margin, top_center_y - chip_h / 2.0),
+            vec2(chip_w, chip_h),
+        );
+        painter.rect_filled(chip_rect, CornerRadius::same(7), scrim(170));
+        painter.rect_stroke(
+            chip_rect,
+            CornerRadius::same(7),
+            Stroke::new(1.0, alpha(HIGHLIGHT, 38)),
+            StrokeKind::Inside,
+        );
+        painter.circle_filled(
+            pos2(chip_rect.min.x + chip_pad + chip_dot, chip_rect.center().y),
+            chip_dot,
+            ACCENT,
+        );
+        painter.galley(
+            pos2(
+                chip_rect.min.x + chip_pad + chip_dot * 2.0 + chip_gap,
+                chip_rect.center().y - chip_galley.size().y / 2.0,
+            ),
+            chip_galley,
+            HIGHLIGHT,
+        );
 
-        // Favourite star.
+        // Favourite glass button.
         painter.circle_filled(
             star_center,
-            15.0,
-            scrim(if star_hovered { 215 } else { 150 }),
+            star_r,
+            scrim(if star_hovered { 215 } else { 155 }),
         );
-        if star_hovered {
-            painter.circle_stroke(star_center, 14.5, Stroke::new(1.0, alpha(HIGHLIGHT, 170)));
-        }
+        painter.circle_stroke(
+            star_center,
+            star_r - 0.5,
+            Stroke::new(
+                1.0,
+                if star_hovered {
+                    alpha(HIGHLIGHT, 185)
+                } else {
+                    alpha(TEXT, 34)
+                },
+            ),
+        );
         paint_icon(
             &painter,
-            egui::Rect::from_center_size(star_center, Vec2::splat(15.0)),
+            egui::Rect::from_center_size(star_center, Vec2::splat(star_r * 1.0)),
             if profile.favorite {
                 Icon::StarFilled
             } else {
@@ -670,52 +733,30 @@ impl WadlockApp {
             if profile.favorite {
                 HIGHLIGHT
             } else {
-                alpha(TEXT, 225)
+                alpha(TEXT, 228)
             },
         );
 
-        // Play button.
-        painter.circle_filled(
-            play_center,
-            if play_hovered { 19.0 } else { 18.0 },
-            if play_hovered { ACCENT } else { scrim(190) },
+        // Profile icon + title + meta, bottom-left.
+        let icon_corner = (icon_s * 0.22).round() as u8;
+        paint_cover(ui, icon_rect, &icon_tex, icon_corner);
+        painter.rect_stroke(
+            icon_rect,
+            CornerRadius::same(icon_corner),
+            Stroke::new(1.0, alpha(TEXT, 62)),
+            StrokeKind::Inside,
         );
-        painter.circle_stroke(
-            play_center,
-            if play_hovered { 18.5 } else { 17.5 },
-            Stroke::new(
-                1.0,
-                if play_hovered {
-                    alpha(ON_ACCENT, 120)
-                } else {
-                    alpha(TEXT, 80)
-                },
-            ),
-        );
-        // Icon::Play's triangle spans x = 0.30..0.84 inside its box (centre
-        // 0.57), so shift the 14 px box 1 px left to centre the triangle in
-        // the circle instead of pushing it to the right.
-        paint_icon(
-            &painter,
-            egui::Rect::from_center_size(play_center - vec2(1.0, 0.0), Vec2::splat(14.0)),
-            Icon::Play,
-            if play_hovered { ON_ACCENT } else { TEXT },
-        );
-
-        // Info strip.
-        let icon_rect = egui::Rect::from_min_size(
-            pos2(rect.min.x + 12.0, image_rect.max.y + 12.0),
-            Vec2::splat(32.0),
-        );
-        paint_cover(ui, icon_rect, &icon_tex, 8);
-
-        let max_chars = (((width - 52.0 - 12.0) / 7.6).floor() as usize).max(8);
+        let text_x = icon_rect.max.x + 9.5;
+        let text_right = play_center.x - play_r - 7.0;
+        let text_w = (text_right - text_x).max(36.0);
+        let title_y = icon_rect.min.y - 0.5;
+        let max_chars = ((text_w / (title_size * 0.51)).floor() as usize).max(6);
         let title = util::truncate_chars(&profile.title, max_chars);
         painter.text(
-            pos2(rect.min.x + 52.0, image_rect.max.y + 10.0),
+            pos2(text_x, title_y),
             Align2::LEFT_TOP,
             title,
-            theme::semibold(15.5),
+            theme::semibold(title_size),
             TEXT,
         );
         let iwad_name = profile
@@ -725,7 +766,7 @@ impl WadlockApp {
             .map(|w| w.name.clone())
             .unwrap_or_else(|| "No IWAD".to_owned());
         let enabled = profile.mods.iter().filter(|m| m.enabled).count();
-        let meta_max = (((width - 64.0) / 6.3).floor() as usize).max(8);
+        let meta_max = ((text_w / (meta_size * 0.48)).floor() as usize).max(6);
         let meta = util::truncate_chars(
             &format!(
                 "{}  ·  {} mod{}",
@@ -736,12 +777,22 @@ impl WadlockApp {
             meta_max,
         );
         painter.text(
-            pos2(rect.min.x + 52.0, image_rect.max.y + 33.0),
+            pos2(text_x, title_y + title_size * 1.28),
             Align2::LEFT_TOP,
             meta,
-            theme::body(12.5),
-            TEXT_FAINT,
+            theme::body(meta_size),
+            TEXT_MUTED,
         );
+
+        // Cyan Play button with a standard, optically centred triangle.
+        let draw_r = if play_hovered { play_r + 1.0 } else { play_r };
+        painter.circle_filled(play_center, draw_r + 1.2, scrim(110));
+        painter.circle_filled(
+            play_center,
+            draw_r,
+            if play_hovered { ACCENT_HOVER } else { ACCENT },
+        );
+        paint_play_triangle(&painter, play_center, draw_r, ON_ACCENT);
 
         if star_resp.clicked() {
             self.toggle_favorite(&profile.id);
@@ -769,8 +820,8 @@ fn action_tile(
     width: f32,
     salt: &str,
 ) -> egui::Response {
-    let img_h = (width * 9.0 / 16.0).round();
-    let height = img_h + 72.0;
+    // Match the 16:9 cinematic profile cards so grid rows stay aligned.
+    let height = width * 9.0 / 16.0;
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let resp = ui.interact(
         rect,

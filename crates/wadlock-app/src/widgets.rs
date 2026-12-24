@@ -834,6 +834,61 @@ pub fn paint_cover_tinted(
     image.paint_at(ui, rect);
 }
 
+/// Paint a standard right-pointing play triangle sized for a circular play
+/// button of `radius`, optically centred (slightly right of bbox centre).
+pub fn paint_play_triangle(painter: &Painter, center: Pos2, radius: f32, color: Color32) {
+    let half_h = radius * 0.52;
+    let width = radius * 0.84;
+    let left = center.x - width * 0.36;
+    let right = center.x + width * 0.64;
+    painter.add(Shape::convex_polygon(
+        vec![
+            pos2(left, center.y - half_h),
+            pos2(right, center.y),
+            pos2(left, center.y + half_h),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+}
+
+/// Paint a bottom-anchored dark gradient scrim for full-bleed overlay cards.
+/// The lower silhouette follows the card's rounded bottom corners so the
+/// gradient never leaks outside the artwork edge.
+pub fn paint_bottom_scrim(
+    painter: &Painter,
+    rect: Rect,
+    corner: u8,
+    start_fraction: f32,
+    max_alpha: u8,
+) {
+    let r = corner as f32;
+    let start_y = rect.min.y + rect.height() * start_fraction.clamp(0.0, 1.0);
+    let span = (rect.max.y - start_y).max(1.0);
+    let steps = 24usize;
+    let mut mesh = Mesh::default();
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let y = start_y + span * t;
+        let alpha = (t.powf(1.55) * max_alpha as f32).round() as u8;
+        let color = Color32::from_rgba_unmultiplied(3, 7, 10, alpha);
+        let dy = (y - (rect.max.y - r)).clamp(0.0, r);
+        let inset = if dy > 0.0 {
+            r - (r * r - dy * dy).max(0.0).sqrt()
+        } else {
+            0.0
+        };
+        mesh.colored_vertex(pos2(rect.min.x + inset, y), color);
+        mesh.colored_vertex(pos2(rect.max.x - inset, y), color);
+        if i > 0 {
+            let prev = (i as u32 - 1) * 2;
+            mesh.add_triangle(prev, prev + 1, prev + 2);
+            mesh.add_triangle(prev + 1, prev + 3, prev + 2);
+        }
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
 pub fn status_dot(painter: &Painter, center: Pos2, color: Color32) {
     painter.circle_filled(center, 7.0, alpha(color, 42));
     painter.circle_filled(center, 3.6, color);
