@@ -5,12 +5,19 @@
 //! detected without running UZDoom or parsing every scripting language.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fs;
 use std::path::PathBuf;
 
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::mod_options::ModOptionSource;
 use crate::model::{GameFamily, Iwad, ModKind, Profile};
+use crate::paths::AppPaths;
+use crate::util::{atomic_write_json, ensure_dir, valid_id};
 use crate::wad::{ModInfo, inspect_mod};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Severity {
     Info,
     Warning,
@@ -27,10 +34,10 @@ impl Severity {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Issue {
     pub severity: Severity,
-    pub code: &'static str,
+    pub code: String,
     pub title: String,
     pub detail: String,
 }
@@ -38,20 +45,20 @@ pub struct Issue {
 impl Issue {
     fn new(
         severity: Severity,
-        code: &'static str,
+        code: impl Into<String>,
         title: impl Into<String>,
         detail: impl Into<String>,
     ) -> Self {
         Self {
             severity,
-            code,
+            code: code.into(),
             title: title.into(),
             detail: detail.into(),
         }
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CheckedMod {
     pub index: usize,
     pub path: PathBuf,
@@ -106,7 +113,7 @@ impl LaunchStatus {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CompatibilityReport {
     pub issues: Vec<Issue>,
     pub checked: Vec<CheckedMod>,
@@ -144,6 +151,62 @@ impl CompatibilityReport {
             .iter()
             .filter(|i| i.severity == Severity::Info)
             .count()
+    }
+}
+
+/// Version of the on-disk compatibility/mod-options cache. Bump when the
+/// inspection or option-discovery format/logic changes so old caches refetch.
+pub const REPORT_CACHE_VERSION: u32 = 1;
+
+/// Persisted result of one background profile scan (compatibility report +
+/// discovered mod options), keyed by the profile's loadout fingerprint.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CachedReport {
+    pub version: u32,
+    pub profile_id: String,
+    pub key: u64,
+    pub report: CompatibilityReport,
+    #[serde(default)]
+    pub mod_options: Vec<ModOptionSource>,
+}
+
+pub fn report_cache_path(paths: &AppPaths, profile_id: &str) -> Option<PathBuf> {
+    if !valid_id(profile_id) {
+        return None;
+    }
+    Some(
+        paths
+            .cache_dir
+            .join("compat")
+            .join(format!("{profile_id}.json")),
+    )
+}
+
+pub fn load_cached_report(paths: &AppPaths, profile_id: &str, key: u64) -> Option<CachedReport> {
+    let path = report_cache_path(paths, profile_id)?;
+    let text = fs::read_to_string(path).ok()?;
+    let cached: CachedReport = serde_json::from_str(&text).ok()?;
+    if cached.version != REPORT_CACHE_VERSION
+        || cached.profile_id != profile_id
+        || cached.key != key
+    {
+        return None;
+    }
+    Some(cached)
+}
+
+pub fn save_cached_report(paths: &AppPaths, cached: &CachedReport) -> Result<()> {
+    let path = report_cache_path(paths, &cached.profile_id)
+        .context("Profile id is unsafe for a report cache path")?;
+    if let Some(parent) = path.parent() {
+        ensure_dir(parent)?;
+    }
+    atomic_write_json(&path, cached)
+}
+
+pub fn remove_cached_report(paths: &AppPaths, profile_id: &str) {
+    if let Some(path) = report_cache_path(paths, profile_id) {
+        let _ = fs::remove_file(path);
     }
 }
 
@@ -665,5 +728,32 @@ mod tests {
             },
         ];
         assert_eq!(suggested_order(&checked), vec![1, 0]);
+    }
+    #[test]
+    fn cached_report_roundtrips_and_rejects_stale_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        let report = CompatibilityReport {
+            issues: vec![Issue::new(Severity::Warning, "test", "Title", "Detail")],
+            checked: Vec::new(),
+            enabled_count: 0,
+            maps: vec!["MAP01".into()],
+        };
+        let cached = CachedReport {
+            version: REPORT_CACHE_VERSION,
+            profile_id: "profile1".into(),
+            key: 42,
+            report,
+            mod_options: Vec::new(),
+        };
+        save_cached_report(&paths, &cached).unwrap();
+        let loaded = load_cached_report(&paths, "profile1", 42).unwrap();
+        assert_eq!(loaded.report.maps, vec!["MAP01".to_string()]);
+        assert_eq!(loaded.report.issues[0].code, "test");
+        assert!(load_cached_report(&paths, "profile1", 43).is_none());
+        assert!(load_cached_report(&paths, "other", 42).is_none());
+        remove_cached_report(&paths, "profile1");
+        assert!(load_cached_report(&paths, "profile1", 42).is_none());
     }
 }

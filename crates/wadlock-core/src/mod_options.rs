@@ -11,6 +11,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
 use crate::catalog::OptionKind;
@@ -25,7 +26,7 @@ const MAX_LANGUAGE_FILES: usize = 24;
 const MAX_ZIP_ENTRIES: usize = 200_000;
 
 /// One mod-defined option, in a form the options browser can render.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModOptionDef {
     pub cvar: String,
     pub label: String,
@@ -47,7 +48,7 @@ pub struct ModOptionDef {
 }
 
 /// Options contributed by one enabled mod.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModOptionSource {
     pub mod_name: String,
     pub mod_path: PathBuf,

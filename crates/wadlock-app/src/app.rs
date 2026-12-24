@@ -646,10 +646,15 @@ impl WadlockApp {
             iwad.path.hash(&mut hasher);
             (iwad.game as u8).hash(&mut hasher);
             iwad.path.is_file().hash(&mut hasher);
+            let meta = std::fs::metadata(&iwad.path)
+                .ok()
+                .map(|md| (md.len(), md.modified().ok()));
+            meta.hash(&mut hasher);
         }
         for m in &profile.mods {
             m.path.hash(&mut hasher);
             m.enabled.hash(&mut hasher);
+            m.title.hash(&mut hasher);
             m.sha256.hash(&mut hasher);
             let meta = std::fs::metadata(&m.path)
                 .ok()
@@ -659,10 +664,15 @@ impl WadlockApp {
         hasher.finish()
     }
 
-    /// Force the next compatibility check to re-read every file.
+    /// Force the next compatibility check to re-read every file, including
+    /// removing the persisted on-disk cache for the affected profile.
     pub(crate) fn invalidate_report(&mut self) {
-        self.report_cache = None;
-        self.pending_report = None;
+        if let Some(cache) = self.report_cache.take() {
+            compat::remove_cached_report(&self.paths, &cache.profile_id);
+        }
+        if let Some(pending) = self.pending_report.take() {
+            compat::remove_cached_report(&self.paths, &pending.profile_id);
+        }
     }
 
     fn poll_report(&mut self) {
@@ -674,6 +684,16 @@ impl WadlockApp {
             None | Some(Err(TryRecvError::Empty)) => {}
             Some(Ok((report, mod_options))) => {
                 if let Some(pending) = self.pending_report.take() {
+                    let cached = compat::CachedReport {
+                        version: compat::REPORT_CACHE_VERSION,
+                        profile_id: pending.profile_id.clone(),
+                        key: pending.key,
+                        report: report.clone(),
+                        mod_options: mod_options.clone(),
+                    };
+                    if let Err(err) = compat::save_cached_report(&self.paths, &cached) {
+                        eprintln!("Could not write compatibility cache: {err:#}");
+                    }
                     self.report_cache = Some(ReportCache {
                         profile_id: pending.profile_id,
                         key: pending.key,
@@ -701,6 +721,19 @@ impl WadlockApp {
             && cache.key == key
         {
             return ReportState::Ready(cache.report.clone());
+        }
+        // Load the persisted result for this exact loadout fingerprint so a
+        // profile is only rescanned when its IWAD/mods/files change or the
+        // user presses Recheck.
+        if let Some(cached) = compat::load_cached_report(&self.paths, &profile.id, key) {
+            let report = cached.report.clone();
+            self.report_cache = Some(ReportCache {
+                profile_id: profile.id.clone(),
+                key,
+                report: cached.report,
+                mod_options: cached.mod_options,
+            });
+            return ReportState::Ready(report);
         }
         if let Some(pending) = &self.pending_report
             && pending.profile_id == profile.id
@@ -752,6 +785,14 @@ impl WadlockApp {
                 let iwad_info = iwad.map(|w| inspect_mod(&w.path));
                 let report = compat::check_profile(profile, iwad, iwad_info.as_ref(), &checked);
                 let mod_options = mod_options::discover_mod_options(&profile.mods);
+                let cached = compat::CachedReport {
+                    version: compat::REPORT_CACHE_VERSION,
+                    profile_id: profile.id.clone(),
+                    key,
+                    report: report.clone(),
+                    mod_options: mod_options.clone(),
+                };
+                let _ = compat::save_cached_report(&self.paths, &cached);
                 self.report_cache = Some(ReportCache {
                     profile_id: profile.id.clone(),
                     key,
@@ -1060,6 +1101,7 @@ impl WadlockApp {
                     self.ui.draft = None;
                 }
                 self.invalidate_report();
+                compat::remove_cached_report(&self.paths, profile_id);
                 self.dirty();
                 self.save_now();
                 self.view = View::Library;

@@ -10,6 +10,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use image::RgbaImage;
+use serde::{Deserialize, Serialize};
 
 use crate::model::{GameFamily, ModKind};
 use crate::util::human_size;
@@ -20,7 +21,7 @@ const MAX_LUMP_SIZE: usize = 64 * 1024 * 1024;
 const MAX_SCRIPT_READ: usize = 8 * 1024 * 1024;
 const MAX_ZIP_ENTRIES: usize = 200_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WadKind {
     Iwad,
     Pwad,
@@ -36,7 +37,7 @@ impl WadKind {
 }
 
 /// Unified, read-only view of a WAD or zip-based mod.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModInfo {
     pub kind: ModKind,
     pub size: u64,
