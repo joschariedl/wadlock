@@ -232,7 +232,7 @@ impl WadlockApp {
                         ui,
                         Icon::Picture,
                         "Automatic banners and icons from your WADs",
-                        "TITLEPIC and M_DOOM are read straight from your files and composed into a 16:9 banner and a launcher icon — no image hunting.",
+                        "TITLEPIC and M_DOOM are read straight from your files and rendered into a clean 8:5 banner and a launcher icon — no image hunting.",
                     );
                     feature_row(
                         ui,

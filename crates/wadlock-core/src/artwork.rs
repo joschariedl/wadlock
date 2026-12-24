@@ -2,7 +2,7 @@
 //!
 //! The best artwork for a Doom mod is usually already inside it. WADlock reads
 //! TITLEPIC / M_DOOM from the selected IWAD or the last loaded mod, decodes the
-//! Doom picture format with the IWAD palette, and composes a 16:9 library
+//! Doom picture format with the IWAD palette, and renders a clean 8:5 library
 //! banner and a square launcher icon. Missing art gets a deterministic,
 //! generated fallback instead of a network request.
 
@@ -23,9 +23,12 @@ use crate::wad::{
     read_zip_entries_matching, read_zip_entry_matching, read_zip_palette,
 };
 
-const BANNER_W: u32 = 1280;
-const BANNER_H: u32 = 720;
+pub const BANNER_W: u32 = 1280;
+pub const BANNER_H: u32 = 800;
 const ICON_SIZE: u32 = 512;
+/// Bump when rendered banner/icon output changes so existing profiles are
+/// refreshed once on the next app start.
+pub const ARTWORK_VERSION: u32 = 2;
 const MAX_BANNER_CHOICES: usize = 24;
 const MAX_CHOICES_PER_SOURCE: usize = 12;
 const MAX_MOD_BANNER_CHOICES: usize = 18;
@@ -673,7 +676,7 @@ fn archive_art_score(lower_name: &str, names: &[&str]) -> Option<u32> {
     None
 }
 
-/// Compose a banner from a transparent mod/game logo when no TITLEPIC exists.
+/// Compose an 8:5 banner from a transparent mod/game logo when no TITLEPIC exists.
 fn render_logo_banner(source: &RgbaImage) -> RgbaImage {
     let mut canvas = RgbaImage::new(BANNER_W, BANNER_H);
     for y in 0..BANNER_H {
@@ -708,57 +711,46 @@ fn render_logo_banner(source: &RgbaImage) -> RgbaImage {
         1,
         Rgba([168, 248, 255, 34]),
     );
-    let fg = fit_into(source, 1040, 520, 4.0);
+    let fg = fit_into(source, 1040, 600, 4.0);
     let x = (BANNER_W as i32 - fg.width() as i32) / 2;
     let y = (BANNER_H as i32 - fg.height() as i32) / 2 - 6;
     imageops::overlay(&mut canvas, &fg, x.max(0) as i64, y.max(0) as i64);
-    for y in BANNER_H - 3..BANNER_H {
-        for x in 0..BANNER_W {
-            canvas.put_pixel(x, y, Rgba([46, 237, 252, 210]));
-        }
-    }
     canvas
 }
 
+/// Render a clean 8:5 banner from a full-screen source image. The source is
+/// centre-cropped only if its aspect differs from 8:5, then scaled to
+/// 1280×800; small pixel-art sources use nearest-neighbour upscaling so
+/// classic 320×200 title pictures stay crisp edge to edge with no blur halo.
 fn render_banner(source: &RgbaImage) -> RgbaImage {
-    let mut canvas = RgbaImage::from_pixel(BANNER_W, BANNER_H, Rgba([6, 11, 15, 255]));
-
-    // Soft blurred, darkened cover background.
-    let bg = cover_crop(source, BANNER_W, BANNER_H);
-    let tiny = imageops::resize(&bg, 64, 36, imageops::FilterType::Triangle);
-    let soft = imageops::resize(&tiny, BANNER_W, BANNER_H, imageops::FilterType::Triangle);
-    imageops::overlay(&mut canvas, &soft, 0, 0);
-    darken(&mut canvas, 0.38);
-
-    // Pixel-art-friendly foreground, fit without going absurdly large.
-    let fg = fit_into(source, 1120, 640, 4.0);
-    let x = (BANNER_W as i32 - fg.width() as i32) / 2;
-    let y = (BANNER_H as i32 - fg.height() as i32) / 2 - 18;
-    imageops::overlay(&mut canvas, &fg, x.max(0) as i64, y.max(0) as i64);
-
-    // Readability gradient for the title/description overlay.
-    for y in 0..BANNER_H {
-        let t = ((y as f32 - 380.0) / (BANNER_H as f32 - 380.0)).clamp(0.0, 1.0);
-        let alpha = (t * t * 190.0) as u8;
-        for x in 0..BANNER_W {
-            let pixel = canvas.get_pixel_mut(x, y);
-            pixel.0[0] = (pixel.0[0] as f32 * (1.0 - alpha as f32 / 255.0)) as u8;
-            pixel.0[1] = (pixel.0[1] as f32 * (1.0 - alpha as f32 / 255.0)) as u8;
-            pixel.0[2] = (pixel.0[2] as f32 * (1.0 - alpha as f32 / 255.0)) as u8;
-        }
+    let sw = source.width().max(1);
+    let sh = source.height().max(1);
+    let target_ratio = BANNER_W as f32 / BANNER_H as f32;
+    let source_ratio = sw as f32 / sh as f32;
+    let (crop_w, crop_h) = if source_ratio > target_ratio {
+        (((sh as f32 * target_ratio).round() as u32).max(1), sh)
+    } else {
+        (sw, ((sw as f32 / target_ratio).round() as u32).max(1))
+    };
+    let crop_w = crop_w.min(sw);
+    let crop_h = crop_h.min(sh);
+    let crop_x = (sw - crop_w) / 2;
+    let crop_y = (sh - crop_h) / 2;
+    let cropped = imageops::crop_imm(source, crop_x, crop_y, crop_w, crop_h).to_image();
+    let scale = BANNER_W as f32 / crop_w as f32;
+    let filter = if scale >= 2.0 && sw <= 640 {
+        imageops::FilterType::Nearest
+    } else {
+        imageops::FilterType::Lanczos3
+    };
+    let rendered = imageops::resize(&cropped, BANNER_W, BANNER_H, filter);
+    if has_alpha(source) {
+        let mut canvas = RgbaImage::from_pixel(BANNER_W, BANNER_H, Rgba([6, 11, 15, 255]));
+        imageops::overlay(&mut canvas, &rendered, 0, 0);
+        canvas
+    } else {
+        rendered
     }
-
-    // Thin accent line.
-    for y in BANNER_H - 3..BANNER_H {
-        for x in 0..BANNER_W {
-            let mut c = ACCENT;
-            c.0[3] = 210;
-            let dst = canvas.get_pixel_mut(x, y);
-            blend(dst, &c);
-        }
-    }
-
-    canvas
 }
 
 fn render_icon(source: &RgbaImage) -> RgbaImage {
@@ -850,12 +842,12 @@ pub fn placeholder_banner(seed: &str) -> RgbaImage {
     draw_circle_outline(
         &mut canvas,
         930,
-        330,
+        380,
         230,
         2,
         Rgba([accent.0[0], accent.0[1], accent.0[2], 60]),
     );
-    draw_circle_outline(&mut canvas, 930, 330, 160, 1, Rgba([168, 248, 255, 45]));
+    draw_circle_outline(&mut canvas, 930, 380, 160, 1, Rgba([168, 248, 255, 45]));
 
     for y in BANNER_H - 3..BANNER_H {
         for x in 0..BANNER_W {
@@ -951,14 +943,6 @@ fn fit_into(source: &RgbaImage, max_w: u32, max_h: u32, max_scale: f32) -> RgbaI
         imageops::FilterType::Lanczos3
     };
     imageops::resize(source, w, h, filter)
-}
-
-fn darken(image: &mut RgbaImage, factor: f32) {
-    for pixel in image.pixels_mut() {
-        pixel.0[0] = (pixel.0[0] as f32 * factor) as u8;
-        pixel.0[1] = (pixel.0[1] as f32 * factor) as u8;
-        pixel.0[2] = (pixel.0[2] as f32 * factor) as u8;
-    }
 }
 
 fn vignette(image: &mut RgbaImage, strength: f32) {
@@ -1319,12 +1303,20 @@ mod tests {
             let img = image::open(&choice.path).unwrap();
             (img.width(), img.height()) == (BANNER_W, BANNER_H)
         }));
+        // The 160×100 (8:5) solid TITLEPIC renders clean edge to edge with no
+        // blurred background halo.
+        let title_img = image::open(&art.choices[0].path).unwrap().to_rgba8();
+        assert_eq!(title_img.get_pixel(0, 0).0, [180, 40, 40, 255]);
+        assert_eq!(
+            title_img.get_pixel(BANNER_W - 1, BANNER_H - 1).0,
+            [180, 40, 40, 255]
+        );
     }
 
     #[test]
     fn cover_crop_is_exact() {
         let source = RgbaImage::from_pixel(320, 200, Rgba([255, 0, 0, 255]));
-        let out = cover_crop(&source, 1280, 720);
-        assert_eq!((out.width(), out.height()), (1280, 720));
+        let out = cover_crop(&source, 1280, 800);
+        assert_eq!((out.width(), out.height()), (1280, 800));
     }
 }

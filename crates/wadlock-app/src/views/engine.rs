@@ -868,7 +868,7 @@ impl WadlockApp {
                     ui.set_width(ui.available_width());
                     // Fixed 110 px inner height keeps the bubble height
                     // unchanged (132 px with the 10 px frame padding) while
-                    // the 16:9 artwork fills it edge to edge and the text
+                    // the artwork cover-fills it edge to edge and the text
                     // column is vertically centred like the action buttons.
                     const ROW_H: f32 = 110.0;
                     ui.allocate_ui_with_layout(

@@ -9,7 +9,8 @@ use log::warn;
 use uuid::Uuid;
 
 use crate::artwork::{
-    ArtSource, auto_art_for_iwad, auto_art_for_profile, save_custom_banner, save_custom_icon,
+    ARTWORK_VERSION, ArtSource, auto_art_for_iwad, auto_art_for_profile, save_custom_banner,
+    save_custom_icon,
 };
 use crate::model::{
     AppState, GameFamily, Iwad, IwadSource, ModEntry, ModKind, Profile, ProfileSource,
@@ -219,6 +220,7 @@ pub fn create_profile(
         banner_choices: Vec::new(),
         selected_banner: None,
         banner_choices_scanned: false,
+        artwork_version: 0,
         config_mode: Default::default(),
         inherit_global_settings: true,
         settings: Default::default(),
@@ -286,9 +288,11 @@ fn refresh_auto_art_with_iwad(profile: &mut Profile, iwad: Option<&Iwad>, paths:
             profile.banner_choices = art.choices;
             profile.selected_banner = art.selected_banner;
             profile.banner_choices_scanned = true;
+            profile.artwork_version = ARTWORK_VERSION;
         }
         Err(err) => {
             profile.banner_choices_scanned = true;
+            profile.artwork_version = ARTWORK_VERSION;
             warn!(
                 "Could not generate artwork for profile '{}': {err:#}",
                 profile.title
@@ -308,7 +312,7 @@ pub fn ensure_profile_banner_choices(
     let Some(profile) = state.profile(profile_id) else {
         return Ok(());
     };
-    if profile.banner_choices_scanned {
+    if profile.banner_choices_scanned && profile.artwork_version >= ARTWORK_VERSION {
         return Ok(());
     }
     let auto = profile.artwork_auto;
@@ -341,6 +345,7 @@ pub fn ensure_profile_banner_choices(
         profile.icon = Some(art.icon);
     }
     profile.banner_choices_scanned = true;
+    profile.artwork_version = ARTWORK_VERSION;
     profile.touch();
     Ok(())
 }
@@ -372,6 +377,7 @@ pub fn select_profile_banner(
     let was_auto = profile.artwork_auto;
     profile.selected_banner = Some(choice_id.to_string());
     profile.artwork_auto = true;
+    profile.artwork_version = ARTWORK_VERSION;
     if was_auto {
         // Already in automatic mode: switch instantly between the extracted
         // banners without rescanning mods or re-rendering every choice.
@@ -561,6 +567,7 @@ pub fn apply_custom_art(
         profile.icon = Some(dest);
     }
     profile.artwork_auto = false;
+    profile.artwork_version = ARTWORK_VERSION;
     profile.touch();
     Ok(())
 }
@@ -771,6 +778,7 @@ mod tests {
         )
         .unwrap();
         assert!(profile.banner_choices_scanned);
+        assert_eq!(profile.artwork_version, ARTWORK_VERSION);
         assert_eq!(profile.banner_choices.len(), 2);
         assert_eq!(profile.banner_choices[0].asset, "TITLEPIC");
         assert_eq!(profile.banner, Some(profile.banner_choices[0].path.clone()));

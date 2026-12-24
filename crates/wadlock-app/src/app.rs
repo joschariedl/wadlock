@@ -1121,7 +1121,7 @@ impl WadlockApp {
         self.start_dialog(move || {
             let src = rfd::FileDialog::new()
                 .set_title(if banner {
-                    "Choose a banner image (16:9 works best)"
+                    "Choose a banner image (8:5 works best)"
                 } else {
                     "Choose an icon image (square works best)"
                 })
@@ -1148,7 +1148,7 @@ impl WadlockApp {
                 self.dirty();
                 self.save_now();
                 self.toast_success(if banner {
-                    "Custom banner saved and cropped to 1280×720."
+                    "Custom banner saved and cropped to 1280×800 (8:5)."
                 } else {
                     "Custom icon saved and cropped to 512×512."
                 });
@@ -1771,6 +1771,35 @@ impl WadlockApp {
             .or_else(|| profiles.first().cloned())
     }
 
+    /// Refresh artwork rendered by an older WADlock layout (for example the
+    /// old 16:9 blurred-edge banners) once per profile on startup. Runs before
+    /// the first view paints so library cards immediately use clean 8:5
+    /// title pictures.
+    pub(crate) fn ensure_current_artwork(&mut self) {
+        let stale: Vec<String> = self
+            .state
+            .profiles
+            .iter()
+            .filter(|profile| profile.artwork_version < wadlock_core::artwork::ARTWORK_VERSION)
+            .map(|profile| profile.id.clone())
+            .collect();
+        if stale.is_empty() {
+            return;
+        }
+        for id in stale {
+            if let Err(err) =
+                library::ensure_profile_banner_choices(&mut self.state, &self.paths, &id)
+            {
+                if let Some(profile) = self.state.profile_mut(&id) {
+                    profile.artwork_version = wadlock_core::artwork::ARTWORK_VERSION;
+                }
+                self.toast_error(format!("Couldn't refresh profile artwork: {err:#}"));
+            }
+        }
+        self.dirty();
+        self.save_now();
+    }
+
     /// Faint monochrome, softly blurred banner backdrop behind the active
     /// full-content view. The banner is center-cropped like CSS
     /// `background-size: cover` and spans the entire central content panel,
@@ -1808,6 +1837,7 @@ impl WadlockApp {
     // ── Main layout: sidebar + central view + overlays ─────────────────────
 
     fn main_view(&mut self, ui: &mut egui::Ui) {
+        self.ensure_current_artwork();
         Panel::left("wadlock-sidebar")
             .exact_size(236.0)
             .resizable(false)

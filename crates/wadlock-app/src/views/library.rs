@@ -437,7 +437,13 @@ impl WadlockApp {
                 ui.set_width(ui.available_width());
                 let avail = ui.available_width();
                 let banner_w = (avail * 0.47).clamp(330.0, 560.0);
-                let hero_h = (banner_w * 9.0 / 16.0).max(240.0);
+                let tex_size = banner_tex.resolution_vec2();
+                let aspect = if tex_size.x > 0.0 && tex_size.y > 0.0 {
+                    tex_size.x / tex_size.y
+                } else {
+                    8.0 / 5.0
+                };
+                let hero_h = (banner_w / aspect).max(240.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 22.0;
 
@@ -651,14 +657,14 @@ impl WadlockApp {
         let icon_tex = self.images.icon(&ctx, profile.icon.as_deref(), &profile.id);
 
         // Cinematic overlay card: follow the actual banner image dimensions
-        // (WAD-extracted banners are rendered 1280×720 = 16:9, while custom or
-        // future banners keep their own aspect), so the artwork fills the
-        // whole card without cropping or letterboxing.
+        // (WAD-extracted banners are rendered clean at 1280×800 = 8:5, while
+        // custom or future banners keep their own aspect), so the artwork
+        // fills the whole card without cropping or letterboxing.
         let tex_size = banner_tex.resolution_vec2();
         let aspect = if tex_size.x > 0.0 && tex_size.y > 0.0 {
             tex_size.x / tex_size.y
         } else {
-            16.0 / 9.0
+            8.0 / 5.0
         };
         let card_h = width / aspect;
         let (rect, _) = ui.allocate_exact_size(vec2(width, card_h), Sense::hover());
@@ -716,7 +722,7 @@ impl WadlockApp {
         let corner = CornerRadius::same(R_LG);
         let focused = card_resp.has_focus();
 
-        // Full-bleed 16:9 artwork, then the bottom/top readability scrims.
+        // Full-bleed 8:5 artwork, then the bottom/top readability scrims.
         paint_cover(ui, rect, &banner_tex, R_LG);
         paint_bottom_scrim(&painter, rect, R_LG, 0.38, 130);
 
@@ -897,8 +903,8 @@ fn action_tile(
     width: f32,
     salt: &str,
 ) -> egui::Response {
-    // Match the 16:9 cinematic profile cards so grid rows stay aligned.
-    let height = width * 9.0 / 16.0;
+    // Match the 8:5 cinematic profile cards so grid rows stay aligned.
+    let height = width * 5.0 / 8.0;
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let resp = ui.interact(
         rect,

@@ -1531,14 +1531,20 @@ impl WadlockApp {
                                 ui.add_space(1.0);
                                 ui.label(
                                     RichText::new(
-                                        "1280 × 720 PNG, shown on the library card and at the top of this page. WADlock extracts title screens, logos, intermission/credit/help backdrops and more from your enabled mods and game WAD — pick any option below, or choose your own image.",
+                                        "1280 × 800 (8:5) PNG, shown on the library card and at the top of this page. WADlock extracts title screens, logos, intermission/credit/help backdrops and more from your enabled mods and game WAD — pick any option below, or choose your own image.",
                                     )
                                     .font(theme::body(12.5))
                                     .color(TEXT_FAINT),
                                 );
                                 ui.add_space(10.0);
                                 let width = ui.available_width();
-                                let height = (width * 9.0 / 16.0).round();
+                                let tex_size = banner_tex.resolution_vec2();
+                                let aspect = if tex_size.x > 0.0 && tex_size.y > 0.0 {
+                                    tex_size.x / tex_size.y
+                                } else {
+                                    8.0 / 5.0
+                                };
+                                let height = (width / aspect).round();
                                 let (rect, _) =
                                     ui.allocate_exact_size(vec2(width, height), Sense::hover());
                                 ui.painter().rect_filled(
@@ -1698,7 +1704,7 @@ impl WadlockApp {
                                 ui.add(
                                     Label::new(
                                         RichText::new(
-                                            "Custom images: PNG, JPG or WebP up to 64 MB. They are centre-cropped to fit and stored as PNG inside WADlock's artwork folder.",
+                                            "Custom images: PNG, JPG or WebP up to 64 MB. They are centre-cropped to 8:5 and stored as PNG inside WADlock's artwork folder.",
                                         )
                                         .font(theme::body(11.5))
                                         .color(TEXT_FAINT),
@@ -1763,7 +1769,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "More banner-like artwork found inside your enabled mods (last loaded first) and game WAD. Click any preview to make it this profile's banner; extracted banners are cropped and composed to 1280 × 720 like the automatic one.",
+                        "More banner-like artwork found inside your enabled mods (last loaded first) and game WAD. Click any preview to make it this profile's banner; extracted banners are rendered clean at 1280 × 800 (8:5).",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -1808,7 +1814,7 @@ impl WadlockApp {
             let tile_w = ((avail - gap * (cols - 1) as f32) / cols as f32)
                 .floor()
                 .max(140.0);
-            let thumb_h = (tile_w * 9.0 / 16.0).round();
+            let thumb_h = (tile_w * 5.0 / 8.0).round();
             for (row_index, row) in choices.chunks(cols).enumerate() {
                 if row_index > 0 {
                     ui.add_space(gap);

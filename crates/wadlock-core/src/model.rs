@@ -297,6 +297,10 @@ pub struct Profile {
     /// profiles are lazily scanned when their Artwork tab is opened).
     #[serde(default)]
     pub banner_choices_scanned: bool,
+    /// Version of the rendered banner/icon output (see `artwork::ARTWORK_VERSION`).
+    /// Older profiles are refreshed once on startup.
+    #[serde(default)]
+    pub artwork_version: u32,
     #[serde(default)]
     pub config_mode: ConfigMode,
     /// When false, per-profile settings are used on their own instead of being
@@ -343,7 +347,7 @@ impl Profile {
     }
 }
 
-/// One WAD/mod artwork candidate rendered to a 1280×720 banner image.
+/// One WAD/mod artwork candidate rendered to a clean 1280×800 (8:5) banner image.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BannerChoice {
     /// Stable content-derived id used to remember the selection.

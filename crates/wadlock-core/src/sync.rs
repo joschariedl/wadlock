@@ -1483,6 +1483,7 @@ mod tests {
             banner_choices: Vec::new(),
             selected_banner: None,
             banner_choices_scanned: false,
+            artwork_version: 0,
             config_mode: ConfigMode::Global,
             inherit_global_settings: true,
             settings: GameSettings::default(),
