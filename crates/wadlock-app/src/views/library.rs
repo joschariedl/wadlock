@@ -3,7 +3,7 @@
 
 use eframe::egui::{
     self, Align, Align2, CornerRadius, CursorIcon, Label, Layout, RichText, Sense, Stroke,
-    StrokeKind, Ui, Vec2, pos2, vec2,
+    StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 
 use wadlock_core::model::{LibrarySort, Profile};
@@ -12,8 +12,8 @@ use wadlock_core::util;
 use crate::app::{OnboardingStep, View, WadlockApp, page_scroll, sort_profiles};
 use crate::theme::{self, *};
 use crate::widgets::{
-    Btn, BtnKind, Icon, IconBtn, R_LG, R_MD, callout, card_frame, h1, paint_bottom_scrim,
-    paint_cover, paint_icon, paint_play_triangle,
+    Btn, BtnKind, Icon, IconBtn, R_LG, callout, card_frame, h1, paint_bottom_scrim, paint_cover,
+    paint_icon, paint_play_triangle,
 };
 
 const SORTS: [(LibrarySort, &str); 3] = [
@@ -415,11 +415,19 @@ impl WadlockApp {
         });
     }
 
+    /// Library spotlight in the **Album Spotlight** layout: a blurred
+    /// colour banner backdrop, a sharp 8:5 artwork card on the left and the
+    /// profile info + actions on the right. Play/Details use the normal
+    /// `.large()` buttons (12 px radius) and the favourite uses the standard
+    /// 42 px `IconBtn` (also 12 px radius).
     fn library_hero(&mut self, ui: &mut Ui, profile: &Profile) {
         let ctx = ui.ctx().clone();
         let banner_tex = self
             .images
             .banner(&ctx, profile.banner.as_deref(), &profile.id, 1.0);
+        let backdrop_tex = self
+            .images
+            .album_backdrop(&ctx, profile.banner.as_deref(), &profile.id);
         let iwad_name = profile
             .iwad_id
             .as_deref()
@@ -428,161 +436,242 @@ impl WadlockApp {
             .unwrap_or_else(|| "No IWAD selected".to_owned());
         let enabled_mods = profile.mods.iter().filter(|m| m.enabled).count();
 
-        egui::Frame::new()
-            .fill(CARD)
-            .stroke(Stroke::new(1.0, BORDER))
-            .corner_radius(CornerRadius::same(18))
-            .inner_margin(egui::Margin::same(18))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let avail = ui.available_width();
-                let banner_w = (avail * 0.47).clamp(330.0, 560.0);
-                let tex_size = banner_tex.resolution_vec2();
-                let aspect = if tex_size.x > 0.0 && tex_size.y > 0.0 {
-                    tex_size.x / tex_size.y
+        let tex_size = banner_tex.resolution_vec2();
+        let aspect = if tex_size.x > 0.0 && tex_size.y > 0.0 {
+            tex_size.x / tex_size.y
+        } else {
+            8.0 / 5.0
+        };
+        let width = ui.available_width().max(400.0);
+        let margin = 18.0;
+        // Keep enough room for the right info column at narrow window sizes.
+        let max_art_w = (width - margin * 2.0 - 26.0 - 300.0).max(300.0);
+        let art_w = (width * 0.52).clamp(360.0, 680.0).min(max_art_w);
+        let art_h = art_w / aspect;
+        let card_h = art_h + margin * 2.0;
+        let (card_rect, _) = ui.allocate_exact_size(vec2(width, card_h), Sense::hover());
+
+        let painter = ui.painter_at(card_rect.expand(1.0));
+        let card_corner = CornerRadius::same(18);
+
+        // Blurred, darkened colour artwork as the atmospheric backdrop.
+        paint_cover(ui, card_rect, &backdrop_tex, 18);
+        painter.rect_stroke(
+            card_rect,
+            card_corner,
+            Stroke::new(1.0, alpha(HIGHLIGHT, 46)),
+            StrokeKind::Inside,
+        );
+
+        // Sharp 8:5 artwork card on the left.
+        let art_rect = egui::Rect::from_min_size(
+            pos2(card_rect.min.x + margin, card_rect.min.y + margin),
+            vec2(art_w, art_h),
+        );
+        painter.rect_filled(art_rect.expand(3.0), CornerRadius::same(16), scrim(95));
+        paint_cover(ui, art_rect, &banner_tex, 14);
+        let art_resp = ui.interact(
+            art_rect,
+            ui.make_persistent_id(("library-hero-art", profile.id.as_str())),
+            Sense::click(),
+        );
+        let art_hovered = art_resp.hovered() || art_resp.has_focus();
+        if art_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        painter.rect_stroke(
+            art_rect,
+            CornerRadius::same(14),
+            Stroke::new(
+                if art_resp.has_focus() {
+                    2.0
+                } else if art_hovered {
+                    1.5
                 } else {
-                    8.0 / 5.0
-                };
-                let hero_h = (banner_w / aspect).max(240.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 22.0;
+                    1.0
+                },
+                if art_resp.has_focus() {
+                    HIGHLIGHT
+                } else if art_hovered {
+                    alpha(ACCENT_HOVER, 210)
+                } else {
+                    alpha(TEXT, 58)
+                },
+            ),
+            StrokeKind::Inside,
+        );
 
-                    // Banner ─────────────────────────────────────────────────
-                    let (banner_rect, banner_resp) =
-                        ui.allocate_exact_size(vec2(banner_w, hero_h), Sense::click());
-                    if banner_resp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    paint_cover(ui, banner_rect, &banner_tex, R_MD);
-                    let painter = ui.painter();
-                    // Bottom-left frosted status chip (readable status, not a CTA).
-                    let pill_text = if profile.last_played.is_some() {
-                        "CONTINUE PLAYING"
-                    } else {
-                        "READY TO PLAY"
-                    };
-                    let pill_font = theme::semibold(10.5);
-                    let galley = painter.layout_no_wrap(pill_text.to_owned(), pill_font, HIGHLIGHT);
-                    let chip_h = 26.0;
-                    let dot_r = 3.0;
-                    let pill_w = 10.0 + dot_r * 2.0 + 6.0 + galley.size().x + 10.0;
-                    let pill_rect = egui::Rect::from_min_size(
-                        pos2(banner_rect.min.x + 12.0, banner_rect.max.y - chip_h - 12.0),
-                        vec2(pill_w, chip_h),
-                    );
-                    painter.rect_filled(pill_rect, CornerRadius::same(9), scrim(185));
-                    painter.rect_stroke(
-                        pill_rect,
-                        CornerRadius::same(9),
-                        Stroke::new(1.0, alpha(ACCENT, 125)),
-                        StrokeKind::Inside,
-                    );
-                    painter.circle_filled(
-                        pos2(pill_rect.min.x + 10.0 + dot_r, pill_rect.center().y),
-                        dot_r,
-                        ACCENT,
-                    );
-                    painter.galley(
-                        pos2(
-                            pill_rect.min.x + 16.0 + dot_r * 2.0,
-                            pill_rect.center().y - galley.size().y / 2.0,
-                        ),
-                        galley,
-                        HIGHLIGHT,
-                    );
-                    if banner_resp.hovered() || banner_resp.has_focus() {
-                        painter.rect_stroke(
-                            banner_rect,
-                            CornerRadius::same(R_MD),
-                            Stroke::new(1.5, alpha(ACCENT_HOVER, 200)),
-                            StrokeKind::Inside,
-                        );
-                    }
+        // Bottom-left frosted status chip on the artwork.
+        let pill_text = if profile.last_played.is_some() {
+            "CONTINUE PLAYING"
+        } else {
+            "READY TO PLAY"
+        };
+        let pill_font = theme::semibold(10.5);
+        let galley = painter.layout_no_wrap(pill_text.to_owned(), pill_font, HIGHLIGHT);
+        let chip_h = 26.0;
+        let dot_r = 3.0;
+        let pill_w = 10.0 + dot_r * 2.0 + 6.0 + galley.size().x + 10.0;
+        let pill_rect = egui::Rect::from_min_size(
+            pos2(art_rect.min.x + 14.0, art_rect.max.y - chip_h - 14.0),
+            vec2(pill_w, chip_h),
+        );
+        painter.rect_filled(pill_rect, CornerRadius::same(9), scrim(185));
+        painter.rect_stroke(
+            pill_rect,
+            CornerRadius::same(9),
+            Stroke::new(1.0, alpha(ACCENT, 125)),
+            StrokeKind::Inside,
+        );
+        painter.circle_filled(
+            pos2(pill_rect.min.x + 10.0 + dot_r, pill_rect.center().y),
+            dot_r,
+            ACCENT,
+        );
+        painter.galley(
+            pos2(
+                pill_rect.min.x + 16.0 + dot_r * 2.0,
+                pill_rect.center().y - galley.size().y / 2.0,
+            ),
+            galley,
+            HIGHLIGHT,
+        );
 
-                    // Details column ─────────────────────────────────────────
-                    let info_w = ui.available_width().max(200.0);
-                    ui.vertical(|ui| {
-                        ui.set_width(info_w);
-                        ui.add(
-                            Label::new(
-                                RichText::new(&profile.title)
-                                    .font(theme::display_bold(33.0))
-                                    .color(TEXT),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(4.0);
-                        ui.add(
-                            Label::new(
-                                RichText::new(format!(
-                                    "Last played: {}  ·  {} mod{} loaded  ·  {}",
-                                    util::relative_time(profile.last_played),
-                                    enabled_mods,
-                                    if enabled_mods == 1 { "" } else { "s" },
-                                    iwad_name
-                                ))
-                                .font(theme::body(13.0))
-                                .color(TEXT_FAINT),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(10.0);
-                        let description = if profile.description.trim().is_empty() {
-                            "No description yet. Open the profile to add one."
-                        } else {
-                            profile.description.trim()
-                        };
-                        ui.add(
-                            Label::new(
-                                RichText::new(util::truncate_chars(description, 170))
-                                    .font(theme::body(14.0))
-                                    .color(TEXT_MUTED),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(18.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 10.0;
-                            if ui
-                                .add(Btn::primary("Play").icon(Icon::Play).large().width(148.0))
-                                .clicked()
-                            {
-                                self.play_profile(&profile.id);
-                            }
-                            if ui
-                                .add(
-                                    Btn::new("Details")
-                                        .icon(Icon::ArrowRight)
-                                        .large()
-                                        .width(124.0),
-                                )
-                                .clicked()
-                            {
-                                self.go_profile(&profile.id);
-                            }
-                            let fav_icon = if profile.favorite {
-                                Icon::StarFilled
-                            } else {
-                                Icon::Star
-                            };
-                            let fav = ui
-                                .add(IconBtn::new(fav_icon).size(46.0).icon_scale(0.5))
-                                .on_hover_text(if profile.favorite {
-                                    "Remove from favourites"
-                                } else {
-                                    "Mark as favourite"
-                                });
-                            if fav.clicked() {
-                                self.toggle_favorite(&profile.id);
-                            }
-                        });
-                    });
+        // Right info column.
+        let info_x = art_rect.max.x + 26.0;
+        let info_rect = egui::Rect::from_min_max(
+            pos2(info_x, card_rect.min.y + 12.0),
+            pos2(card_rect.max.x - margin, card_rect.max.y - 12.0),
+        );
+        let info_w = info_rect.width().max(120.0);
+        let title_size = (width * 0.038).clamp(34.0, 42.0);
+        let title_font = theme::display_bold(title_size);
+        let kicker_font = theme::semibold(10.0);
+        let meta_font = theme::body(12.5);
+        let desc_font = theme::body(14.0);
+        let description = if profile.description.trim().is_empty() {
+            "No description yet. Open the profile to add one.".to_string()
+        } else {
+            util::truncate_chars(profile.description.trim(), 190).to_string()
+        };
 
-                    if banner_resp.clicked() {
-                        self.go_profile(&profile.id);
-                    }
-                });
+        // Measure the info block so it is vertically centred in the card.
+        let title_galley = painter.layout(profile.title.clone(), title_font.clone(), TEXT, info_w);
+        let desc_galley =
+            painter.layout(description.clone(), desc_font.clone(), TEXT_MUTED, info_w);
+        let kicker_h = ctx.fonts_mut(|fonts| fonts.row_height(&kicker_font));
+        let meta_h = ctx.fonts_mut(|fonts| fonts.row_height(&meta_font));
+        let content_h = kicker_h
+            + 3.0
+            + title_galley.size().y
+            + 7.0
+            + meta_h * 2.0
+            + 10.0
+            + desc_galley.size().y
+            + 20.0
+            + 46.0;
+        let top_pad = ((info_rect.height() - content_h) * 0.5).clamp(0.0, 90.0);
+        let play_w = (art_w * 0.285).clamp(128.0, 152.0);
+        let details_w = (art_w * 0.235).clamp(108.0, 126.0);
+
+        let mut play_clicked = false;
+        let mut details_clicked = false;
+        let fav_clicked;
+        {
+            // Favourite button, top-right of the spotlight.
+            let fav_rect = egui::Rect::from_min_size(
+                pos2(card_rect.max.x - 16.0 - 42.0, card_rect.min.y + 16.0),
+                Vec2::splat(42.0),
+            );
+            let mut fav_ui = ui.new_child(
+                UiBuilder::new()
+                    .id_salt(("library-hero-fav", profile.id.as_str()))
+                    .max_rect(fav_rect)
+                    .layout(Layout::left_to_right(Align::Center)),
+            );
+            let fav_icon = if profile.favorite {
+                Icon::StarFilled
+            } else {
+                Icon::Star
+            };
+            fav_clicked = fav_ui
+                .add(IconBtn::new(fav_icon).size(42.0).icon_scale(0.5))
+                .on_hover_text(if profile.favorite {
+                    "Remove from favourites"
+                } else {
+                    "Mark as favourite"
+                })
+                .clicked();
+
+            let mut info_ui = ui.new_child(
+                UiBuilder::new()
+                    .id_salt(("library-hero-info", profile.id.as_str()))
+                    .max_rect(info_rect)
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            info_ui.set_width(info_w);
+            info_ui.add_space(top_pad);
+            info_ui.label(
+                RichText::new("SPOTLIGHT")
+                    .font(kicker_font)
+                    .color(ACCENT_HOVER),
+            );
+            info_ui.add_space(1.0);
+            info_ui
+                .add(Label::new(RichText::new(&profile.title).font(title_font).color(TEXT)).wrap());
+            info_ui.add_space(6.0);
+            info_ui.add(
+                Label::new(
+                    RichText::new(format!(
+                        "Last played: {}  ·  {} mod{} loaded",
+                        util::relative_time(profile.last_played),
+                        enabled_mods,
+                        if enabled_mods == 1 { "" } else { "s" }
+                    ))
+                    .font(meta_font.clone())
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+            info_ui.add(
+                Label::new(RichText::new(&iwad_name).font(meta_font).color(TEXT_FAINT)).wrap(),
+            );
+            info_ui.add_space(10.0);
+            info_ui.add(
+                Label::new(RichText::new(description).font(desc_font).color(TEXT_MUTED)).wrap(),
+            );
+            info_ui.add_space(20.0);
+            info_ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if ui
+                    .add(Btn::primary("Play").icon(Icon::Play).large().width(play_w))
+                    .clicked()
+                {
+                    play_clicked = true;
+                }
+                if ui
+                    .add(
+                        Btn::new("Details")
+                            .icon(Icon::ArrowRight)
+                            .large()
+                            .width(details_w),
+                    )
+                    .clicked()
+                {
+                    details_clicked = true;
+                }
             });
+        }
+
+        if play_clicked {
+            self.play_profile(&profile.id);
+        }
+        if details_clicked || art_resp.clicked() {
+            self.go_profile(&profile.id);
+        }
+        if fav_clicked {
+            self.toggle_favorite(&profile.id);
+        }
     }
 
     fn profile_grid(&mut self, ui: &mut Ui, profiles: &[Profile], extra: Option<GridItem>) {

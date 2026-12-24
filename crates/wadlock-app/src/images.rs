@@ -37,6 +37,8 @@ enum CacheKey {
     Banner(PathBuf, u8),
     /// Monochrome banner for the faint full-content page background.
     BackgroundBanner(PathBuf),
+    /// Blurred, darkened colour banner for the Library hero album backdrop.
+    AlbumBackdrop(PathBuf),
     Icon(PathBuf),
 }
 
@@ -76,6 +78,59 @@ impl ImageCache {
             return handle;
         }
         self.placeholder(ctx, seed, true)
+    }
+
+    /// Blurred, darkened colour banner used behind the Library spotlight's
+    /// Album Spotlight layout. Missing files fall back to the normal banner
+    /// placeholder.
+    pub fn album_backdrop(
+        &mut self,
+        ctx: &egui::Context,
+        path: Option<&Path>,
+        seed: &str,
+    ) -> TextureHandle {
+        if let Some(path) = path
+            && let Some(handle) = self.load_album_file(ctx, path)
+        {
+            return handle;
+        }
+        self.placeholder(ctx, seed, true)
+    }
+
+    fn load_album_file(&mut self, ctx: &egui::Context, path: &Path) -> Option<TextureHandle> {
+        let meta = std::fs::metadata(path).ok()?;
+        if !meta.is_file() || meta.len() == 0 || meta.len() > 96 * 1024 * 1024 {
+            return None;
+        }
+        let key = CacheKey::AlbumBackdrop(path.to_path_buf());
+        let modified = meta.modified().ok();
+        if let Some(slot) = self.slots.get(&key)
+            && slot.modified == modified
+            && slot.len == meta.len()
+        {
+            return Some(slot.texture.clone());
+        }
+        let rgba = decode(path, true)?;
+        let mut blurred = imageops::blur(&rgba, 13.0);
+        for pixel in blurred.pixels_mut() {
+            pixel.0[0] = (pixel.0[0] as f32 * 0.42) as u8;
+            pixel.0[1] = (pixel.0[1] as f32 * 0.42) as u8;
+            pixel.0[2] = (pixel.0[2] as f32 * 0.42) as u8;
+        }
+        let mut name = String::from("album-backdrop:");
+        name.push_str(&path.display().to_string());
+        name.push(':');
+        name.push_str(&self.slots.len().to_string());
+        let texture = ctx.load_texture(name, color_image(blurred), SMOOTH_TEXTURE);
+        self.slots.insert(
+            key,
+            Slot {
+                modified,
+                len: meta.len(),
+                texture: texture.clone(),
+            },
+        );
+        Some(texture)
     }
 
     /// Desaturated banner texture for the very faint full-page background.
@@ -207,6 +262,9 @@ impl ImageCache {
             CacheKey::Banner(p, s) => format!("banner:{}:{}:{s}", p.display(), self.slots.len()),
             CacheKey::BackgroundBanner(p) => {
                 format!("background:{}:{}", p.display(), self.slots.len())
+            }
+            CacheKey::AlbumBackdrop(p) => {
+                format!("album-backdrop:{}:{}", p.display(), self.slots.len())
             }
             CacheKey::Icon(p) => format!("icon:{}:{}", p.display(), self.slots.len()),
         };
