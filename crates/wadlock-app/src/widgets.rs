@@ -889,12 +889,25 @@ pub fn cover_uv(image: Vec2, target: Vec2) -> Rect {
 
 /// Paint a texture as a center-cropped, rounded cover inside `rect`.
 pub fn paint_cover(ui: &Ui, rect: Rect, texture: &TextureHandle, corner: impl Into<CornerRadius>) {
+    paint_cover_tinted(ui, rect, texture, corner, Color32::WHITE);
+}
+
+/// Paint a center-cropped cover with a tint/alpha multiplier, used for faint
+/// monochrome page backgrounds.
+pub fn paint_cover_tinted(
+    ui: &Ui,
+    rect: Rect,
+    texture: &TextureHandle,
+    corner: impl Into<CornerRadius>,
+    tint: Color32,
+) {
     let uv = cover_uv(texture.resolution_vec2(), rect.size());
     let image = Image::new((texture.id(), texture.resolution_vec2()))
         .uv(uv)
         .fit_to_exact_size(rect.size())
         .maintain_aspect_ratio(false)
-        .corner_radius(corner.into());
+        .corner_radius(corner.into())
+        .tint(tint);
     image.paint_at(ui, rect);
 }
 

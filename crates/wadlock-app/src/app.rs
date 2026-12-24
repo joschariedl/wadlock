@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align2, Area, CornerRadius, CursorIcon, Frame, Id, Layout, Margin, Order, Panel,
+    self, Align2, Area, Color32, CornerRadius, CursorIcon, Frame, Id, Layout, Margin, Order, Panel,
     Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use wadlock_core::compat::{self, CompatibilityReport};
@@ -20,7 +20,7 @@ use wadlock_core::keymap::{BindingKind, ModKeybindSource};
 use wadlock_core::launch;
 use wadlock_core::library;
 use wadlock_core::mod_options::{self, ModOptionSource};
-use wadlock_core::model::{AppState, EngineKind, IwadSource, Profile, ProfileSource};
+use wadlock_core::model::{AppState, EngineKind, IwadSource, LibrarySort, Profile, ProfileSource};
 use wadlock_core::paths::AppPaths;
 use wadlock_core::state::{self, LoadedState};
 use wadlock_core::util;
@@ -30,7 +30,9 @@ use crate::dialogs::{self, DialogHandle, DialogPoll};
 use crate::images::ImageCache;
 use crate::jobs::{self, JobHandle, JobPoll};
 use crate::theme::{self, *};
-use crate::widgets::{self, Btn, Icon, paint_focus_ring, paint_icon, paint_logo, status_dot};
+use crate::widgets::{
+    self, Btn, Icon, paint_cover_tinted, paint_focus_ring, paint_icon, paint_logo, status_dot,
+};
 
 const REPO_URL: &str = "https://github.com/joschariedl/wadlock";
 
@@ -1726,6 +1728,49 @@ impl WadlockApp {
         }
     }
 
+    /// Profile shown as the Library hero: the selected profile, or the first
+    /// one in the active sort order.
+    pub(crate) fn library_hero_profile(&self) -> Option<Profile> {
+        let mut profiles = self.state.profiles.clone();
+        sort_profiles(&mut profiles, self.state.ui.sort);
+        self.state
+            .ui
+            .selected_profile
+            .as_deref()
+            .and_then(|id| profiles.iter().find(|p| p.id == id).cloned())
+            .or_else(|| profiles.first().cloned())
+    }
+
+    /// Faint monochrome banner backdrop behind the active full-content view.
+    fn paint_view_background(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let banner = match &self.view {
+            View::Profile(id) => self
+                .state
+                .profile(id)
+                .map(|profile| (profile.banner.clone(), profile.id.clone())),
+            View::Library => self
+                .library_hero_profile()
+                .map(|profile| (profile.banner.clone(), profile.id)),
+            _ => None,
+        };
+        let Some((path, seed)) = banner else {
+            return;
+        };
+        let texture = self.images.background_banner(&ctx, path.as_deref(), &seed);
+        let rect = ui.max_rect();
+        // Neutral near-transparent tint: the image is desaturated already, so
+        // this stays monochrome and almost invisible behind cards and text.
+        paint_cover_tinted(
+            ui,
+            rect,
+            &texture,
+            CornerRadius::ZERO,
+            Color32::from_rgba_unmultiplied(225, 238, 244, 22),
+        );
+    }
+
+    // ── Main layout: sidebar + central view + overlays ─────────────────────
     // ── Main layout: sidebar + central view + overlays ─────────────────────
 
     fn main_view(&mut self, ui: &mut egui::Ui) {
@@ -1742,6 +1787,7 @@ impl WadlockApp {
         egui::CentralPanel::default()
             .frame(Frame::new().fill(BG))
             .show(ui, |ui| {
+                self.paint_view_background(ui);
                 let view = self.view.clone();
                 match view {
                     View::Library => self.library_view(ui),
@@ -2540,6 +2586,29 @@ pub fn page_scroll_opts<R>(
             })
             .inner
     })
+}
+
+pub(crate) fn sort_profiles(profiles: &mut [Profile], sort: LibrarySort) {
+    match sort {
+        LibrarySort::Title => profiles.sort_by(|a, b| {
+            a.title
+                .to_lowercase()
+                .cmp(&b.title.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        }),
+        LibrarySort::RecentlyAdded => profiles.sort_by(|a, b| {
+            b.created_at
+                .cmp(&a.created_at)
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        }),
+        LibrarySort::RecentlyPlayed => profiles.sort_by(|a, b| {
+            b.last_played
+                .unwrap_or(0)
+                .cmp(&a.last_played.unwrap_or(0))
+                .then_with(|| b.favorite.cmp(&a.favorite))
+                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        }),
+    }
 }
 
 #[cfg(test)]

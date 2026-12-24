@@ -9,7 +9,7 @@ use eframe::egui::{
 use wadlock_core::model::{LibrarySort, Profile};
 use wadlock_core::util;
 
-use crate::app::{OnboardingStep, View, WadlockApp, page_scroll};
+use crate::app::{OnboardingStep, View, WadlockApp, page_scroll, sort_profiles};
 use crate::theme::{self, *};
 use crate::widgets::{
     Btn, BtnKind, Icon, IconBtn, R_LG, R_MD, callout, card_frame, h1, paint_cover, paint_icon,
@@ -856,27 +856,4 @@ fn empty_hint(ui: &mut Ui, icon: Icon, title: &str, body: &str) {
             ui.add_space(26.0);
         });
     });
-}
-
-fn sort_profiles(profiles: &mut [Profile], sort: LibrarySort) {
-    match sort {
-        LibrarySort::Title => profiles.sort_by(|a, b| {
-            a.title
-                .to_lowercase()
-                .cmp(&b.title.to_lowercase())
-                .then_with(|| a.id.cmp(&b.id))
-        }),
-        LibrarySort::RecentlyAdded => profiles.sort_by(|a, b| {
-            b.created_at
-                .cmp(&a.created_at)
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-        }),
-        LibrarySort::RecentlyPlayed => profiles.sort_by(|a, b| {
-            b.last_played
-                .unwrap_or(0)
-                .cmp(&a.last_played.unwrap_or(0))
-                .then_with(|| b.favorite.cmp(&a.favorite))
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-        }),
-    }
 }
