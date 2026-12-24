@@ -1765,6 +1765,12 @@ fn mod_flag_bit(raw: &str, bit: u8) -> bool {
 fn mod_profile_value_info(scope: &OptionsScope, def: &ModOptionDef) -> Option<ProfileValue> {
     let key = def.cvar.to_ascii_lowercase();
     let explicit = scope.edit.overrides.get(&key)?;
+    if def.flag_bit.is_none() {
+        let baseline = mod_baseline_info(scope, def).0;
+        if catalog::values_equivalent(explicit, &baseline) {
+            return None;
+        }
+    }
     let in_game = !scope.is_global && scope.ingame_cvars.contains(&key);
     Some(ProfileValue {
         value: explicit.clone(),
@@ -3294,6 +3300,11 @@ fn profile_value_info(
     managed: Option<ManagedField>,
 ) -> Option<ProfileValue> {
     let explicit = effective_in_settings(&scope.edit, cvar, managed)?;
+    if let Some(baseline) = baseline_info(scope, cvar, _def, None).0
+        && catalog::values_equivalent(&explicit, &baseline)
+    {
+        return None;
+    }
     let key = cvar.to_ascii_lowercase();
     let in_game = !scope.is_global
         && (scope.ingame_cvars.contains(&key)
@@ -3363,6 +3374,60 @@ fn format_reset_note(label: &str, def: Option<&OptionDef>, baseline: &Option<Str
     }
 }
 
+/// Drop a managed quick field when its explicit value matches the current
+/// Global/Default baseline, so the row is treated as inherited/default again
+/// and does not show an unnecessary reset button.
+fn normalize_managed_baseline(scope: &mut OptionsScope, field: ManagedField) -> bool {
+    let mut cleared = false;
+    if matches!(
+        field,
+        ManagedField::ResolutionWidth | ManagedField::ResolutionHeight
+    ) {
+        let mut eq_all = true;
+        for cvar in catalog::managed_cvars(field) {
+            let def = catalog::catalog().option(cvar);
+            let current = wadlock_core::sync::explicit_cvar_value(&scope.edit, cvar);
+            let baseline = baseline_info(scope, cvar, def, None).0;
+            let eq = match (&current, &baseline) {
+                (Some(cur), Some(base)) => catalog::values_equivalent(cur, base),
+                _ => false,
+            };
+            if !eq {
+                eq_all = false;
+                break;
+            }
+        }
+        if eq_all {
+            let width_cleared = scope.edit.width.take().is_some();
+            let height_cleared = scope.edit.height.take().is_some();
+            let override_w = scope.edit.overrides.remove("vid_defwidth").is_some();
+            let override_h = scope.edit.overrides.remove("vid_defheight").is_some();
+            cleared = width_cleared || height_cleared || override_w || override_h;
+            for cvar in catalog::managed_cvars(field) {
+                clear_ingame_marker(scope, cvar);
+            }
+        }
+        return cleared;
+    }
+    let Some(cvar) = catalog::managed_cvars(field).first().copied() else {
+        return false;
+    };
+    let def = catalog::catalog().option(cvar);
+    let current = wadlock_core::sync::explicit_cvar_value(&scope.edit, cvar);
+    let baseline = baseline_info(scope, cvar, def, None).0;
+    if let (Some(cur), Some(base)) = (current, baseline)
+        && catalog::values_equivalent(&cur, &base)
+    {
+        let before = scope.edit.clone();
+        wadlock_core::sync::clear_cvar_from_settings(&mut scope.edit, cvar);
+        if scope.edit != before {
+            cleared = true;
+        }
+        clear_ingame_marker(scope, cvar);
+    }
+    cleared
+}
+
 /// Apply a new value to the managed field or override map, keeping paired
 /// settings valid. Returns true when anything changed.
 fn set_option_value(scope: &mut OptionsScope, cvar: &str, value: &str) -> bool {
@@ -3383,17 +3448,16 @@ fn set_option_value(scope: &mut OptionsScope, cvar: &str, value: &str) -> bool {
                 };
                 let num = num.clamp(320, 16_384);
                 let (w, h) = resolution_pair(scope, field, num);
-                let changed = scope.edit.width != Some(w)
-                    || scope.edit.height != Some(h)
-                    || scope.edit.overrides.remove("vid_defwidth").is_some()
-                    || scope.edit.overrides.remove("vid_defheight").is_some();
+                scope.edit.overrides.remove("vid_defwidth");
+                scope.edit.overrides.remove("vid_defheight");
                 scope.edit.width = Some(w);
                 scope.edit.height = Some(h);
                 for cvar in catalog::managed_cvars(field) {
                     clear_ingame_marker(scope, cvar);
                 }
+                let _ = normalize_managed_baseline(scope, field);
                 let after = profile_value_info(scope, &key, def, managed);
-                return changed || before != after;
+                return before != after;
             }
             ManagedField::Crosshair => {
                 let Ok(number) = new_value.parse::<i64>() else {
@@ -3476,6 +3540,7 @@ fn set_option_value(scope: &mut OptionsScope, cvar: &str, value: &str) -> bool {
         for cvar in catalog::managed_cvars(field) {
             clear_ingame_marker(scope, cvar);
         }
+        let _ = normalize_managed_baseline(scope, field);
         let after = profile_value_info(scope, &key, def, managed);
         return before != after;
     }
@@ -3692,6 +3757,49 @@ mod tests {
     }
 
     #[test]
+    fn setting_profile_value_to_global_default_does_not_show_reset() {
+        let mut global = GameSettings {
+            fullscreen: Some(true),
+            width: Some(1920),
+            height: Some(1080),
+            ..Default::default()
+        };
+        global.overrides.insert("fov".into(), "100".into());
+        let mut s = scope(Some(global));
+        let fov = catalog::catalog().option("fov").unwrap();
+        // Matching Global via generic option: no profile override.
+        assert!(!set_option_value(&mut s, "fov", "100"));
+        assert!(profile_value_info(&s, "fov", Some(fov), None).is_none());
+        // Matching Global via managed toggle: no profile field/override.
+        assert!(!set_option_value(&mut s, "vid_fullscreen", "true"));
+        assert_eq!(s.edit.fullscreen, None);
+        assert!(
+            profile_value_info(
+                &s,
+                "vid_fullscreen",
+                catalog::catalog().option("vid_fullscreen"),
+                Some(ManagedField::Fullscreen)
+            )
+            .is_none()
+        );
+        // Matching Global resolution pair: no profile resolution override.
+        assert!(!set_option_value(&mut s, "vid_defwidth", "1920"));
+        assert_eq!((s.edit.width, s.edit.height), (None, None));
+        // A value differing from Global creates an override and reset button.
+        assert!(set_option_value(&mut s, "vid_fullscreen", "false"));
+        assert_eq!(s.edit.fullscreen, Some(false));
+        assert!(
+            profile_value_info(
+                &s,
+                "vid_fullscreen",
+                catalog::catalog().option("vid_fullscreen"),
+                Some(ManagedField::Fullscreen)
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
     fn profile_reset_clears_override_marker_and_runtime_value() {
         let dir = tempfile::tempdir().unwrap();
         let runtime = dir.path().join("uzdoom.runtime.ini");
@@ -3828,11 +3936,14 @@ mod tests {
             "vid_fullscreen",
             Some(ManagedField::Fullscreen)
         ));
-        assert!(set_option_value(&mut s, "vid_fullscreen", "true"));
-        assert_eq!(s.edit.fullscreen, Some(true));
+        // Setting the engine default does not create a redundant override.
+        assert!(!set_option_value(&mut s, "vid_fullscreen", "true"));
+        assert_eq!(s.edit.fullscreen, None);
+        assert!(set_option_value(&mut s, "vid_fullscreen", "false"));
+        assert_eq!(s.edit.fullscreen, Some(false));
         assert_eq!(
             current_value(&s.edit, "vid_fullscreen", Some(ManagedField::Fullscreen)).as_deref(),
-            Some("true")
+            Some("false")
         );
         assert!(row_modified(
             &s.edit,
@@ -3918,8 +4029,10 @@ mod tests {
         assert!(set_option_value(&mut g, "crosshair", "0"));
         assert_eq!(g.edit.crosshair, Some(false));
         assert!(!g.edit.overrides.contains_key("crosshair"));
+        // The catalog default is crosshair=1; selecting it clears the override.
         assert!(set_option_value(&mut g, "crosshair", "1"));
-        assert_eq!(g.edit.crosshair, Some(true));
+        assert_eq!(g.edit.crosshair, None);
+        assert!(set_option_value(&mut g, "crosshair", "0"));
         assert!(reset_option(&mut g, "crosshair"));
         assert_eq!(g.edit.crosshair, None);
     }
