@@ -12,13 +12,12 @@ use std::process::{Child, Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
-use crate::catalog;
 use crate::engine::{ResolvedEngine, flatpak_apply_overrides, resolve_engine};
-use crate::model::{AppState, ConfigMode, EngineKind, GameFamily, GameSettings, ModKind, Profile};
+use crate::model::{AppState, EngineKind, GameSettings, ModKind, Profile};
 use crate::paths::AppPaths;
 use crate::settings::to_cvar_args;
-use crate::sync::{self, ProfileSync};
-use crate::util::{atomic_write, ensure_dir, now_unix, valid_id, valid_map_name};
+use crate::sync;
+use crate::util::{ensure_dir, now_unix, valid_id, valid_map_name};
 use crate::wad::{WadKind, inspect_iwad, read_wad_info};
 
 #[derive(Debug, Clone)]
@@ -110,40 +109,18 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
         all_mods.push(entry.path.clone());
     }
 
-    // Ensure the shared global ini exists. Isolated profiles get a copy.
-    ensure_config_file(&paths.global_config)?;
-    let config_path = match profile.config_mode {
-        ConfigMode::Global => paths.global_config.clone(),
-        ConfigMode::Isolated => {
-            let isolated = paths.profile_config(&profile.id);
-            if !isolated.exists() {
-                ensure_dir(&paths.profile_dir(&profile.id))?;
-                fs::copy(&paths.global_config, &isolated).with_context(|| {
-                    format!(
-                        "Cannot create isolated config from {}",
-                        paths.global_config.display()
-                    )
-                })?;
-                // Keep the source mtime so a fresh copy is not mistaken for
-                // a newer in-game save over explicit profile settings.
-                if let Ok(meta) = fs::metadata(&paths.global_config)
-                    && let Ok(modified) = meta.modified()
-                    && let Ok(file) = OpenOptions::new().write(true).open(&isolated)
-                {
-                    let _ = file.set_modified(modified);
-                }
-            }
-            isolated
-        }
-    };
-    if config_path.is_dir() {
-        bail!("Config path is a directory: {}", config_path.display());
-    }
-
     let profile_dir = paths.profile_dir(&profile.id);
     let saves_dir = paths.profile_saves(&profile.id);
     ensure_dir(&profile_dir)?;
     ensure_dir(&saves_dir)?;
+
+    // Materialize a per-profile layered config: immutable vanilla baseline +
+    // Global defaults + profile settings. UZDoom reads/writes only this file.
+    let prepared = sync::prepare_runtime_config(state, profile, paths)?;
+    let config_path = prepared.config_path;
+    if config_path.is_dir() {
+        bail!("Config path is a directory: {}", config_path.display());
+    }
 
     let resolved = resolve_engine(&state.engine)?;
 
@@ -178,25 +155,11 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
         args.push(skill.to_string().into());
     }
 
-    let mut merged_settings = if profile.inherit_global_settings {
+    let merged_settings = if profile.inherit_global_settings {
         state.global_settings.overlay(&profile.settings)
     } else {
         profile.settings.clone()
     };
-    // Last-writer-wins between explicit WADlock profile settings and values
-    // UZDoom saved in this game family's sections. When no explicit profile
-    // value exists, a non-default in-game value beats inherited Global
-    // defaults; engine-default archive entries are ignored so untouched ini
-    // values never mask a global default. When an explicit profile value
-    // exists, the newer side (tracked via ProfileSync) wins.
-    let profile_sync = ProfileSync::for_profile(state, profile, paths);
-    apply_in_game_profile_overrides(
-        &mut merged_settings,
-        &profile.settings,
-        &config_path,
-        iwad.game,
-        &profile_sync,
-    );
     for arg in to_cvar_args(&merged_settings)? {
         args.push(arg.into());
     }
@@ -221,24 +184,28 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
     } else {
         None
     };
-    for arg in window_fix_args(
+    let window_args = window_fix_args(
         &merged_settings,
         state.wayland_window_fix,
         effective_fullscreen,
         ini_has_resolution,
         display,
-    ) {
-        args.push(arg.into());
+    );
+    for arg in &window_args {
+        args.push(arg.clone().into());
     }
 
     // Explicit mute flags win over the volume cvars above.
+    let mut dynamic_cvars = sync::extra_arg_cvars(&window_args);
     if profile.launch.no_music {
         args.push("+snd_musicvolume".into());
         args.push("0".into());
+        dynamic_cvars.insert("snd_musicvolume".into(), "0".into());
     }
     if profile.launch.no_sfx {
         args.push("+snd_sfxvolume".into());
         args.push("0".into());
+        dynamic_cvars.insert("snd_sfxvolume".into(), "0".into());
     }
 
     let map = profile.launch.map.trim();
@@ -250,9 +217,12 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
         args.push(map.to_ascii_uppercase().into());
     }
 
-    for arg in parse_extra_args(&profile.launch.extra_args)? {
+    let extra_args = parse_extra_args(&profile.launch.extra_args)?;
+    dynamic_cvars.extend(sync::extra_arg_cvars_os(&extra_args));
+    for arg in extra_args {
         args.push(arg);
     }
+    sync::add_snapshot_overrides(paths, profile, &dynamic_cvars)?;
 
     let mut env: Vec<(OsString, OsString)> = Vec::new();
     // Also covers AppImages selected through "Locate executable" (System kind):
@@ -299,73 +269,6 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
         saves_dir,
         log_path: paths.log_file.clone(),
     })
-}
-
-fn apply_in_game_profile_overrides(
-    merged: &mut GameSettings,
-    profile: &GameSettings,
-    config_path: &Path,
-    family: GameFamily,
-    profile_sync: &ProfileSync,
-) {
-    let Ok(text) = fs::read_to_string(config_path) else {
-        return;
-    };
-    if text.is_empty() {
-        return;
-    }
-    let ini = catalog::IniValues::parse(&text);
-    let prefix = catalog::config_section_prefix(family);
-    let cat = catalog::catalog();
-    for def in &cat.options {
-        let key = def.cvar.to_ascii_lowercase();
-        let saved = catalog::ini_game_value(&ini, Some(prefix), &key);
-        if let Some(explicit) = sync::explicit_cvar_value(profile, &key) {
-            // Explicit WADlock profile setting: normally wins, unless the
-            // game saved a newer value for this cvar (last writer wins).
-            if profile_sync.game_wins_over_explicit(&key, &explicit, saved.as_deref())
-                && let Some(saved) = saved
-                && !saved.trim().is_empty()
-            {
-                merged.overrides.insert(key, saved.trim().to_string());
-            }
-            continue;
-        }
-        // No explicit profile value: only synthesize an override when the
-        // merged WADlock settings already supply a value (normally an
-        // inherited global default) that would mask the saved in-game value.
-        if sync::explicit_cvar_value(merged, &key).is_none() {
-            continue;
-        }
-        let Some(saved) = saved else {
-            continue;
-        };
-        let saved = saved.trim();
-        if saved.is_empty() {
-            continue;
-        }
-        if !def.default.trim().is_empty() && catalog::values_equivalent(saved, &def.default) {
-            continue;
-        }
-        merged.overrides.insert(key, saved.to_string());
-    }
-    // Explicit profile overrides for mod/custom cvars not in the catalog also
-    // participate in last-writer-wins against saved game-section values.
-    for key in sync::explicit_cvars(profile) {
-        if cat.has_cvar(&key) {
-            continue;
-        }
-        let Some(explicit) = sync::explicit_cvar_value(profile, &key) else {
-            continue;
-        };
-        let saved = catalog::ini_game_value(&ini, Some(prefix), &key);
-        if profile_sync.game_wins_over_explicit(&key, &explicit, saved.as_deref())
-            && let Some(saved) = saved
-            && !saved.trim().is_empty()
-        {
-            merged.overrides.insert(key, saved.trim().to_string());
-        }
-    }
 }
 
 /// Extra `+cvar value` launch arguments that keep UZDoom's SDL window aligned
@@ -550,17 +453,6 @@ fn parse_xrandr_geometry(token: &str) -> Option<(u32, u32)> {
     Some((w, h))
 }
 
-fn ensure_config_file(path: &Path) -> Result<()> {
-    if path.exists() {
-        if path.is_dir() {
-            bail!("Config file path is a directory: {}", path.display());
-        }
-        return Ok(());
-    }
-    ensure_dir(path.parent().context("Config path has no parent")?)?;
-    atomic_write(path, b"").with_context(|| format!("Cannot create {}", path.display()))
-}
-
 /// Validate the free-form extra arguments field without building a plan.
 pub fn validate_extra_args(input: &str) -> Result<()> {
     parse_extra_args(input).map(|_| ())
@@ -650,8 +542,7 @@ pub fn probe_engine_version(resolved: &ResolvedEngine) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{GameSettings, Iwad, IwadSource, LaunchOptions, ModEntry};
-    use crate::util;
+    use crate::model::{ConfigMode, GameSettings, Iwad, IwadSource, LaunchOptions, ModEntry};
     use std::os::unix::fs::PermissionsExt;
 
     fn write_minimal_wad(path: &Path, header: &[u8; 4]) {
@@ -746,9 +637,7 @@ mod tests {
             updated_at: 0,
             last_played: None,
             playtime_secs: 0,
-            last_played_at: 0,
-            setting_written_at: Default::default(),
-            game_values_at_setting: Default::default(),
+            ingame_cvars: Default::default(),
         };
         state.global_settings = GameSettings {
             fullscreen: Some(true),
@@ -881,8 +770,9 @@ mod tests {
         let map_pos = args.iter().position(|a| a == "+map").unwrap();
         assert_eq!(args[map_pos + 1], "MAP01");
         assert_eq!(&args[args.len() - 3..], &["+set", "test", "hello world"]);
-        assert_eq!(plan.config_path, paths.global_config);
-        assert!(paths.global_config.exists());
+        assert_eq!(plan.config_path, paths.profile_runtime_config(&profile.id));
+        assert!(plan.config_path.exists());
+        assert!(paths.profile_snapshot(&profile.id).exists());
         assert!(plan.saves_dir.is_dir());
     }
 
@@ -941,114 +831,106 @@ mod tests {
     }
 
     #[test]
-    fn in_game_saved_values_override_global_defaults_until_profile_override() {
+    fn layered_runtime_config_uses_vanilla_global_profile_precedence() {
         let dir = tempfile::tempdir().unwrap();
         let (paths, mut state, mut profile) = state_with_profile(dir.path());
         state
             .global_settings
             .overrides
             .insert("fov".into(), "100".into());
+        profile
+            .settings
+            .overrides
+            .insert("fov".into(), "110".into());
+        let plan = build_plan(&state, &profile, &paths).unwrap();
+        let runtime = fs::read_to_string(&plan.config_path).unwrap();
+        let values = sync::effective_values(&runtime, "doom");
+        // Profile override beats Global default.
+        assert_eq!(values.get("fov").map(String::as_str), Some("110"));
+        // Other Global values are present in the materialized config too.
+        assert_eq!(
+            values.get("snd_musicvolume").map(String::as_str),
+            Some("0.4")
+        );
+        // The runtime file is per-profile, not the shared legacy global.ini.
+        assert_ne!(plan.config_path, paths.global_config);
+        assert_eq!(plan.config_path, paths.profile_runtime_config(&profile.id));
+        let args = args_strings(&plan);
+        let fov = args.iter().position(|a| a == "+fov").unwrap();
+        assert_eq!(args[fov + 1], "110");
+
+        // Without a profile override the Global default applies over vanilla.
+        profile.settings.overrides.remove("fov");
+        let plan = build_plan(&state, &profile, &paths).unwrap();
+        let runtime = fs::read_to_string(&plan.config_path).unwrap();
+        let values = sync::effective_values(&runtime, "doom");
+        assert_eq!(values.get("fov").map(String::as_str), Some("100"));
+    }
+
+    #[test]
+    fn in_game_changes_are_extracted_into_profile_settings_after_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, mut state, mut profile) = state_with_profile(dir.path());
         state
             .global_settings
             .overrides
-            .insert("hud_scalefactor".into(), "1.5".into());
-        fs::create_dir_all(paths.global_config.parent().unwrap()).unwrap();
-        // Archive default value (fov 90) must not mask the global default 100.
-        fs::write(&paths.global_config, "[Doom.Player]\nfov=90\n").unwrap();
-        let args = args_strings(&build_plan(&state, &profile, &paths).unwrap());
-        let fov = args.iter().position(|a| a == "+fov").unwrap();
-        assert_eq!(args[fov + 1], "100");
-        assert_eq!(args.iter().filter(|a| *a == "+fov").count(), 1);
+            .insert("fov".into(), "100".into());
+        let plan = build_plan(&state, &profile, &paths).unwrap();
+        let runtime_path = plan.config_path.clone();
+        let original = fs::read_to_string(&runtime_path).unwrap();
+        let edited = original.replace("fov=100", "fov=120");
+        assert_ne!(original, edited, "global fov must be materialized");
+        fs::write(&runtime_path, edited).unwrap();
 
-        // A in-game change saved by UZDoom becomes the profile value and wins
-        // over the inherited global default.
-        fs::write(
-            &paths.global_config,
-            "[Doom.Player]\nfov=105\n[Doom.ConsoleVariables]\nhud_scalefactor=0.6\n",
-        )
-        .unwrap();
-        let args = args_strings(&build_plan(&state, &profile, &paths).unwrap());
-        let fov = args.iter().position(|a| a == "+fov").unwrap();
-        assert_eq!(args[fov + 1], "105");
-        let hud = args.iter().position(|a| a == "+hud_scalefactor").unwrap();
-        assert_eq!(args[hud + 1], "0.6");
+        assert!(sync::extract_profile_changes(&mut profile, &paths).unwrap());
+        assert_eq!(
+            profile.settings.overrides.get("fov").map(String::as_str),
+            Some("120")
+        );
+        assert!(profile.ingame_cvars.contains("fov"));
 
-        // Explicit WADlock profile override still beats the saved config.
-        profile
-            .settings
-            .overrides
-            .insert("fov".into(), "110".into());
-        let args = args_strings(&build_plan(&state, &profile, &paths).unwrap());
-        let fov = args.iter().position(|a| a == "+fov").unwrap();
-        assert_eq!(args[fov + 1], "110");
-        assert_eq!(args.iter().filter(|a| *a == "+fov").count(), 1);
-    }
-
-    #[test]
-    fn last_writer_wins_between_profile_override_and_in_game_value() {
-        let dir = tempfile::tempdir().unwrap();
-        let (paths, state, mut profile) = state_with_profile(dir.path());
-        fs::create_dir_all(paths.global_config.parent().unwrap()).unwrap();
-        fs::write(&paths.global_config, "[Doom.Player]\nfov=105\n").unwrap();
-        profile
-            .settings
-            .overrides
-            .insert("fov".into(), "110".into());
-        profile.last_played_at = 1;
-        // WADlock explicit setting newer than the saved config -> 110 wins.
-        let mtime = util::file_mtime_nanos(&paths.global_config).unwrap();
-        profile
-            .setting_written_at
-            .insert("fov".into(), mtime + 10_000);
-        profile
-            .game_values_at_setting
-            .insert("fov".into(), Some("105".into()));
-        let args = args_strings(&build_plan(&state, &profile, &paths).unwrap());
-        let fov = args.iter().position(|a| a == "+fov").unwrap();
-        assert_eq!(args[fov + 1], "110");
-        assert_eq!(args.iter().filter(|a| *a == "+fov").count(), 1);
-
-        // In-game saved value newer than the WADlock setting -> 120 wins.
-        profile.setting_written_at.insert("fov".into(), 1);
-        profile
-            .game_values_at_setting
-            .insert("fov".into(), Some("105".into()));
-        fs::write(&paths.global_config, "[Doom.Player]\nfov=120\n").unwrap();
-        profile.last_played_at = util::now_unix_nanos();
-        let args = args_strings(&build_plan(&state, &profile, &paths).unwrap());
+        // Next launch uses the extracted profile value over Global.
+        let plan = build_plan(&state, &profile, &paths).unwrap();
+        let bytes = fs::read_to_string(&plan.config_path).unwrap();
+        let values = sync::effective_values(&bytes, "doom");
+        assert_eq!(values.get("fov").map(String::as_str), Some("120"));
+        let args = args_strings(&plan);
         let fov = args.iter().position(|a| a == "+fov").unwrap();
         assert_eq!(args[fov + 1], "120");
-        assert_eq!(args.iter().filter(|a| *a == "+fov").count(), 1);
 
-        // Changing back in-game to the remembered old value also wins after a
-        // launch + config save cycle (file mtime > launch > setting write).
-        fs::write(&paths.global_config, "[Doom.Player]\nfov=105\n").unwrap();
-        profile.setting_written_at.insert("fov".into(), 1);
-        profile.last_played_at = 2;
-        profile
-            .game_values_at_setting
-            .insert("fov".into(), Some("105".into()));
-        let args = args_strings(&build_plan(&state, &profile, &paths).unwrap());
-        let fov = args.iter().position(|a| a == "+fov").unwrap();
-        assert_eq!(args[fov + 1], "105");
+        // Changing the game value back to the Global baseline removes the
+        // profile override instead of freezing the old value.
+        let after = bytes.replace("fov=120", "fov=100");
+        assert_ne!(bytes, after);
+        fs::write(&plan.config_path, after).unwrap();
+        assert!(sync::extract_profile_changes(&mut profile, &paths).unwrap());
+        assert!(!profile.settings.overrides.contains_key("fov"));
+        assert!(!profile.ingame_cvars.contains("fov"));
     }
 
     #[test]
-    fn isolated_config_is_copied_once() {
+    fn all_profiles_use_a_layered_runtime_config_regardless_of_config_mode() {
         let dir = tempfile::tempdir().unwrap();
         let (paths, state, mut profile) = state_with_profile(dir.path());
-        ensure_dir(paths.global_config.parent().unwrap()).unwrap();
-        fs::write(&paths.global_config, b"[GlobalSettings]\nfoo=bar\n").unwrap();
         profile.config_mode = ConfigMode::Isolated;
         profile.inherit_global_settings = false;
 
         let plan = build_plan(&state, &profile, &paths).unwrap();
-        assert_eq!(plan.config_path, paths.profile_config(&profile.id));
-        assert_eq!(
-            fs::read_to_string(&plan.config_path).unwrap(),
-            "[GlobalSettings]\nfoo=bar\n"
-        );
-        assert!(!args_strings(&plan).contains(&"+vid_fullscreen".to_string()));
+        assert_eq!(plan.config_path, paths.profile_runtime_config(&profile.id));
+        assert!(plan.config_path.exists());
+        let bytes = fs::read_to_string(&plan.config_path).unwrap();
+        // Vanilla baseline is present (for example default FOV 90) and the
+        // profile's own vsync override is materialized.
+        let values = sync::effective_values(&bytes, "doom");
+        assert_eq!(values.get("fov").map(String::as_str), Some("90"));
+        assert_eq!(values.get("vid_vsync").map(String::as_str), Some("true"));
+        let args = args_strings(&plan);
+        // Global fullscreen/maxfps/volume overrides are ignored when this
+        // profile does not inherit Global defaults.
+        assert!(!args.contains(&"+vid_fullscreen".to_string()));
+        assert!(!args.contains(&"+vid_maxfps".to_string()));
+        assert!(!args.contains(&"+snd_musicvolume".to_string()));
+        assert!(args.contains(&"+vid_vsync".to_string()));
     }
 
     #[test]

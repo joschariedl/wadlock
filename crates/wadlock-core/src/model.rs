@@ -1,7 +1,7 @@
 //! Persistent data model. Everything here is plain serde data so it can be
 //! inspected, exported, tested and later shared with the Windows front end.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,10 @@ pub struct AppState {
     pub library_roots: Vec<PathBuf>,
     #[serde(default)]
     pub first_run_complete: bool,
+    /// One-time migration marker from the legacy shared global.ini model to
+    /// per-profile layered runtime configs.
+    #[serde(default)]
+    pub layered_configs_migrated: bool,
     /// Global workaround for UZDoom's SDL window being clipped on Wayland with
     /// fractional scaling: when enabled (default), launches pass window size /
     /// position cvars derived from the profile resolution or the detected
@@ -51,6 +55,7 @@ impl Default for AppState {
             global_settings: GameSettings::default(),
             library_roots: Vec::new(),
             first_run_complete: false,
+            layered_configs_migrated: false,
             wayland_window_fix: true,
             ui: UiPrefs::default(),
             created_at: now,
@@ -306,16 +311,11 @@ pub struct Profile {
     pub last_played: Option<u64>,
     #[serde(default)]
     pub playtime_secs: u64,
-    /// Unix nanoseconds of the latest WADlock launch of this profile.
+    /// Cvars whose current profile value came from an in-game change (shown
+    /// as the In-game badge in the options browser). Editing or resetting the
+    /// cvar in WADlock clears its marker.
     #[serde(default)]
-    pub last_played_at: u64,
-    /// Per-cvar Unix nanoseconds when WADlock last set an explicit profile
-    /// value. Used for last-writer-wins against UZDoom's saved game sections.
-    #[serde(default)]
-    pub setting_written_at: BTreeMap<String, u64>,
-    /// Per-cvar game-section value observed when WADlock last set that cvar.
-    #[serde(default)]
-    pub game_values_at_setting: BTreeMap<String, Option<String>>,
+    pub ingame_cvars: BTreeSet<String>,
 }
 
 fn default_true() -> bool {

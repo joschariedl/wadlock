@@ -1,181 +1,260 @@
-//! Last-writer-wins synchronisation between WADlock profile settings and
-//! UZDoom's saved game-section cvars.
+//! Layered UZDoom config management.
 //!
-//! UZDoom only writes its ini on exit, and a single shared ini contains the
-//! game sections for every profile using it. To decide whether a profile's
-//! explicit WADlock override or a saved in-game value is newer, WADlock keeps
-//! per-cvar metadata on each profile:
+//! WADlock keeps two setting layers in `state.json`:
+//! * Global defaults (`AppState::global_settings`)
+//! * Profile settings (`Profile::settings`, including in-game changes)
 //!
-//! * `setting_written_at[cvar]` – Unix nanoseconds when WADlock last set that
-//!   profile cvar.
-//! * `game_values_at_setting[cvar]` – the game-section value observed at that
-//!   moment (or `None` when no entry existed).
-//!
-//! A saved value wins over the explicit profile override when the config file
-//! changed after the setting write AND either its value differs from the
-//! remembered base or a launch happened after the setting edit and the config
-//! was saved after that launch (which also catches changing back to the old
-//! value). For shared configs only the most recently launched profile owns the
-//! game sections, preventing another profile's session from overwriting this
-//! profile's explicit settings.
+//! Before every launch it materializes a merged UZDoom config per profile from
+//! an immutable vanilla UZDoom 5.0.4 baseline plus those two layers, passes it
+//! with `-config`, and records the expected values. After UZDoom saves on exit,
+//! the runtime config is diffed against the expected values; changes are stored
+//! as profile-level values (or removed when the in-game value returned to the
+//! Global/vanilla baseline). This gives vanilla < Global < Profile/in-game
+//! precedence without sharing mutable config files between profiles.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use crate::catalog::{self, IniValues, ManagedField};
-use crate::model::{AppState, ConfigMode, GameSettings, Profile};
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+
+use crate::catalog::{self, ManagedField};
+use crate::model::{AppState, GameSettings, Profile};
 use crate::paths::AppPaths;
 use crate::util;
 
-/// Parsed WADlock-side sync metadata for one profile at the current point in
-/// time. Stored in the options scope and rebuilt for launch plans.
-#[derive(Debug, Clone, Default)]
-pub struct ProfileSync {
-    /// Whether this profile is the latest launched owner of its game config.
-    pub owner: bool,
-    /// Current modification time of the active config file, if it exists.
-    pub config_mtime: Option<u64>,
-    /// Unix nanoseconds of the latest WADlock launch of this profile.
-    pub last_launch_at: u64,
-    /// Unix nanoseconds falling back to legacy `Profile::updated_at` when no
-    /// per-cvar tracking exists yet (profiles saved by older WADlock builds).
-    pub legacy_updated_at: u64,
-    pub setting_written_at: BTreeMap<String, u64>,
-    pub game_values_at_setting: BTreeMap<String, Option<String>>,
+pub const VANILLA_CONFIG: &str = include_str!("../assets/vanilla-uzdoom.ini");
+
+/// Snapshot of what the game was expected to start with, stored beside the
+/// runtime config. Used to extract in-game changes after UZDoom saves.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RuntimeSnapshot {
+    #[serde(default)]
+    pub runtime_mtime: Option<u64>,
+    #[serde(default)]
+    pub prefix: String,
+    /// Effective values after vanilla + Global + profile layers (+ launch args).
+    #[serde(default)]
+    pub expected: BTreeMap<String, String>,
+    /// Effective values after vanilla + Global layers only (no profile layer).
+    #[serde(default)]
+    pub baseline: BTreeMap<String, String>,
 }
 
-/// Current config file used by a profile (without creating isolated copies).
-pub fn active_config_path(profile: &Profile, paths: &AppPaths) -> PathBuf {
-    match profile.config_mode {
-        ConfigMode::Global => paths.global_config.clone(),
-        ConfigMode::Isolated => paths.profile_config(&profile.id),
-    }
+#[derive(Debug, Clone)]
+pub struct PreparedRuntime {
+    pub config_path: PathBuf,
+    pub snapshot_path: PathBuf,
 }
 
-/// WADlock launch timestamp in Unix nanoseconds, including legacy second-only
-/// profiles that only have `last_played`.
-pub fn profile_launch_nanos(profile: &Profile) -> u64 {
-    profile.last_played_at.max(
-        profile
-            .last_played
-            .unwrap_or(0)
-            .saturating_mul(1_000_000_000),
-    )
+#[derive(Debug, Clone)]
+struct Section {
+    name: String,
+    header: String,
+    lines: Vec<String>,
 }
 
-fn is_config_owner(state: &AppState, profile: &Profile) -> bool {
-    match profile.config_mode {
-        ConfigMode::Isolated => true,
-        ConfigMode::Global => {
-            let mine = profile_launch_nanos(profile);
-            if mine == 0 {
-                return false;
+#[derive(Debug, Clone)]
+struct ConfigDoc {
+    preamble: Vec<String>,
+    sections: Vec<Section>,
+}
+
+fn vanilla_doc() -> &'static ConfigDoc {
+    static DOC: OnceLock<ConfigDoc> = OnceLock::new();
+    DOC.get_or_init(|| ConfigDoc::parse(VANILLA_CONFIG))
+}
+
+fn section_display_name(prefix: &str, suffix: &str) -> String {
+    let prefix_name = match prefix.to_ascii_lowercase().as_str() {
+        "heretic" => "Heretic",
+        "hexen" => "Hexen",
+        "strife" => "Strife",
+        "chex" => "Chex",
+        _ => "Doom",
+    };
+    let suffix_lower = suffix.to_ascii_lowercase();
+    let suffix_name = match suffix_lower.as_str() {
+        "player" => "Player",
+        "player.mod" => "Player.Mod",
+        "consolevariables" => "ConsoleVariables",
+        "localserverinfo" => "LocalServerInfo",
+        "localserverinfo.mod" => "LocalServerInfo.Mod",
+        "configonlyvariables" => "ConfigOnlyVariables",
+        "configonlyvariables.mod" => "ConfigOnlyVariables.Mod",
+        "unknownconsolevariables" => "UnknownConsoleVariables",
+        other => other,
+    };
+    format!("{prefix_name}.{suffix_name}")
+}
+
+impl ConfigDoc {
+    fn parse(text: &str) -> Self {
+        let mut preamble = Vec::new();
+        let mut sections: Vec<Section> = Vec::new();
+        for raw in text.lines() {
+            let line = raw.trim_end_matches('\r').to_string();
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') && trimmed.ends_with(']') && trimmed.len() >= 2 {
+                let name = trimmed[1..trimmed.len() - 1].trim().to_ascii_lowercase();
+                sections.push(Section {
+                    name,
+                    header: line,
+                    lines: Vec::new(),
+                });
+            } else if let Some(section) = sections.last_mut() {
+                section.lines.push(line);
+            } else {
+                preamble.push(line);
             }
-            state
-                .profiles
-                .iter()
-                .filter(|p| {
-                    p.config_mode == ConfigMode::Global
-                        && (p.id != profile.id || p.created_at != profile.created_at)
-                })
-                .all(|p| profile_launch_nanos(p) <= mine)
+        }
+        Self { preamble, sections }
+    }
+
+    fn render(&self) -> String {
+        let mut out = String::new();
+        for line in &self.preamble {
+            out.push_str(line);
+            out.push('\n');
+        }
+        for section in &self.sections {
+            out.push_str(&section.header);
+            out.push('\n');
+            for line in &section.lines {
+                out.push_str(line);
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    fn section(&self, name: &str) -> Option<&Section> {
+        let name = name.to_ascii_lowercase();
+        self.sections.iter().find(|s| s.name == name)
+    }
+
+    fn upsert_section(&mut self, name: &str, display_name: &str, lines: Vec<String>, create: bool) {
+        let lookup = name.to_ascii_lowercase();
+        if let Some(section) = self.sections.iter_mut().find(|s| s.name == lookup) {
+            section.lines = lines;
+        } else if create {
+            self.sections.push(Section {
+                name: lookup,
+                header: format!("[{display_name}]"),
+                lines,
+            });
         }
     }
 }
 
-impl ProfileSync {
-    pub fn for_profile(state: &AppState, profile: &Profile, paths: &AppPaths) -> Self {
-        let path = active_config_path(profile, paths);
-        let config_mtime = if profile.config_mode == ConfigMode::Isolated && !path.exists() {
-            None
-        } else {
-            util::file_mtime_nanos(&path)
-        };
-        Self {
-            owner: is_config_owner(state, profile),
-            config_mtime,
-            last_launch_at: profile_launch_nanos(profile),
-            legacy_updated_at: profile.updated_at.saturating_mul(1_000_000_000),
-            setting_written_at: profile.setting_written_at.clone(),
-            game_values_at_setting: profile.game_values_at_setting.clone(),
+fn section_entries(section: &Section) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in &section.lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
+            continue;
         }
-    }
-
-    /// Record that WADlock just set `cvar` explicitly, remembering the game's
-    /// current saved value as the base for later in-game change detection.
-    pub fn mark_written(
-        &mut self,
-        cvar: &str,
-        base_game_value: Option<String>,
-        config_mtime: Option<u64>,
-    ) {
-        let key = cvar.to_ascii_lowercase();
-        let stamp = util::now_unix_nanos().max(config_mtime.unwrap_or(0).saturating_add(1));
-        self.setting_written_at.insert(key.clone(), stamp);
-        self.game_values_at_setting
-            .insert(key, base_game_value.map(|value| value.trim().to_string()));
-    }
-
-    pub fn clear_written(&mut self, cvar: &str) {
-        let key = cvar.to_ascii_lowercase();
-        self.setting_written_at.remove(&key);
-        self.game_values_at_setting.remove(&key);
-    }
-
-    /// True when the saved game-section value was written later than the
-    /// explicit WADlock profile value, so the in-game value should win.
-    pub fn game_wins_over_explicit(
-        &self,
-        cvar: &str,
-        explicit_value: &str,
-        current_game_value: Option<&str>,
-    ) -> bool {
-        if !self.owner {
-            return false;
-        }
-        let Some(current) = current_game_value.map(str::trim).filter(|s| !s.is_empty()) else {
-            return false;
-        };
-        // Same effective value: keep showing the explicit profile setting.
-        if catalog::values_equivalent(explicit_value, current) {
-            return false;
-        }
-        let Some(mtime) = self.config_mtime else {
-            return false;
-        };
-        let key = cvar.to_ascii_lowercase();
-        let (Some(&written), Some(base)) = (
-            self.setting_written_at.get(&key),
-            self.game_values_at_setting.get(&key),
-        ) else {
-            // Legacy profile saved before per-cvar tracking: only let a later
-            // WADlock launch + config save win over the explicit value.
-            return self.legacy_updated_at > 0
-                && self.last_launch_at > self.legacy_updated_at
-                && mtime > self.last_launch_at;
-        };
-        if mtime <= written {
-            return false;
-        }
-        match base {
-            None => true,
-            Some(base) => {
-                if !catalog::values_equivalent(base, current) {
-                    true
-                } else {
-                    // Same text as when WADlock set the option: this is a real
-                    // in-game rewrite only if a launch happened after the edit
-                    // and the config was saved after that launch.
-                    self.last_launch_at > written && mtime > self.last_launch_at
-                }
+        if let Some((key, value)) = trimmed.split_once('=') {
+            let key = key.trim().to_ascii_lowercase();
+            if !key.is_empty() {
+                out.push((key, value.trim().to_string()));
             }
         }
     }
+    out
 }
 
-/// Cvars currently explicitly set in `settings` (managed quick fields, axis
-/// aliases and generic overrides).
+fn section_keys(section: &Section) -> BTreeSet<String> {
+    section_entries(section)
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect()
+}
+
+fn update_entry_lines(lines: &[String], values: &BTreeMap<String, String>) -> Vec<String> {
+    let mut out = Vec::with_capacity(lines.len());
+    for raw in lines {
+        let line = raw.trim_end_matches('\r');
+        let trimmed = line.trim();
+        if !trimmed.is_empty()
+            && !trimmed.starts_with(';')
+            && !trimmed.starts_with('#')
+            && let Some((key, _)) = trimmed.split_once('=')
+        {
+            let key_lower = key.trim().to_ascii_lowercase();
+            if let Some(value) = values.get(&key_lower) {
+                out.push(format!("{key_lower}={value}"));
+                continue;
+            }
+        }
+        out.push(line.to_string());
+    }
+    out
+}
+
+/// Effective cvar values from a config document for one game family:
+/// `[GlobalSettings]` first, then the game sections in UZDoom load order.
+pub fn effective_values(doc_text: &str, prefix: &str) -> BTreeMap<String, String> {
+    let doc = ConfigDoc::parse(doc_text);
+    effective_values_from_doc(&doc, prefix)
+}
+
+fn effective_values_from_doc(doc: &ConfigDoc, prefix: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    if let Some(section) = doc.section("globalsettings") {
+        for (key, value) in section_entries(section) {
+            out.insert(key, value);
+        }
+    }
+    for suffix in catalog::game_cvar_sections() {
+        let section_name = format!("{}.{}", prefix.to_ascii_lowercase(), suffix);
+        if let Some(section) = doc.section(&section_name) {
+            for (key, value) in section_entries(section) {
+                out.insert(key, value);
+            }
+        }
+    }
+    out
+}
+
+pub fn parse_bool_value(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Some(true),
+        "false" | "0" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn float_text(value: f32) -> String {
+    let s = format!("{value:.6}");
+    let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() || trimmed == "-" {
+        "0".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn managed_is_set(settings: &GameSettings, field: ManagedField) -> bool {
+    match field {
+        ManagedField::Fullscreen => settings.fullscreen.is_some(),
+        ManagedField::ResolutionWidth => settings.width.is_some(),
+        ManagedField::ResolutionHeight => settings.height.is_some(),
+        ManagedField::Vsync => settings.vsync.is_some(),
+        ManagedField::MaxFps => settings.max_fps.is_some(),
+        ManagedField::TextureFilter => settings.texture_filter.is_some(),
+        ManagedField::MusicVolume => settings.music_volume.is_some(),
+        ManagedField::SfxVolume => settings.sfx_volume.is_some(),
+        ManagedField::AlwaysRun => settings.always_run.is_some(),
+        ManagedField::DynamicLights => settings.dynamic_lights.is_some(),
+        ManagedField::Crosshair => settings.crosshair.is_some(),
+    }
+}
+
+/// Cvars currently explicitly set in `settings` (managed quick fields, mouse
+/// axis aliases and generic overrides).
 pub fn explicit_cvars(settings: &GameSettings) -> Vec<String> {
     let mut out = BTreeSet::new();
     for key in settings.overrides.keys() {
@@ -207,34 +286,7 @@ pub fn explicit_cvars(settings: &GameSettings) -> Vec<String> {
     out.into_iter().collect()
 }
 
-fn managed_is_set(settings: &GameSettings, field: ManagedField) -> bool {
-    match field {
-        ManagedField::Fullscreen => settings.fullscreen.is_some(),
-        ManagedField::ResolutionWidth => settings.width.is_some(),
-        ManagedField::ResolutionHeight => settings.height.is_some(),
-        ManagedField::Vsync => settings.vsync.is_some(),
-        ManagedField::MaxFps => settings.max_fps.is_some(),
-        ManagedField::TextureFilter => settings.texture_filter.is_some(),
-        ManagedField::MusicVolume => settings.music_volume.is_some(),
-        ManagedField::SfxVolume => settings.sfx_volume.is_some(),
-        ManagedField::AlwaysRun => settings.always_run.is_some(),
-        ManagedField::DynamicLights => settings.dynamic_lights.is_some(),
-        ManagedField::Crosshair => settings.crosshair.is_some(),
-    }
-}
-
-fn float_text(value: f32) -> String {
-    let s = format!("{value:.6}");
-    let trimmed = s.trim_end_matches('0').trim_end_matches('.');
-    if trimmed.is_empty() || trimmed == "-" {
-        "0".to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
-
-/// Explicit value of `cvar` in `settings`, falling back to the mouse axis
-/// alias for `m_sensitivity_x`/`m_sensitivity_y`.
+/// Explicit value of `cvar` in `settings`, including mouse sensitivity aliases.
 pub fn explicit_cvar_value(settings: &GameSettings, cvar: &str) -> Option<String> {
     let key = cvar.to_ascii_lowercase();
     if let Some(value) = settings.overrides.get(&key) {
@@ -261,68 +313,839 @@ pub fn explicit_cvar_value(settings: &GameSettings, cvar: &str) -> Option<String
     }
 }
 
-/// Update per-cvar tracking after quick-settings controls changed fields.
-/// Reads the current game config so each newly changed cvar starts from a
-/// fresh base snapshot.
-pub fn record_setting_changes(
+fn apply_layer(values: &mut BTreeMap<String, String>, settings: &GameSettings) {
+    for cvar in explicit_cvars(settings) {
+        if let Some(value) = explicit_cvar_value(settings, &cvar) {
+            values.insert(cvar, value);
+        }
+    }
+}
+
+fn catalog_default_map() -> BTreeMap<String, String> {
+    static DEFAULTS: OnceLock<BTreeMap<String, String>> = OnceLock::new();
+    DEFAULTS
+        .get_or_init(|| {
+            let mut out = BTreeMap::new();
+            for def in &catalog::catalog().options {
+                if !def.default.trim().is_empty() {
+                    out.insert(def.cvar.to_ascii_lowercase(), def.default.clone());
+                }
+            }
+            out
+        })
+        .clone()
+}
+
+fn vanilla_baseline_map(prefix: &str) -> BTreeMap<String, String> {
+    let doc = vanilla_doc();
+    let mut out = BTreeMap::new();
+    if let Some(section) = doc.section("globalsettings") {
+        for (key, value) in section_entries(section) {
+            out.insert(key, value);
+        }
+    }
+    // Doom was used to generate the vanilla template; use its game sections as
+    // generic fallback defaults and overlay the actual family sections if any.
+    for suffix in catalog::game_cvar_sections() {
+        let doom_section = format!("doom.{suffix}");
+        if let Some(section) = doc.section(&doom_section) {
+            for (key, value) in section_entries(section) {
+                out.insert(key, value);
+            }
+        }
+    }
+    if prefix != "doom" {
+        for suffix in catalog::game_cvar_sections() {
+            let family_section = format!("{}.{}", prefix.to_ascii_lowercase(), suffix);
+            if let Some(section) = doc.section(&family_section) {
+                for (key, value) in section_entries(section) {
+                    out.insert(key, value);
+                }
+            }
+        }
+    }
+    for (key, value) in catalog_default_map() {
+        out.entry(key).or_insert(value);
+    }
+    out
+}
+
+fn merge_base_and_existing(
+    base_lines: &[String],
+    existing_section: Option<&Section>,
+    expected: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let base_keys: BTreeSet<String> = {
+        let temp = Section {
+            name: String::new(),
+            header: String::new(),
+            lines: base_lines.to_vec(),
+        };
+        section_keys(&temp)
+    };
+    let mut lines = base_lines.to_vec();
+    if let Some(existing) = existing_section {
+        for (key, value) in section_entries(existing) {
+            if base_keys.contains(&key) {
+                continue;
+            }
+            let value = expected.get(&key).cloned().unwrap_or(value);
+            lines.push(format!("{key}={value}"));
+        }
+    }
+    update_entry_lines(&lines, expected)
+}
+
+fn compose_runtime_doc(
+    existing_text: Option<&str>,
+    prefix: &str,
+    global_layer: Option<&GameSettings>,
+    profile_layer: &GameSettings,
+) -> (String, BTreeMap<String, String>, BTreeMap<String, String>) {
+    let existing_doc = existing_text.map(ConfigDoc::parse);
+    let mut baseline = vanilla_baseline_map(prefix);
+    if let Some(doc) = &existing_doc {
+        // Preserve runtime-only mod/custom cvars as part of the engine base.
+        for (key, value) in effective_values_from_doc(doc, prefix) {
+            baseline.entry(key).or_insert(value);
+        }
+    }
+    if let Some(global) = global_layer {
+        apply_layer(&mut baseline, global);
+    }
+    let mut expected = baseline.clone();
+    apply_layer(&mut expected, profile_layer);
+
+    let mut doc = existing_doc
+        .clone()
+        .unwrap_or_else(|| vanilla_doc().clone());
+    // [GlobalSettings]
+    {
+        let base_lines = vanilla_doc()
+            .section("globalsettings")
+            .map(|s| s.lines.clone())
+            .unwrap_or_default();
+        let existing = doc.section("globalsettings").cloned();
+        let lines = merge_base_and_existing(&base_lines, existing.as_ref(), &expected);
+        doc.upsert_section("globalsettings", "GlobalSettings", lines, true);
+    }
+    // Game sections for this profile's family.
+    for suffix in catalog::game_cvar_sections() {
+        let name = format!("{}.{}", prefix.to_ascii_lowercase(), suffix);
+        let existing = doc.section(&name).cloned();
+        let vanilla_section = vanilla_doc().section(&name).cloned();
+        let display = vanilla_section
+            .as_ref()
+            .map(|s| {
+                s.header
+                    .trim()
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .to_string()
+            })
+            .unwrap_or_else(|| section_display_name(prefix, suffix));
+        if suffix.ends_with(".mod") {
+            if let Some(existing) = existing {
+                let lines = update_entry_lines(&existing.lines, &expected);
+                doc.upsert_section(&name, &display, lines, false);
+            }
+            continue;
+        }
+        let base_lines = vanilla_section
+            .as_ref()
+            .map(|s| s.lines.clone())
+            .or_else(|| existing.as_ref().map(|s| s.lines.clone()))
+            .unwrap_or_default();
+        let lines = merge_base_and_existing(&base_lines, existing.as_ref(), &expected);
+        doc.upsert_section(
+            &name,
+            &display,
+            lines,
+            vanilla_section.is_some() || existing.is_some(),
+        );
+    }
+    (doc.render(), expected, baseline)
+}
+
+fn read_snapshot(path: &Path) -> Option<RuntimeSnapshot> {
+    let data = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&data).ok()
+}
+
+fn write_snapshot(path: &Path, snapshot: &RuntimeSnapshot) -> Result<()> {
+    util::atomic_write_json(path, snapshot)
+}
+
+fn profile_layer_for_launch(state: &AppState, profile: &Profile) -> Option<GameSettings> {
+    profile
+        .inherit_global_settings
+        .then(|| state.global_settings.clone())
+}
+
+/// Materialize the per-profile runtime config from vanilla + Global defaults +
+/// profile settings and write the expected-value snapshot for later in-game
+/// change extraction.
+pub fn prepare_runtime_config(
+    state: &AppState,
+    profile: &Profile,
+    paths: &AppPaths,
+) -> Result<PreparedRuntime> {
+    let prefix = profile
+        .iwad_id
+        .as_deref()
+        .and_then(|id| state.iwad(id))
+        .map(|iwad| catalog::config_section_prefix(iwad.game))
+        .unwrap_or("doom");
+    let config_path = paths.profile_runtime_config(&profile.id);
+    let snapshot_path = paths.profile_snapshot(&profile.id);
+    util::ensure_dir(
+        config_path
+            .parent()
+            .context("Runtime config path has no parent")?,
+    )?;
+    let existing_text = fs::read_to_string(&config_path).ok();
+    let global_layer = profile_layer_for_launch(state, profile);
+    let (merged, expected, baseline) = compose_runtime_doc(
+        existing_text.as_deref(),
+        prefix,
+        global_layer.as_ref(),
+        &profile.settings,
+    );
+    util::atomic_write(&config_path, merged.as_bytes())?;
+    let snapshot = RuntimeSnapshot {
+        runtime_mtime: util::file_mtime_nanos(&config_path),
+        prefix: prefix.to_string(),
+        expected,
+        baseline,
+    };
+    write_snapshot(&snapshot_path, &snapshot)?;
+    Ok(PreparedRuntime {
+        config_path,
+        snapshot_path,
+    })
+}
+
+/// Add launch-argument overrides (window fix, mute, extra args) to the snapshot
+/// so they are not mistaken for in-game changes when UZDoom saves.
+pub fn add_snapshot_overrides(
+    paths: &AppPaths,
+    profile: &Profile,
+    overrides: &BTreeMap<String, String>,
+) -> Result<()> {
+    if overrides.is_empty() {
+        return Ok(());
+    }
+    let snapshot_path = paths.profile_snapshot(&profile.id);
+    let Some(mut snapshot) = read_snapshot(&snapshot_path) else {
+        return Ok(());
+    };
+    for (key, value) in overrides {
+        snapshot
+            .expected
+            .insert(key.to_ascii_lowercase(), value.trim().to_string());
+    }
+    write_snapshot(&snapshot_path, &snapshot)
+}
+
+/// Set a cvar in `GameSettings`, routing managed quick-field cvars to their
+/// structured fields where possible.
+pub fn apply_cvar_to_settings(settings: &mut GameSettings, cvar: &str, value: &str) {
+    let key = cvar.to_ascii_lowercase();
+    let value = value.trim();
+    match catalog::managed_field(&key) {
+        Some(ManagedField::Fullscreen) => {
+            if let Some(flag) = parse_bool_value(value) {
+                settings.fullscreen = Some(flag);
+                settings.overrides.remove(&key);
+            } else {
+                settings.overrides.insert(key, value.to_string());
+            }
+        }
+        Some(ManagedField::ResolutionWidth) => {
+            if let Ok(num) = value.parse::<u32>() {
+                settings.width = Some(num.clamp(320, 16_384));
+                settings.overrides.remove(&key);
+            } else {
+                settings.overrides.insert(key, value.to_string());
+            }
+        }
+        Some(ManagedField::ResolutionHeight) => {
+            if let Ok(num) = value.parse::<u32>() {
+                settings.height = Some(num.clamp(320, 16_384));
+                settings.overrides.remove(&key);
+            } else {
+                settings.overrides.insert(key, value.to_string());
+            }
+        }
+        Some(ManagedField::Vsync) => {
+            if let Some(flag) = parse_bool_value(value) {
+                settings.vsync = Some(flag);
+                settings.overrides.remove(&key);
+            } else {
+                settings.overrides.insert(key, value.to_string());
+            }
+        }
+        Some(ManagedField::MaxFps) => {
+            if let Ok(num) = value.parse::<u32>() {
+                settings.max_fps = Some(num.min(1000));
+                settings.overrides.remove(&key);
+            } else {
+                settings.overrides.insert(key, value.to_string());
+            }
+        }
+        Some(ManagedField::TextureFilter) => {
+            if let Ok(num) = value.parse::<u8>()
+                && num <= 6
+            {
+                settings.texture_filter = Some(num);
+                settings.overrides.remove(&key);
+            } else {
+                settings.overrides.insert(key, value.to_string());
+            }
+        }
+        Some(ManagedField::MusicVolume) => {
+            if let Ok(num) = value.parse::<f32>() {
+                settings.music_volume = Some(num.clamp(0.0, 1.0));
+                settings.overrides.remove(&key);
+            } else {
+                settings.overrides.insert(key, value.to_string());
+            }
+        }
+        Some(ManagedField::SfxVolume) => {
+            if let Ok(num) = value.parse::<f32>() {
+                settings.sfx_volume = Some(num.clamp(0.0, 1.0));
+                settings.overrides.remove(&key);
+            } else {
+                settings.overrides.insert(key, value.to_string());
+            }
+        }
+        Some(ManagedField::AlwaysRun) => {
+            if let Some(flag) = parse_bool_value(value) {
+                settings.always_run = Some(flag);
+                settings.overrides.remove(&key);
+            } else {
+                settings.overrides.insert(key, value.to_string());
+            }
+        }
+        Some(ManagedField::DynamicLights) => {
+            if let Some(flag) = parse_bool_value(value) {
+                settings.dynamic_lights = Some(flag);
+                settings.overrides.remove(&key);
+            } else {
+                settings.overrides.insert(key, value.to_string());
+            }
+        }
+        Some(ManagedField::Crosshair) => {
+            if let Ok(number) = value.parse::<i64>() {
+                settings.overrides.remove(&key);
+                if number == 0 {
+                    settings.crosshair = Some(false);
+                } else if number == 1 {
+                    settings.crosshair = Some(true);
+                } else {
+                    settings.crosshair = None;
+                    settings
+                        .overrides
+                        .insert(key, number.clamp(0, 100).to_string());
+                }
+            } else {
+                settings.overrides.insert(key, value.to_string());
+            }
+        }
+        None => {
+            settings.overrides.insert(key, value.to_string());
+        }
+    }
+}
+
+/// Remove an explicit cvar value from `GameSettings`.
+pub fn clear_cvar_from_settings(settings: &mut GameSettings, cvar: &str) {
+    let key = cvar.to_ascii_lowercase();
+    match catalog::managed_field(&key) {
+        Some(ManagedField::Fullscreen) => settings.fullscreen = None,
+        Some(ManagedField::ResolutionWidth) => settings.width = None,
+        Some(ManagedField::ResolutionHeight) => settings.height = None,
+        Some(ManagedField::Vsync) => settings.vsync = None,
+        Some(ManagedField::MaxFps) => settings.max_fps = None,
+        Some(ManagedField::TextureFilter) => settings.texture_filter = None,
+        Some(ManagedField::MusicVolume) => settings.music_volume = None,
+        Some(ManagedField::SfxVolume) => settings.sfx_volume = None,
+        Some(ManagedField::AlwaysRun) => settings.always_run = None,
+        Some(ManagedField::DynamicLights) => settings.dynamic_lights = None,
+        Some(ManagedField::Crosshair) => settings.crosshair = None,
+        None => {}
+    }
+    settings.overrides.remove(&key);
+}
+
+fn apply_profile_changes(
+    profile: &mut Profile,
+    changes: &BTreeMap<String, Option<String>>,
+    final_map: &BTreeMap<String, String>,
+    baseline_map: &BTreeMap<String, String>,
+) -> bool {
+    let mut changed = false;
+    let mut handled: BTreeSet<String> = BTreeSet::new();
+
+    // Resolution is a paired quick field: compare both final values to the
+    // baseline and set/clear the pair together.
+    if changes.contains_key("vid_defwidth") || changes.contains_key("vid_defheight") {
+        handled.insert("vid_defwidth".to_string());
+        handled.insert("vid_defheight".to_string());
+        let final_w = final_map.get("vid_defwidth").map(String::as_str);
+        let final_h = final_map.get("vid_defheight").map(String::as_str);
+        let base_w = baseline_map.get("vid_defwidth").map(String::as_str);
+        let base_h = baseline_map.get("vid_defheight").map(String::as_str);
+        let same_w = match (final_w, base_w) {
+            (Some(a), Some(b)) => catalog::values_equivalent(a, b),
+            _ => false,
+        };
+        let same_h = match (final_h, base_h) {
+            (Some(a), Some(b)) => catalog::values_equivalent(a, b),
+            _ => false,
+        };
+        if same_w && same_h {
+            changed |= profile.settings.width.take().is_some();
+            changed |= profile.settings.height.take().is_some();
+            changed |= profile.settings.overrides.remove("vid_defwidth").is_some();
+            changed |= profile.settings.overrides.remove("vid_defheight").is_some();
+            changed |= profile.ingame_cvars.remove("vid_defwidth");
+            changed |= profile.ingame_cvars.remove("vid_defheight");
+        } else {
+            if let (Some(w), Some(h)) = (final_w, final_h)
+                && let (Ok(w), Ok(h)) = (w.parse::<u32>(), h.parse::<u32>())
+            {
+                if profile.settings.width != Some(w) || profile.settings.height != Some(h) {
+                    changed = true;
+                }
+                profile.settings.width = Some(w);
+                profile.settings.height = Some(h);
+                profile.settings.overrides.remove("vid_defwidth");
+                profile.settings.overrides.remove("vid_defheight");
+                changed |= profile.ingame_cvars.insert("vid_defwidth".to_string());
+                changed |= profile.ingame_cvars.insert("vid_defheight".to_string());
+            }
+        }
+    }
+
+    // Mouse sensitivity: if both final axes are equal, keep it in the shared
+    // mouse_sensitivity quick field; otherwise store per-axis overrides.
+    if changes.contains_key("m_sensitivity_x") || changes.contains_key("m_sensitivity_y") {
+        handled.insert("m_sensitivity_x".to_string());
+        handled.insert("m_sensitivity_y".to_string());
+        let final_x = final_map.get("m_sensitivity_x").cloned();
+        let final_y = final_map.get("m_sensitivity_y").cloned();
+        let base_x = baseline_map.get("m_sensitivity_x").cloned();
+        let base_y = baseline_map.get("m_sensitivity_y").cloned();
+        let same_x = match (&final_x, &base_x) {
+            (Some(a), Some(b)) => catalog::values_equivalent(a, b),
+            _ => false,
+        };
+        let same_y = match (&final_y, &base_y) {
+            (Some(a), Some(b)) => catalog::values_equivalent(a, b),
+            _ => false,
+        };
+        if same_x && same_y {
+            changed |= profile.settings.mouse_sensitivity.take().is_some();
+            changed |= profile
+                .settings
+                .overrides
+                .remove("m_sensitivity_x")
+                .is_some();
+            changed |= profile
+                .settings
+                .overrides
+                .remove("m_sensitivity_y")
+                .is_some();
+            changed |= profile.ingame_cvars.remove("m_sensitivity_x");
+            changed |= profile.ingame_cvars.remove("m_sensitivity_y");
+        } else if let (Some(x), Some(y)) = (final_x.as_deref(), final_y.as_deref())
+            && catalog::values_equivalent(x, y)
+            && let Ok(num) = x.parse::<f32>()
+        {
+            if profile.settings.mouse_sensitivity != Some(num) {
+                changed = true;
+            }
+            profile.settings.mouse_sensitivity = Some(num);
+            changed |= profile
+                .settings
+                .overrides
+                .remove("m_sensitivity_x")
+                .is_some();
+            changed |= profile
+                .settings
+                .overrides
+                .remove("m_sensitivity_y")
+                .is_some();
+            changed |= profile.ingame_cvars.insert("m_sensitivity_x".to_string());
+            changed |= profile.ingame_cvars.insert("m_sensitivity_y".to_string());
+        } else if let (Some(x), Some(y)) = (final_x.as_deref(), final_y.as_deref()) {
+            changed |= profile.settings.mouse_sensitivity.take().is_some();
+            for (key, final_val, base_val, same) in [
+                ("m_sensitivity_x", x, base_x.as_deref(), same_x),
+                ("m_sensitivity_y", y, base_y.as_deref(), same_y),
+            ] {
+                if same {
+                    changed |= profile.settings.overrides.remove(key).is_some();
+                    changed |= profile.ingame_cvars.remove(key);
+                } else {
+                    let previous = profile
+                        .settings
+                        .overrides
+                        .insert(key.to_string(), final_val.to_string());
+                    if previous.as_deref() != Some(final_val) {
+                        changed = true;
+                    }
+                    changed |= profile.ingame_cvars.insert(key.to_string());
+                }
+                let _ = base_val;
+            }
+        }
+    }
+
+    for (key, target) in changes {
+        if handled.contains(key) {
+            continue;
+        }
+        match target {
+            None => {
+                let before = profile.settings.clone();
+                clear_cvar_from_settings(&mut profile.settings, key);
+                if profile.settings != before {
+                    changed = true;
+                }
+                changed |= profile.ingame_cvars.remove(key);
+            }
+            Some(value) => {
+                let before = explicit_cvar_value(&profile.settings, key);
+                apply_cvar_to_settings(&mut profile.settings, key, value);
+                let after = explicit_cvar_value(&profile.settings, key);
+                if before != after {
+                    changed = true;
+                }
+                changed |= profile.ingame_cvars.insert(key.clone());
+            }
+        }
+    }
+    changed
+}
+
+/// Read the runtime config saved by UZDoom and fold any changes versus the
+/// pre-launch expected values into the profile settings layer.
+pub fn extract_profile_changes(profile: &mut Profile, paths: &AppPaths) -> Result<bool> {
+    let runtime_path = paths.profile_runtime_config(&profile.id);
+    let snapshot_path = paths.profile_snapshot(&profile.id);
+    let Some(mut snapshot) = read_snapshot(&snapshot_path) else {
+        return Ok(false);
+    };
+    let Some(runtime_mtime) = util::file_mtime_nanos(&runtime_path) else {
+        return Ok(false);
+    };
+    if snapshot.runtime_mtime == Some(runtime_mtime) {
+        return Ok(false);
+    }
+    let text = fs::read_to_string(&runtime_path)
+        .with_context(|| format!("Cannot read {}", runtime_path.display()))?;
+    let final_map = effective_values(&text, &snapshot.prefix);
+    let mut changes: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for (key, final_val) in &final_map {
+        // Window geometry is managed dynamically by launch args/engine and
+        // should never become a profile setting.
+        if matches!(key.as_str(), "win_w" | "win_h" | "win_x" | "win_y") {
+            continue;
+        }
+        if let Some(expected) = snapshot.expected.get(key)
+            && catalog::values_equivalent(final_val, expected)
+        {
+            continue;
+        }
+        if let Some(baseline) = snapshot.baseline.get(key) {
+            if catalog::values_equivalent(final_val, baseline) {
+                changes.insert(key.clone(), None);
+            } else {
+                changes.insert(key.clone(), Some(final_val.clone()));
+            }
+        } else if snapshot.expected.contains_key(key) {
+            // A profile-layer cvar absent from the vanilla baseline (for
+            // example a mod cvar): keep its new in-game value.
+            changes.insert(key.clone(), Some(final_val.clone()));
+        }
+    }
+    let changed = apply_profile_changes(profile, &changes, &final_map, &snapshot.baseline);
+    snapshot.runtime_mtime = Some(runtime_mtime);
+    snapshot.expected = final_map;
+    write_snapshot(&snapshot_path, &snapshot)?;
+    Ok(changed)
+}
+
+/// Remove a cvar from the profile runtime config and its snapshot so an
+/// explicit profile value can fall back to the Global/vanilla baseline before
+/// the next launch. Returns true when anything was removed.
+pub fn clear_runtime_cvar(
+    config_path: &Path,
+    snapshot_path: &Path,
+    prefix: &str,
+    cvar: &str,
+) -> bool {
+    let key = cvar.to_ascii_lowercase();
+    let mut changed = false;
+    if let Ok(text) = fs::read_to_string(config_path) {
+        let (updated_game, game_removed) = catalog::remove_game_cvar_from_ini(&text, prefix, cvar);
+        let doc = ConfigDoc::parse(&updated_game);
+        let mut new_doc = doc.clone();
+        let mut global_removed = false;
+        if let Some(section) = new_doc.section("globalsettings").cloned() {
+            let original_len = section.lines.len();
+            let lines: Vec<String> = section
+                .lines
+                .into_iter()
+                .filter(|line| {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+                        return true;
+                    }
+                    match trimmed.split_once('=') {
+                        Some((name, _)) => name.trim().to_ascii_lowercase() != key,
+                        None => true,
+                    }
+                })
+                .collect();
+            if lines.len() != original_len {
+                global_removed = true;
+                new_doc.upsert_section("globalsettings", "GlobalSettings", lines, false);
+            }
+        }
+        if game_removed || global_removed {
+            let final_text = new_doc.render();
+            if util::atomic_write(config_path, final_text.as_bytes()).is_ok() {
+                changed = true;
+            }
+        }
+    }
+    if let Some(mut snapshot) = read_snapshot(snapshot_path) {
+        let mut snapshot_changed = false;
+        if snapshot.expected.remove(&key).is_some() {
+            snapshot_changed = true;
+        }
+        if snapshot.baseline.remove(&key).is_some() {
+            snapshot_changed = true;
+        }
+        if changed {
+            snapshot.runtime_mtime = util::file_mtime_nanos(config_path);
+            snapshot_changed = true;
+        }
+        if snapshot_changed {
+            let _ = write_snapshot(snapshot_path, &snapshot);
+        }
+    }
+    changed
+}
+
+/// Clear in-game source markers for cvars changed by WADlock Quick settings.
+pub fn clear_ingame_markers_for_changes(
     profile: &mut Profile,
     old: &GameSettings,
     new: &GameSettings,
-    config_path: &Path,
-    prefix: &str,
 ) {
-    let old_vars: BTreeSet<String> = explicit_cvars(old).into_iter().collect();
-    let new_vars: BTreeSet<String> = explicit_cvars(new).into_iter().collect();
-    let ini = fs::read_to_string(config_path)
-        .map(|text| IniValues::parse(&text))
-        .unwrap_or_default();
-    let mtime = util::file_mtime_nanos(config_path);
-    let stamp = util::now_unix_nanos().max(mtime.unwrap_or(0).saturating_add(1));
-    for key in old_vars.union(&new_vars) {
-        let old_value = old_vars
-            .contains(key)
-            .then(|| explicit_cvar_value(old, key))
-            .flatten();
-        let new_value = new_vars
-            .contains(key)
-            .then(|| explicit_cvar_value(new, key))
-            .flatten();
-        let changed = match (&old_value, &new_value) {
+    let old_vars = explicit_cvars(old);
+    let new_vars = explicit_cvars(new);
+    let mut all: BTreeSet<String> = old_vars.iter().cloned().collect();
+    all.extend(new_vars.iter().cloned());
+    for key in all {
+        let old_val = old
+            .overrides
+            .get(&key)
+            .cloned()
+            .or_else(|| explicit_cvar_value(old, &key));
+        let new_val = new
+            .overrides
+            .get(&key)
+            .cloned()
+            .or_else(|| explicit_cvar_value(new, &key));
+        let changed = match (&old_val, &new_val) {
             (Some(a), Some(b)) => !catalog::values_equivalent(a, b),
             (None, None) => false,
             _ => true,
         };
-        if !changed {
-            continue;
-        }
-        if new_value.is_some() {
-            profile.setting_written_at.insert(key.clone(), stamp);
-            let base = catalog::ini_game_value(&ini, Some(prefix), key)
-                .map(|value| value.trim().to_string());
-            profile.game_values_at_setting.insert(key.clone(), base);
-        } else {
-            profile.setting_written_at.remove(key);
-            profile.game_values_at_setting.remove(key);
+        if changed {
+            profile.ingame_cvars.remove(&key);
         }
     }
-    profile
-        .setting_written_at
-        .retain(|key, _| new_vars.contains(key));
-    profile
-        .game_values_at_setting
-        .retain(|key, _| new_vars.contains(key));
+}
+
+fn collapse_equal_mouse_axes(settings: &mut GameSettings) -> bool {
+    let Some(x) = settings.overrides.get("m_sensitivity_x").cloned() else {
+        return false;
+    };
+    let Some(y) = settings.overrides.get("m_sensitivity_y").cloned() else {
+        return false;
+    };
+    if !catalog::values_equivalent(&x, &y) {
+        return false;
+    }
+    let Ok(num) = x.parse::<f32>() else {
+        return false;
+    };
+    let changed = settings.mouse_sensitivity != Some(num);
+    settings.mouse_sensitivity = Some(num);
+    settings.overrides.remove("m_sensitivity_x");
+    settings.overrides.remove("m_sensitivity_y");
+    changed
+}
+
+/// One-time migration from the legacy shared `global.ini` model: saved
+/// `[GlobalSettings]` differences become Global defaults, and non-default
+/// game-section values are assigned to the most recently played profile for
+/// each game family.
+pub fn migrate_legacy_layered(state: &mut AppState, paths: &AppPaths) -> bool {
+    if state.layered_configs_migrated {
+        return false;
+    }
+    let mut changed = false;
+    if let Ok(text) = fs::read_to_string(&paths.global_config)
+        && !text.trim().is_empty()
+    {
+        let legacy_doc = ConfigDoc::parse(&text);
+        // Migrate non-vanilla [GlobalSettings] values into Global defaults.
+        let vanilla_global: BTreeMap<String, String> = vanilla_doc()
+            .section("globalsettings")
+            .map(section_entries)
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        if let Some(section) = legacy_doc.section("globalsettings") {
+            for (key, value) in section_entries(section) {
+                if matches!(key.as_str(), "win_w" | "win_h" | "win_x" | "win_y") {
+                    continue;
+                }
+                let base = vanilla_global
+                    .get(&key)
+                    .cloned()
+                    .or_else(|| catalog_default_map().get(&key).cloned());
+                if base
+                    .as_deref()
+                    .is_some_and(|b| catalog::values_equivalent(b, &value))
+                {
+                    continue;
+                }
+                // Never overwrite an explicit WADlock Global default with an
+                // older legacy ini value; only fill settings not stored in state.
+                if explicit_cvar_value(&state.global_settings, &key).is_some() {
+                    continue;
+                }
+                let before = explicit_cvar_value(&state.global_settings, &key);
+                apply_cvar_to_settings(&mut state.global_settings, &key, &value);
+                if explicit_cvar_value(&state.global_settings, &key) != before {
+                    changed = true;
+                }
+            }
+        }
+        changed |= collapse_equal_mouse_axes(&mut state.global_settings);
+        // Assign non-baseline game-section values to the last-played profile
+        // per game family.
+        let mut families: BTreeMap<String, String> = BTreeMap::new();
+        for profile in &state.profiles {
+            let prefix = profile
+                .iwad_id
+                .as_deref()
+                .and_then(|id| state.iwads.iter().find(|iwad| iwad.id == id))
+                .map(|iwad| catalog::config_section_prefix(iwad.game).to_string())
+                .unwrap_or_else(|| "doom".to_string());
+            let played = profile.last_played.unwrap_or(0);
+            let entry = families.entry(prefix).or_default();
+            if entry.is_empty() {
+                *entry = profile.id.clone();
+            } else if let Some(current) = state.profile(entry)
+                && played > current.last_played.unwrap_or(0)
+            {
+                *entry = profile.id.clone();
+            }
+        }
+        for (prefix, owner_id) in families {
+            if owner_id.is_empty() {
+                continue;
+            }
+            let mut baseline = vanilla_baseline_map(&prefix);
+            apply_layer(&mut baseline, &state.global_settings);
+            let legacy_map = effective_values_from_doc(&legacy_doc, &prefix);
+            let mut keys: BTreeSet<String> = legacy_map.keys().cloned().collect();
+            keys.retain(|key| baseline.contains_key(key));
+            for key in keys {
+                if matches!(key.as_str(), "win_w" | "win_h" | "win_x" | "win_y") {
+                    continue;
+                }
+                let Some(value) = legacy_map.get(&key) else {
+                    continue;
+                };
+                let base = baseline.get(&key);
+                let Some(base) = base else {
+                    continue;
+                };
+                if catalog::values_equivalent(base, value) {
+                    continue;
+                }
+                if let Some(profile) = state.profile_mut(&owner_id) {
+                    // Existing explicit WADlock profile values stay as they
+                    // are; legacy game-section values only fill missing ones.
+                    if explicit_cvar_value(&profile.settings, &key).is_some() {
+                        continue;
+                    }
+                    let before = explicit_cvar_value(&profile.settings, &key);
+                    apply_cvar_to_settings(&mut profile.settings, &key, value);
+                    if explicit_cvar_value(&profile.settings, &key) != before {
+                        changed = true;
+                    }
+                    profile.ingame_cvars.insert(key);
+                }
+            }
+            if let Some(profile) = state.profile_mut(&owner_id) {
+                changed |= collapse_equal_mouse_axes(&mut profile.settings);
+            }
+        }
+    }
+    state.layered_configs_migrated = true;
+    changed || true
+}
+
+/// Parse `+cvar value` pairs from arbitrary launch args for snapshot tracking.
+pub fn extra_arg_cvars_os(args: &[std::ffi::OsString]) -> BTreeMap<String, String> {
+    let strings: Vec<String> = args
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    extra_arg_cvars(&strings)
+}
+
+pub fn extra_arg_cvars(args: &[String]) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    let mut index = 0;
+    while index + 1 < args.len() {
+        let arg = args[index].trim();
+        if let Some(name) = arg.strip_prefix('+')
+            && !name.is_empty()
+            && !name.eq_ignore_ascii_case("map")
+            && !args[index + 1].starts_with('+')
+        {
+            out.insert(name.to_ascii_lowercase(), args[index + 1].clone());
+            index += 2;
+            continue;
+        }
+        index += 1;
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{AppState, ConfigMode, GameFamily, GameSettings, Iwad, IwadSource, Profile};
 
-    fn profile() -> Profile {
+    fn profile(id: &str, title: &str) -> Profile {
         Profile {
-            id: "p1".into(),
-            title: "Test".into(),
+            id: id.into(),
+            title: title.into(),
             description: String::new(),
-            iwad_id: None,
+            iwad_id: Some("iwad".into()),
             mods: Vec::new(),
             banner: None,
             icon: None,
@@ -339,99 +1162,170 @@ mod tests {
             updated_at: 0,
             last_played: None,
             playtime_secs: 0,
-            last_played_at: 0,
-            setting_written_at: BTreeMap::new(),
-            game_values_at_setting: BTreeMap::new(),
+            ingame_cvars: Default::default(),
         }
     }
 
-    #[test]
-    fn game_value_wins_when_config_changed_after_wadlock_setting() {
-        let mut sync = ProfileSync {
-            owner: true,
-            config_mtime: Some(800),
-            last_launch_at: 700,
+    fn state_with_iwad() -> AppState {
+        let mut state = AppState {
+            layered_configs_migrated: true,
             ..Default::default()
         };
-        sync.mark_written("fov", Some("105".into()), Some(500));
-        // Force the precise timestamps the scenario needs.
-        sync.setting_written_at.insert("fov".into(), 1_000);
-        sync.game_values_at_setting
-            .insert("fov".into(), Some("105".into()));
-        // Explicit WADlock setting is newer than the config.
-        assert!(!sync.game_wins_over_explicit("fov", "110", Some("105")));
-        // In-game change to 120 saved after the WADlock edit wins.
-        sync.config_mtime = Some(2_000);
-        assert!(sync.game_wins_over_explicit("fov", "110", Some("120")));
-        // Same effective value keeps the explicit profile source.
-        assert!(!sync.game_wins_over_explicit("fov", "110", Some("110")));
-        // Another profile owning the shared config cannot overwrite it.
-        sync.owner = false;
-        assert!(!sync.game_wins_over_explicit("fov", "110", Some("120")));
+        state.iwads.push(Iwad {
+            id: "iwad".into(),
+            name: "Test".into(),
+            path: PathBuf::from("/tmp/iwad.wad"),
+            game: GameFamily::Doom2,
+            source: IwadSource::Imported,
+            version: None,
+            size: 12,
+            sha256: None,
+            banner: None,
+            icon: None,
+            added_at: 0,
+        });
+        state
     }
 
     #[test]
-    fn in_game_revert_to_remembered_value_wins_only_after_a_launch() {
-        let mut sync = ProfileSync {
-            owner: true,
-            config_mtime: Some(3_000),
-            last_launch_at: 2_000,
-            ..Default::default()
-        };
-        sync.setting_written_at.insert("fov".into(), 1_000);
-        sync.game_values_at_setting
-            .insert("fov".into(), Some("105".into()));
-        // Saved value equals the remembered base, but a launch happened after
-        // the WADlock edit and UZDoom saved the config after that launch.
-        assert!(sync.game_wins_over_explicit("fov", "110", Some("105")));
-        // Without a later launch it is just the stale config entry.
-        sync.last_launch_at = 500;
-        assert!(!sync.game_wins_over_explicit("fov", "110", Some("105")));
-    }
-
-    #[test]
-    fn setting_changes_record_and_clear_tracking() {
+    fn layered_runtime_config_orders_vanilla_global_profile() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("global.ini");
-        fs::write(&path, "[Doom.Player]\nfov=105\n").unwrap();
-        let mut p = profile();
-        let mut old = GameSettings::default();
-        let mut new = GameSettings::default();
-        new.overrides.insert("fov".into(), "110".into());
-        record_setting_changes(&mut p, &old, &new, &path, "doom");
-        assert_eq!(
-            p.game_values_at_setting.get("fov"),
-            Some(&Some("105".into()))
-        );
-        assert!(p.setting_written_at.contains_key("fov"));
-        // Clearing the override removes its tracking entries.
-        old = new.clone();
-        new.overrides.clear();
-        record_setting_changes(&mut p, &old, &new, &path, "doom");
-        assert!(p.setting_written_at.is_empty());
-        assert!(p.game_values_at_setting.is_empty());
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        let mut state = state_with_iwad();
+        state
+            .global_settings
+            .overrides
+            .insert("fov".into(), "100".into());
+        let mut prof = profile("p1", "Test");
+        prof.settings.overrides.insert("fov".into(), "110".into());
+        let prepared = prepare_runtime_config(&state, &prof, &paths).unwrap();
+        let text = fs::read_to_string(&prepared.config_path).unwrap();
+        let values = effective_values(&text, "doom");
+        // Profile > Global > vanilla engine default.
+        assert_eq!(values.get("fov").map(String::as_str), Some("110"));
+        assert_eq!(values.get("snd_musicvolume").map(String::as_str), Some("1"));
+        assert_eq!(values.get("vid_vsync").map(String::as_str), Some("false"));
+
+        // Removing the profile layer reveals the Global default while keeping
+        // the vanilla baseline for everything else.
+        prof.settings.overrides.remove("fov");
+        let prepared = prepare_runtime_config(&state, &prof, &paths).unwrap();
+        let text = fs::read_to_string(&prepared.config_path).unwrap();
+        let values = effective_values(&text, "doom");
+        assert_eq!(values.get("fov").map(String::as_str), Some("100"));
+
+        // Dropping the Global layer returns to the vanilla default.
+        state.global_settings.overrides.remove("fov");
+        let prepared = prepare_runtime_config(&state, &prof, &paths).unwrap();
+        let text = fs::read_to_string(&prepared.config_path).unwrap();
+        let values = effective_values(&text, "doom");
+        assert_eq!(values.get("fov").map(String::as_str), Some("90"));
     }
 
     #[test]
-    fn explicit_cvars_include_quick_fields_and_mouse_axes() {
-        let mut settings = GameSettings {
-            vsync: Some(true),
-            width: Some(1920),
-            height: Some(1080),
-            mouse_sensitivity: Some(1.25),
-            ..Default::default()
-        };
-        settings.overrides.insert("fov".into(), "105".into());
-        let vars = explicit_cvars(&settings);
-        assert!(vars.contains(&"fov".to_string()));
-        assert!(vars.contains(&"vid_vsync".to_string()));
-        assert!(vars.contains(&"vid_defwidth".to_string()));
-        assert!(vars.contains(&"vid_defheight".to_string()));
-        assert!(vars.contains(&"m_sensitivity_x".to_string()));
-        assert!(vars.contains(&"m_sensitivity_y".to_string()));
+    fn extraction_updates_profile_and_restores_baseline_when_changed_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        let mut state = state_with_iwad();
+        state
+            .global_settings
+            .overrides
+            .insert("fov".into(), "100".into());
+        let mut prof = profile("p1", "Test");
+        let prepared = prepare_runtime_config(&state, &prof, &paths).unwrap();
+        let original = fs::read_to_string(&prepared.config_path).unwrap();
+        let edited = original.replace("fov=100", "fov=120");
+        assert_ne!(original, edited);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        fs::write(&prepared.config_path, &edited).unwrap();
+        assert!(extract_profile_changes(&mut prof, &paths).unwrap());
         assert_eq!(
-            explicit_cvar_value(&settings, "fov").as_deref(),
+            prof.settings.overrides.get("fov").map(String::as_str),
+            Some("120")
+        );
+        assert!(prof.ingame_cvars.contains("fov"));
+
+        // Re-materialize with the captured profile value, then change it back
+        // in-game to the Global baseline: the profile override is removed.
+        let prepared = prepare_runtime_config(&state, &prof, &paths).unwrap();
+        let rendered = fs::read_to_string(&prepared.config_path).unwrap();
+        let reverted = rendered.replace("fov=120", "fov=100");
+        assert_ne!(rendered, reverted);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        fs::write(&prepared.config_path, reverted).unwrap();
+        assert!(extract_profile_changes(&mut prof, &paths).unwrap());
+        assert!(!prof.settings.overrides.contains_key("fov"));
+        assert!(!prof.ingame_cvars.contains("fov"));
+    }
+
+    #[test]
+    fn extraction_routes_mouse_sensitivity_to_shared_quick_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        let state = state_with_iwad();
+        let mut prof = profile("p1", "Test");
+        let prepared = prepare_runtime_config(&state, &prof, &paths).unwrap();
+        let original = fs::read_to_string(&prepared.config_path).unwrap();
+        let edited = original
+            .replace("m_sensitivity_x=2", "m_sensitivity_x=0.5")
+            .replace("m_sensitivity_y=2", "m_sensitivity_y=0.5");
+        assert_ne!(original, edited);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        fs::write(&prepared.config_path, edited).unwrap();
+        assert!(extract_profile_changes(&mut prof, &paths).unwrap());
+        assert_eq!(prof.settings.mouse_sensitivity, Some(0.5));
+        assert!(prof.ingame_cvars.contains("m_sensitivity_x"));
+        assert!(prof.ingame_cvars.contains("m_sensitivity_y"));
+    }
+
+    #[test]
+    fn legacy_migration_splits_global_and_last_played_profile_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        fs::create_dir_all(paths.global_config.parent().unwrap()).unwrap();
+        fs::write(
+            &paths.global_config,
+            "[GlobalSettings]\ngl_texture_filter=0\nwin_w=3840\nm_sensitivity_x=0.25\nm_sensitivity_y=0.25\n[Doom.Player]\nfov=105\nautoaim=0\n",
+        )
+        .unwrap();
+        let mut state = state_with_iwad();
+        state.layered_configs_migrated = false;
+        state
+            .global_settings
+            .overrides
+            .insert("autoaim".into(), "0".into());
+        let mut older = profile("p1", "Older");
+        older.last_played = Some(1);
+        let mut newer = profile("p2", "Newer");
+        newer.last_played = Some(2);
+        state.profiles = vec![older, newer];
+
+        assert!(migrate_legacy_layered(&mut state, &paths));
+        assert_eq!(state.global_settings.texture_filter, Some(0));
+        assert_eq!(state.global_settings.mouse_sensitivity, Some(0.25));
+        assert!(!state.global_settings.overrides.contains_key("win_w"));
+        assert!(
+            !state
+                .global_settings
+                .overrides
+                .contains_key("m_sensitivity_x")
+        );
+        assert!(!state.profiles[0].settings.overrides.contains_key("fov"));
+        let owner = &state.profiles[1];
+        assert_eq!(
+            owner.settings.overrides.get("fov").map(String::as_str),
             Some("105")
         );
+        assert!(owner.ingame_cvars.contains("fov"));
+        // autoaim=0 matches the migrated Global default, so it does not become
+        // a redundant profile override.
+        assert!(!owner.settings.overrides.contains_key("autoaim"));
+        assert!(!owner.settings.overrides.contains_key("win_w"));
+        assert!(state.layered_configs_migrated);
+        assert!(!migrate_legacy_layered(&mut state, &paths));
     }
 }

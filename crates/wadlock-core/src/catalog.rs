@@ -249,6 +249,11 @@ const GAME_CVAR_SECTIONS: &[&str] = &[
     "configonlyvariables.mod",
 ];
 
+/// Game-section suffix order used by UZDoom's config loader (later entries win).
+pub fn game_cvar_sections() -> &'static [&'static str] {
+    GAME_CVAR_SECTIONS
+}
+
 /// Config section prefix UZDoom uses for a game family (`[Doom.Player]`, ...).
 pub fn config_section_prefix(family: GameFamily) -> &'static str {
     match family {

@@ -101,6 +101,18 @@ impl AppPaths {
         self.profile_dir(id).join("uzdoom.ini")
     }
 
+    /// Per-profile layered UZDoom config materialized from vanilla + Global
+    /// defaults + profile settings before each launch.
+    pub fn profile_runtime_config(&self, id: &str) -> PathBuf {
+        self.profile_dir(id).join("uzdoom.runtime.ini")
+    }
+
+    /// Expected-value snapshot used to extract in-game changes after UZDoom
+    /// saves its runtime config.
+    pub fn profile_snapshot(&self, id: &str) -> PathBuf {
+        self.profile_dir(id).join("uzdoom.runtime.snapshot.json")
+    }
+
     pub fn profile_saves(&self, id: &str) -> PathBuf {
         self.profile_dir(id).join("saves")
     }

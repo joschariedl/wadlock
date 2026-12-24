@@ -341,6 +341,7 @@ pub struct WadlockApp {
     pub toasts: Vec<Toast>,
     dirty: bool,
     dirty_at: Instant,
+    runtime_sync_at: Instant,
 }
 
 impl WadlockApp {
@@ -375,6 +376,7 @@ impl WadlockApp {
             toasts: Vec::new(),
             dirty: false,
             dirty_at: Instant::now(),
+            runtime_sync_at: Instant::now() - Duration::from_secs(2),
         };
 
         for warning in loaded.warnings {
@@ -388,10 +390,39 @@ impl WadlockApp {
             app.state.ui.selected_profile = Some(id);
             app.dirty();
         }
+        app.sync_runtime_changes();
         app
     }
 
     // ── Saving & small utilities ───────────────────────────────────────────
+
+    /// Fold runtime-config changes written by UZDoom back into profile settings.
+    /// Called on startup, periodically, and before launching/opening a profile.
+    pub(crate) fn sync_runtime_changes(&mut self) {
+        let paths = self.paths.clone();
+        let mut changed_titles = Vec::new();
+        for profile in &mut self.state.profiles {
+            match wadlock_core::sync::extract_profile_changes(profile, &paths) {
+                Ok(true) => {
+                    profile.touch();
+                    changed_titles.push(profile.title.clone());
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    eprintln!(
+                        "Could not sync runtime config for {}: {err:#}",
+                        profile.title
+                    );
+                }
+            }
+        }
+        if !changed_titles.is_empty() {
+            self.dirty();
+            for title in changed_titles {
+                self.toast_info(format!("Synced in-game changes for {title}"));
+            }
+        }
+    }
 
     pub(crate) fn dirty(&mut self) {
         self.dirty = true;
@@ -491,10 +522,14 @@ impl WadlockApp {
         self.commit_draft_if_dirty();
         match &view {
             View::Profile(id) => {
+                self.sync_runtime_changes();
                 self.ui.detail_tab = DetailTab::Loadout;
                 self.ui.reset_scroll = true;
                 self.state.ui.selected_profile = Some(id.clone());
                 self.dirty();
+            }
+            View::Options => {
+                self.sync_runtime_changes();
             }
             View::Engine => {
                 self.refresh_engine();
@@ -748,6 +783,7 @@ impl WadlockApp {
     // ── Launching & desktop shortcuts ──────────────────────────────────────
 
     pub(crate) fn play_profile(&mut self, profile_id: &str) {
+        self.sync_runtime_changes();
         let Some(profile) = self.state.profile(profile_id).cloned() else {
             return;
         };
@@ -767,7 +803,6 @@ impl WadlockApp {
             Ok(_child) => {
                 if let Some(p) = self.state.profile_mut(profile_id) {
                     p.last_played = Some(util::now_unix());
-                    p.last_played_at = util::now_unix_nanos();
                 }
                 self.dirty();
                 self.save_now();
@@ -2190,7 +2225,19 @@ impl eframe::App for WadlockApp {
         self.poll_report();
         self.poll_job();
         self.expire_toasts();
+        if self.runtime_sync_at.elapsed() >= Duration::from_millis(800) {
+            self.runtime_sync_at = Instant::now();
+            self.sync_runtime_changes();
+        }
         self.flush_save();
+        if self
+            .state
+            .profiles
+            .iter()
+            .any(|p| self.paths.profile_snapshot(&p.id).exists())
+        {
+            ctx.request_repaint_after(Duration::from_millis(800));
+        }
         if self.job.is_some() {
             ctx.request_repaint_after(Duration::from_millis(80));
         }

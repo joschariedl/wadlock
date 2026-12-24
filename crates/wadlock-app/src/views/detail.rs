@@ -10,7 +10,7 @@ use eframe::egui::{
 use wadlock_core::compat::{CheckedMod, CompatibilityReport, LaunchStatus, Severity};
 use wadlock_core::desktop;
 use wadlock_core::launch;
-use wadlock_core::model::{ConfigMode, Iwad, LaunchOptions, Profile};
+use wadlock_core::model::{Iwad, LaunchOptions, Profile};
 use wadlock_core::settings::validate_settings;
 use wadlock_core::util;
 
@@ -1206,72 +1206,23 @@ impl WadlockApp {
     }
 
     fn config_card(&mut self, ui: &mut Ui, profile: &Profile) {
-        let mut config_mode = profile.config_mode;
         let mut open_folder: Option<PathBuf> = None;
-        let mut changed = false;
-        let config_path = match config_mode {
-            ConfigMode::Global => self.paths.global_config.clone(),
-            ConfigMode::Isolated => self.paths.profile_config(&profile.id),
-        };
+        let config_path = self.paths.profile_runtime_config(&profile.id);
         let saves_dir = self.paths.profile_saves(&profile.id);
         let profile_dir = self.paths.profile_dir(&profile.id);
 
         panel_card(
             ui,
             "Config & saves",
-            "Saves always stay separate for every profile. The config choice decides whether key bindings and menu settings are shared.",
+            "Saves stay separate for every profile. Each launch writes a fresh layered UZDoom config for this profile from the vanilla baseline + Global defaults + profile settings, then syncs in-game changes back into the profile.",
             |ui| {
-                setting_row(
-                    ui,
-                    "UZDoom config",
-                    "Global shares one ini across profiles. Isolated copies the global ini into this profile's folder on first launch, so key binds and menu changes stay separate.",
-                    |ui| {
-                        let iso_selected = config_mode == ConfigMode::Isolated;
-                        if ui
-                            .add(
-                                Btn::new("Isolated")
-                                    .small()
-                                    .height(29.0)
-                                    .kind(if iso_selected {
-                                        BtnKind::Primary
-                                    } else {
-                                        BtnKind::Secondary
-                                    }),
-                            )
-                            .clicked()
-                            && !iso_selected
-                        {
-                            config_mode = ConfigMode::Isolated;
-                            changed = true;
-                        }
-                        let global_selected = config_mode == ConfigMode::Global;
-                        if ui
-                            .add(
-                                Btn::new("Global")
-                                    .small()
-                                    .height(29.0)
-                                    .kind(if global_selected {
-                                        BtnKind::Primary
-                                    } else {
-                                        BtnKind::Secondary
-                                    }),
-                            )
-                            .clicked()
-                            && !global_selected
-                        {
-                            config_mode = ConfigMode::Global;
-                            changed = true;
-                        }
-                    },
-                );
-                row_divider(ui);
-                path_line(ui, "Config file", &config_path, None);
+                path_line(ui, "Layered config", &config_path, None);
                 ui.add_space(4.0);
                 path_line(ui, "Saves folder", &saves_dir, None);
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(
-                        "Isolated configs are created from your global ini the first time this profile launches. Neither file is rewritten by WADlock's settings — those are passed at launch.",
+                        "The vanilla baseline is bundled and never edited. Global defaults and profile values are applied on top; UZDoom only reads and saves this profile's runtime file.",
                     )
                     .font(theme::body(12.0))
                     .color(TEXT_FAINT),
@@ -1306,13 +1257,6 @@ impl WadlockApp {
                 });
             },
         );
-        if changed {
-            if let Some(p) = self.state.profile_mut(&profile.id) {
-                p.config_mode = config_mode;
-                p.touch();
-            }
-            self.dirty();
-        }
         if let Some(folder) = open_folder {
             self.open_path_or_toast(&folder);
         }
@@ -1500,7 +1444,7 @@ impl WadlockApp {
             bullet(
                 ui,
                 Icon::Info,
-                "Settings travel as +cvar value arguments, so neither the global ini nor UZDoom's menu are rewritten by WADlock.",
+                "Each launch materializes a per-profile UZDoom config from the bundled vanilla baseline + Global defaults + profile settings, then syncs in-game changes back into the profile.",
             );
             bullet(
                 ui,
@@ -1600,23 +1544,13 @@ impl WadlockApp {
                 changed = settings_controls(ui, &mut settings, global_for_controls.as_ref());
             });
             if changed {
-                let prefix = profile
-                    .iwad_id
-                    .as_deref()
-                    .and_then(|id| self.state.iwad(id))
-                    .map(|iwad| wadlock_core::catalog::config_section_prefix(iwad.game))
-                    .unwrap_or("doom");
-                let config_path =
-                    wadlock_core::sync::active_config_path(&profile, &self.paths);
                 if let Some(p) = self.state.profile_mut(&profile.id) {
                     let old_settings = p.settings.clone();
                     p.settings = settings.clone();
-                    wadlock_core::sync::record_setting_changes(
+                    wadlock_core::sync::clear_ingame_markers_for_changes(
                         p,
                         &old_settings,
                         &settings,
-                        &config_path,
-                        prefix,
                     );
                     p.touch();
                 }

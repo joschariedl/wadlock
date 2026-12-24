@@ -10,9 +10,10 @@ WADlock is written in Rust with `egui`/`eframe` as a single native binary — no
 
 - **UZDoom engine management** — install UZDoom per-user from Flathub or download the official AppImage after SHA-256 verification; also detects and uses an existing `uzdoom` binary.
 - **Game WADs and mods** — install Freedoom (Phase 2, Phase 1, FreeDM) with hash verification, import IWADs you own, and manage WAD, PK3/ZIP, PK7 and DeHackEd mods per profile.
-- **Profiles and load order** — enable, disable, reorder and suggest a load order (maps → resources → gameplay/conversions → DeHackEd), with a shared or isolated UZDoom config and per-profile saves.
+- **Profiles and load order** — enable, disable, reorder and suggest a load order (maps → resources → gameplay/conversions → DeHackEd), with layered per-profile UZDoom configs and per-profile saves.
 - **Compatibility checks** — background checks for missing or invalid files, mixed map families, IWAD/GAMEINFO mismatches, overlapping actors/resources and detected maps.
-- **Full options browser** — edit all 538 bundled UZDoom 5.0.4 options, saved game/mod config entries, unlimited custom cvars and auto-discovered **mod options** such as Project Brutality's settings. Every row has a clear baseline: **Global** (your UZDoom Options default) or **Default** (stock engine/mod value). Profile settings and in-game changes use **last-writer-wins in both directions**: edit FOV in WADlock and it launches in-game; change it in UZDoom and the newer in-game value appears as **In-game** and wins on the next launch; edit it in WADlock again and that wins instead. Changing Global defaults never changes profile values. **Reset to Global** appears beside changed profile values and clears both the launch override and the saved game-section entry. The **Quick** badge appears only on profile options mirrored by the profile’s Quick settings tab; Global defaults rows are plain baselines. Edits are passed as `+cvar value` launch arguments; WADlock only edits UZDoom's game sections when resetting a profile option, never `[GlobalSettings]` or mod files.
+- **Layered UZDoom configs** — WADlock keeps an immutable vanilla UZDoom 5.0.4 baseline and layers **Global defaults** then **profile settings** on top, writing a fresh per-profile runtime config before each launch. In-game changes saved by UZDoom are diffed against what was launched and synced back into that profile as **In-game** values, so edit → play → edit works in both directions and profiles never pollute each other's config. **Reset to Global** removes the profile layer again. The **Quick** badge appears only on profile options mirrored by the profile's Quick settings tab; Global defaults rows are plain baselines.
+- **Full options browser** — edit all 538 bundled UZDoom 5.0.4 options, saved game/mod config entries, unlimited custom cvars and auto-discovered **mod options** such as Project Brutality's settings. Every row has a clear baseline: **Global** (your UZDoom Options default) or **Default** (stock vanilla engine/mod value).
 - **Automatic artwork** — generates a 1280×720 banner and 512×512 icon from enabled mods, then the IWAD. Reads Doom `TITLEPIC`/`M_DOOM*` artwork, including nested mod assets such as Project Brutality's logo, and can compose a banner from a mod logo when no title picture exists. Custom images can be selected manually.
 - **Clean desktop integration** — Start from the Library spotlight/profile cards, the quick-launch sidebar, CLI or a validated `.desktop` shortcut. No shell is used when launching.
 - **Accessible, polished UI** — UZDoom cyan theme, keyboard focus rings, clear disabled states, accent scrollbars, responsive layouts and clear search/filter controls.
@@ -21,11 +22,11 @@ WADlock is written in Rust with `egui`/`eframe` as a single native binary — no
 
 1. **Set up an engine** — WADlock resolves System → AppImage → Flatpak under Auto, or you can pin one source.
 2. **Add game data** — Install Freedoom or import IWADs you already own. Mods stay in place; WADlock only registers their paths.
-3. **Create a profile** — Pick an IWAD, add and order mods, choose global or isolated config, set options/artwork and optionally create a desktop shortcut.
+3. **Create a profile** — Pick an IWAD, add and order mods, set profile/global options and artwork, and optionally create a desktop shortcut.
 4. **Launch** — WADlock builds an argument vector directly and starts UZDoom:
 
 ```text
-<engine> -iwad <game.wad> [-file <mod...>] [-deh <patch...>] -config <ini>
+<engine> -iwad <game.wad> [-file <mod...>] [-deh <patch...>] -config <profile runtime.ini>
          -savedir <profile>/saves [+cvar value ...] [+map MAP01] [extra args]
 ```
 
