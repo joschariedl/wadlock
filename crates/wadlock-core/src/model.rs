@@ -610,12 +610,20 @@ impl GameSettings {
     }
 }
 
+fn default_card_width() -> f32 {
+    272.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiPrefs {
     #[serde(default)]
     pub sort: LibrarySort,
     #[serde(default)]
     pub selected_profile: Option<String>,
+    /// Minimum profile-card width in logical pixels for the Library grid.
+    /// Columns stretch to fill each row; the slider adjusts this target.
+    #[serde(default = "default_card_width")]
+    pub card_width: f32,
 }
 
 impl Default for UiPrefs {
@@ -623,6 +631,7 @@ impl Default for UiPrefs {
         Self {
             sort: LibrarySort::RecentlyPlayed,
             selected_profile: None,
+            card_width: default_card_width(),
         }
     }
 }

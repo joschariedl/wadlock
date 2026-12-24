@@ -272,6 +272,23 @@ mod tests {
     }
 
     #[test]
+    fn legacy_ui_prefs_default_to_standard_card_width() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        let legacy = serde_json::json!({
+            "version": 1,
+            "ui": {"sort": "title"},
+            "created_at": 1,
+            "updated_at": 1
+        });
+        fs::write(&paths.state_file, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let loaded = load_state(&paths).unwrap();
+        assert_eq!(loaded.state.ui.card_width, 272.0);
+        assert_eq!(loaded.state.ui.sort, crate::model::LibrarySort::Title);
+    }
+
+    #[test]
     fn corrupt_state_is_backed_up() {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::with_root(dir.path());

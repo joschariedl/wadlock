@@ -22,6 +22,10 @@ const SORTS: [(LibrarySort, &str); 3] = [
     (LibrarySort::RecentlyAdded, "Recently added"),
 ];
 
+/// Minimum target width for profile cards controlled by the Library slider.
+const CARD_WIDTH_MIN: f32 = 190.0;
+const CARD_WIDTH_MAX: f32 = 460.0;
+
 impl WadlockApp {
     pub(crate) fn library_view(&mut self, ui: &mut Ui) {
         page_scroll(ui, "library-scroll", |ui| {
@@ -117,6 +121,11 @@ impl WadlockApp {
                         if ui.add(Btn::ghost("Clear search").small()).clicked() {
                             self.ui.search.clear();
                         }
+                        ui.add_space(6.0);
+                        let (divider, _) = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
+                        ui.painter().rect_filled(divider, 0, alpha(BORDER, 180));
+                        ui.add_space(2.0);
+                        self.card_size_slider(ui);
                     });
                 } else {
                     ui.label(
@@ -156,6 +165,11 @@ impl WadlockApp {
                                 .font(theme::semibold(10.5))
                                 .color(TEXT_FAINT),
                         );
+                        ui.add_space(6.0);
+                        let (divider, _) = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
+                        ui.painter().rect_filled(divider, 0, alpha(BORDER, 180));
+                        ui.add_space(2.0);
+                        self.card_size_slider(ui);
                     });
                 }
             });
@@ -193,6 +207,56 @@ impl WadlockApp {
             self.render_grid(ui, &items);
             ui.add_space(6.0);
         });
+    }
+
+    /// Compact persisted slider in the grid header controlling the minimum
+    /// profile-card width. The actual card width stretches to fill each row.
+    fn card_size_slider(&mut self, ui: &mut Ui) {
+        let mut value = self
+            .state
+            .ui
+            .card_width
+            .clamp(CARD_WIDTH_MIN, CARD_WIDTH_MAX);
+        let response = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                ui.spacing_mut().slider_width = 92.0;
+                // The parent header uses a right-to-left layout, so add the
+                // slider first to visually place `CARD SIZE` to its left.
+                let slider = ui
+                    .scope(|ui| {
+                        let visuals = ui.visuals_mut();
+                        visuals.selection.bg_fill = ACCENT;
+                        visuals.widgets.inactive.bg_fill = ELEVATED;
+                        visuals.widgets.inactive.corner_radius = CornerRadius::same(4);
+                        visuals.widgets.hovered.bg_fill = ACCENT;
+                        visuals.widgets.hovered.fg_stroke = Stroke::new(1.5, ON_ACCENT);
+                        visuals.widgets.active.bg_fill = ACCENT_HOVER;
+                        visuals.widgets.active.fg_stroke = Stroke::new(1.5, ON_ACCENT);
+                        ui.add(
+                            egui::Slider::new(&mut value, CARD_WIDTH_MIN..=CARD_WIDTH_MAX)
+                                .show_value(false)
+                                .step_by(4.0)
+                                .trailing_fill(true)
+                                .handle_shape(egui::style::HandleShape::Circle),
+                        )
+                    })
+                    .inner
+                    .on_hover_text(
+                        "Drag to change profile card size; columns adjust automatically",
+                    );
+                ui.label(
+                    RichText::new("CARD SIZE")
+                        .font(theme::semibold(10.5))
+                        .color(TEXT_FAINT),
+                );
+                slider
+            })
+            .inner;
+        if response.changed() {
+            self.state.ui.card_width = value.clamp(CARD_WIDTH_MIN, CARD_WIDTH_MAX);
+            self.dirty();
+        }
     }
 
     fn library_header(&mut self, ui: &mut Ui) {
@@ -530,11 +594,16 @@ impl WadlockApp {
     fn render_grid(&mut self, ui: &mut Ui, items: &[GridItem]) {
         let gap = 18.0;
         let avail = ui.available_width();
-        let cols = (((avail + gap) / (250.0 + gap)).floor() as usize).max(1);
+        let target = self
+            .state
+            .ui
+            .card_width
+            .clamp(CARD_WIDTH_MIN, CARD_WIDTH_MAX);
+        let cols = (((avail + gap) / (target + gap)).floor() as usize).max(1);
         let card_w =
-            ((avail - gap * (cols.saturating_sub(1)) as f32) / cols as f32 - 1.0).max(180.0);
+            ((avail - gap * (cols.saturating_sub(1)) as f32) / cols as f32 - 1.0).max(160.0);
         for chunk in items.chunks(cols) {
-            ui.horizontal(|ui| {
+            ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for item in chunk {
                     match item {
@@ -581,9 +650,17 @@ impl WadlockApp {
             .banner(&ctx, profile.banner.as_deref(), &profile.id, 1.0);
         let icon_tex = self.images.icon(&ctx, profile.icon.as_deref(), &profile.id);
 
-        // Cinematic overlay card: exact 16:9 like the 1280×720 banner, so
-        // the artwork fills the whole card without cropping or letterboxing.
-        let card_h = width * 9.0 / 16.0;
+        // Cinematic overlay card: follow the actual banner image dimensions
+        // (WAD-extracted banners are rendered 1280×720 = 16:9, while custom or
+        // future banners keep their own aspect), so the artwork fills the
+        // whole card without cropping or letterboxing.
+        let tex_size = banner_tex.resolution_vec2();
+        let aspect = if tex_size.x > 0.0 && tex_size.y > 0.0 {
+            tex_size.x / tex_size.y
+        } else {
+            16.0 / 9.0
+        };
+        let card_h = width / aspect;
         let (rect, _) = ui.allocate_exact_size(vec2(width, card_h), Sense::hover());
 
         let margin = (width * 0.035).clamp(9.5, 12.0);
