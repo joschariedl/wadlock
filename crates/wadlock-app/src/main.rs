@@ -9,6 +9,7 @@ mod app;
 mod dialogs;
 mod images;
 mod jobs;
+mod keylayout;
 mod options;
 mod theme;
 mod views;

@@ -22,6 +22,7 @@ use wadlock_core::sync;
 use wadlock_core::util;
 
 use crate::app::{KeymapCapture, OptionsUiState, WadlockApp};
+use crate::keylayout;
 use crate::options::row_divider;
 use crate::theme::{self, *};
 use crate::widgets::{
@@ -3901,7 +3902,7 @@ fn keymap_row_matches(
         return true;
     }
     if let Some(key) = &row.mod_default_key
-        && keymap::display_key_label(key)
+        && keylayout::display_key_label(key)
             .to_lowercase()
             .contains(&query)
     {
@@ -3912,7 +3913,7 @@ fn keymap_row_matches(
         .into_iter()
         .chain(effective.keys_for_command(row.kind, &row.command));
     for key in keys {
-        if keymap::display_key_label(&key)
+        if keylayout::display_key_label(&key)
             .to_lowercase()
             .contains(&query)
         {
@@ -4150,7 +4151,7 @@ fn keymap_capture_banner(ui: &mut Ui, opt_ui: &OptionsUiState) {
             format!(
                 "Press a new key or mouse button for \u{201c}{}\u{201d} (replacing {}) — Esc cancels.",
                 capture.action_label,
-                keymap::display_key_label(old)
+                keylayout::display_key_label(old)
             )
         } else {
             format!(
@@ -4321,7 +4322,7 @@ fn keymap_row_text(
         if let Some(key) = &row.mod_default_key {
             pill(
                 ui,
-                &format!("Mod default · {}", keymap::display_key_label(key)),
+                &format!("Mod default · {}", keylayout::display_key_label(key)),
                 TEXT_MUTED,
                 alpha(TEXT, 16),
             )
@@ -4402,7 +4403,7 @@ fn keymap_row_controls(
         );
     }
     for key in effective_keys {
-        let label = keymap::display_key_label(key);
+        let label = keylayout::display_key_label(key);
         // Inside the RTL control slot, add the remove button before the key
         // chip so the visual pair reads [Key] [×]. All controls are direct
         // children of the fixed-height RTL row, so their centres align exactly.
@@ -4727,6 +4728,58 @@ fn egui_key_to_binding_id(key: egui::Key) -> Option<String> {
     Some(id.to_string())
 }
 
+/// UZDoom's SDL input maps keys whose symbols are in its keysym table logically
+/// (letters, digits and the US punctuation set); other symbols fall back to the
+/// physical scancode. Use this when the system keyboard layout produces a
+/// printable symbol that UZDoom understands directly.
+fn binding_id_from_text(text: &str) -> Option<String> {
+    let mut chars = text.chars();
+    let ch = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    match ch {
+        'a'..='z' | 'A'..='Z' => Some(ch.to_ascii_lowercase().to_string()),
+        '0'..='9' => Some(ch.to_string()),
+        '-' => Some("-".to_string()),
+        '=' => Some("equals".to_string()),
+        '[' => Some("leftbracket".to_string()),
+        ']' => Some("rightbracket".to_string()),
+        ';' => Some(";".to_string()),
+        '\'' => Some("'".to_string()),
+        '`' => Some("`".to_string()),
+        '\\' => Some("\\".to_string()),
+        ',' => Some(",".to_string()),
+        '.' => Some(".".to_string()),
+        '/' => Some("/".to_string()),
+        ' ' => Some("space".to_string()),
+        _ => None,
+    }
+}
+
+/// Resolve a captured key press to the UZDoom key id that UZDoom will receive
+/// under the current system layout. The event's system-layout text wins when
+/// UZDoom maps that symbol logically; otherwise the physical key position wins
+/// (which is what UZDoom uses as its fallback, e.g. `#` on a German keyboard
+/// lands on the US backslash position).
+fn capture_key_id(
+    key: egui::Key,
+    physical_key: Option<egui::Key>,
+    text: Option<&str>,
+) -> Option<String> {
+    if let Some(text) = text
+        && let Some(id) = binding_id_from_text(text)
+    {
+        return Some(id);
+    }
+    if text.is_some() {
+        return physical_key
+            .and_then(egui_key_to_binding_id)
+            .or_else(|| egui_key_to_binding_id(key));
+    }
+    egui_key_to_binding_id(key).or_else(|| physical_key.and_then(egui_key_to_binding_id))
+}
+
 fn process_keymap_capture(
     ui: &mut Ui,
     scope: &mut OptionsScope,
@@ -4740,51 +4793,94 @@ fn process_keymap_capture(
     if capture.started_frame >= frame {
         return false;
     }
+    let events = ui.input_mut(|input| std::mem::take(&mut input.events));
+    let mut consumed = vec![false; events.len()];
     let mut captured: Option<String> = None;
     let mut cancel = false;
-    ui.input_mut(|input| {
-        let events = std::mem::take(&mut input.events);
-        let mut keep = Vec::with_capacity(events.len());
-        for event in events {
-            if captured.is_none() && !cancel {
-                match &event {
-                    egui::Event::Key {
-                        key,
-                        pressed: true,
-                        repeat: false,
-                        ..
-                    } => {
-                        if *key == egui::Key::Escape {
-                            cancel = true;
-                            continue;
-                        }
-                        if let Some(id) = egui_key_to_binding_id(*key) {
-                            captured = Some(id);
-                            continue;
-                        }
-                    }
-                    egui::Event::PointerButton {
-                        button,
-                        pressed: true,
-                        ..
-                    } => {
-                        let id = match button {
-                            egui::PointerButton::Primary => "mouse1",
-                            egui::PointerButton::Secondary => "mouse2",
-                            egui::PointerButton::Middle => "mouse3",
-                            egui::PointerButton::Extra1 => "mouse4",
-                            egui::PointerButton::Extra2 => "mouse5",
-                        };
-                        captured = Some(id.to_string());
-                        continue;
-                    }
-                    _ => {}
+    let mut trigger: Option<(usize, egui::Key, Option<egui::Key>)> = None;
+    let mut pointer_capture: Option<(usize, String)> = None;
+
+    for (idx, event) in events.iter().enumerate() {
+        match event {
+            egui::Event::Key {
+                key,
+                physical_key,
+                pressed: true,
+                repeat: false,
+                ..
+            } => {
+                if *key == egui::Key::Escape {
+                    cancel = true;
+                    consumed[idx] = true;
+                    break;
+                }
+                if trigger.is_none() {
+                    trigger = Some((idx, *key, *physical_key));
                 }
             }
+            egui::Event::PointerButton {
+                button,
+                pressed: true,
+                ..
+            } if trigger.is_none() => {
+                let id = match button {
+                    egui::PointerButton::Primary => "mouse1",
+                    egui::PointerButton::Secondary => "mouse2",
+                    egui::PointerButton::Middle => "mouse3",
+                    egui::PointerButton::Extra1 => "mouse4",
+                    egui::PointerButton::Extra2 => "mouse5",
+                };
+                pointer_capture = Some((idx, id.to_string()));
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    if !cancel
+        && captured.is_none()
+        && let Some((_, id)) = &pointer_capture
+    {
+        captured = Some(id.clone());
+        if let Some((idx, _)) = pointer_capture {
+            consumed[idx] = true;
+        }
+    }
+
+    if !cancel
+        && captured.is_none()
+        && let Some((key_idx, key, physical_key)) = trigger
+    {
+        // Find the printable character emitted for this key in the same frame.
+        let mut text_idx: Option<(usize, &str)> = None;
+        for (idx, event) in events.iter().enumerate().skip(key_idx + 1) {
+            match event {
+                egui::Event::Text(text) => {
+                    text_idx = Some((idx, text.as_str()));
+                    break;
+                }
+                egui::Event::Key { pressed: true, .. } => break,
+                _ => {}
+            }
+        }
+        let text = text_idx.map(|(_, text)| text);
+        if let Some(id) = capture_key_id(key, physical_key, text) {
+            captured = Some(id);
+            consumed[key_idx] = true;
+            if let Some((idx, _)) = text_idx {
+                consumed[idx] = true;
+            }
+        }
+    }
+
+    let mut keep = Vec::with_capacity(events.len());
+    for (idx, event) in events.into_iter().enumerate() {
+        if !consumed[idx] {
             keep.push(event);
         }
-        input.events = keep;
-    });
+    }
+    ui.input_mut(|input| input.events = keep);
+
     if cancel {
         opt_ui.keymap_capture = None;
         return false;
@@ -5577,8 +5673,45 @@ mod keymap_ui_tests {
             egui_key_to_binding_id(egui::Key::F12).as_deref(),
             Some("f12")
         );
-        assert_eq!(keymap::display_key_label("mouse1"), "Mouse 1");
+        assert_eq!(keylayout::display_key_label("mouse1"), "Mouse 1");
         assert_eq!(keymap::config_key_name("equals"), "Equals");
+    }
+
+    #[test]
+    fn capture_uses_system_layout_text_and_physical_fallback() {
+        use egui::Key;
+        // German layout: '#' is the physical US backslash key; UZDoom receives
+        // it through its scancode fallback, so the stored key id is backslash
+        // (the UI layout label displays '#').
+        assert_eq!(
+            capture_key_id(Key::Backslash, Some(Key::Backslash), Some("#")).as_deref(),
+            Some("\\")
+        );
+        // German '+' is the physical US right-bracket key.
+        assert_eq!(
+            capture_key_id(Key::CloseBracket, Some(Key::CloseBracket), Some("+")).as_deref(),
+            Some("rightbracket")
+        );
+        // German 'ü' is the physical US left-bracket key.
+        assert_eq!(
+            capture_key_id(Key::OpenBracket, Some(Key::OpenBracket), Some("ü")).as_deref(),
+            Some("leftbracket")
+        );
+        // Letters follow the system layout logically (QWERTZ Z).
+        assert_eq!(
+            capture_key_id(Key::Z, Some(Key::Y), Some("z")).as_deref(),
+            Some("z")
+        );
+        // '/' is in UZDoom's keysym table, so the logical symbol wins even
+        // though it sits on another physical key.
+        assert_eq!(
+            capture_key_id(Key::Slash, Some(Key::Num7), Some("/")).as_deref(),
+            Some("/")
+        );
+        assert_eq!(
+            capture_key_id(Key::Minus, Some(Key::Slash), Some("-")).as_deref(),
+            Some("-")
+        );
     }
 
     #[test]
@@ -5624,6 +5757,47 @@ mod keymap_ui_tests {
         );
         // R was the vanilla reload key, so replacing it stores an unbind tombstone.
         assert_eq!(scope.edit.keymap.get(BindingKind::Game, "r"), Some(""));
+    }
+
+    #[test]
+    fn keymap_capture_consumes_printed_text_for_layout_symbols() {
+        let mut scope = keymap_scope(None);
+        let baseline = keymap_baseline(&scope);
+        let mut opt_ui = OptionsUiState {
+            keymap_capture: Some(KeymapCapture {
+                kind: BindingKind::Game,
+                command: "+use".into(),
+                action_label: "Use".into(),
+                replace_key: None,
+                started_frame: 0,
+            }),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut changed = false;
+        let mut events_left = 0;
+        for frame in 0..2 {
+            let mut raw = egui::RawInput::default();
+            if frame == 1 {
+                raw.events.push(egui::Event::Key {
+                    key: egui::Key::Backslash,
+                    physical_key: Some(egui::Key::Backslash),
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::default(),
+                });
+                raw.events.push(egui::Event::Text("#".into()));
+            }
+            let mut output = ctx.run_ui(raw, |ui| {
+                changed = process_keymap_capture(ui, &mut scope, &mut opt_ui, &baseline);
+                events_left = ui.input(|i| i.events.len());
+            });
+            output.textures_delta.clear();
+        }
+        assert!(changed);
+        assert!(opt_ui.keymap_capture.is_none());
+        assert_eq!(events_left, 0);
+        assert_eq!(scope.edit.keymap.get(BindingKind::Game, "\\"), Some("+use"));
     }
 
     #[test]
