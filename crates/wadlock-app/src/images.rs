@@ -13,12 +13,14 @@ use std::time::SystemTime;
 use eframe::egui::{
     self, ColorImage, TextureFilter, TextureHandle, TextureOptions, TextureWrapMode,
 };
-use image::imageops::FilterType;
+use image::imageops::{self, FilterType};
 use image::{DynamicImage, RgbaImage};
 use wadlock_core::artwork::{placeholder_banner, placeholder_icon};
 
 const BANNER_MAX_W: u32 = 1440;
 const ICON_MAX: u32 = 320;
+/// Soft blur applied to the faint monochrome content backdrop.
+const BACKGROUND_BLUR_SIGMA: f32 = 5.0;
 
 /// Trilinear filtering with mipmaps keeps artwork and downscaled icons smooth
 /// in the sidebar, quick launch and profile cards (no harsh downscale edges).
@@ -94,6 +96,7 @@ impl ImageCache {
         }
         let mut image = placeholder_banner(seed);
         to_monochrome(&mut image);
+        image = blur_background(image);
         let handle = ctx.load_texture(
             format!("placeholder-background:{seed}"),
             color_image(image),
@@ -119,6 +122,7 @@ impl ImageCache {
         }
         let mut rgba = decode(path, true)?;
         to_monochrome(&mut rgba);
+        rgba = blur_background(rgba);
         let mut name = String::from("background:");
         name.push_str(&path.display().to_string());
         name.push(':');
@@ -250,6 +254,13 @@ fn color_image(image: RgbaImage) -> ColorImage {
     ColorImage::from_rgba_unmultiplied([w, h], image.as_raw())
 }
 
+/// Blur with edge-clamped Gaussian sampling so the texture keeps opaque,
+/// artifact-free borders and still covers the full content panel after the
+/// CSS `background-size: cover` crop.
+fn blur_background(image: RgbaImage) -> RgbaImage {
+    imageops::blur(&image, BACKGROUND_BLUR_SIGMA)
+}
+
 /// Convert pixels to neutral monochrome using perceived luminance.
 fn to_monochrome(image: &mut RgbaImage) {
     for pixel in image.pixels_mut() {
@@ -286,5 +297,23 @@ fn apply_scrim(image: &mut RgbaImage, strength: f32) {
             p[1] = (p[1] as f32 * factor) as u8;
             p[2] = (p[2] as f32 * factor) as u8;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blurred_background_keeps_full_coverage() {
+        let image = RgbaImage::from_fn(160, 90, |x, y| {
+            let c = if (x / 10 + y / 10) % 2 == 0 { 230 } else { 40 };
+            image::Rgba([c, c, c, 255])
+        });
+        let blurred = blur_background(image);
+        assert_eq!(blurred.dimensions(), (160, 90));
+        assert!(blurred.pixels().all(|pixel| pixel.0[3] == 255));
+        // The sharp checkerboard must actually be softened.
+        assert!(blurred.get_pixel(80, 45).0[0] > 40 && blurred.get_pixel(80, 45).0[0] < 230);
     }
 }

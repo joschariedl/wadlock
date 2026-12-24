@@ -1771,10 +1771,12 @@ impl WadlockApp {
             .or_else(|| profiles.first().cloned())
     }
 
-    /// Faint monochrome banner backdrop behind the active full-content view.
-    /// The banner is center-cropped like CSS `background-size: cover` and spans
-    /// the entire central content panel, painted once and fixed while the view
-    /// scrolls so cards and text stay readable.
+    /// Faint monochrome, softly blurred banner backdrop behind the active
+    /// full-content view. The banner is center-cropped like CSS
+    /// `background-size: cover` and spans the entire central content panel,
+    /// painted once and fixed while the view scrolls so cards and text stay
+    /// readable. The profile view uses its own banner; every other content
+    /// view uses the hero profile's banner.
     fn paint_view_background(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let banner = match &self.view {
@@ -1782,10 +1784,9 @@ impl WadlockApp {
                 .state
                 .profile(id)
                 .map(|profile| (profile.banner.clone(), profile.id.clone())),
-            View::Library => self
+            _ => self
                 .library_hero_profile()
                 .map(|profile| (profile.banner.clone(), profile.id)),
-            _ => None,
         };
         let Some((path, seed)) = banner else {
             return;
