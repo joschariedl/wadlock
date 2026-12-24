@@ -12,8 +12,9 @@ use std::process::{Child, Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
+use crate::catalog;
 use crate::engine::{ResolvedEngine, flatpak_apply_overrides, resolve_engine};
-use crate::model::{AppState, ConfigMode, EngineKind, GameSettings, ModKind, Profile};
+use crate::model::{AppState, ConfigMode, EngineKind, GameFamily, GameSettings, ModKind, Profile};
 use crate::paths::AppPaths;
 use crate::settings::to_cvar_args;
 use crate::util::{atomic_write, ensure_dir, now_unix, valid_id, valid_map_name};
@@ -168,11 +169,22 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
         args.push(skill.to_string().into());
     }
 
-    let merged_settings = if profile.inherit_global_settings {
+    let mut merged_settings = if profile.inherit_global_settings {
         state.global_settings.overlay(&profile.settings)
     } else {
         profile.settings.clone()
     };
+    // A value saved by UZDoom in this game family's sections (for example a
+    // setting changed in the in-game menu) is a profile-level value and beats
+    // inherited global defaults, while explicit WADlock profile overrides
+    // still win. Engine-default archive entries are ignored so untouched ini
+    // values never mask a global default.
+    apply_in_game_profile_overrides(
+        &mut merged_settings,
+        &profile.settings,
+        &config_path,
+        iwad.game,
+    );
     for arg in to_cvar_args(&merged_settings)? {
         args.push(arg.into());
     }
@@ -275,6 +287,76 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
         saves_dir,
         log_path: paths.log_file.clone(),
     })
+}
+
+/// True when `settings` explicitly sets `cvar` (quick field, mouse alias or
+/// generic override), independent of engine/config defaults.
+fn settings_explicitly_sets(settings: &GameSettings, cvar: &str) -> bool {
+    let key = cvar.to_ascii_lowercase();
+    if settings.overrides.contains_key(&key) {
+        return true;
+    }
+    if matches!(key.as_str(), "m_sensitivity_x" | "m_sensitivity_y")
+        && settings.mouse_sensitivity.is_some()
+    {
+        return true;
+    }
+    match catalog::managed_field(&key) {
+        Some(catalog::ManagedField::Fullscreen) => settings.fullscreen.is_some(),
+        Some(catalog::ManagedField::ResolutionWidth | catalog::ManagedField::ResolutionHeight) => {
+            settings.width.is_some() || settings.height.is_some()
+        }
+        Some(catalog::ManagedField::Vsync) => settings.vsync.is_some(),
+        Some(catalog::ManagedField::MaxFps) => settings.max_fps.is_some(),
+        Some(catalog::ManagedField::TextureFilter) => settings.texture_filter.is_some(),
+        Some(catalog::ManagedField::MusicVolume) => settings.music_volume.is_some(),
+        Some(catalog::ManagedField::SfxVolume) => settings.sfx_volume.is_some(),
+        Some(catalog::ManagedField::AlwaysRun) => settings.always_run.is_some(),
+        Some(catalog::ManagedField::DynamicLights) => settings.dynamic_lights.is_some(),
+        Some(catalog::ManagedField::Crosshair) => settings.crosshair.is_some(),
+        None => false,
+    }
+}
+
+fn apply_in_game_profile_overrides(
+    merged: &mut GameSettings,
+    profile: &GameSettings,
+    config_path: &Path,
+    family: GameFamily,
+) {
+    let Ok(text) = fs::read_to_string(config_path) else {
+        return;
+    };
+    if text.is_empty() {
+        return;
+    }
+    let ini = catalog::IniValues::parse(&text);
+    let prefix = catalog::config_section_prefix(family);
+    let cat = catalog::catalog();
+    for def in &cat.options {
+        let key = def.cvar.to_ascii_lowercase();
+        // Explicit WADlock profile settings are the highest priority.
+        if settings_explicitly_sets(profile, &key) {
+            continue;
+        }
+        // Only synthesize an override when the merged WADlock settings
+        // already supply a value (normally an inherited global default) that
+        // would otherwise be applied after the ini and mask the saved value.
+        if !settings_explicitly_sets(merged, &key) {
+            continue;
+        }
+        let Some(saved) = catalog::ini_game_value(&ini, Some(prefix), &key) else {
+            continue;
+        };
+        let saved = saved.trim();
+        if saved.is_empty() {
+            continue;
+        }
+        if !def.default.trim().is_empty() && catalog::values_equivalent(saved, &def.default) {
+            continue;
+        }
+        merged.overrides.insert(key, saved.to_string());
+    }
 }
 
 /// Extra `+cvar value` launch arguments that keep UZDoom's SDL window aligned
@@ -843,6 +925,50 @@ mod tests {
         assert!(args.contains(&"+pb_setting".to_string()));
         let vsync = args.iter().position(|a| a == "+vid_vsync").unwrap();
         assert!(tonemap > vsync);
+    }
+
+    #[test]
+    fn in_game_saved_values_override_global_defaults_until_profile_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, mut state, mut profile) = state_with_profile(dir.path());
+        state
+            .global_settings
+            .overrides
+            .insert("fov".into(), "100".into());
+        state
+            .global_settings
+            .overrides
+            .insert("hud_scalefactor".into(), "1.5".into());
+        fs::create_dir_all(paths.global_config.parent().unwrap()).unwrap();
+        // Archive default value (fov 90) must not mask the global default 100.
+        fs::write(&paths.global_config, "[Doom.Player]\nfov=90\n").unwrap();
+        let args = args_strings(&build_plan(&state, &profile, &paths).unwrap());
+        let fov = args.iter().position(|a| a == "+fov").unwrap();
+        assert_eq!(args[fov + 1], "100");
+        assert_eq!(args.iter().filter(|a| *a == "+fov").count(), 1);
+
+        // A in-game change saved by UZDoom becomes the profile value and wins
+        // over the inherited global default.
+        fs::write(
+            &paths.global_config,
+            "[Doom.Player]\nfov=105\n[Doom.ConsoleVariables]\nhud_scalefactor=0.6\n",
+        )
+        .unwrap();
+        let args = args_strings(&build_plan(&state, &profile, &paths).unwrap());
+        let fov = args.iter().position(|a| a == "+fov").unwrap();
+        assert_eq!(args[fov + 1], "105");
+        let hud = args.iter().position(|a| a == "+hud_scalefactor").unwrap();
+        assert_eq!(args[hud + 1], "0.6");
+
+        // Explicit WADlock profile override still beats the saved config.
+        profile
+            .settings
+            .overrides
+            .insert("fov".into(), "110".into());
+        let args = args_strings(&build_plan(&state, &profile, &paths).unwrap());
+        let fov = args.iter().position(|a| a == "+fov").unwrap();
+        assert_eq!(args[fov + 1], "110");
+        assert_eq!(args.iter().filter(|a| *a == "+fov").count(), 1);
     }
 
     #[test]

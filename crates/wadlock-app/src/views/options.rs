@@ -50,6 +50,15 @@ struct OptionsScope {
     /// Game section prefix (`doom`, `heretic`, ...) for a profile scope;
     /// `None` for global defaults (GlobalSettings only).
     game_prefix: Option<String>,
+    /// Parsed shared global UZDoom config, used for the `[GlobalSettings]`
+    /// baseline inherited by profiles (even when the profile itself uses an
+    /// isolated config).
+    global_ini: IniValues,
+    /// Whether resetting an option may write game-section removals to
+    /// `config_path` (false for Global defaults, and for an isolated profile
+    /// whose private config has not been created yet and falls back to the
+    /// shared file for display).
+    can_clear_saved_config: bool,
     wad_cvars: Vec<WadCvar>,
     /// Custom options declared by the enabled mods (CVARINFO/MENUDEF/
     /// LANGUAGE), discovered by the profile's background scan.
@@ -88,7 +97,7 @@ impl WadlockApp {
                         ui.add_space(1.0);
                         ui.label(
                             RichText::new(
-                                "Every UZDoom engine, game, mod and custom option. Rows show Global (your default), Game (saved by UZDoom/in-game), or Default (stock engine/mod value); edits here save as launch overrides.",
+                                "Every UZDoom engine, game, mod and custom option. Rows use Global (your default) or Default (stock engine/mod value) as the baseline; In-game values saved by UZDoom and profile edits override Global until reset.",
                             )
                             .font(theme::body(13.0))
                             .color(TEXT_FAINT),
@@ -313,9 +322,9 @@ impl WadlockApp {
                     ui.add(
                         Label::new(
                             RichText::new(if scope.inherit_global {
-                                "Rows show where their baseline comes from: Global is your UZDoom Options global default, Game is a value saved by UZDoom in its config (including in-game menu changes), and Default is the stock engine value. Changing an option creates a profile override; reset it to return to the baseline. Options marked Quick share their value with the Quick settings tab. Changes save automatically."
+                                "Rows use your UZDoom Options Global defaults as the baseline (or Default for the stock engine value). In-game changes saved by UZDoom and profile edits override Global; Reset to Global removes both and clears the saved game-section value so Global applies again. Options marked Quick share their value with the Quick settings tab. Changes save automatically."
                             } else {
-                                "Use global settings as base is off for this profile, so Game means the value UZDoom saved in its config (including in-game menu changes) and Default is the stock engine value. Changing an option stores it in this profile; reset it to return to that baseline. Options marked Quick share their value with the Quick settings tab. Changes save automatically."
+                                "Use global settings as base is off for this profile, so UZDoom's saved GlobalSettings (or the stock engine value) is the baseline. In-game menu changes saved by UZDoom and profile edits are stored as profile values; reset one to return to the baseline. Options marked Quick share their value with the Quick settings tab. Changes save automatically."
                             })
                             .font(theme::body(12.5))
                             .color(TEXT_FAINT),
@@ -362,14 +371,14 @@ impl WadlockApp {
             .cloned();
         if let Some(profile) = profile {
             let inherit = profile.inherit_global_settings;
-            let config_path = match profile.config_mode {
-                ConfigMode::Global => self.paths.global_config.clone(),
+            let (config_path, can_clear_saved_config) = match profile.config_mode {
+                ConfigMode::Global => (self.paths.global_config.clone(), true),
                 ConfigMode::Isolated => {
                     let isolated = self.paths.profile_config(&profile.id);
                     if isolated.exists() {
-                        isolated
+                        (isolated, true)
                     } else {
-                        self.paths.global_config.clone()
+                        (self.paths.global_config.clone(), false)
                     }
                 }
             };
@@ -381,6 +390,11 @@ impl WadlockApp {
                 .unwrap_or(GameFamily::Unknown);
             let prefix = catalog::config_section_prefix(family);
             let ini = read_ini(&config_path);
+            let global_ini = if config_path == self.paths.global_config {
+                ini.clone()
+            } else {
+                read_ini(&self.paths.global_config)
+            };
             let wad_cvars = catalog::wad_section_cvars(&ini, prefix);
             let (mod_options, mod_options_loading) = self.mod_options_for(&profile);
             OptionsScope {
@@ -397,6 +411,8 @@ impl WadlockApp {
                 config_path,
                 ini,
                 game_prefix: Some(prefix.to_string()),
+                global_ini,
+                can_clear_saved_config,
                 wad_cvars,
                 mod_options,
                 mod_options_loading,
@@ -414,6 +430,8 @@ impl WadlockApp {
                 global: None,
                 config_name: "shared UZDoom config".to_string(),
                 config_path,
+                global_ini: ini.clone(),
+                can_clear_saved_config: false,
                 ini,
                 game_prefix: None,
                 wad_cvars,
@@ -443,6 +461,37 @@ fn read_ini(path: &std::path::Path) -> IniValues {
     std::fs::read_to_string(path)
         .map(|text| IniValues::parse(&text))
         .unwrap_or_default()
+}
+
+/// Remove a saved value from the profile's UZDoom game sections so the option
+/// falls back to the global/engine baseline again. Returns true if the ini (or
+/// the cached in-memory scope) changed.
+fn clear_saved_profile_cvar(scope: &mut OptionsScope, cvar: &str) -> bool {
+    if scope.is_global || !scope.can_clear_saved_config {
+        return false;
+    }
+    let Some(prefix) = scope.game_prefix.as_deref() else {
+        return false;
+    };
+    let path = scope.config_path.clone();
+    if path.as_os_str().is_empty() {
+        return false;
+    }
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    let (updated, changed) = catalog::remove_game_cvar_from_ini(&text, prefix, cvar);
+    if !changed {
+        return false;
+    }
+    if util::atomic_write(&path, updated.as_bytes()).is_err() {
+        return false;
+    }
+    scope.ini = IniValues::parse(&updated);
+    scope
+        .wad_cvars
+        .retain(|w| !w.cvar.eq_ignore_ascii_case(cvar));
+    true
 }
 
 // ── Header controls, rail and chips ────────────────────────────────────────
@@ -486,7 +535,7 @@ fn explorer_controls(
                     }),
             )
             .on_hover_text(
-                "Show only options that are overridden in this scope (or set in Quick settings).",
+                "Show only options that are overridden or changed in-game in this scope (or set in Quick settings).",
             )
             .clicked()
         {
@@ -577,7 +626,7 @@ fn category_entries(scope: &OptionsScope) -> Vec<CategoryEntry> {
             .iter()
             .filter(|&&idx| {
                 let def = &cat.options[idx];
-                row_modified(&scope.edit, &def.cvar, catalog::managed_field(&def.cvar))
+                option_modified(scope, &def.cvar, Some(def))
             })
             .count();
         out.push(CategoryEntry {
@@ -817,7 +866,7 @@ fn options_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUi
         .iter()
         .map(|&idx| {
             let def = &cat.options[idx];
-            row_modified(&scope.edit, &def.cvar, catalog::managed_field(&def.cvar))
+            option_modified(scope, &def.cvar, Some(def))
         })
         .collect();
     let changed_count = modified_flags.iter().filter(|m| **m).count();
@@ -957,8 +1006,7 @@ fn options_search_results(
         .map(|(idx, _)| idx)
         .filter(|&idx| {
             let def = &cat.options[idx];
-            !opt_ui.modified_only
-                || row_modified(&scope.edit, &def.cvar, catalog::managed_field(&def.cvar))
+            !opt_ui.modified_only || option_modified(scope, &def.cvar, Some(def))
         })
         .collect();
     let wad_matches: Vec<WadCvar> = scope
@@ -968,7 +1016,7 @@ fn options_search_results(
             let hay = format!("{} {} {}", w.cvar, w.section_label, w.section).to_lowercase();
             hay.contains(query)
         })
-        .filter(|w| !opt_ui.modified_only || scope.edit.overrides.contains_key(&w.cvar))
+        .filter(|w| !opt_ui.modified_only || wad_option_modified(scope, w))
         .cloned()
         .collect();
     let custom_matches: Vec<(String, String)> = custom_overrides(scope)
@@ -1184,18 +1232,20 @@ fn option_row(ui: &mut Ui, scope: &mut OptionsScope, def: &OptionDef) -> bool {
 fn option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &OptionDef) -> bool {
     let managed = catalog::managed_field(&def.cvar);
     let quick = managed.is_some() || is_mouse_alias(&def.cvar);
-    let modified = row_modified(&scope.edit, &def.cvar, managed);
-    let current = current_value(&scope.edit, &def.cvar, managed);
+    let value_info = profile_value_info(scope, &def.cvar, Some(def), managed);
+    let modified = value_info.is_some();
+    let in_game = value_info.as_ref().is_some_and(|v| v.in_game);
+    let current = value_info.map(|v| v.value);
     let (baseline, baseline_source) = baseline_info(scope, &def.cvar, Some(def), None);
     let baseline_word = baseline_label(scope, baseline_source);
     let baseline_note = format_reset_note(baseline_word, Some(def), &baseline);
     let mut changed = false;
 
-    let control_w: f32 = 304.0;
+    let control_w = scope_control_width(scope);
     let avail = ui.available_width();
     let stacked = avail < 610.0;
     if stacked {
-        option_text_block(ui, scope, def, quick, modified, &baseline_note);
+        option_text_block(ui, scope, def, quick, modified, in_game, &baseline_note);
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             changed |= option_control(
@@ -1207,6 +1257,7 @@ fn option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &OptionDef) -> bo
                 &baseline,
                 baseline_word,
                 &baseline_note,
+                modified,
                 avail - 8.0,
             );
         });
@@ -1215,7 +1266,7 @@ fn option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &OptionDef) -> bo
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(vec2(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(text_w);
-                option_text_block(ui, scope, def, quick, modified, &baseline_note);
+                option_text_block(ui, scope, def, quick, modified, in_game, &baseline_note);
             });
             ui.allocate_ui_with_layout(
                 vec2(control_w.min(ui.available_width().max(200.0)), 0.0),
@@ -1232,6 +1283,7 @@ fn option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &OptionDef) -> bo
                             &baseline,
                             baseline_word,
                             &baseline_note,
+                            modified,
                             control_w,
                         );
                     });
@@ -1242,12 +1294,37 @@ fn option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &OptionDef) -> bo
     changed
 }
 
+fn scope_control_width(scope: &OptionsScope) -> f32 {
+    if scope.is_global { 304.0 } else { 392.0 }
+}
+
+/// Reset button beside a changed option. Profiles get a clear labelled button
+/// ("Reset to Global"/"Reset to Default"); the Global defaults screen keeps the
+/// compact icon.
+fn reset_button(ui: &mut Ui, scope: &OptionsScope, tooltip: &str) -> bool {
+    if !scope.is_global {
+        let label = if scope.inherit_global {
+            "Reset to Global"
+        } else {
+            "Reset to Default"
+        };
+        return ui
+            .add(Btn::ghost(label).small().height(28.0))
+            .on_hover_text(tooltip)
+            .clicked();
+    }
+    ui.add(IconBtn::ghost(Icon::Close).size(28.0).icon_scale(0.42))
+        .on_hover_text(tooltip)
+        .clicked()
+}
+
 fn option_text_block(
     ui: &mut Ui,
     scope: &OptionsScope,
     def: &OptionDef,
     quick: bool,
     modified: bool,
+    in_game: bool,
     baseline_note: &str,
 ) {
     ui.horizontal_wrapped(|ui| {
@@ -1265,16 +1342,20 @@ fn option_text_block(
                 .on_hover_text("Also editable in Quick settings; both screens share this value.");
         }
         if modified {
-            pill(
-                ui,
-                if !scope.is_global && scope.inherit_global {
-                    "Profile override"
-                } else {
-                    "Override"
-                },
-                ACCENT_HOVER,
-                alpha(ACCENT, 36),
-            );
+            let (label, tip) = if in_game {
+                (
+                    "In-game",
+                    "Saved by UZDoom in this profile's config; overrides Global until reset.",
+                )
+            } else if !scope.is_global && scope.inherit_global {
+                (
+                    "Profile override",
+                    "Set in this profile; overrides the Global default until reset.",
+                )
+            } else {
+                ("Override", "Overrides the default until reset.")
+            };
+            pill(ui, label, ACCENT_HOVER, alpha(ACCENT, 36)).on_hover_text(tip);
         }
     });
     ui.add_space(1.0);
@@ -1324,6 +1405,7 @@ fn option_control(
     baseline: &Option<String>,
     baseline_word: &str,
     baseline_note: &str,
+    modified: bool,
     width: f32,
 ) -> bool {
     let mut changed = false;
@@ -1379,11 +1461,14 @@ fn option_control(
                     )
                     .width(combo_w)
                     .show_ui(ui, |ui| {
-                        let reset_label = format!(
-                            "{}  ·  {}",
-                            baseline_word,
-                            truncate(&choice_label(def, &value), 34)
-                        );
+                        let reset_label = match baseline.as_deref() {
+                            Some(b) => format!(
+                                "{}  ·  {}",
+                                baseline_word,
+                                truncate(&choice_label(def, b), 34)
+                            ),
+                            None => baseline_word.to_string(),
+                        };
                         if ui
                             .selectable_label(
                                 current.is_none(),
@@ -1491,14 +1576,11 @@ fn option_control(
         }
     }
 
-    let modified = row_modified(&scope.edit, &def.cvar, managed);
-    if modified
-        && ui
-            .add(IconBtn::ghost(Icon::Close).size(28.0).icon_scale(0.42))
-            .on_hover_text(format!("Reset to {}", baseline_note))
-            .clicked()
-    {
-        changed |= reset_option(scope, &def.cvar);
+    if modified {
+        let tooltip = format!("Reset to {}", baseline_note);
+        if reset_button(ui, scope, &tooltip) {
+            changed |= reset_option(scope, &def.cvar);
+        }
     }
     changed
 }
@@ -1633,10 +1715,42 @@ fn mod_flag_bit(raw: &str, bit: u8) -> bool {
     (parse_mod_int(raw) & (1i64 << bit)) != 0
 }
 
-/// Reset target without the profile's own override: when the profile inherits
-/// global settings, a global override for the same cvar is the inherited
-/// baseline; otherwise the value saved in the UZDoom config, falling back to
-/// the mod's CVARINFO default.
+/// Value saved by UZDoom for this mod cvar when it differs from the mod's
+/// CVARINFO default. Such a value is a profile-level in-game customisation.
+fn mod_saved_profile_value(scope: &OptionsScope, def: &ModOptionDef) -> Option<String> {
+    if scope.is_global {
+        return None;
+    }
+    let prefix = scope.game_prefix.as_deref()?;
+    let saved = catalog::ini_game_value(&scope.ini, Some(prefix), &def.cvar)?;
+    let saved = saved.trim();
+    if saved.is_empty() || catalog::values_equivalent(saved, &def.default) {
+        return None;
+    }
+    let baseline = mod_baseline_info(scope, def).0;
+    if catalog::values_equivalent(saved, &baseline) {
+        return None;
+    }
+    Some(saved.to_string())
+}
+
+fn mod_profile_value_info(scope: &OptionsScope, def: &ModOptionDef) -> Option<ProfileValue> {
+    let key = def.cvar.to_ascii_lowercase();
+    if let Some(value) = scope.edit.overrides.get(&key) {
+        return Some(ProfileValue {
+            value: value.clone(),
+            in_game: false,
+        });
+    }
+    mod_saved_profile_value(scope, def).map(|value| ProfileValue {
+        value,
+        in_game: true,
+    })
+}
+
+/// Reset target without the profile's own value: inherited Global default,
+/// else the mod's CVARINFO default. In-game saved values are profile custom
+/// values and are never treated as the baseline.
 fn mod_baseline_info(scope: &OptionsScope, def: &ModOptionDef) -> (String, BaselineSource) {
     let key = def.cvar.to_ascii_lowercase();
     if scope.inherit_global
@@ -1645,13 +1759,23 @@ fn mod_baseline_info(scope: &OptionsScope, def: &ModOptionDef) -> (String, Basel
     {
         return (value.clone(), BaselineSource::InheritedGlobal);
     }
-    if let Some(saved) = scope
-        .wad_cvars
-        .iter()
-        .rev()
-        .find(|w| w.cvar.eq_ignore_ascii_case(&key))
+    if scope.is_global {
+        return (def.default.clone(), BaselineSource::ModDefault);
+    }
+    let global_saved = if scope.inherit_global {
+        catalog::ini_global_value(&scope.global_ini, &key)
+    } else {
+        catalog::ini_global_value(&scope.ini, &key)
+    };
+    if let Some(saved) = global_saved
+        && !catalog::values_equivalent(&saved, &def.default)
     {
-        return (saved.value.clone(), BaselineSource::InGame);
+        let source = if scope.inherit_global {
+            BaselineSource::InheritedGlobal
+        } else {
+            BaselineSource::UzdoomGlobal
+        };
+        return (saved, source);
     }
     (def.default.clone(), BaselineSource::ModDefault)
 }
@@ -1663,11 +1787,8 @@ fn mod_option_baseline_raw(scope: &OptionsScope, def: &ModOptionDef) -> String {
 fn mod_flag_state(scope: &OptionsScope, def: &ModOptionDef) -> (bool, bool, bool) {
     let bit = def.flag_bit.unwrap_or(0);
     let baseline_raw = mod_option_baseline_raw(scope, def);
-    let current_raw = scope
-        .edit
-        .overrides
-        .get(&def.cvar.to_ascii_lowercase())
-        .cloned()
+    let current_raw = mod_profile_value_info(scope, def)
+        .map(|v| v.value)
         .unwrap_or_else(|| baseline_raw.clone());
     let current_on = mod_flag_bit(&current_raw, bit);
     let baseline_on = mod_flag_bit(&baseline_raw, bit);
@@ -1678,10 +1799,7 @@ fn mod_option_modified(scope: &OptionsScope, def: &ModOptionDef) -> bool {
     if def.flag_bit.is_some() {
         mod_flag_state(scope, def).2
     } else {
-        scope
-            .edit
-            .overrides
-            .contains_key(&def.cvar.to_ascii_lowercase())
+        mod_profile_value_info(scope, def).is_some()
     }
 }
 
@@ -1743,17 +1861,25 @@ fn set_mod_option_value(scope: &mut OptionsScope, def: &ModOptionDef, value: &st
         return false;
     }
     let key = def.cvar.to_ascii_lowercase();
-    let before = scope.edit.overrides.get(&key).cloned();
+    let before = mod_profile_value_info(scope, def);
     let baseline = mod_option_baseline_raw(scope, def);
-    if new_value == baseline.trim() {
+    if let Some(saved) = mod_saved_profile_value(scope, def)
+        && catalog::values_equivalent(&saved, new_value)
+    {
         scope.edit.overrides.remove(&key);
+    } else if catalog::values_equivalent(new_value, &baseline) {
+        scope.edit.overrides.remove(&key);
+        if !scope.is_global {
+            clear_saved_profile_cvar(scope, &key);
+        }
     } else {
         scope
             .edit
             .overrides
             .insert(key.clone(), new_value.to_string());
     }
-    before != scope.edit.overrides.get(&key).cloned()
+    let after = mod_profile_value_info(scope, def);
+    before != after
 }
 
 fn set_mod_flag_value(scope: &mut OptionsScope, def: &ModOptionDef, on: bool) -> bool {
@@ -1765,14 +1891,11 @@ fn set_mod_flag_value(scope: &mut OptionsScope, def: &ModOptionDef, on: bool) ->
     }
     let key = def.cvar.to_ascii_lowercase();
     let baseline_raw = mod_option_baseline_raw(scope, def);
-    let current_raw = scope
-        .edit
-        .overrides
-        .get(&key)
-        .cloned()
+    let before_info = mod_profile_value_info(scope, def);
+    let current_raw = before_info
+        .as_ref()
+        .map(|v| v.value.clone())
         .unwrap_or_else(|| baseline_raw.clone());
-    let before_on = mod_flag_bit(&current_raw, bit);
-    let before_override = scope.edit.overrides.get(&key).cloned();
     let mask = 1i64 << bit;
     let mut number = parse_mod_int(&current_raw);
     if on {
@@ -1783,10 +1906,14 @@ fn set_mod_flag_value(scope: &mut OptionsScope, def: &ModOptionDef, on: bool) ->
     let baseline_number = parse_mod_int(&baseline_raw);
     if number == baseline_number {
         scope.edit.overrides.remove(&key);
+        if !scope.is_global {
+            clear_saved_profile_cvar(scope, &key);
+        }
     } else {
         scope.edit.overrides.insert(key.clone(), number.to_string());
     }
-    before_on != on || before_override != scope.edit.overrides.get(&key).cloned()
+    let after = mod_profile_value_info(scope, def);
+    before_info != after
 }
 
 fn reset_mod_option(scope: &mut OptionsScope, def: &ModOptionDef) -> bool {
@@ -1798,7 +1925,11 @@ fn reset_mod_option(scope: &mut OptionsScope, def: &ModOptionDef) -> bool {
         return set_mod_flag_value(scope, def, baseline_on);
     }
     let key = def.cvar.to_ascii_lowercase();
-    scope.edit.overrides.remove(&key).is_some()
+    let mut changed = scope.edit.overrides.remove(&key).is_some();
+    if !scope.is_global {
+        changed |= clear_saved_profile_cvar(scope, &key);
+    }
+    changed
 }
 
 fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiState) -> bool {
@@ -1831,7 +1962,7 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
         ui.add(
             Label::new(
                 RichText::new(
-                    "Custom options declared by the enabled WADs and mods in this profile. WADlock reads CVARINFO (names, types, defaults), MENUDEF (labels, choices, sliders, flag toggles and menu pages) and LANGUAGE (text/tooltips) inside enabled PK3/ZIP and WAD files automatically, so these options are available before UZDoom has ever saved them to its config. Edits are passed at launch as +cvar value overrides and never rewrite the mod or your ini file.",
+                    "Custom options declared by the enabled WADs and mods in this profile. WADlock reads CVARINFO (names, types, defaults), MENUDEF (labels, choices, sliders, flag toggles and menu pages) and LANGUAGE (text/tooltips) inside enabled PK3/ZIP and WAD files automatically, so these options are available before UZDoom has ever saved them to its config. Edits are passed at launch as +cvar value overrides; values saved by UZDoom in-game appear as In-game profile values, and Reset clears the saved game-section entry too. Mod files are never modified.",
                 )
                 .font(theme::body(13.0))
                 .color(TEXT_MUTED),
@@ -2035,6 +2166,8 @@ fn mod_option_row(ui: &mut Ui, scope: &mut OptionsScope, def: &ModOptionDef) -> 
 
 fn mod_option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &ModOptionDef) -> bool {
     let modified = mod_option_modified(scope, def);
+    let value_info = mod_profile_value_info(scope, def);
+    let in_game = value_info.as_ref().is_some_and(|v| v.in_game);
     let (baseline_raw, baseline_source) = mod_baseline_info(scope, def);
     let baseline_word = baseline_label(scope, baseline_source);
     let info_line = if let Some(bit) = def.flag_bit {
@@ -2053,13 +2186,15 @@ fn mod_option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &ModOptionDef
             mod_baseline_note(scope, def, &baseline_raw, baseline_source)
         )
     };
-    let pill_label = if !scope.is_global && scope.inherit_global {
+    let pill_label = if in_game {
+        "In-game"
+    } else if !scope.is_global && scope.inherit_global {
         "Profile override"
     } else {
         "Override"
     };
     let desc = def.desc.trim().to_string();
-    let control_w: f32 = 304.0;
+    let control_w = scope_control_width(scope);
     let avail = ui.available_width();
     let stacked = avail < 610.0;
     let mut changed = false;
@@ -2162,11 +2297,7 @@ fn mod_control_and_reset(
         }
     } else {
         let (baseline, source) = mod_baseline_info(scope, def);
-        let current = scope
-            .edit
-            .overrides
-            .get(&def.cvar.to_ascii_lowercase())
-            .cloned();
+        let current = mod_profile_value_info(scope, def).map(|v| v.value);
         changed |= mod_value_control(
             ui,
             scope,
@@ -2195,11 +2326,7 @@ fn mod_control_and_reset(
                 mod_baseline_note(scope, def, &baseline, source)
             )
         };
-        if ui
-            .add(IconBtn::ghost(Icon::Close).size(28.0).icon_scale(0.42))
-            .on_hover_text(reset_tip)
-            .clicked()
-        {
+        if reset_button(ui, scope, &reset_tip) {
             changed |= reset_mod_option(scope, def);
         }
     }
@@ -2388,14 +2515,43 @@ fn wad_total_count(scope: &OptionsScope) -> usize {
     scope.wad_cvars.len() + custom_overrides(scope).len()
 }
 
+fn wad_option_modified(scope: &OptionsScope, cvar: &WadCvar) -> bool {
+    if scope.is_global {
+        return scope.edit.overrides.contains_key(&cvar.cvar);
+    }
+    if let Some(def) = catalog::catalog().option(&cvar.cvar) {
+        return profile_value_info(
+            scope,
+            &cvar.cvar,
+            Some(def),
+            catalog::managed_field(&cvar.cvar),
+        )
+        .is_some();
+    }
+    if scope.inherit_global
+        && let Some(global) = &scope.global
+        && let Some(global_value) = global.overrides.get(&cvar.cvar)
+    {
+        return scope.edit.overrides.contains_key(&cvar.cvar)
+            || !catalog::values_equivalent(&cvar.value, global_value);
+    }
+    scope.edit.overrides.contains_key(&cvar.cvar)
+}
+
 fn wad_changed_count(scope: &OptionsScope) -> usize {
     let cat = catalog::catalog();
-    scope
+    let dynamic_changed = scope
+        .wad_cvars
+        .iter()
+        .filter(|w| wad_option_modified(scope, w))
+        .count();
+    let extra_custom = scope
         .edit
         .overrides
         .keys()
-        .filter(|key| !cat.has_cvar(key))
-        .count()
+        .filter(|key| !cat.has_cvar(key) && !scope.wad_cvars.iter().any(|w| w.cvar == **key))
+        .count();
+    dynamic_changed + extra_custom
 }
 
 fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiState) -> bool {
@@ -2404,10 +2560,9 @@ fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiStat
     let cat = catalog::catalog();
     let dynamic_keys: HashSet<&str> = scope.wad_cvars.iter().map(|w| w.cvar.as_str()).collect();
     let dynamic_changed = scope
-        .edit
-        .overrides
-        .keys()
-        .filter(|key| dynamic_keys.contains(key.as_str()))
+        .wad_cvars
+        .iter()
+        .filter(|w| wad_option_modified(scope, w))
         .count();
     let custom_changed = scope
         .edit
@@ -2455,7 +2610,7 @@ fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiStat
         ui.add(
             Label::new(
                 RichText::new(
-                    "UZDoom saves per-game, per-WAD and per-mod cvars in game sections of its config (for example [Doom.Player], [Doom.Player.Mod] and [Doom.ConsoleVariables]). Every option UZDoom has saved in those sections for this scope is listed below, and matching engine options show those saved values as their Game baseline. Editing one adds a launch override (+cvar value), and resetting removes the override so the saved config value applies again; WADlock never rewrites these ini sections. In-game menu changes appear here after UZDoom saves its config.",
+                    "UZDoom saves per-game, per-WAD and per-mod cvars in game sections of its config (for example [Doom.Player], [Doom.Player.Mod] and [Doom.ConsoleVariables]). Every option UZDoom has saved in those sections for this scope is listed below. Matching engine options keep Global/Default as their baseline; a non-default value saved by UZDoom is shown as an In-game profile value that overrides Global. Editing one adds a launch override (+cvar value). Resetting removes the override and clears that cvar from this game's saved config sections so the Global/Default baseline applies again. In-game menu changes appear here after UZDoom saves its config.",
                 )
                 .font(theme::body(12.5))
                 .color(TEXT_MUTED),
@@ -2492,7 +2647,7 @@ fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiStat
     let filtered_wad: Vec<WadCvar> = scope
         .wad_cvars
         .iter()
-        .filter(|w| !opt_ui.modified_only || scope.edit.overrides.contains_key(&w.cvar))
+        .filter(|w| !opt_ui.modified_only || wad_option_modified(scope, w))
         .cloned()
         .collect();
     if !filtered_wad.is_empty() {
@@ -2560,9 +2715,13 @@ fn render_wad_option_list(ui: &mut Ui, scope: &mut OptionsScope, wad_cvars: &[Wa
 fn wad_option_row(ui: &mut Ui, scope: &mut OptionsScope, cvar: &WadCvar) -> bool {
     ui.push_id(("wad-row", cvar.cvar.as_str()), |ui| {
         let mut changed = false;
-        let override_value = scope.edit.overrides.get(&cvar.cvar).cloned();
-        let modified = override_value.is_some();
-        let inherited = if scope.inherit_global {
+        let def = if scope.is_global {
+            None
+        } else {
+            catalog::catalog().option(&cvar.cvar)
+        };
+        let managed = catalog::managed_field(&cvar.cvar);
+        let inherited = if !scope.is_global && scope.inherit_global {
             scope
                 .global
                 .as_ref()
@@ -2570,36 +2729,73 @@ fn wad_option_row(ui: &mut Ui, scope: &mut OptionsScope, cvar: &WadCvar) -> bool
         } else {
             None
         };
-        let baseline = inherited.clone().unwrap_or_else(|| cvar.value.clone());
-        let current = override_value
-            .clone()
-            .or_else(|| Some(baseline.clone()))
-            .unwrap_or_default();
-        let baseline_source = if inherited.is_some() {
-            BaselineSource::InheritedGlobal
-        } else {
-            BaselineSource::InGame
-        };
-        let reset_word = baseline_label(scope, baseline_source);
-        let baseline_note = if let Some(global_value) = &inherited {
-            format!(
+        let has_known_baseline = def.is_some() || inherited.is_some();
+        let (baseline, baseline_source, baseline_note) = if let Some(def) = def {
+            let (baseline_opt, source) = baseline_info(scope, &cvar.cvar, Some(def), None);
+            let label = baseline_label(scope, source);
+            let note = format!(
+                "{}  ·  [{}]",
+                format_reset_note(label, Some(def), &baseline_opt),
+                cvar.section
+            );
+            (baseline_opt.unwrap_or_default(), source, note)
+        } else if let Some(global_value) = &inherited {
+            let note = format!(
                 "{}: {}  ·  global override  ·  [{}]",
-                reset_word,
+                baseline_label(scope, BaselineSource::InheritedGlobal),
                 truncate(global_value, 28),
                 cvar.section
-            )
+            );
+            (global_value.clone(), BaselineSource::InheritedGlobal, note)
         } else {
-            format!(
+            let note = format!(
                 "{}: {}  ·  saved in [{}]",
-                reset_word,
+                baseline_label(scope, BaselineSource::SavedConfig),
                 truncate(&cvar.value, 28),
                 cvar.section
-            )
+            );
+            (cvar.value.clone(), BaselineSource::SavedConfig, note)
         };
-        let control_w: f32 = 304.0;
+        let _ = baseline_source;
+        let value_info = if let Some(def) = def {
+            profile_value_info(scope, &cvar.cvar, Some(def), managed)
+        } else if has_known_baseline {
+            if let Some(explicit) = scope.edit.overrides.get(&cvar.cvar).cloned() {
+                Some(ProfileValue {
+                    value: explicit,
+                    in_game: false,
+                })
+            } else if !catalog::values_equivalent(&cvar.value, &baseline) {
+                Some(ProfileValue {
+                    value: cvar.value.clone(),
+                    in_game: true,
+                })
+            } else {
+                None
+            }
+        } else {
+            scope
+                .edit
+                .overrides
+                .get(&cvar.cvar)
+                .cloned()
+                .map(|value| ProfileValue {
+                    value,
+                    in_game: false,
+                })
+        };
+        let modified = value_info.is_some();
+        let in_game = value_info.as_ref().is_some_and(|v| v.in_game);
+        let current = value_info
+            .as_ref()
+            .map(|v| v.value.clone())
+            .unwrap_or_else(|| baseline.clone());
+        let control_w = scope_control_width(scope);
         let avail = ui.available_width();
         let stacked = avail < 610.0;
-        let override_pill = if !scope.is_global && scope.inherit_global {
+        let override_pill = if in_game {
+            "In-game"
+        } else if !scope.is_global && scope.inherit_global {
             "Profile override"
         } else {
             "Override"
@@ -2628,6 +2824,7 @@ fn wad_option_row(ui: &mut Ui, scope: &mut OptionsScope, cvar: &WadCvar) -> bool
                 .wrap(),
             );
         };
+        let baseline_for_edit = baseline.clone();
         let mut control_block = |ui: &mut Ui| {
             let mut text = current.clone();
             let desired = (control_w - 42.0).clamp(150.0, 246.0);
@@ -2641,22 +2838,28 @@ fn wad_option_row(ui: &mut Ui, scope: &mut OptionsScope, cvar: &WadCvar) -> bool
             if resp.changed() {
                 let new_value = text.trim();
                 if validate_cvar_value(new_value) {
-                    let key = cvar.cvar.clone();
-                    if new_value == cvar.value && inherited.is_none() {
-                        changed |= scope.edit.overrides.remove(&key).is_some();
+                    if has_known_baseline {
+                        changed |= set_option_value(scope, &cvar.cvar, new_value);
                     } else {
-                        let previous = scope.edit.overrides.insert(key, new_value.to_string());
-                        changed |= previous.as_deref() != Some(new_value);
+                        let key = cvar.cvar.clone();
+                        if catalog::values_equivalent(&baseline_for_edit, new_value) {
+                            changed |= scope.edit.overrides.remove(&key).is_some();
+                        } else {
+                            let previous = scope.edit.overrides.insert(key, new_value.to_string());
+                            changed |= previous.as_deref() != Some(new_value);
+                        }
                     }
                 }
             }
-            if modified
-                && ui
-                    .add(IconBtn::ghost(Icon::Close).size(28.0).icon_scale(0.42))
-                    .on_hover_text(format!("Remove override and use {}", baseline_note))
-                    .clicked()
-            {
-                changed |= scope.edit.overrides.remove(&cvar.cvar).is_some();
+            if modified {
+                let tooltip = format!("Reset to {}", baseline_note);
+                if reset_button(ui, scope, &tooltip) {
+                    if has_known_baseline {
+                        changed |= reset_option(scope, &cvar.cvar);
+                    } else {
+                        changed |= scope.edit.overrides.remove(&cvar.cvar).is_some();
+                    }
+                }
             }
         };
         if stacked {
@@ -3004,6 +3207,7 @@ fn effective_in_settings(
 
 /// Value shown in the control: override if present, otherwise the quick-settings
 /// field, otherwise the scope's baseline.
+#[cfg(test)]
 fn current_value(
     settings: &GameSettings,
     cvar: &str,
@@ -3014,6 +3218,7 @@ fn current_value(
 
 /// Whether the option is overridden in this scope (explicit quick setting or
 /// generic override).
+#[cfg(test)]
 fn row_modified(settings: &GameSettings, cvar: &str, managed: Option<ManagedField>) -> bool {
     let key = cvar.to_ascii_lowercase();
     if settings.overrides.contains_key(&key) {
@@ -3031,66 +3236,170 @@ fn row_modified(settings: &GameSettings, cvar: &str, managed: Option<ManagedFiel
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BaselineSource {
-    /// Explicit WADlock global default inherited by a profile.
+    /// Explicit WADlock global default (or UZDoom global config value that
+    /// differs from the engine default) inherited by a profile.
     InheritedGlobal,
-    /// Value saved by UZDoom in its config (for example from its in-game menu).
-    InGame,
+    /// Value saved by UZDoom in `[GlobalSettings]` on the Global defaults
+    /// screen (or a non-inheriting profile's own config).
+    UzdoomGlobal,
     /// Bundled UZDoom engine default or WADlock scope default.
     EngineDefault,
-    /// Mod-declared CVARINFO default when no override or saved config exists.
+    /// Mod-declared CVARINFO default.
     ModDefault,
+    /// Fallback saved config value for unknown custom/mod cvars.
+    SavedConfig,
 }
 
-/// Human-readable prefix for a baseline note. Saved config values are labelled
-/// "In-game" on profiles so they are not confused with global defaults.
-fn baseline_label(scope: &OptionsScope, source: BaselineSource) -> &'static str {
+/// Human-readable prefix for a baseline note.
+fn baseline_label(_scope: &OptionsScope, source: BaselineSource) -> &'static str {
     match source {
-        // Global = inherited from WADlock's Global defaults; Game = value
-        // saved by UZDoom in the profile's config (including in-game menus);
-        // Default = stock UZDoom/mod default.
         BaselineSource::InheritedGlobal => "Global",
-        BaselineSource::InGame => {
-            if scope.is_global {
-                "UZDoom"
-            } else {
-                "Game"
-            }
-        }
+        BaselineSource::SavedConfig => "Config",
+        BaselineSource::UzdoomGlobal => "UZDoom",
         BaselineSource::EngineDefault | BaselineSource::ModDefault => "Default",
     }
 }
 
-/// Reset target and where it came from: inherited global value when layering,
-/// then the value UZDoom saved in its config (including changes made in the
-/// in-game menu), then the saved WAD/mod entry or engine default.
+/// A profile-specific value that overrides the Global/engine baseline. It was
+/// either edited in WADlock (`in_game == false`) or saved by UZDoom from its
+/// in-game menu (`in_game == true`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProfileValue {
+    value: String,
+    in_game: bool,
+}
+
+fn engine_default(def: Option<&OptionDef>) -> Option<String> {
+    def.and_then(|d| {
+        if d.default.is_empty() {
+            None
+        } else {
+            Some(d.default.clone())
+        }
+    })
+}
+
+fn matches_engine_default(saved: &str, def: Option<&OptionDef>) -> bool {
+    def.is_some_and(|d| !d.default.is_empty() && catalog::values_equivalent(saved, &d.default))
+}
+
+/// Value UZDoom saved in this profile's game/mod sections when it differs from
+/// the stock engine/mod default. Archive entries equal to the engine default
+/// are ignored so untouched ini defaults never mask a global default.
+fn saved_profile_value(
+    scope: &OptionsScope,
+    cvar: &str,
+    def: Option<&OptionDef>,
+) -> Option<String> {
+    if scope.is_global {
+        return None;
+    }
+    let prefix = scope.game_prefix.as_deref()?;
+    let saved = catalog::ini_game_value(&scope.ini, Some(prefix), cvar)?;
+    let saved = saved.trim();
+    if saved.is_empty() || matches_engine_default(saved, def) {
+        return None;
+    }
+    // A saved copy that equals the inherited Global baseline is not a custom
+    // profile value (UZDoom archives the value passed at launch there).
+    if let Some(baseline) = baseline_info(scope, cvar, def, None).0
+        && catalog::values_equivalent(saved, &baseline)
+    {
+        return None;
+    }
+    Some(saved.to_string())
+}
+
+/// The profile's own value (explicit WADlock override/quick field, else a
+/// non-default value saved by UZDoom in-game). `None` means inherit the
+/// scope baseline. On the Global defaults screen only explicit edits count.
+fn profile_value_info(
+    scope: &OptionsScope,
+    cvar: &str,
+    def: Option<&OptionDef>,
+    managed: Option<ManagedField>,
+) -> Option<ProfileValue> {
+    if let Some(value) = effective_in_settings(&scope.edit, cvar, managed) {
+        return Some(ProfileValue {
+            value,
+            in_game: false,
+        });
+    }
+    saved_profile_value(scope, cvar, def).map(|value| ProfileValue {
+        value,
+        in_game: true,
+    })
+}
+
+fn option_modified(scope: &OptionsScope, cvar: &str, def: Option<&OptionDef>) -> bool {
+    profile_value_info(scope, cvar, def, catalog::managed_field(cvar)).is_some()
+}
+
 fn baseline_info(
     scope: &OptionsScope,
     cvar: &str,
     def: Option<&OptionDef>,
     wad: Option<&WadCvar>,
 ) -> (Option<String>, BaselineSource) {
+    let managed = catalog::managed_field(cvar);
+    if scope.is_global {
+        if let Some(saved) = catalog::ini_global_value(&scope.ini, cvar) {
+            let source = if matches_engine_default(&saved, def) {
+                BaselineSource::EngineDefault
+            } else {
+                BaselineSource::UzdoomGlobal
+            };
+            return (Some(saved), source);
+        }
+        if def.is_none()
+            && let Some(wad) = wad
+        {
+            return (Some(wad.value.clone()), BaselineSource::SavedConfig);
+        }
+        return (engine_default(def), BaselineSource::EngineDefault);
+    }
+
     if scope.inherit_global
         && let Some(global) = &scope.global
-        && let Some(value) = effective_in_settings(global, cvar, catalog::managed_field(cvar))
     {
-        return (Some(value), BaselineSource::InheritedGlobal);
-    }
-    if let Some(saved) = catalog::ini_baseline(&scope.ini, scope.game_prefix.as_deref(), cvar) {
-        return (Some(saved), BaselineSource::InGame);
-    }
-    if let Some(wad) = wad {
-        return (Some(wad.value.clone()), BaselineSource::InGame);
-    }
-    let value = def.and_then(|d| {
-        if d.default.is_empty() {
-            None
-        } else {
-            Some(d.default.clone())
+        if let Some(value) = effective_in_settings(global, cvar, managed) {
+            return (Some(value), BaselineSource::InheritedGlobal);
         }
-    });
-    (value, BaselineSource::EngineDefault)
+        if let Some(saved) = catalog::ini_global_value(&scope.global_ini, cvar) {
+            let source = if matches_engine_default(&saved, def) {
+                BaselineSource::EngineDefault
+            } else {
+                BaselineSource::InheritedGlobal
+            };
+            return (Some(saved), source);
+        }
+        if def.is_none()
+            && let Some(wad) = wad
+        {
+            return (Some(wad.value.clone()), BaselineSource::SavedConfig);
+        }
+        return (engine_default(def), BaselineSource::EngineDefault);
+    }
+
+    // Profile that does not inherit WADlock global settings: UZDoom's own
+    // saved global config or the stock engine default is the baseline.
+    if let Some(saved) = catalog::ini_global_value(&scope.ini, cvar) {
+        let source = if matches_engine_default(&saved, def) {
+            BaselineSource::EngineDefault
+        } else {
+            BaselineSource::UzdoomGlobal
+        };
+        return (Some(saved), source);
+    }
+    if def.is_none()
+        && let Some(wad) = wad
+    {
+        return (Some(wad.value.clone()), BaselineSource::SavedConfig);
+    }
+    (engine_default(def), BaselineSource::EngineDefault)
 }
 
+#[cfg(test)]
 fn baseline_value(
     scope: &OptionsScope,
     cvar: &str,
@@ -3134,11 +3443,12 @@ fn format_reset_note(label: &str, def: Option<&OptionDef>, baseline: &Option<Str
 fn set_option_value(scope: &mut OptionsScope, cvar: &str, value: &str) -> bool {
     let key = cvar.to_ascii_lowercase();
     let managed = catalog::managed_field(&key);
+    let def = catalog::catalog().option(&key);
     let new_value = value.trim().to_string();
     if managed.is_none() && !validate_cvar_value(&new_value) {
         return false;
     }
-    let before = current_value(&scope.edit, &key, managed);
+    let before = profile_value_info(scope, &key, def, managed);
 
     if let Some(field) = managed {
         match field {
@@ -3234,31 +3544,44 @@ fn set_option_value(scope: &mut OptionsScope, cvar: &str, value: &str) -> bool {
                 scope.edit.overrides.remove(&key);
             }
         }
-        let after = current_value(&scope.edit, &key, managed);
+        let after = profile_value_info(scope, &key, def, managed);
         return before != after;
     }
 
-    // Generic override. If the new value matches the reset baseline, drop the
-    // override so the option shows as inherited/default again.
-    let def = catalog::catalog().option(&key);
-    // Catalog options resolve their baseline from the parsed ini with the
-    // scope's game prefix (or GlobalSettings for Global defaults); only
-    // non-catalog cvars fall back to the generic WAD/mod section list.
+    // If the typed value equals a non-default in-game value, just drop the
+    // explicit profile override and let the In-game value take over again.
+    if let Some(saved) = saved_profile_value(scope, &key, def)
+        && catalog::values_equivalent(&saved, &new_value)
+    {
+        return scope.edit.overrides.remove(&key).is_some();
+    }
+    // Generic override. If the new value matches the Global/engine baseline,
+    // drop the profile override and any saved in-game value so the baseline
+    // applies again (this also makes typing the baseline behave like reset).
     let wad = if def.is_none() {
         scope.wad_cvars.iter().find(|w| w.cvar == key)
     } else {
         None
     };
-    let baseline = baseline_value(scope, &key, def, wad);
-    if baseline.as_deref() == Some(new_value.as_str()) {
-        return scope.edit.overrides.remove(&key).is_some();
+    let baseline = baseline_info(scope, &key, def, wad).0;
+    if baseline
+        .as_deref()
+        .is_some_and(|b| catalog::values_equivalent(b, &new_value))
+    {
+        let mut cleared = scope.edit.overrides.remove(&key).is_some();
+        if !scope.is_global {
+            cleared |= clear_saved_profile_cvar(scope, &key);
+        }
+        return cleared;
     }
     scope.edit.overrides.insert(key, new_value);
-    let after = current_value(&scope.edit, cvar, managed);
+    let after = profile_value_info(scope, cvar, def, managed);
     before != after
 }
 
-/// Reset an option to its scope baseline.
+/// Reset a profile option to its Global/engine baseline: remove the WADlock
+/// override and clear any saved in-game value from the profile's UZDoom game
+/// sections.
 fn reset_option(scope: &mut OptionsScope, cvar: &str) -> bool {
     let key = cvar.to_ascii_lowercase();
     let managed = catalog::managed_field(&key);
@@ -3269,6 +3592,10 @@ fn reset_option(scope: &mut OptionsScope, cvar: &str) -> bool {
             changed |= scope.edit.height.take().is_some();
             changed |= scope.edit.overrides.remove("vid_defwidth").is_some();
             changed |= scope.edit.overrides.remove("vid_defheight").is_some();
+            if !scope.is_global {
+                changed |= clear_saved_profile_cvar(scope, "vid_defwidth");
+                changed |= clear_saved_profile_cvar(scope, "vid_defheight");
+            }
         }
         Some(ManagedField::Fullscreen) => changed |= scope.edit.fullscreen.take().is_some(),
         Some(ManagedField::Vsync) => changed |= scope.edit.vsync.take().is_some(),
@@ -3282,6 +3609,9 @@ fn reset_option(scope: &mut OptionsScope, cvar: &str) -> bool {
         None => {}
     }
     changed |= scope.edit.overrides.remove(&key).is_some();
+    if !scope.is_global {
+        changed |= clear_saved_profile_cvar(scope, &key);
+    }
     changed
 }
 
@@ -3311,7 +3641,7 @@ fn total_changed_count(scope: &OptionsScope) -> usize {
     let catalog_changed = cat
         .options
         .iter()
-        .filter(|def| row_modified(&scope.edit, &def.cvar, catalog::managed_field(&def.cvar)))
+        .filter(|def| option_modified(scope, &def.cvar, Some(def)))
         .count();
     let other_overrides = scope
         .edit
@@ -3338,6 +3668,8 @@ mod tests {
             config_name: String::new(),
             ini: IniValues::default(),
             game_prefix: None,
+            global_ini: IniValues::default(),
+            can_clear_saved_config: false,
             wad_cvars: Vec::new(),
             mod_options: Vec::new(),
             mod_options_loading: false,
@@ -3356,6 +3688,8 @@ mod tests {
             config_name: String::new(),
             ini: IniValues::default(),
             game_prefix: None,
+            global_ini: IniValues::default(),
+            can_clear_saved_config: false,
             wad_cvars: Vec::new(),
             mod_options: Vec::new(),
             mod_options_loading: false,
@@ -3386,21 +3720,23 @@ mod tests {
     }
 
     #[test]
-    fn baseline_labels_distinguish_global_from_game_values() {
+    fn baseline_labels_keep_global_as_baseline_and_in_game_as_profile_value() {
         let cat = catalog::catalog();
         let fov = cat.option("fov").unwrap();
         let ini = IniValues::parse("[Doom.Player]\nfov=105\n");
         let mut profile = scope(None);
         profile.game_prefix = Some("doom".into());
         profile.ini = ini.clone();
+        // No global override -> engine default is the baseline; the in-game
+        // value is a profile-level value that overrides it.
         let (value, source) = baseline_info(&profile, "fov", Some(fov), None);
-        assert_eq!(value.as_deref(), Some("105"));
-        assert_eq!(baseline_label(&profile, source), "Game");
-        assert_eq!(
-            format_reset_note(baseline_label(&profile, source), Some(fov), &value),
-            "Game: 105"
-        );
-        // Inherited global defaults remain labelled Inherit.
+        assert_eq!(value.as_deref(), Some("90"));
+        assert_eq!(baseline_label(&profile, source), "Default");
+        let info = profile_value_info(&profile, "fov", Some(fov), None).unwrap();
+        assert_eq!(info.value, "105");
+        assert!(info.in_game);
+        // Inherited global defaults stay the baseline; the in-game value still
+        // overrides Global until reset.
         let mut global = GameSettings::default();
         global.overrides.insert("fov".into(), "120".into());
         let mut inherited = scope(Some(global));
@@ -3409,16 +3745,25 @@ mod tests {
         let (value, source) = baseline_info(&inherited, "fov", Some(fov), None);
         assert_eq!(value.as_deref(), Some("120"));
         assert_eq!(baseline_label(&inherited, source), "Global");
-        // Global scope saved GlobalSettings values use a distinct label.
+        let info = profile_value_info(&inherited, "fov", Some(fov), None).unwrap();
+        assert_eq!(info.value, "105");
+        assert!(info.in_game);
+        // Global scope reads only [GlobalSettings]; saved game sections are
+        // never a baseline there.
         let mut g = global_scope();
-        g.ini = ini;
-        let (value, source) = baseline_info(&g, "fov", Some(fov), None);
+        g.ini = IniValues::parse("[GlobalSettings]\ngl_texture_filter=0\n[Doom.Player]\nfov=105\n");
+        let fov_full = cat.option("fov").unwrap();
+        let filter = cat.option("gl_texture_filter").unwrap();
+        let (value, source) = baseline_info(&g, "fov", Some(fov_full), None);
         assert_eq!(value.as_deref(), Some("90"));
         assert_eq!(baseline_label(&g, source), "Default");
+        let (value, source) = baseline_info(&g, "gl_texture_filter", Some(filter), None);
+        assert_eq!(value.as_deref(), Some("0"));
+        assert_eq!(baseline_label(&g, source), "UZDoom");
     }
 
     #[test]
-    fn saved_uzdoom_config_values_sync_catalog_baselines() {
+    fn saved_in_game_values_sync_as_profile_overrides_not_baselines() {
         let mut s = scope(None);
         s.game_prefix = Some("doom".to_string());
         s.ini = IniValues::parse(
@@ -3426,31 +3771,56 @@ mod tests {
         );
         let cat = catalog::catalog();
         let baseline = |key: &str| baseline_value(&s, key, cat.option(key), None);
-        assert_eq!(baseline("fov").as_deref(), Some("105"));
-        assert_eq!(baseline("hud_scalefactor").as_deref(), Some("0.6"));
-        assert_eq!(baseline("screenblocks").as_deref(), Some("11"));
+        // Baselines are engine/GlobalSettings values, never the game's saved
+        // in-game changes.
+        assert_eq!(baseline("fov").as_deref(), Some("90"));
+        assert_eq!(baseline("hud_scalefactor").as_deref(), Some("1"));
+        assert_eq!(baseline("screenblocks").as_deref(), Some("10"));
         assert_eq!(baseline("gl_texture_filter").as_deref(), Some("0"));
         assert_eq!(baseline("vid_vsync").as_deref(), Some("true"));
-        // Unset cvars still fall back to the bundled engine default.
         assert_eq!(baseline("autoaim").as_deref(), Some("35"));
+        // In-game changes appear as profile values and mark the option changed.
+        let fov = cat.option("fov").unwrap();
+        let info = profile_value_info(&s, "fov", Some(fov), None).unwrap();
+        assert_eq!(info.value, "105");
+        assert!(info.in_game);
+        assert!(option_modified(&s, "fov", Some(fov)));
+        let hud = cat.option("hud_scalefactor").unwrap();
+        let info = profile_value_info(&s, "hud_scalefactor", Some(hud), None).unwrap();
+        assert_eq!(info.value, "0.6");
+        assert!(info.in_game);
+        let screen = cat.option("screenblocks").unwrap();
+        let info = profile_value_info(&s, "screenblocks", Some(screen), None).unwrap();
+        assert_eq!(info.value, "11");
+        assert!(info.in_game);
         // Saved numeric booleans render with the option's own labels.
         let hud_show = cat.option("hud_showtimestat").unwrap();
         assert_eq!(display_value("0", Some(hud_show)), "Off");
-        // WADlock profile override wins; typing back to the saved value clears it.
+        // WADlock profile override wins; typing the in-game value back drops
+        // the explicit override and shows the In-game value again.
         assert!(set_option_value(&mut s, "fov", "110"));
-        assert_eq!(current_value(&s.edit, "fov", None).as_deref(), Some("110"));
+        let info = profile_value_info(&s, "fov", Some(fov), None).unwrap();
+        assert_eq!(info.value, "110");
+        assert!(!info.in_game);
         assert!(set_option_value(&mut s, "fov", "105"));
         assert!(!s.edit.overrides.contains_key("fov"));
-        // Inherited global WADlock overrides win over saved config values.
+        let info = profile_value_info(&s, "fov", Some(fov), None).unwrap();
+        assert_eq!(info.value, "105");
+        assert!(info.in_game);
+        // Inherited global WADlock overrides are the baseline, but the in-game
+        // profile value still overrules Global.
         let mut global = GameSettings::default();
         global.overrides.insert("fov".into(), "120".into());
         let mut inherited = scope(Some(global));
         inherited.game_prefix = Some("doom".to_string());
         inherited.ini = s.ini.clone();
         assert_eq!(
-            baseline_value(&inherited, "fov", cat.option("fov"), None).as_deref(),
+            baseline_value(&inherited, "fov", Some(fov), None).as_deref(),
             Some("120")
         );
+        let info = profile_value_info(&inherited, "fov", Some(fov), None).unwrap();
+        assert_eq!(info.value, "105");
+        assert!(info.in_game);
         // Global defaults scope reads only [GlobalSettings].
         let mut g = global_scope();
         g.ini = s.ini.clone();
@@ -3467,6 +3837,67 @@ mod tests {
         assert_eq!(
             baseline_value(&g, "fov", cat.option("fov"), None).as_deref(),
             Some("90")
+        );
+    }
+
+    #[test]
+    fn resetting_profile_option_clears_in_game_value_and_global_changes_do_not_touch_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("global.ini");
+        let ini_text = "[GlobalSettings]\ngl_texture_filter=0\n[Doom.Player]\nfov=105\nautoaim=0\n[Doom.ConsoleVariables]\nhud_scalefactor=0.6\n[Heretic.Player]\nfov=85\n";
+        std::fs::write(&path, ini_text).unwrap();
+        let mut global = GameSettings::default();
+        global.overrides.insert("fov".into(), "100".into());
+        let mut s = scope(Some(global));
+        s.game_prefix = Some("doom".into());
+        s.config_path = path.clone();
+        s.can_clear_saved_config = true;
+        s.ini = IniValues::parse(ini_text);
+        s.wad_cvars = catalog::wad_section_cvars(&s.ini, "doom");
+        let fov = catalog::catalog().option("fov").unwrap();
+        let info = profile_value_info(&s, "fov", Some(fov), None).unwrap();
+        assert_eq!(info.value, "105");
+        assert!(info.in_game);
+        // Changing the Global baseline leaves the in-game profile value alone.
+        s.global
+            .as_mut()
+            .unwrap()
+            .overrides
+            .insert("fov".into(), "110".into());
+        let (baseline, _) = baseline_info(&s, "fov", Some(fov), None);
+        assert_eq!(baseline.as_deref(), Some("110"));
+        let info = profile_value_info(&s, "fov", Some(fov), None).unwrap();
+        assert_eq!(info.value, "105");
+        assert!(info.in_game);
+        // Reset to Global removes the saved in-game value from the game
+        // sections only; GlobalSettings and other games stay untouched.
+        assert!(reset_option(&mut s, "fov"));
+        assert_eq!(
+            baseline_info(&s, "fov", Some(fov), None).0.as_deref(),
+            Some("110")
+        );
+        assert!(profile_value_info(&s, "fov", Some(fov), None).is_none());
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(!after.contains("fov=105"));
+        assert!(after.contains("[GlobalSettings]\ngl_texture_filter=0\n"));
+        assert!(after.contains("[Heretic.Player]\nfov=85\n"));
+        assert!(after.contains("hud_scalefactor=0.6\n"));
+        // Explicit profile override survives Global changes; reset returns to
+        // the current Global baseline.
+        assert!(set_option_value(&mut s, "fov", "107"));
+        s.global
+            .as_mut()
+            .unwrap()
+            .overrides
+            .insert("fov".into(), "120".into());
+        let info = profile_value_info(&s, "fov", Some(fov), None).unwrap();
+        assert_eq!(info.value, "107");
+        assert!(!info.in_game);
+        assert!(reset_option(&mut s, "fov"));
+        assert!(profile_value_info(&s, "fov", Some(fov), None).is_none());
+        assert_eq!(
+            baseline_info(&s, "fov", Some(fov), None).0.as_deref(),
+            Some("120")
         );
     }
 
@@ -3690,6 +4121,8 @@ mod mod_option_tests {
             config_name: String::new(),
             ini: IniValues::default(),
             game_prefix: None,
+            global_ini: IniValues::default(),
+            can_clear_saved_config: false,
             wad_cvars: Vec::new(),
             mod_options: Vec::new(),
             mod_options_loading: false,
@@ -3746,27 +4179,56 @@ mod mod_option_tests {
     }
 
     #[test]
-    fn mod_option_uses_saved_config_value_as_baseline() {
+    fn mod_in_game_saved_value_is_profile_value_over_mod_default() {
         let mut s = mod_scope(None);
-        s.wad_cvars.push(WadCvar {
-            cvar: "pb_cool".to_string(),
-            value: "5".to_string(),
-            section: "doom.player.mod".to_string(),
-            section_label: "Player · mod",
-        });
+        s.game_prefix = Some("doom".into());
+        s.ini = IniValues::parse("[Doom.Player.Mod]\npb_cool=5\n");
         let def = ModOptionDef {
             kind: OptionKind::Number,
             default: "1".to_string(),
             ..mod_def("pb_cool", None)
         };
-        assert_eq!(mod_option_baseline_raw(&s, &def), "5");
-        assert!(!set_mod_option_value(&mut s, &def, "5"));
+        assert_eq!(mod_option_baseline_raw(&s, &def), "1");
+        assert_eq!(baseline_label(&s, mod_baseline_info(&s, &def).1), "Default");
+        let info = mod_profile_value_info(&s, &def).unwrap();
+        assert_eq!(info.value, "5");
+        assert!(info.in_game);
+        assert!(mod_option_modified(&s, &def));
         assert!(set_mod_option_value(&mut s, &def, "7"));
         assert_eq!(
             s.edit.overrides.get("pb_cool").map(String::as_str),
             Some("7")
         );
-        assert!(s.edit.overrides.remove("pb_cool").is_some());
+        assert!(set_mod_option_value(&mut s, &def, "5"));
+        assert!(!s.edit.overrides.contains_key("pb_cool"));
+        let info = mod_profile_value_info(&s, &def).unwrap();
+        assert_eq!(info.value, "5");
+        assert!(info.in_game);
+    }
+
+    #[test]
+    fn resetting_mod_option_clears_saved_in_game_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("global.ini");
+        std::fs::write(&path, "[Doom.Player.Mod]\npb_cool=5\nother=1\n").unwrap();
+        let mut s = mod_scope(None);
+        s.game_prefix = Some("doom".into());
+        s.config_path = path.clone();
+        s.can_clear_saved_config = true;
+        s.ini = IniValues::parse("[Doom.Player.Mod]\npb_cool=5\nother=1\n");
+        s.wad_cvars = catalog::wad_section_cvars(&s.ini, "doom");
+        let def = ModOptionDef {
+            kind: OptionKind::Number,
+            default: "1".to_string(),
+            ..mod_def("pb_cool", None)
+        };
+        assert!(set_mod_option_value(&mut s, &def, "7"));
+        assert!(reset_mod_option(&mut s, &def));
+        assert!(mod_profile_value_info(&s, &def).is_none());
+        assert_eq!(mod_option_baseline_raw(&s, &def), "1");
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("pb_cool"));
+        assert!(text.contains("other=1\n"));
     }
 
     #[test]
@@ -3808,22 +4270,22 @@ mod mod_option_tests {
     }
 
     #[test]
-    fn mod_baseline_labels_distinguish_game_saved_and_mod_default() {
+    fn mod_baseline_labels_keep_global_and_default_not_saved_game_values() {
         let mut s = mod_scope(None);
+        s.game_prefix = Some("doom".into());
         let mut def = mod_def("pb_cool", None);
         def.default = "7".to_string();
         let (raw, source) = mod_baseline_info(&s, &def);
         assert_eq!(raw, "7");
         assert_eq!(baseline_label(&s, source), "Default");
-        s.wad_cvars.push(WadCvar {
-            cvar: "pb_cool".into(),
-            value: "9".into(),
-            section: "doom.player.mod".into(),
-            section_label: "Player · mod",
-        });
+        s.ini = IniValues::parse("[Doom.Player.Mod]\npb_cool=9\n");
+        // The saved value is a profile in-game value, not a baseline.
         let (raw, source) = mod_baseline_info(&s, &def);
-        assert_eq!(raw, "9");
-        assert_eq!(baseline_label(&s, source), "Game");
+        assert_eq!(raw, "7");
+        assert_eq!(baseline_label(&s, source), "Default");
+        let info = mod_profile_value_info(&s, &def).unwrap();
+        assert_eq!(info.value, "9");
+        assert!(info.in_game);
         let mut global = GameSettings::default();
         global.overrides.insert("pb_cool".into(), "5".into());
         s.inherit_global = true;
@@ -3831,6 +4293,9 @@ mod mod_option_tests {
         let (raw, source) = mod_baseline_info(&s, &def);
         assert_eq!(raw, "5");
         assert_eq!(baseline_label(&s, source), "Global");
+        let info = mod_profile_value_info(&s, &def).unwrap();
+        assert_eq!(info.value, "9");
+        assert!(info.in_game);
     }
 
     #[test]

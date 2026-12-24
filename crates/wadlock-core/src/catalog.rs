@@ -242,22 +242,91 @@ pub fn config_section_prefix(family: GameFamily) -> &'static str {
     }
 }
 
+/// Value saved by UZDoom in `[GlobalSettings]` for an archived cvar.
+pub fn ini_global_value(ini: &IniValues, cvar: &str) -> Option<String> {
+    ini.get("globalsettings", &cvar.to_ascii_lowercase())
+        .map(str::to_string)
+}
+
+/// Value saved by UZDoom in game/mod-specific sections for `prefix` (never
+/// `[GlobalSettings]`). Later-loaded sections win, matching the engine.
+pub fn ini_game_value(ini: &IniValues, prefix: Option<&str>, cvar: &str) -> Option<String> {
+    let prefix = prefix?.to_ascii_lowercase();
+    let key = cvar.to_ascii_lowercase();
+    let mut value = None;
+    for suffix in GAME_CVAR_SECTIONS {
+        let section = format!("{prefix}.{suffix}");
+        if let Some(found) = ini.get(&section, &key) {
+            value = Some(found.to_string());
+        }
+    }
+    value
+}
+
 /// Effective value of an archived cvar according to UZDoom's loading order:
 /// `[GlobalSettings]` first, then the game sections for `prefix` (which win).
 /// `prefix = None` reads only `[GlobalSettings]`.
 pub fn ini_baseline(ini: &IniValues, prefix: Option<&str>, cvar: &str) -> Option<String> {
-    let key = cvar.to_ascii_lowercase();
-    let mut value = ini.get("globalsettings", &key).map(str::to_string);
-    if let Some(prefix) = prefix {
-        let prefix = prefix.to_ascii_lowercase();
-        for suffix in GAME_CVAR_SECTIONS {
-            let section = format!("{prefix}.{suffix}");
-            if let Some(found) = ini.get(&section, &key) {
-                value = Some(found.to_string());
-            }
-        }
+    ini_game_value(ini, prefix, cvar).or_else(|| ini_global_value(ini, cvar))
+}
+
+/// UZDoom/catalog values are equivalent when they differ only in boolean or
+/// numeric spelling (`true`/`1`, `0.6`/`0.60`, case/whitespace).
+pub fn values_equivalent(a: &str, b: &str) -> bool {
+    let a = a.trim();
+    let b = b.trim();
+    if a.eq_ignore_ascii_case(b) {
+        return true;
     }
-    value
+    let bool_value = |raw: &str| match raw.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Some(true),
+        "false" | "0" | "no" | "off" => Some(false),
+        _ => None,
+    };
+    if let (Some(x), Some(y)) = (bool_value(a), bool_value(b)) {
+        return x == y;
+    }
+    if let (Ok(x), Ok(y)) = (a.parse::<f64>(), b.parse::<f64>()) {
+        return (x - y).abs() < 1e-9;
+    }
+    false
+}
+
+/// Remove `cvar` from the game-specific sections for `prefix` while leaving
+/// `[GlobalSettings]`, other games, comments and formatting untouched.
+pub fn remove_game_cvar_from_ini(text: &str, prefix: &str, cvar: &str) -> (String, bool) {
+    let prefix = prefix.trim().to_ascii_lowercase();
+    let key = cvar.trim().to_ascii_lowercase();
+    if prefix.is_empty() || key.is_empty() {
+        return (text.to_string(), false);
+    }
+    let game_sections: Vec<String> = GAME_CVAR_SECTIONS
+        .iter()
+        .map(|suffix| format!("{prefix}.{suffix}"))
+        .collect();
+    let mut current_section = String::new();
+    let mut changed = false;
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') && trimmed.len() >= 2 {
+            current_section = trimmed[1..trimmed.len() - 1].trim().to_ascii_lowercase();
+            out.push_str(line);
+            continue;
+        }
+        if game_sections.iter().any(|s| s == &current_section)
+            && !trimmed.is_empty()
+            && !trimmed.starts_with(';')
+            && !trimmed.starts_with('#')
+            && let Some((name, _)) = trimmed.split_once('=')
+            && name.trim().to_ascii_lowercase() == key
+        {
+            changed = true;
+            continue;
+        }
+        out.push_str(line);
+    }
+    (out, changed)
 }
 
 /// A cvar stored in one of a game's per-game/per-mod config sections.
@@ -495,6 +564,46 @@ mod tests {
         let run = cvars.iter().find(|c| c.cvar == "cl_run").unwrap();
         assert_eq!(run.value, "false");
         assert_eq!(run.section, "doom.configonlyvariables.mod");
+    }
+
+    #[test]
+    fn ini_global_and_game_values_are_separate() {
+        let ini = IniValues::parse(
+            "[GlobalSettings]\nfov=120\ngl_texture_filter=0\n[Doom.Player]\nfov=105\n[Doom.ConsoleVariables]\nhud_scalefactor=0.6\n",
+        );
+        assert_eq!(ini_global_value(&ini, "fov").as_deref(), Some("120"));
+        assert_eq!(
+            ini_global_value(&ini, "gl_texture_filter").as_deref(),
+            Some("0")
+        );
+        assert_eq!(
+            ini_game_value(&ini, Some("doom"), "fov").as_deref(),
+            Some("105")
+        );
+        assert_eq!(
+            ini_game_value(&ini, Some("doom"), "gl_texture_filter"),
+            None
+        );
+        assert_eq!(ini_game_value(&ini, None, "fov"), None);
+        assert!(values_equivalent("true", "1"));
+        assert!(values_equivalent("0.60", "0.6"));
+        assert!(!values_equivalent("105", "90"));
+    }
+
+    #[test]
+    fn remove_game_cvar_only_touches_target_game_sections() {
+        let text = "[GlobalSettings]\nfov=120\n[Doom.Player]\nfov=105\ncl_run=false\n[Doom.Player.Mod]\nfov=110\n[Heretic.Player]\nfov=85\n";
+        let (out, changed) = remove_game_cvar_from_ini(text, "doom", "FOV");
+        assert!(changed);
+        assert!(out.contains("[GlobalSettings]\nfov=120\n"));
+        assert!(out.contains("[Doom.Player]\ncl_run=false\n"));
+        assert!(out.contains("[Doom.Player.Mod]\n"));
+        assert!(out.contains("[Heretic.Player]\nfov=85\n"));
+        assert!(!out.contains("fov=105"));
+        assert!(!out.contains("fov=110"));
+        let (again, changed) = remove_game_cvar_from_ini(&out, "doom", "fov");
+        assert!(!changed);
+        assert_eq!(again, out);
     }
 
     #[test]
