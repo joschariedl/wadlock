@@ -1771,10 +1771,10 @@ impl WadlockApp {
             .or_else(|| profiles.first().cloned())
     }
 
-    /// Full-bleed banner artwork behind the active full-content view, scaled
-    /// like CSS `background-size: cover` and darkened so cards and text stay
-    /// readable. It is painted once over the whole central panel and remains
-    /// fixed while the view scrolls.
+    /// Faint monochrome banner backdrop behind the active full-content view.
+    /// The banner is center-cropped like CSS `background-size: cover` and spans
+    /// the entire central content panel, painted once and fixed while the view
+    /// scrolls so cards and text stay readable.
     fn paint_view_background(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let banner = match &self.view {
@@ -1790,16 +1790,16 @@ impl WadlockApp {
         let Some((path, seed)) = banner else {
             return;
         };
-        let texture = self.images.banner(&ctx, path.as_deref(), &seed, 0.0);
+        let texture = self.images.background_banner(&ctx, path.as_deref(), &seed);
         let rect = ui.max_rect();
-        // Keep the banner colours recognisable while the dark overlay keeps
-        // bright artwork from competing with foreground text and cards.
+        // Neutral near-transparent tint: the texture is desaturated already,
+        // so this stays monochrome and almost invisible behind cards and text.
         paint_cover_tinted(
             ui,
             rect,
             &texture,
             CornerRadius::ZERO,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 82),
+            Color32::from_rgba_unmultiplied(225, 238, 244, 22),
         );
     }
 

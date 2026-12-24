@@ -892,8 +892,8 @@ pub fn paint_cover(ui: &Ui, rect: Rect, texture: &TextureHandle, corner: impl In
     paint_cover_tinted(ui, rect, texture, corner, Color32::WHITE);
 }
 
-/// Paint a center-cropped cover with a tint/alpha multiplier, used for the
-/// darkened full-bleed page backgrounds.
+/// Paint a center-cropped cover with a tint/alpha multiplier, used for faint
+/// monochrome full-bleed page backgrounds.
 pub fn paint_cover_tinted(
     ui: &Ui,
     rect: Rect,
