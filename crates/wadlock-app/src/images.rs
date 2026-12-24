@@ -33,8 +33,6 @@ const SMOOTH_TEXTURE: TextureOptions = TextureOptions {
 enum CacheKey {
     /// Banner with a baked-in readability scrim (0 = none).
     Banner(PathBuf, u8),
-    /// Monochrome banner for the faint full-content page background.
-    BackgroundBanner(PathBuf),
     Icon(PathBuf),
 }
 
@@ -48,7 +46,6 @@ struct Slot {
 pub struct ImageCache {
     slots: HashMap<CacheKey, Slot>,
     banner_placeholders: HashMap<String, TextureHandle>,
-    background_placeholders: HashMap<String, TextureHandle>,
     icon_placeholders: HashMap<String, TextureHandle>,
 }
 
@@ -74,65 +71,6 @@ impl ImageCache {
             return handle;
         }
         self.placeholder(ctx, seed, true)
-    }
-
-    /// Desaturated banner texture for the very faint full-page background.
-    /// Missing files use a monochrome version of the generated placeholder.
-    pub fn background_banner(
-        &mut self,
-        ctx: &egui::Context,
-        path: Option<&Path>,
-        seed: &str,
-    ) -> TextureHandle {
-        if let Some(path) = path
-            && let Some(handle) = self.load_background_file(ctx, path)
-        {
-            return handle;
-        }
-        if let Some(handle) = self.background_placeholders.get(seed) {
-            return handle.clone();
-        }
-        let mut image = placeholder_banner(seed);
-        to_monochrome(&mut image);
-        let handle = ctx.load_texture(
-            format!("placeholder-background:{seed}"),
-            color_image(image),
-            SMOOTH_TEXTURE,
-        );
-        self.background_placeholders
-            .insert(seed.to_owned(), handle.clone());
-        handle
-    }
-
-    fn load_background_file(&mut self, ctx: &egui::Context, path: &Path) -> Option<TextureHandle> {
-        let meta = std::fs::metadata(path).ok()?;
-        if !meta.is_file() || meta.len() == 0 || meta.len() > 96 * 1024 * 1024 {
-            return None;
-        }
-        let key = CacheKey::BackgroundBanner(path.to_path_buf());
-        let modified = meta.modified().ok();
-        if let Some(slot) = self.slots.get(&key)
-            && slot.modified == modified
-            && slot.len == meta.len()
-        {
-            return Some(slot.texture.clone());
-        }
-        let mut rgba = decode(path, true)?;
-        to_monochrome(&mut rgba);
-        let mut name = String::from("background:");
-        name.push_str(&path.display().to_string());
-        name.push(':');
-        name.push_str(&self.slots.len().to_string());
-        let texture = ctx.load_texture(name, color_image(rgba), SMOOTH_TEXTURE);
-        self.slots.insert(
-            key,
-            Slot {
-                modified,
-                len: meta.len(),
-                texture: texture.clone(),
-            },
-        );
-        Some(texture)
     }
 
     pub fn icon(&mut self, ctx: &egui::Context, path: Option<&Path>, seed: &str) -> TextureHandle {
@@ -201,9 +139,6 @@ impl ImageCache {
         let color = color_image(rgba);
         let name = match &key {
             CacheKey::Banner(p, s) => format!("banner:{}:{}:{s}", p.display(), self.slots.len()),
-            CacheKey::BackgroundBanner(p) => {
-                format!("background:{}:{}", p.display(), self.slots.len())
-            }
             CacheKey::Icon(p) => format!("icon:{}:{}", p.display(), self.slots.len()),
         };
         let texture = ctx.load_texture(name, color, SMOOTH_TEXTURE);
@@ -249,18 +184,6 @@ fn color_image(image: RgbaImage) -> ColorImage {
     let (w, h) = (image.width() as usize, image.height() as usize);
     ColorImage::from_rgba_unmultiplied([w, h], image.as_raw())
 }
-
-/// Convert pixels to neutral monochrome using perceived luminance.
-fn to_monochrome(image: &mut RgbaImage) {
-    for pixel in image.pixels_mut() {
-        let [r, g, b, a] = pixel.0;
-        let luma = (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32)
-            .round()
-            .clamp(0.0, 255.0) as u8;
-        pixel.0 = [luma, luma, luma, a];
-    }
-}
-
 /// Darken the top slightly and the bottom strongly, for overlaid text.
 fn apply_scrim(image: &mut RgbaImage, strength: f32) {
     let w = image.width();
