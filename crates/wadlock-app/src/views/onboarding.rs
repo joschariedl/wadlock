@@ -28,7 +28,7 @@ impl WadlockApp {
                     paint_logo(ui.painter(), rect);
                     ui.add_space(4.0);
                     ui.label(
-                        RichText::new("WADLOCK")
+                        RichText::new("WADlock")
                             .font(theme::display_bold(24.0))
                             .color(TEXT),
                     );

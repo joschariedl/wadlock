@@ -1856,11 +1856,12 @@ impl WadlockApp {
         );
         let probe =
             ui.painter()
-                .layout_no_wrap("WADLOCK".to_string(), theme::display_bold(10.0), TEXT);
-        // Scale the wordmark so its width matches the subtitle line exactly.
+                .layout_no_wrap("WADlock".to_string(), theme::display_bold(10.0), TEXT);
+        // Scale the "WADlock" wordmark so its width matches the subtitle
+        // line exactly.
         let title_size = 10.0 * subtitle.size().x / probe.size().x;
         let title = ui.painter().layout_no_wrap(
-            "WADLOCK".to_string(),
+            "WADlock".to_string(),
             theme::display_bold(title_size),
             TEXT,
         );
