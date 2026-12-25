@@ -1,10 +1,14 @@
 //! App settings: application-level preferences (the Wayland window fix),
-//! storage locations and an about card. UZDoom engine options live in the
-//! UZDoom Options browser, not here.
+//! storage locations, portable settings backup & restore and an about card.
+//! UZDoom engine options live in the UZDoom Options browser, not here.
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{self, Align, Label, Layout, RichText, Sense, Ui, Vec2, vec2};
+use eframe::egui::{
+    self, Align, ComboBox, CornerRadius, Label, Layout, RichText, Sense, Stroke, Ui, Vec2, vec2,
+};
+
+use wadlock_core::backup::{self, SettingsScope};
 
 use crate::app::{WadlockApp, page_scroll};
 use crate::options::setting_row;
@@ -18,7 +22,7 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.label(
                 RichText::new(
-                    "Application preferences, where WADlock keeps your library on disk, and information about the app. UZDoom engine and profile options live in UZDoom Options.",
+                    "Application preferences, where WADlock keeps your library on disk, settings backups, and information about the app. UZDoom engine and profile options live in UZDoom Options.",
                 )
                 .font(theme::body(13.5))
                 .color(TEXT_FAINT),
@@ -179,6 +183,10 @@ impl WadlockApp {
                 }
                 ui.add_space(14.0);
 
+                // ── Backup & restore ──────────────────────────────────────
+                self.backup_restore_card(ui);
+                ui.add_space(14.0);
+
                 // ── About ─────────────────────────────────────────────────
                 card_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -246,6 +254,207 @@ impl WadlockApp {
             });
         });
     }
+
+    /// App settings → **Backup & restore** (Split Actions layout): one shared
+    /// scope dropdown (Global defaults or a profile) above side-by-side Backup
+    /// and Restore tiles. Both actions use the same selected scope.
+    fn backup_restore_card(&mut self, ui: &mut Ui) {
+        let mut selected = self.ui.backup_scope.clone();
+        if let SettingsScope::Profile(id) = &selected
+            && self.state.profile(id).is_none()
+        {
+            selected = SettingsScope::Global;
+            self.ui.backup_scope = SettingsScope::Global;
+        }
+        let profiles: Vec<(String, String)> = self
+            .state
+            .profiles
+            .iter()
+            .map(|profile| (profile.id.clone(), profile.title.clone()))
+            .collect();
+        let selected_label = backup::scope_label(&self.state, &selected);
+        let caption = match &selected {
+            SettingsScope::Global => "Global defaults — inherited by every profile.".to_string(),
+            SettingsScope::Profile(id) => format!(
+                "Applies to {} only.",
+                self.state
+                    .profile(id)
+                    .map(|profile| profile.title.as_str())
+                    .unwrap_or("this profile")
+            ),
+        };
+        let mut chosen = selected.clone();
+        let mut backup_clicked = false;
+        let mut restore_clicked = false;
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Backup & restore")
+                    .font(theme::display(21.0))
+                    .color(TEXT),
+            );
+            ui.add_space(1.0);
+            ui.label(
+                RichText::new(
+                    "Save or load settings for Global defaults or a profile as a portable backup.",
+                )
+                .font(theme::body(12.5))
+                .color(TEXT_FAINT),
+            );
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new("SCOPE")
+                    .font(theme::semibold(10.5))
+                    .color(TEXT_FAINT),
+            );
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ComboBox::from_id_salt("settings-backup-scope")
+                    .selected_text(
+                        RichText::new(&selected_label)
+                            .font(theme::medium(14.0))
+                            .color(TEXT),
+                    )
+                    .width(380.0)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(
+                                matches!(selected, SettingsScope::Global),
+                                RichText::new("Global defaults — inherited by every profile")
+                                    .font(theme::body(14.0)),
+                            )
+                            .clicked()
+                        {
+                            chosen = SettingsScope::Global;
+                        }
+                        for (id, title) in &profiles {
+                            let is_selected =
+                                matches!(&selected, SettingsScope::Profile(s) if s == id);
+                            if ui
+                                .selectable_label(
+                                    is_selected,
+                                    RichText::new(format!("{title} — this profile only"))
+                                        .font(theme::body(14.0)),
+                                )
+                                .clicked()
+                            {
+                                chosen = SettingsScope::Profile(id.clone());
+                            }
+                        }
+                    });
+                ui.add_space(8.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(&caption)
+                            .font(theme::body(12.0))
+                            .color(TEXT_FAINT),
+                    )
+                    .wrap(),
+                );
+            });
+            ui.add_space(12.0);
+            let gap = 14.0;
+            let avail = ui.available_width();
+            let tile_w = ((avail - gap) / 2.0).max(220.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                backup_action_tile(ui, tile_w, true, &mut backup_clicked);
+                backup_action_tile(ui, tile_w, false, &mut restore_clicked);
+            });
+            ui.add_space(10.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Portable JSON backup · restore asks for confirmation and never touches mod or WAD files.",
+                    )
+                    .font(theme::body(11.8))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+        });
+        if chosen != selected {
+            self.ui.backup_scope = chosen.clone();
+        }
+        if backup_clicked {
+            self.start_backup_settings_dialog(chosen.clone());
+        }
+        if restore_clicked {
+            self.start_restore_settings_dialog(chosen);
+        }
+    }
+}
+
+fn backup_action_tile(ui: &mut Ui, width: f32, backup: bool, clicked: &mut bool) {
+    let (title, desc, button_label, icon, icon_color, fill, border) = if backup {
+        (
+            "Save a backup",
+            "Save this scope’s settings as a portable JSON file.",
+            "Back up settings…",
+            Icon::Backup,
+            ACCENT,
+            CARD_HOVER,
+            alpha(ACCENT, 75),
+        )
+    } else {
+        (
+            "Restore from backup",
+            "Replace this scope’s settings from a saved backup file.",
+            "Restore settings…",
+            Icon::Restore,
+            TEXT,
+            INPUT,
+            BORDER,
+        )
+    };
+    ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(width);
+        egui::Frame::new()
+            .fill(fill)
+            .stroke(Stroke::new(1.0, border))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(egui::Margin::same(16))
+            .show(ui, |ui| {
+                ui.set_width((width - 32.0).max(120.0));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                    ui.painter().circle_filled(
+                        rect.center(),
+                        20.0,
+                        alpha(icon_color, if backup { 32 } else { 22 }),
+                    );
+                    paint_icon(
+                        ui.painter(),
+                        egui::Rect::from_center_size(rect.center(), Vec2::splat(19.0)),
+                        icon,
+                        icon_color,
+                    );
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(title).font(theme::semibold(16.0)).color(TEXT));
+                        ui.add_space(1.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(desc)
+                                    .font(theme::body(12.0))
+                                    .color(TEXT_FAINT),
+                            )
+                            .wrap(),
+                        );
+                    });
+                });
+                ui.add_space(14.0);
+                let button = if backup {
+                    Btn::primary(button_label)
+                } else {
+                    Btn::new(button_label)
+                }
+                .icon(icon);
+                if ui.add(button.height(38.0).fill_width()).clicked() {
+                    *clicked = true;
+                }
+            });
+    });
 }
 
 fn storage_row(

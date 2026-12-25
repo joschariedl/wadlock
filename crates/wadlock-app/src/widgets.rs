@@ -32,6 +32,8 @@ pub enum Icon {
     Refresh,
     Desktop,
     Download,
+    Backup,
+    Restore,
     Star,
     StarFilled,
     Check,
@@ -235,6 +237,24 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 &[(0.14, 0.70), (0.14, 0.86), (0.86, 0.86), (0.86, 0.70)],
                 false,
             );
+        }
+        Icon::Backup => {
+            // Open tray with an arrow pointing up (save/export).
+            path(
+                &[(0.18, 0.56), (0.18, 0.84), (0.82, 0.84), (0.82, 0.56)],
+                false,
+            );
+            seg(0.5, 0.64, 0.5, 0.18);
+            path(&[(0.30, 0.38), (0.5, 0.18), (0.70, 0.38)], false);
+        }
+        Icon::Restore => {
+            // Open tray with an arrow pointing down (load/import).
+            path(
+                &[(0.18, 0.56), (0.18, 0.84), (0.82, 0.84), (0.82, 0.56)],
+                false,
+            );
+            seg(0.5, 0.16, 0.5, 0.62);
+            path(&[(0.30, 0.42), (0.5, 0.62), (0.70, 0.42)], false);
         }
         Icon::Star | Icon::StarFilled => {
             let center = p(0.5, 0.52);

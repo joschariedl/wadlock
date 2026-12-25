@@ -5,6 +5,7 @@
 //! be unit-tested and later reused by a Windows front end.
 
 pub mod artwork;
+pub mod backup;
 pub mod catalog;
 pub mod compat;
 pub mod desktop;
