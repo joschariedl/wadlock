@@ -157,7 +157,7 @@ impl CompatibilityReport {
 
 /// Version of the on-disk compatibility/mod-options cache. Bump when the
 /// inspection or option-discovery format/logic changes so old caches refetch.
-pub const REPORT_CACHE_VERSION: u32 = 3;
+pub const REPORT_CACHE_VERSION: u32 = 4;
 pub const MAX_LUMP_OVERLAPS: usize = 300;
 
 /// One lump name contained in multiple enabled mods; the last mod in load
@@ -413,7 +413,7 @@ pub fn check_profile(
                     Severity::Info,
                     "pk7-uninspected",
                     format!("PK7 archive: {}", m.name),
-                    "WADlock cannot inspect 7z-based PK7 contents yet, but UZDoom can load it.",
+                    "PK7 options and key actions are inspected from its 7z entries, but maps, actors, artwork and lump-overlap checks are skipped for PK7. UZDoom can still load it.",
                 ));
             }
         }

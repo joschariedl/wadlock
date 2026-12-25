@@ -12,6 +12,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sevenz_rust2::{ArchiveReader, EntryDecision, Password};
 use zip::ZipArchive;
 
 use crate::catalog::OptionKind;
@@ -27,6 +28,8 @@ const MAX_KEYCONF_BYTES: usize = 512 * 1024;
 const MAX_LANGUAGE_FILES: usize = 24;
 const MAX_KEYCONF_FILES: usize = 16;
 const MAX_ZIP_ENTRIES: usize = 200_000;
+const MAX_PK7_TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+const MAX_PK7_MEMORY_KB: usize = 256 * 1024;
 
 /// One mod-defined option, in a form the options browser can render.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -58,14 +61,14 @@ pub struct ModOptionSource {
     pub options: Vec<ModOptionDef>,
 }
 
-/// Scan enabled WAD/PK3/ZIP mods and return their declared custom options.
-/// Missing or unreadable files are skipped; PK7 is not inspected.
+/// Scan enabled WAD/PK3/ZIP/PK7 mods and return their declared custom options.
+/// Missing, unreadable or encrypted files are skipped.
 pub fn discover_mod_options(mods: &[ModEntry]) -> Vec<ModOptionSource> {
     discover_mod_configuration(mods).0
 }
 
-/// Scan enabled WAD/PK3/ZIP mods once for both CVARINFO/MENUDEF options and
-/// KEYCONF key-binding actions.
+/// Scan enabled WAD/PK3/ZIP/PK7 mods once for both CVARINFO/MENUDEF options
+/// and KEYCONF key-binding actions.
 pub fn discover_mod_configuration(
     mods: &[ModEntry],
 ) -> (Vec<ModOptionSource>, Vec<ModKeybindSource>) {
@@ -80,6 +83,7 @@ pub fn discover_mod_configuration(
         let texts = match entry.kind {
             ModKind::Wad => read_wad_texts(&entry.path),
             ModKind::Archive => read_zip_texts(&entry.path),
+            ModKind::Pk7 => read_pk7_texts(&entry.path),
             _ => continue,
         };
         let Some(texts) = texts else {
@@ -123,6 +127,48 @@ struct ModTexts {
     menudef: Vec<String>,
     languages: Vec<String>,
     keyconf: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextEntryKind {
+    Cvarinfo,
+    Menudef,
+    Language,
+    Keyconf,
+}
+
+impl TextEntryKind {
+    fn limit(self) -> usize {
+        match self {
+            Self::Cvarinfo => MAX_CVARINFO_BYTES,
+            Self::Menudef => MAX_MENUDEF_BYTES,
+            Self::Language => MAX_LANGUAGE_BYTES,
+            Self::Keyconf => MAX_KEYCONF_BYTES,
+        }
+    }
+}
+
+fn text_entry_kind(base: &str) -> Option<TextEntryKind> {
+    if base == "cvarinfo" || base.starts_with("cvarinfo.") {
+        Some(TextEntryKind::Cvarinfo)
+    } else if base == "menudef" || base.starts_with("menudef.") {
+        Some(TextEntryKind::Menudef)
+    } else if base == "language" || base.starts_with("language.") {
+        Some(TextEntryKind::Language)
+    } else if base == "keyconf" || base.starts_with("keyconf.") {
+        Some(TextEntryKind::Keyconf)
+    } else {
+        None
+    }
+}
+
+fn empty_texts() -> ModTexts {
+    ModTexts {
+        cvarinfo: Vec::new(),
+        menudef: Vec::new(),
+        languages: Vec::new(),
+        keyconf: Vec::new(),
+    }
 }
 
 fn read_wad_texts(path: &Path) -> Option<ModTexts> {
@@ -173,22 +219,22 @@ fn read_zip_texts(path: &Path) -> Option<ModTexts> {
         };
         let name = raw_name.replace('\\', "/").to_ascii_lowercase();
         let base = name.rsplit('/').next().unwrap_or(&name);
-        if base == "cvarinfo" && entry.size() <= MAX_CVARINFO_BYTES as u64 {
-            cvar_indices.push(i);
-        } else if (base == "menudef" || base.starts_with("menudef."))
-            && entry.size() <= MAX_MENUDEF_BYTES as u64
-        {
-            menu_indices.push(i);
-        } else if (base == "language" || base.starts_with("language."))
-            && entry.size() <= MAX_LANGUAGE_BYTES as u64
-            && language_indices.len() < MAX_LANGUAGE_FILES
-        {
-            language_indices.push(i);
-        } else if (base == "keyconf" || base.starts_with("keyconf."))
-            && entry.size() <= MAX_KEYCONF_BYTES as u64
-            && keyconf_indices.len() < MAX_KEYCONF_FILES
-        {
-            keyconf_indices.push(i);
+        let Some(kind) = text_entry_kind(base) else {
+            continue;
+        };
+        if entry.size() > kind.limit() as u64 {
+            continue;
+        }
+        match kind {
+            TextEntryKind::Cvarinfo => cvar_indices.push(i),
+            TextEntryKind::Menudef => menu_indices.push(i),
+            TextEntryKind::Language if language_indices.len() < MAX_LANGUAGE_FILES => {
+                language_indices.push(i)
+            }
+            TextEntryKind::Keyconf if keyconf_indices.len() < MAX_KEYCONF_FILES => {
+                keyconf_indices.push(i)
+            }
+            _ => {}
         }
     }
     if cvar_indices.is_empty()
@@ -236,6 +282,78 @@ fn read_zip_entry_text(
         .read_to_end(&mut bytes)
         .ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn read_pk7_texts(path: &Path) -> Option<ModTexts> {
+    let file = File::open(path).ok()?;
+    let mut reader =
+        ArchiveReader::new_with_memory_limit(file, Password::empty(), MAX_PK7_MEMORY_KB).ok()?;
+    reader.set_thread_count(1);
+    let (entry_count, total_size, solid) = {
+        let archive = reader.archive();
+        let total = archive
+            .files
+            .iter()
+            .try_fold(0u64, |total, entry| total.checked_add(entry.size()));
+        (archive.files.len(), total, archive.is_solid)
+    };
+    let total_size = total_size?;
+    if entry_count > MAX_ZIP_ENTRIES || total_size > MAX_PK7_TOTAL_BYTES {
+        return None;
+    }
+
+    let mut texts = empty_texts();
+    let result = reader.for_each_entries_with_decision(|entry, data| {
+        let skip = if solid {
+            EntryDecision::Continue
+        } else {
+            EntryDecision::SkipBlock
+        };
+        if entry.is_directory() || entry.is_anti_item() || !entry.has_stream() {
+            return Ok(skip);
+        }
+        let name = entry.name().replace('\\', "/").to_ascii_lowercase();
+        let base = name.rsplit('/').next().unwrap_or(&name);
+        let Some(kind) = text_entry_kind(base) else {
+            return Ok(skip);
+        };
+        if entry.size() > kind.limit() as u64 {
+            return Ok(skip);
+        }
+        match kind {
+            TextEntryKind::Language if texts.languages.len() >= MAX_LANGUAGE_FILES => {
+                return Ok(skip);
+            }
+            TextEntryKind::Keyconf if texts.keyconf.len() >= MAX_KEYCONF_FILES => {
+                return Ok(skip);
+            }
+            _ => {}
+        }
+        let mut bytes = Vec::with_capacity(entry.size().min(kind.limit() as u64) as usize);
+        data.take(kind.limit() as u64)
+            .read_to_end(&mut bytes)
+            .map_err(sevenz_rust2::Error::from)?;
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        match kind {
+            TextEntryKind::Cvarinfo => texts.cvarinfo.push(text),
+            TextEntryKind::Menudef => texts.menudef.push(text),
+            TextEntryKind::Language => texts.languages.push(text),
+            TextEntryKind::Keyconf => texts.keyconf.push(text),
+        }
+        Ok(EntryDecision::Continue)
+    });
+    if result.is_err() {
+        return None;
+    }
+    if texts.cvarinfo.is_empty()
+        && texts.menudef.is_empty()
+        && texts.languages.is_empty()
+        && texts.keyconf.is_empty()
+    {
+        None
+    } else {
+        Some(texts)
+    }
 }
 
 // ── Parsers ────────────────────────────────────────────────────────────────
@@ -577,6 +695,46 @@ fn bool_choices() -> Vec<(String, String)> {
     ]
 }
 
+fn builtin_offon_choices(name: &str) -> Option<Vec<(String, String)>> {
+    let lower = name.trim().trim_matches('"').to_ascii_lowercase();
+    match lower.as_str() {
+        "yesno" => Some(vec![
+            ("false".to_string(), "No".to_string()),
+            ("true".to_string(), "Yes".to_string()),
+        ]),
+        "noyes" => Some(vec![
+            ("false".to_string(), "Yes".to_string()),
+            ("true".to_string(), "No".to_string()),
+        ]),
+        "onoff" => Some(vec![
+            ("false".to_string(), "Off".to_string()),
+            ("true".to_string(), "On".to_string()),
+        ]),
+        "offon" => Some(vec![
+            ("false".to_string(), "On".to_string()),
+            ("true".to_string(), "Off".to_string()),
+        ]),
+        _ => None,
+    }
+}
+
+fn builtin_numeric_choices(name: &str) -> Option<Vec<(String, String)>> {
+    let lower = name.trim().trim_matches('"').to_ascii_lowercase();
+    let choices = match lower.as_str() {
+        "yesno" => vec![("0", "No"), ("1", "Yes")],
+        "noyes" => vec![("0", "Yes"), ("1", "No")],
+        "onoff" => vec![("0", "Off"), ("1", "On")],
+        "offon" => vec![("0", "On"), ("1", "Off")],
+        _ => return None,
+    };
+    Some(
+        choices
+            .into_iter()
+            .map(|(value, label)| (value.to_string(), label.to_string()))
+            .collect(),
+    )
+}
+
 fn build_menu_def(
     decl: &CvarDecl,
     item: &RawItem,
@@ -630,7 +788,10 @@ fn build_menu_def(
         match decl.ty.as_str() {
             "bool" => {
                 kind = OptionKind::Enum;
-                choices = bool_choices();
+                choices = choice_name
+                    .as_deref()
+                    .and_then(builtin_offon_choices)
+                    .unwrap_or_else(bool_choices);
             }
             "string" => {
                 if let Some(raw_choices) = choice_name
@@ -647,21 +808,14 @@ fn build_menu_def(
                 kind = OptionKind::Color;
             }
             "int" | "float" => {
-                if let Some(raw_choices) = choice_name
-                    .as_deref()
-                    .and_then(|name| lookup_choice_set(parsed, name))
-                {
-                    choices = resolve_choices(raw_choices, language);
-                    if choices.is_empty() {
-                        let (nmin, nmax, nstep, ndec) = numeric_fallback(decl);
-                        kind = OptionKind::Number;
-                        min = nmin;
-                        max = nmax;
-                        step = nstep;
-                        decimals = ndec;
-                    } else {
-                        kind = OptionKind::Enum;
-                    }
+                let resolved = choice_name.as_deref().and_then(|name| {
+                    builtin_numeric_choices(name).or_else(|| {
+                        lookup_choice_set(parsed, name).map(|raw| resolve_choices(raw, language))
+                    })
+                });
+                if let Some(choices_resolved) = resolved.filter(|c| !c.is_empty()) {
+                    choices = choices_resolved;
+                    kind = OptionKind::Enum;
                 } else {
                     // Unknown built-in choice set on a numeric cvar: keep it
                     // editable as a number instead of hiding it.
@@ -1398,7 +1552,7 @@ fn parse_menu_body(name: &str, body: &str) -> MenuBlock {
                     block.title = title.clone();
                 }
             }
-            "submenu" => {
+            "submenu" | "submenucolor" | "labeledsubmenu" => {
                 let args = parse_menu_args(rest);
                 if args.len() >= 2 {
                     block.submenus.push((args[0].clone(), args[1].clone()));
@@ -1414,7 +1568,7 @@ fn parse_menu_body(name: &str, body: &str) -> MenuBlock {
                     });
                 }
             }
-            "slider" => {
+            "slider" | "scaleslider" => {
                 let args = parse_menu_args(rest);
                 if args.len() >= 5
                     && let (Ok(min), Ok(max), Ok(step)) = (
@@ -1617,6 +1771,162 @@ TIP_PB_SIMPLE = "Simplify the monster behaviours.";
         assert_eq!(decls[0].default, "a;b // c");
         assert_eq!(decls[1].default, "true");
         assert_eq!(clean_display_text("\\cdTitle\\c-"), "Title");
+    }
+
+    #[test]
+    fn parses_scale_slider_submenu_variants_and_builtin_choices() {
+        let cvarinfo = r#"
+            user float ui_scale = 1.0;
+            user int int_onoff = 0;
+            user bool bool_yesno = false;
+            user int nested_value = 0;
+        "#;
+        let menudef = r#"
+OptionMenu "OptionsMenu" {
+    Title "Options"
+    SubmenuColor "$ROOT", "RootMenu"
+}
+OptionMenu "RootMenu" {
+    Title "$ROOT"
+    LabeledSubmenu "$NESTED", "NestedMenu"
+    ScaleSlider "$SCALE", "ui_scale", -1.0, 8.0, 1.0, "$ADAPT"
+    Option "$ONOFF", "int_onoff", "OnOff"
+    Option "$YESNO", "bool_yesno", "YesNo"
+}
+OptionMenu "NestedMenu" {
+    Title "$NESTED"
+    Option "$NESTED_OPT", "nested_value", "OffOn"
+}
+"#;
+        let language = r#"
+[enu default]
+ROOT = "Root Menu";
+NESTED = "Nested Menu";
+SCALE = "UI scale";
+ADAPT = "Adapt";
+ONOFF = "On or off";
+YESNO = "Yes or no";
+NESTED_OPT = "Nested option";
+"#;
+        let defs = parse_mod_texts(
+            "Test",
+            &[cvarinfo.to_string()],
+            &[menudef.to_string()],
+            &[language.to_string()],
+        );
+        let scale = defs.iter().find(|d| d.cvar == "ui_scale").unwrap();
+        assert_eq!(scale.label, "UI scale");
+        assert_eq!(scale.kind, OptionKind::Number);
+        assert_eq!(scale.min, -1.0);
+        assert_eq!(scale.max, 8.0);
+        assert_eq!(scale.step, 1.0);
+        assert_eq!(scale.decimals, 0);
+        assert_eq!(scale.group, "Root Menu");
+
+        let int_onoff = defs.iter().find(|d| d.cvar == "int_onoff").unwrap();
+        assert_eq!(int_onoff.kind, OptionKind::Enum);
+        assert_eq!(
+            int_onoff.choices,
+            vec![
+                ("0".to_string(), "Off".to_string()),
+                ("1".to_string(), "On".to_string())
+            ]
+        );
+        let bool_yesno = defs.iter().find(|d| d.cvar == "bool_yesno").unwrap();
+        assert_eq!(bool_yesno.kind, OptionKind::Enum);
+        assert_eq!(
+            bool_yesno.choices,
+            vec![
+                ("false".to_string(), "No".to_string()),
+                ("true".to_string(), "Yes".to_string())
+            ]
+        );
+        let nested = defs.iter().find(|d| d.cvar == "nested_value").unwrap();
+        assert_eq!(nested.label, "Nested option");
+        assert_eq!(nested.group, "Nested Menu");
+        assert_eq!(
+            nested.choices,
+            vec![
+                ("0".to_string(), "On".to_string()),
+                ("1".to_string(), "Off".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn discovers_options_and_keybinds_from_pk7() {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("pk7src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(
+            src.join("CVARINFO.txt"),
+            br#"user bool pk7_mode = false;
+user int pk7_level = 2;
+"#,
+        )
+        .unwrap();
+        fs::write(
+            src.join("MENUDEF.txt"),
+            br#"OptionMenu "OptionsMenu" {
+    Submenu "$PK7_ROOT", "Pk7Menu"
+}
+OptionMenu "Pk7Menu" {
+    Title "$PK7_ROOT"
+    Option "$PK7_MODE", "pk7_mode", "YesNo"
+    Slider "$PK7_LEVEL", "pk7_level", 0, 10, 1, 0
+}
+"#,
+        )
+        .unwrap();
+        fs::write(
+            src.join("LANGUAGE.enu"),
+            br#"[enu default]
+PK7_ROOT = "PK7 Settings";
+PK7_MODE = "PK7 Mode";
+PK7_LEVEL = "PK7 Level";
+PK7_SPECIAL = "PK7 Special";
+"#,
+        )
+        .unwrap();
+        fs::write(
+            src.join("KEYCONF"),
+            br#"addmenukey "$PK7_SPECIAL" +pk7special
+defaultbind P +pk7special
+"#,
+        )
+        .unwrap();
+        let archive = dir.path().join("cool.pk7");
+        sevenz_rust2::compress_to_path(&src, &archive).unwrap();
+
+        let mods = vec![ModEntry {
+            path: archive,
+            enabled: true,
+            kind: ModKind::Pk7,
+            title: Some("PK7 Cool Mod".into()),
+            sha256: None,
+            size: 0,
+            file_mtime: None,
+            file_ctime: None,
+            note: String::new(),
+        }];
+        let (options, keybinds) = discover_mod_configuration(&mods);
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0].mod_name, "PK7 Cool Mod");
+        assert!(options[0].options.iter().any(|o| o.cvar == "pk7_mode"
+            && o.label == "PK7 Mode"
+            && o.choices[0] == ("false".to_string(), "No".to_string())));
+        assert!(
+            options[0]
+                .options
+                .iter()
+                .any(|o| o.cvar == "pk7_level" && o.label == "PK7 Level")
+        );
+        assert_eq!(keybinds.len(), 1);
+        let action = &keybinds[0].actions[0];
+        assert_eq!(action.command, "+pk7special");
+        assert_eq!(action.label, "PK7 Special");
+        assert_eq!(action.default_key.as_deref(), Some("p"));
     }
 
     #[test]

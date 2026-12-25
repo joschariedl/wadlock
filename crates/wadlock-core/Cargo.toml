@@ -14,6 +14,7 @@ image.workspace = true
 log.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sevenz-rust2.workspace = true
 sha2.workspace = true
 shell-words.workspace = true
 ureq.workspace = true
@@ -21,4 +22,5 @@ uuid.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["compress", "util"] }
 tempfile = "3"

@@ -2245,7 +2245,7 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
             ui.add(
                 Label::new(
                     RichText::new(
-                        "None of this profile's enabled mods declare CVARINFO/MENUDEF options yet. PK7 archives can't be inspected; PK3/ZIP and WAD mods are scanned automatically when a profile opens or its load order changes.",
+                        "None of this profile's enabled mods declare CVARINFO/MENUDEF options yet. WAD, PK3/ZIP and PK7 mods are scanned automatically when a profile opens or its load order changes.",
                     )
                     .font(theme::body(13.0))
                     .color(TEXT_MUTED),

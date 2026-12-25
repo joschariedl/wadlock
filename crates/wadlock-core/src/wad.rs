@@ -135,7 +135,7 @@ pub fn inspect_mod(path: &Path) -> ModInfo {
         },
         ModKind::Pk7 => {
             info.error = Some(
-                "PK7 archives cannot be inspected by WADlock yet; they will still load in UZDoom."
+                "PK7 options and key actions are inspected, but maps, actors and artwork are not fully inspected; UZDoom can still load it."
                     .to_string(),
             );
         }

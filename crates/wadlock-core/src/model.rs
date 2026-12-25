@@ -433,7 +433,8 @@ pub enum ModKind {
     Wad,
     /// .pk3, .ipk3, .pke, .zip — zip-based GZDoom archives.
     Archive,
-    /// .pk7 — 7z-based archive. UZDoom can load it, WADlock cannot inspect it.
+    /// .pk7 — 7z-based archive. UZDoom can load it; WADlock reads option and
+    /// key-binding text entries from it.
     Pk7,
     /// .deh / .bex DeHackEd patches. Loaded with `-deh` instead of `-file`.
     Dehacked,
