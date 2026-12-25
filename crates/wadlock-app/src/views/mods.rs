@@ -259,6 +259,51 @@ impl WadlockApp {
         let mut refresh_clicked = false;
         let mut open_clicked = false;
         let mut forget_clicked = false;
+        let hash = match entry.sha256.as_deref() {
+            Some(hash) if !hash.is_empty() => {
+                format!("SHA-256 {}…", util::truncate_chars(hash, 12))
+            }
+            _ => "No SHA-256 yet".to_string(),
+        };
+        let mut meta = format!(
+            "{}  ·  {}  ·  {}",
+            entry.kind.label(),
+            util::human_size(entry.size),
+            hash
+        );
+        if !entry.note.trim().is_empty() {
+            meta.push_str(&format!("  ·  {}", entry.note.trim()));
+        }
+        let (usage_line, usage_color) = if usage.is_empty() {
+            (
+                "Not used in any profile yet — reuse it from a Loadout's mod library picker."
+                    .to_string(),
+                TEXT_MUTED,
+            )
+        } else {
+            let any_enabled = usage.iter().any(|(_, enabled)| *enabled);
+            let names = usage
+                .iter()
+                .map(|(title, enabled)| {
+                    if *enabled {
+                        title.clone()
+                    } else {
+                        format!("{title} (disabled)")
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            (
+                format!(
+                    "Used by {} profile{}: {}",
+                    usage.len(),
+                    if usage.len() == 1 { "" } else { "s" },
+                    util::truncate_chars(&names, 110)
+                ),
+                if any_enabled { TEXT_MUTED } else { TEXT_FAINT },
+            )
+        };
+        let path_line = util::truncate_chars(&pretty_path(&entry.path), 140);
 
         egui::Frame::new()
             .fill(CARD)
@@ -276,171 +321,168 @@ impl WadlockApp {
             .inner_margin(egui::Margin::symmetric(14, 12))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
-                    ui.painter().rect_filled(
-                        tile,
-                        CornerRadius::same(11),
-                        alpha(kind_color, 24),
-                    );
-                    paint_icon(
-                        ui.painter(),
-                        egui::Rect::from_center_size(tile.center(), Vec2::splat(23.0)),
-                        Icon::Mods,
-                        kind_color,
-                    );
-                    ui.add_space(4.0);
-                    let actions_w = 3.0 * 32.0 + 8.0 * 3.0 + 8.0;
-                    let text_w = (ui.available_width() - actions_w).max(180.0);
-                    ui.allocate_ui_with_layout(
-                        vec2(text_w, 0.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_width(text_w);
-                            ui.spacing_mut().item_spacing.y = 3.0;
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                                ui.add(
-                                    Label::new(
-                                        RichText::new(util::truncate_chars(
-                                            &entry.display_name(),
-                                            72,
-                                        ))
-                                        .font(theme::semibold(16.0))
-                                        .color(if missing { TEXT_MUTED } else { TEXT }),
-                                    )
-                                    .truncate(),
-                                );
-                                pill(ui, entry.kind.label(), kind_color, alpha(kind_color, 24));
-                                if missing {
-                                    pill(ui, "Missing", DANGER, alpha(DANGER, 28));
-                                } else if changed {
-                                    pill(ui, "Changed on disk", WARNING, alpha(WARNING, 26));
-                                }
-                            });
-                            let hash = match entry.sha256.as_deref() {
-                                Some(hash) if !hash.is_empty() => {
-                                    format!("SHA-256 {}…", util::truncate_chars(hash, 12))
-                                }
-                                _ => "No SHA-256 yet".to_string(),
-                            };
-                            let mut meta = format!(
-                                "{}  ·  {}  ·  {}",
-                                entry.kind.label(),
-                                util::human_size(entry.size),
-                                hash
-                            );
-                            if !entry.note.trim().is_empty() {
-                                meta.push_str(&format!("  ·  {}", entry.note.trim()));
-                            }
-                            ui.add(
-                                Label::new(
-                                    RichText::new(meta)
-                                        .font(theme::body(12.5))
-                                        .color(TEXT_FAINT),
-                                )
-                                .truncate(),
-                            );
-                            if usage.is_empty() {
-                                ui.add(
-                                    Label::new(
-                                        RichText::new(
-                                            "Not used in any profile yet — reuse it from a Loadout's mod library picker.",
-                                        )
-                                        .font(theme::body(12.5))
-                                        .color(TEXT_MUTED),
-                                    )
-                                    .truncate(),
-                                );
-                            } else {
-                                let any_enabled = usage.iter().any(|(_, enabled)| *enabled);
-                                let names = usage
-                                    .iter()
-                                    .map(|(title, enabled)| {
-                                        if *enabled {
-                                            title.clone()
-                                        } else {
-                                            format!("{title} (disabled)")
-                                        }
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join(", ");
-                                ui.add(
-                                    Label::new(
-                                        RichText::new(format!(
-                                            "Used by {} profile{}: {}",
-                                            usage.len(),
-                                            if usage.len() == 1 { "" } else { "s" },
-                                            util::truncate_chars(&names, 110)
-                                        ))
-                                        .font(theme::body(12.5))
-                                        .color(if any_enabled {
-                                            TEXT_MUTED
-                                        } else {
-                                            TEXT_FAINT
-                                        }),
-                                    )
-                                    .truncate(),
-                                );
-                            }
-                            ui.add(
-                                Label::new(
-                                    RichText::new(util::truncate_chars(
-                                        &pretty_path(&entry.path),
-                                        140,
-                                    ))
-                                    .font(theme::mono(11.0))
-                                    .color(alpha(TEXT_FAINT, 205)),
-                                )
-                                .truncate(),
-                            );
-                        },
-                    );
-                    let can_forget = usage.is_empty();
-                    if ui
-                        .add_enabled(
-                            can_forget,
-                            IconBtn::ghost(Icon::Trash).size(32.0),
-                        )
-                        .on_hover_text(if can_forget {
-                            "Forget this entry from the Mods library (the file stays on disk)"
-                        } else {
-                            "Still used by a profile; remove it from that loadout first"
-                        })
-                        .on_disabled_hover_text(
-                            "Still used by a profile; remove it from that loadout first",
-                        )
-                        .clicked()
-                    {
-                        forget_clicked = true;
-                    }
-                    let can_refresh = !missing && library::library_entry_needs_refresh(entry);
-                    if ui
-                        .add_enabled(
-                            can_refresh,
-                            IconBtn::ghost(Icon::Refresh).size(32.0),
-                        )
-                        .on_hover_text("Rehash this file now and refresh its metadata")
-                        .on_disabled_hover_text(if missing {
-                            "The mod file is missing from disk"
-                        } else {
-                            "Metadata is already up to date"
-                        })
-                        .clicked()
-                    {
-                        refresh_clicked = true;
-                    }
-                    let parent_ok = entry.path.parent().is_some_and(|parent| parent.is_dir());
-                    if ui
-                        .add_enabled(parent_ok, IconBtn::ghost(Icon::Folder).size(32.0))
-                        .on_hover_text("Open containing folder")
-                        .on_disabled_hover_text("The containing folder no longer exists")
-                        .clicked()
-                    {
-                        open_clicked = true;
-                    }
+                let title_font = theme::semibold(16.0);
+                let meta_font = theme::body(12.5);
+                let path_font = theme::mono(11.0);
+                let (title_h, body_h, path_h) = ui.ctx().fonts_mut(|fonts| {
+                    (
+                        fonts.row_height(&title_font).max(21.0),
+                        fonts.row_height(&meta_font),
+                        fonts.row_height(&path_font),
+                    )
                 });
+                let gap = 3.0;
+                let text_h = title_h + body_h * 2.0 + path_h + gap * 3.0;
+                let row_h = text_h.max(44.0).max(32.0);
+                let row_w = ui.available_width();
+                ui.allocate_ui_with_layout(
+                    vec2(row_w, row_h),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_width(row_w);
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let (tile, _) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::hover());
+                        ui.painter().rect_filled(
+                            tile,
+                            CornerRadius::same(11),
+                            alpha(kind_color, 24),
+                        );
+                        paint_icon(
+                            ui.painter(),
+                            egui::Rect::from_center_size(tile.center(), Vec2::splat(23.0)),
+                            Icon::Mods,
+                            kind_color,
+                        );
+                        ui.add_space(4.0);
+                        let actions_w = 3.0 * 32.0 + 8.0 * 3.0 + 8.0;
+                        let text_w = (ui.available_width() - actions_w).max(180.0);
+                        ui.allocate_ui_with_layout(
+                            vec2(text_w, text_h),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(text_w);
+                                ui.spacing_mut().item_spacing.y = gap;
+                                ui.allocate_ui_with_layout(
+                                    vec2(text_w, title_h),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.set_width(text_w);
+                                        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                        ui.add(
+                                            Label::new(
+                                                RichText::new(util::truncate_chars(
+                                                    &entry.display_name(),
+                                                    72,
+                                                ))
+                                                .font(title_font.clone())
+                                                .color(if missing { TEXT_MUTED } else { TEXT }),
+                                            )
+                                            .truncate(),
+                                        );
+                                        pill(
+                                            ui,
+                                            entry.kind.label(),
+                                            kind_color,
+                                            alpha(kind_color, 24),
+                                        );
+                                        if missing {
+                                            pill(ui, "Missing", DANGER, alpha(DANGER, 28));
+                                        } else if changed {
+                                            pill(
+                                                ui,
+                                                "Changed on disk",
+                                                WARNING,
+                                                alpha(WARNING, 26),
+                                            );
+                                        }
+                                    },
+                                );
+                                ui.allocate_ui_with_layout(
+                                    vec2(text_w, body_h),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.set_width(text_w);
+                                        ui.add(
+                                            Label::new(
+                                                RichText::new(meta)
+                                                    .font(meta_font.clone())
+                                                    .color(TEXT_FAINT),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
+                                );
+                                ui.allocate_ui_with_layout(
+                                    vec2(text_w, body_h),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.set_width(text_w);
+                                        ui.add(
+                                            Label::new(
+                                                RichText::new(usage_line)
+                                                    .font(meta_font.clone())
+                                                    .color(usage_color),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
+                                );
+                                ui.allocate_ui_with_layout(
+                                    vec2(text_w, path_h),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.set_width(text_w);
+                                        ui.add(
+                                            Label::new(
+                                                RichText::new(path_line)
+                                                    .font(path_font.clone())
+                                                    .color(alpha(TEXT_FAINT, 205)),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
+                                );
+                            },
+                        );
+                        let can_forget = usage.is_empty();
+                        if ui
+                            .add_enabled(can_forget, IconBtn::ghost(Icon::Trash).size(32.0))
+                            .on_hover_text(if can_forget {
+                                "Forget this entry from the Mods library (the file stays on disk)"
+                            } else {
+                                "Still used by a profile; remove it from that loadout first"
+                            })
+                            .on_disabled_hover_text(
+                                "Still used by a profile; remove it from that loadout first",
+                            )
+                            .clicked()
+                        {
+                            forget_clicked = true;
+                        }
+                        let can_refresh = !missing && library::library_entry_needs_refresh(entry);
+                        if ui
+                            .add_enabled(can_refresh, IconBtn::ghost(Icon::Refresh).size(32.0))
+                            .on_hover_text("Rehash this file now and refresh its metadata")
+                            .on_disabled_hover_text(if missing {
+                                "The mod file is missing from disk"
+                            } else {
+                                "Metadata is already up to date"
+                            })
+                            .clicked()
+                        {
+                            refresh_clicked = true;
+                        }
+                        let parent_ok = entry.path.parent().is_some_and(|parent| parent.is_dir());
+                        if ui
+                            .add_enabled(parent_ok, IconBtn::ghost(Icon::Folder).size(32.0))
+                            .on_hover_text("Open containing folder")
+                            .on_disabled_hover_text("The containing folder no longer exists")
+                            .clicked()
+                        {
+                            open_clicked = true;
+                        }
+                    },
+                );
             });
 
         if refresh_clicked {
