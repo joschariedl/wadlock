@@ -1,6 +1,6 @@
 # WADlock
 
-**WADlock** is a native Linux **Doom library, mod manager and launcher for [UZDoom](https://github.com/UZDoom/UZDoom)**. It groups an engine, a game IWAD, load-ordered mods, configuration, saves, settings and artwork into reusable **profiles**, then launches each profile with one click from a Steam-like library window or a desktop shortcut.
+**WADlock** is a native desktop **Doom library, mod manager and launcher for [UZDoom](https://github.com/UZDoom/UZDoom)**, built for Linux with a Windows port in progress on the same Rust codebase. It groups an engine, a game IWAD, load-ordered mods, configuration, saves, settings and artwork into reusable **profiles**, then launches each profile with one click from a Steam-like library window or a desktop shortcut.
 
 ![WADlock library showing profile cards, favourite/tag filters, quick launch and the sidebar with Library, Engine & IWADs, Mods library, UZDoom Options and WADlock settings](docs/images/wadlock-library.png)
 
@@ -23,7 +23,7 @@ WADlock is written in Rust with `egui`/`eframe` as a single native binary — no
 - **Shared mod library & drag-and-drop** — unchanged mod files already in the shared metadata library are reused without rehashing when added to another profile, and are selectable from **Reuse from mod library**. Drag mod files or folders onto a profile to add them, drag the row grip (or use arrows) to reorder the load order, and see **Changed on disk** when an external edit is waiting for its background rehash. In **Mods library**, use the pencil action to edit a mod’s display title and note; changes update the library and every profile loadout using that path without touching the file.
 - **Launch & loadout polish** — preview the exact UZDoom launch command with a Copy button; inspect a **Lump winners** table showing shared lump names and which later-loaded mod overrides the others (with filtering); edit profile tags and filter the Library by **Favourites** or tag; key-binding rows warn about overwriting an occupied key and flag mod-default keys that conflict with current bindings. A single-instance lock prevents two GUI copies, while headless shortcut launches still merge playtime/last-played safely.
 - **Automatic artwork & banner choices** — generates a clean **1280×800 (8:5)** banner and 512×512 icon from enabled mods, then the IWAD. Classic 320×200 `TITLEPIC` screens are scaled edge-to-edge with crisp nearest-neighbour pixels and no blurred padding; other assets are centre-cropped to 8:5, and logo-only mods get a radial teal glow (including nested mod assets such as Project Brutality's logo). The Artwork tab also lists every banner-like asset found in the enabled mods and IWAD — title/intermission/credit/help/boss backdrops, startup/loading/menu screens and logos — as rendered 1280×800 previews you can switch between with one click; your choice is remembered across loadout changes while that asset remains available. Custom images are centre-cropped to 8:5 and can be selected manually. The same banner artwork also fills the entire content background of every view as a faint monochrome, softly blurred (5 px) centre-cropped cover backdrop (CSS `background-size: cover`): the profile page uses its own banner, while the Library and other top-level views use the hero profile's banner.
-- **Clean desktop integration** — Start from the Library spotlight/profile cards, the quick-launch sidebar, CLI or a validated `.desktop` shortcut. No shell is used when launching.
+- **Clean desktop integration** — Start from the Library spotlight/profile cards, the quick-launch sidebar, CLI or a validated `.desktop` shortcut on Linux (Windows `.lnk` shortcuts are in progress). No shell is used when launching.
 - **Accessible, polished UI** — UZDoom cyan theme, keyboard focus rings, clear disabled states, accent scrollbars, responsive layouts that fit the 1060×680 minimum window, an album-style Library spotlight with blurred artwork backdrop, resizable full-bleed profile cards (with a persisted card-size slider) and clear search/filter controls. Confirmation modals accept Enter/Escape; `Ctrl+Enter` saves profile details and creates profiles; Esc clears searches and cancels inline edits.
 
 ## How it works
@@ -42,7 +42,7 @@ Options set in the browser become launch-time `+cvar value` pairs, while key bin
 
 ## Install (source-only)
 
-WADlock does not distribute precompiled Linux binaries. Linux users build it locally from source with Cargo.
+WADlock does not distribute precompiled Linux binaries. Linux users build it locally from source with Cargo. The Windows build is in development; see [Windows (in development)](#windows-in-development).
 
 Requirements:
 
@@ -50,6 +50,7 @@ Requirements:
 - Rust 1.95 or newer with Cargo.
 - `pkg-config` and the libudev development files (used by the controller/key-binding capture backend): Debian/Ubuntu `sudo apt install pkg-config libudev-dev`, Fedora `sudo dnf install pkgconf-pkg-config systemd-devel`, Arch `sudo pacman -S pkgconf systemd-libs`.
 - Optional: Flatpak (for the Flathub engine option), `desktop-file-validate` and `update-desktop-database` for desktop-entry validation/refresh.
+- On Windows (in development): Rust 1.95 or newer with the MSVC toolchain; no Linux packages or extra system libraries are needed.
 
 ```bash
 git clone https://github.com/joschariedl/wadlock.git
@@ -96,7 +97,9 @@ On first run, the setup wizard can install an engine, install Freedoom and creat
 | Download cache | `~/.cache/wadlock/` |
 | Profile desktop shortcuts | `~/.local/share/applications/wadlock-*.desktop` |
 
-`state.json` is written atomically with mode `0600`. A corrupt file is backed up beside it; a library from a newer WADlock version is refused instead of overwritten.
+`state.json` is written atomically with mode `0600` on Unix. A corrupt file is backed up beside it; a library from a newer WADlock version is refused instead of overwritten.
+
+On Windows the same layout lives under `%APPDATA%\wadlock` (state) and `%LOCALAPPDATA%\wadlock` (profiles, engines, WADs, artwork, logs and cache); Start Menu shortcuts will use a WADlock folder under `%APPDATA%\Microsoft\Windows\Start Menu\Programs\WADlock`. Set `WADLOCK_HOME=/path/to/folder` to keep everything under one portable folder (`config/`, `data/`, `cache/`) on any platform; it overrides the default locations and is what the isolated integration tests use.
 
 ### Freedoom and game IWADs
 
@@ -112,6 +115,17 @@ cargo test --workspace
 
 Release builds use thin LTO, one codegen unit and stripped symbols. `wadlock-core` contains the GUI-free library (state, options catalog, WAD/PK3 inspection, artwork, compatibility, launch planning, downloads and desktop entries); `wadlock-app` is the eframe/egui front end.
 
+### Windows (in development)
+
+The same workspace builds, lints, tests and release-builds on `windows-latest` in CI. There is no Windows installer or Windows engine download yet; build from a checkout with Rust 1.95+ (MSVC toolchain):
+
+```powershell
+cargo build --release --locked
+cargo test --workspace --locked
+```
+
+`wadlock-core` keeps OS-specific behaviour behind a small platform boundary (`platform::{paths, engine, desktop, launch, util}`): Windows uses `%APPDATA%`/`%LOCALAPPDATA%` for data, the Windows shell (`ShellExecuteW`) for opening folders and links, and `OpenProcess` for stale single-instance lock recovery. Flatpak/AppImage engine strategies, the Wayland window fix and `.desktop` entries are Linux-only and either compile to no-ops or report a clear unsupported error on Windows. Still to come for Windows: downloading and extracting the official UZDoom Windows zip, `.lnk` Start Menu/Desktop shortcuts (creating a shortcut currently reports that Windows shortcuts are not implemented yet), Windows keyboard-layout keycap labels and platform-specific UI copy/cards. `install.sh` remains Linux-only.
+
 See [`docs/DESIGN.md`](docs/DESIGN.md) for architecture, [`docs/SECURITY.md`](docs/SECURITY.md) for the trust model and [`AGENTS.md`](AGENTS.md) for contributor/agent guidance.
 
 ## Credits and license
@@ -120,4 +134,4 @@ See [`docs/DESIGN.md`](docs/DESIGN.md) for architecture, [`docs/SECURITY.md`](do
 - **Branding & UZDoom:** the WADlock icon is an original pixel-built cyan **W** on a deep-teal tile, using a palette inspired by UZDoom's official cyan and deep teal. WADlock is an independent project, not affiliated with, sponsored by or endorsed by the UZDoom Team. See [`assets/BRANDING-NOTICE.md`](assets/BRANDING-NOTICE.md).
 - **Fonts:** Barlow and Barlow Condensed are bundled under the SIL Open Font License 1.1 (`crates/wadlock-app/assets/fonts/OFL.txt`).
 - **License:** WADlock source code, documentation and icon artwork are MIT-licensed (`LICENSE`), except the bundled Barlow/Barlow Condensed fonts (SIL OFL 1.1).
-- **Third-party crates:** Rust dependencies retain their own licenses (for example `sevenz-rust2`, Apache-2.0, for read-only PK7/7z inspection, and `gilrs`, Apache-2.0/MIT, for controller input).
+- **Third-party crates:** Rust dependencies retain their own licenses (for example `sevenz-rust2`, Apache-2.0, for read-only PK7/7z inspection, `gilrs`, Apache-2.0/MIT, for controller input, and `windows-sys`, MIT OR Apache-2.0, for Windows shell/process integration).

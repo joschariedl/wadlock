@@ -1560,11 +1560,14 @@ impl WadlockApp {
                 ));
             }
             Err(err) => {
+                let hint = if cfg!(target_os = "linux") {
+                    "\n\nWADlock needs desktop-file-validate (desktop-file-utils) to check the entry before installing it."
+                } else {
+                    ""
+                };
                 self.alert(
                     "Couldn't create the desktop shortcut",
-                    format!(
-                        "{err:#}\n\nWADlock needs desktop-file-validate (desktop-file-utils) to check the entry before installing it."
-                    ),
+                    format!("{err:#}{hint}"),
                 );
             }
         }

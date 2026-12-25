@@ -17,6 +17,7 @@ pub mod library;
 pub mod mod_options;
 pub mod model;
 pub mod paths;
+mod platform;
 pub mod saves;
 pub mod settings;
 pub mod state;

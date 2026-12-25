@@ -17,7 +17,7 @@ mod views;
 mod widgets;
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -137,7 +137,7 @@ fn main() -> ExitCode {
 
 /// Single-instance guard for the GUI (headless `--launch` is never blocked).
 /// The lock holds the GUI process id; a stale lock from a crashed process is
-/// detected via `/proc/<pid>` on Linux and replaced.
+/// detected via `/proc/<pid>` on Linux or `OpenProcess` on Windows and replaced.
 struct GuiLock {
     path: PathBuf,
 }
@@ -198,11 +198,31 @@ fn process_is_alive(pid: u32) -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        Path::new("/proc").join(pid.to_string()).exists()
+        std::path::Path::new("/proc").join(pid.to_string()).exists()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     {
-        // Conservatively treat an existing lock as live on non-Linux targets.
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        // SAFETY: the handle is closed before returning and the PID came from
+        // WADlock's own lock file. OpenProcess fails for processes we cannot
+        // query (including non-existent PIDs), so treat that as not running.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut code = 0u32;
+            let ok = GetExitCodeProcess(handle, &mut code);
+            CloseHandle(handle);
+            ok != 0 && code == STILL_ACTIVE as u32
+        }
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        // Conservatively treat an existing lock as live on other targets.
         true
     }
 }

@@ -2,8 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
-use directories::BaseDirs;
+use anyhow::Result;
 
 use crate::util::ensure_dir;
 
@@ -21,35 +20,19 @@ pub struct AppPaths {
     pub state_file: PathBuf,
     pub global_config: PathBuf,
     pub log_file: PathBuf,
-    /// `$XDG_DATA_HOME/applications` on Linux.
+    /// Where profile shortcuts are installed: `$XDG_DATA_HOME/applications`
+    /// on Linux, a WADlock-owned Start Menu folder on Windows.
     pub desktop_dir: PathBuf,
 }
 
 impl AppPaths {
     pub fn discover() -> Result<Self> {
-        let base = BaseDirs::new().context("Cannot determine the user's home directory")?;
-        let config_dir = base.config_dir().join("wadlock");
-        let data_dir = base.data_local_dir().join("wadlock");
-        let cache_dir = base.cache_dir().join("wadlock");
-        let xdg_data = base.data_dir();
-
-        Ok(Self {
-            profiles_dir: data_dir.join("profiles"),
-            engines_dir: data_dir.join("engines"),
-            wads_dir: data_dir.join("wads"),
-            artwork_dir: data_dir.join("artwork"),
-            downloads_dir: cache_dir.join("downloads"),
-            logs_dir: data_dir.join("logs"),
-            state_file: config_dir.join("state.json"),
-            // Keep engine configs in their own subfolder so a Flatpak override
-            // never exposes state.json to the sandboxed game.
-            global_config: config_dir.join("uzdoom").join("global.ini"),
-            log_file: data_dir.join("logs").join("wadlock.log"),
-            desktop_dir: xdg_data.join("applications"),
-            config_dir,
-            data_dir,
-            cache_dir,
-        })
+        // Portable/test override: keep configuration, library and cache
+        // together under one folder instead of the OS default locations.
+        if let Some(root) = std::env::var_os("WADLOCK_HOME").filter(|value| !value.is_empty()) {
+            return Ok(Self::with_root(Path::new(&root)));
+        }
+        crate::platform::paths::discover()
     }
 
     /// Deterministic, isolated paths for tests and portable experiments.
@@ -57,6 +40,18 @@ impl AppPaths {
         let config_dir = root.join("config");
         let data_dir = root.join("data");
         let cache_dir = root.join("cache");
+        let desktop_dir = data_dir.join("desktop").join("applications");
+        Self::assemble(config_dir, data_dir, cache_dir, desktop_dir)
+    }
+
+    /// Build the full derived layout from the four top-level folders chosen by
+    /// the platform (or by `with_root`).
+    pub(crate) fn assemble(
+        config_dir: PathBuf,
+        data_dir: PathBuf,
+        cache_dir: PathBuf,
+        desktop_dir: PathBuf,
+    ) -> Self {
         Self {
             profiles_dir: data_dir.join("profiles"),
             engines_dir: data_dir.join("engines"),
@@ -69,7 +64,7 @@ impl AppPaths {
             // never exposes state.json to the sandboxed game.
             global_config: config_dir.join("uzdoom").join("global.ini"),
             log_file: data_dir.join("logs").join("wadlock.log"),
-            desktop_dir: data_dir.join("desktop/applications"),
+            desktop_dir,
             config_dir,
             data_dir,
             cache_dir,

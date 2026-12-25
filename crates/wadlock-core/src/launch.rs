@@ -179,14 +179,15 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
             ini_value(&config_path, "vid_fullscreen").and_then(|value| parse_ini_bool(&value))
         })
         .unwrap_or(true);
-    let display = if state.wayland_window_fix && effective_fullscreen {
+    let window_fix = crate::platform::launch::window_fix_supported() && state.wayland_window_fix;
+    let display = if window_fix && effective_fullscreen {
         detect_single_display_size()
     } else {
         None
     };
     let window_args = window_fix_args(
         &merged_settings,
-        state.wayland_window_fix,
+        window_fix,
         effective_fullscreen,
         ini_has_resolution,
         display,
@@ -227,13 +228,7 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
     let mut env: Vec<(OsString, OsString)> = Vec::new();
     // Also covers AppImages selected through "Locate executable" (System kind):
     // without FUSE they need to extract-and-run instead of self-mounting.
-    let is_appimage = resolved
-        .program
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|n| n.to_ascii_lowercase().ends_with(".appimage"))
-        .unwrap_or(false);
-    if is_appimage && !Path::new("/dev/fuse").exists() {
+    if crate::platform::launch::appimage_extract_and_run_needed(&resolved.program) {
         env.push(("APPIMAGE_EXTRACT_AND_RUN".into(), "1".into()));
     }
 
@@ -366,91 +361,11 @@ fn parse_ini_bool(value: &str) -> Option<bool> {
 /// settings; multi-monitor setups return `None` so the user's explicit
 /// resolution setting (or the game's own handling) is left in charge.
 ///
-/// The result is cached for the lifetime of the process because detection
-/// spawns local helper commands (`hyprctl` / `xrandr`).
+/// The result is cached for the lifetime of the process because Linux
+/// detection spawns local helper commands (`hyprctl` / `xrandr`).
 pub fn detect_single_display_size() -> Option<(u32, u32)> {
     static CACHE: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
-    *CACHE.get_or_init(detect_single_display_size_uncached)
-}
-
-#[cfg(target_os = "linux")]
-fn detect_single_display_size_uncached() -> Option<(u32, u32)> {
-    use std::process::{Command, Stdio};
-
-    let looks_valid = |w: u32, h: u32| (320..=32_768).contains(&w) && (240..=32_768).contains(&h);
-
-    // Hyprland: JSON monitor list; only trust it when exactly one is present.
-    if let Ok(output) = Command::new("hyprctl")
-        .args(["monitors", "-j"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        && output.status.success()
-        && let Ok(serde_json::Value::Array(monitors)) =
-            serde_json::from_slice::<serde_json::Value>(&output.stdout)
-        && monitors.len() == 1
-    {
-        let w = monitors[0]
-            .get("width")
-            .and_then(|v| v.as_u64())
-            .map(|v| v as u32);
-        let h = monitors[0]
-            .get("height")
-            .and_then(|v| v.as_u64())
-            .map(|v| v as u32);
-        if let (Some(w), Some(h)) = (w, h)
-            && looks_valid(w, h)
-        {
-            return Some((w, h));
-        }
-    }
-
-    // X11 and XWayland: xrandr lists each output; only trust a single connected one.
-    if let Ok(output) = Command::new("xrandr")
-        .args(["--current"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        && output.status.success()
-    {
-        let text = String::from_utf8_lossy(&output.stdout);
-        let mut connected: Vec<(u32, u32)> = Vec::new();
-        for line in text.lines() {
-            let mut words = line.split_whitespace();
-            let Some(_name) = words.next() else {
-                continue;
-            };
-            if words.next() != Some("connected") {
-                continue;
-            }
-            for word in words {
-                if let Some(size) = parse_xrandr_geometry(word) {
-                    connected.push(size);
-                    break;
-                }
-            }
-        }
-        if connected.len() == 1 && looks_valid(connected[0].0, connected[0].1) {
-            return Some(connected[0]);
-        }
-    }
-
-    None
-}
-
-#[cfg(not(target_os = "linux"))]
-fn detect_single_display_size_uncached() -> Option<(u32, u32)> {
-    None
-}
-
-/// Parse an xrandr geometry token like `3840x2160+0+0` (or `1920x1080`).
-#[cfg(target_os = "linux")]
-fn parse_xrandr_geometry(token: &str) -> Option<(u32, u32)> {
-    let (w, rest) = token.split_once('x')?;
-    let h = rest.split(['+', '-']).next()?;
-    let w: u32 = w.parse().ok()?;
-    let h: u32 = h.parse().ok()?;
-    Some((w, h))
+    *CACHE.get_or_init(crate::platform::launch::detect_single_display_size)
 }
 
 /// Validate the free-form extra arguments field without building a plan.
@@ -543,7 +458,6 @@ pub fn probe_engine_version(resolved: &ResolvedEngine) -> Option<String> {
 mod tests {
     use super::*;
     use crate::model::{GameSettings, Iwad, IwadSource, LaunchOptions, ModEntry};
-    use std::os::unix::fs::PermissionsExt;
 
     fn write_minimal_wad(path: &Path, header: &[u8; 4]) {
         let mut data = Vec::new();
@@ -554,10 +468,18 @@ mod tests {
     }
 
     fn fake_engine(path: &Path) {
-        fs::write(path, b"#!/bin/sh\nexit 0\n").unwrap();
-        let mut perms = fs::metadata(path).unwrap().permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(path, perms).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(path, b"#!/bin/sh\nexit 0\n").unwrap();
+            let mut perms = fs::metadata(path).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(path, perms).unwrap();
+        }
+        // On Windows any existing file counts as executable; build_plan only
+        // checks the path and the tests never spawn this placeholder engine.
+        #[cfg(not(unix))]
+        fs::write(path, b"").unwrap();
     }
 
     fn state_with_profile(root: &Path) -> (AppPaths, AppState, Profile) {
@@ -745,17 +667,6 @@ mod tests {
         assert_eq!(parse_ini_bool("maybe"), None);
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn xrandr_geometry_tokens() {
-        assert_eq!(parse_xrandr_geometry("3840x2160+0+0"), Some((3840, 2160)));
-        assert_eq!(
-            parse_xrandr_geometry("2560x1440+1920-1080"),
-            Some((2560, 1440))
-        );
-        assert_eq!(parse_xrandr_geometry("primary"), None);
-    }
-
     #[test]
     fn plan_orders_files_config_cvars_and_map() {
         let dir = tempfile::tempdir().unwrap();
@@ -785,6 +696,7 @@ mod tests {
         assert!(plan.saves_dir.is_dir());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn wayland_window_fix_toggle_controls_window_cvars() {
         let dir = tempfile::tempdir().unwrap();
@@ -808,6 +720,25 @@ mod tests {
         // The chosen internal resolution is still sent, but no window-size or
         // position cvars from the compatibility workaround.
         assert!(args.contains(&"+vid_defwidth".to_string()));
+        assert!(!args.contains(&"+win_w".to_string()));
+        assert!(!args.contains(&"+win_h".to_string()));
+        assert!(!args.contains(&"+win_x".to_string()));
+        assert!(!args.contains(&"+win_y".to_string()));
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn wayland_window_fix_is_ignored_outside_linux() {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, mut state, mut profile) = state_with_profile(dir.path());
+        profile.settings.width = Some(3840);
+        profile.settings.height = Some(2160);
+        state.wayland_window_fix = true;
+        let args = args_strings(&build_plan(&state, &profile, &paths).unwrap());
+        // The explicit internal resolution is still sent, but the Linux-only
+        // Wayland window geometry overrides are not.
+        assert!(args.contains(&"+vid_defwidth".to_string()));
+        assert!(args.contains(&"+vid_defheight".to_string()));
         assert!(!args.contains(&"+win_w".to_string()));
         assert!(!args.contains(&"+win_h".to_string()));
         assert!(!args.contains(&"+win_x".to_string()));

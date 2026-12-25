@@ -4,7 +4,6 @@ use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
@@ -196,21 +195,17 @@ pub fn atomic_write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<
 }
 
 pub fn is_executable(path: &Path) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
+        let Ok(meta) = fs::metadata(path) else {
+            return false;
+        };
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
     }
     #[cfg(not(unix))]
     {
-        true
+        fs::metadata(path).is_ok_and(|meta| meta.is_file())
     }
 }
 
@@ -325,40 +320,12 @@ pub fn valid_map_name(map: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-fn open_external(target: &OsStr, description: &str) -> Result<()> {
-    #[cfg(target_os = "linux")]
-    let mut command = {
-        let mut c = Command::new("xdg-open");
-        c.arg(target);
-        c
-    };
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut c = Command::new("open");
-        c.arg(target);
-        c
-    };
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut c = Command::new("explorer.exe");
-        c.arg(target);
-        c
-    };
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    bail!("Opening external targets is not supported on this platform");
-
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .with_context(|| description.to_string())?;
-    Ok(())
-}
-
 /// Open a file or folder with the desktop's default handler. Never uses a shell.
 pub fn open_path(path: &Path) -> Result<()> {
-    open_external(path.as_os_str(), &format!("Cannot open {}", path.display()))
+    crate::platform::util::open_external(
+        path.as_os_str(),
+        &format!("Cannot open {}", path.display()),
+    )
 }
 
 /// Open a plain HTTPS address in the desktop's default browser. Refuses other
@@ -367,27 +334,13 @@ pub fn open_url(url: &str) -> Result<()> {
     if !url.starts_with("https://") || url.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
         anyhow::bail!("Refusing to open a non-HTTPS address");
     }
-    open_external(OsStr::new(url), &format!("Cannot open {url}"))
+    crate::platform::util::open_external(OsStr::new(url), &format!("Cannot open {url}"))
 }
 
 /// Best-effort desktop notification for failures that happen outside the GUI
-/// (for example when a .desktop entry launches WADlock in headless mode).
+/// (for example when a shortcut launches WADlock in headless mode).
 pub fn notify_failure(summary: &str, body: &str) {
-    #[cfg(target_os = "linux")]
-    {
-        let _ = Command::new("notify-send")
-            .arg("--app-name=WADlock")
-            .arg(summary)
-            .arg(body)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (summary, body);
-    }
+    crate::platform::util::notify_failure(summary, body);
 }
 
 /// Return a free sibling path like `foo.1`, `foo.2` for backups.

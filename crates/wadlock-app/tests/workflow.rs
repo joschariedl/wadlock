@@ -4,34 +4,12 @@
 //! and import a profile bundle, and duplicate the profile with fresh saves.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use wadlock_core::model::{AppState, EngineKind, IwadSource, ProfileSource};
 use wadlock_core::paths::AppPaths;
 use wadlock_core::{backup, desktop, library, saves, state};
-
-fn paths_at(root: &Path) -> AppPaths {
-    let config_dir = root.join("config/wadlock");
-    let data_dir = root.join("data/wadlock");
-    let cache_dir = root.join("cache/wadlock");
-    AppPaths {
-        profiles_dir: data_dir.join("profiles"),
-        engines_dir: data_dir.join("engines"),
-        wads_dir: data_dir.join("wads"),
-        artwork_dir: data_dir.join("artwork"),
-        downloads_dir: cache_dir.join("downloads"),
-        logs_dir: data_dir.join("logs"),
-        state_file: config_dir.join("state.json"),
-        global_config: config_dir.join("uzdoom/global.ini"),
-        log_file: data_dir.join("logs/wadlock.log"),
-        desktop_dir: root.join("data/applications"),
-        config_dir,
-        data_dir,
-        cache_dir,
-    }
-}
 
 fn write_minimal_wad(path: &Path, header: &[u8; 4]) {
     let mut data = Vec::new();
@@ -45,23 +23,41 @@ fn write_minimal_wad(path: &Path, header: &[u8; 4]) {
 fn end_to_end_profile_shortcut_launch_backup_bundle_and_duplicate() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    let paths = paths_at(root);
+    let paths = AppPaths::with_root(root);
     paths.ensure().unwrap();
 
     let app_bin = PathBuf::from(env!("CARGO_BIN_EXE_wadlock"));
     assert!(app_bin.is_file(), "wadlock test binary is missing");
 
     let engine_args_log = root.join("engine-args.log");
+    #[cfg(unix)]
     let fake_engine = root.join("fake-uzdoom");
+    #[cfg(windows)]
+    let fake_engine = root.join("fake-uzdoom.cmd");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(
+            &fake_engine,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+                engine_args_log.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&fake_engine, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // Rust's Windows Command runs batch files through cmd.exe with escaped
+    // arguments; the fake engine echoes each received argument on its own line.
+    #[cfg(windows)]
     fs::write(
         &fake_engine,
         format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+            "@echo off\r\n:loop\r\nif \"%~1\"==\"\" goto end\r\n>>\"{}\" echo %~1\r\nshift\r\ngoto loop\r\n:end\r\n",
             engine_args_log.display()
         ),
     )
     .unwrap();
-    fs::set_permissions(&fake_engine, fs::Permissions::from_mode(0o755)).unwrap();
 
     let iwad_path = root.join("doom2.wad");
     let mod_path = root.join("cool.wad");
@@ -105,23 +101,36 @@ fn end_to_end_profile_shortcut_launch_backup_bundle_and_duplicate() {
         profile.desktop.enabled = true;
     }
 
-    // 1. Desktop shortcut creation and validation.
-    let desktop_file = {
+    // 1. Desktop shortcut creation and validation. Linux writes a validated
+    // freedesktop entry; Windows `.lnk` support is not implemented yet, so
+    // there the platform boundary reports a clear unsupported error.
+    #[cfg(target_os = "linux")]
+    {
+        let desktop_file = {
+            let profile = state.profile(&profile_id).unwrap();
+            let icon = profile.icon.as_ref().expect("generated profile icon");
+            desktop::install_desktop(profile, &app_bin, icon, &paths).unwrap()
+        };
+        assert!(desktop_file.is_file());
+        let desktop_text = fs::read_to_string(&desktop_file).unwrap();
+        assert!(desktop_text.contains("--launch"));
+        assert!(desktop_text.contains(&profile_id));
+        assert!(desktop_text.contains(&format!("X-WADlock-Profile={profile_id}")));
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
         let profile = state.profile(&profile_id).unwrap();
         let icon = profile.icon.as_ref().expect("generated profile icon");
-        desktop::install_desktop(profile, &app_bin, icon, &paths).unwrap()
-    };
-    assert!(desktop_file.is_file());
-    let desktop_text = fs::read_to_string(&desktop_file).unwrap();
-    assert!(desktop_text.contains("--launch"));
-    assert!(desktop_text.contains(&profile_id));
-    assert!(desktop_text.contains(&format!("X-WADlock-Profile={profile_id}")));
+        let err = desktop::install_desktop(profile, &app_bin, icon, &paths).unwrap_err();
+        assert!(err.to_string().contains("shortcut"), "{err}");
+    }
     state::save_state(&paths, &mut state).unwrap();
 
     // 2. Launch through the same headless path the shortcut invokes.
     let output = Command::new(&app_bin)
         .args(["--launch", &profile_id])
         .env("HOME", root)
+        .env("WADLOCK_HOME", root)
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_DATA_HOME", root.join("data"))
         .env("XDG_CACHE_HOME", root.join("cache"))
@@ -135,8 +144,12 @@ fn end_to_end_profile_shortcut_launch_backup_bundle_and_duplicate() {
     );
     let args = fs::read_to_string(&engine_args_log).unwrap();
     let lines: Vec<&str> = args.lines().collect();
-    let iwad_text = iwad_path.to_string_lossy();
-    let mod_text = mod_path.to_string_lossy();
+    // WADlock stores canonicalized IWAD/mod paths (on Windows that can carry
+    // the `\\?\` verbatim prefix), so compare against canonicalized paths.
+    let iwad_text = fs::canonicalize(&iwad_path).unwrap();
+    let iwad_text = iwad_text.to_string_lossy();
+    let mod_text = fs::canonicalize(&mod_path).unwrap();
+    let mod_text = mod_text.to_string_lossy();
     assert!(
         lines
             .windows(2)

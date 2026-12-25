@@ -21,6 +21,7 @@ sha2 = "0.11"
 shell-words = "1.1"
 ureq = { version = "3.6", features = ["gzip"] }
 uuid = { version = "1", features = ["v4", "serde"] }
+windows-sys = "0.61"
 sevenz-rust2 = { version = "0.30", default-features = false, features = ["bzip2", "deflate", "ppmd"] }
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
