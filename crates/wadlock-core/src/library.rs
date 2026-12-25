@@ -16,7 +16,7 @@ use crate::model::{
     AppState, GameFamily, Iwad, IwadSource, ModEntry, ModKind, Profile, ProfileSource,
 };
 use crate::paths::AppPaths;
-use crate::util::{ensure_dir, hash_file, now_unix, title_from_path, truncate_chars};
+use crate::util::{ensure_dir, file_stamp, hash_file, now_unix, title_from_path, truncate_chars};
 use crate::wad::{WadKind, inspect_iwad, read_wad_info};
 
 pub fn new_id() -> String {
@@ -165,7 +165,10 @@ pub fn prepare_mod_entry(path: &Path) -> Result<ModEntry> {
             );
         }
     }
-    let size = fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
+    let stamp = file_stamp(&canonical);
+    let size = stamp
+        .map(|stamp| stamp.len)
+        .unwrap_or_else(|| fs::metadata(&canonical).map(|meta| meta.len()).unwrap_or(0));
     let sha256 = hash_file(&canonical).ok();
     Ok(ModEntry {
         path: canonical,
@@ -174,8 +177,78 @@ pub fn prepare_mod_entry(path: &Path) -> Result<ModEntry> {
         title: None,
         sha256,
         size,
+        file_mtime: stamp.and_then(|stamp| stamp.modified),
+        file_ctime: stamp.and_then(|stamp| stamp.changed),
         note: String::new(),
     })
+}
+
+/// Metadata refreshed for one modified mod file. Applied to `AppState` on the
+/// UI thread after the background compatibility scan finishes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModMetadataUpdate {
+    pub path: PathBuf,
+    pub size: u64,
+    pub sha256: Option<String>,
+    pub file_mtime: Option<u64>,
+    pub file_ctime: Option<u64>,
+    /// True when the rehashed file's SHA-256 differs from the stored one (or
+    /// no prior hash existed); false for timestamp-only changes/backfill.
+    pub content_changed: bool,
+}
+
+/// Rehash mod files whose size or timestamps no longer match the metadata
+/// stored at import/last refresh. Intended for a background worker before
+/// compatibility scanning; returns only entries that changed. Readable legacy
+/// entries without timestamp metadata are adopted without forcing a rehash
+/// when their size still matches.
+pub fn refresh_changed_mod_metadata(profile: &mut Profile) -> Vec<ModMetadataUpdate> {
+    let mut updates = Vec::new();
+    for entry in &mut profile.mods {
+        let Some(stamp) = file_stamp(&entry.path) else {
+            continue;
+        };
+        let legacy_unknown_mtime = entry.file_mtime.is_none() && entry.file_ctime.is_none();
+        let hash_needed = entry.sha256.is_none()
+            || entry.size != stamp.len
+            || (!legacy_unknown_mtime
+                && (entry.file_mtime != stamp.modified || entry.file_ctime != stamp.changed));
+        let metadata_changed = entry.size != stamp.len
+            || entry.file_mtime != stamp.modified
+            || entry.file_ctime != stamp.changed;
+        if !hash_needed && !metadata_changed {
+            continue;
+        }
+        let previous_hash = entry.sha256.clone();
+        let sha256 = if hash_needed {
+            match hash_file(&entry.path) {
+                Ok(hash) => Some(hash),
+                Err(err) => {
+                    warn!(
+                        "Could not rehash modified mod {}: {err:#}",
+                        entry.path.display()
+                    );
+                    None
+                }
+            }
+        } else {
+            previous_hash.clone()
+        };
+        let content_changed = hash_needed && sha256 != previous_hash;
+        entry.size = stamp.len;
+        entry.sha256 = sha256.clone();
+        entry.file_mtime = stamp.modified;
+        entry.file_ctime = stamp.changed;
+        updates.push(ModMetadataUpdate {
+            path: entry.path.clone(),
+            size: entry.size,
+            sha256,
+            file_mtime: entry.file_mtime,
+            file_ctime: entry.file_ctime,
+            content_changed,
+        });
+    }
+    updates
 }
 
 /// Create a profile from an IWAD, optional mod files and descriptions.
@@ -1203,5 +1276,70 @@ mod tests {
 
         set_profile_iwad_without_art(&mut state, &paths, &id, &heretic.id).unwrap();
         assert_eq!(state.profile(&id).unwrap().tags, vec!["Heretic"]);
+    }
+
+    #[test]
+    fn external_mod_edit_rehashes_and_backfills_legacy_timestamps() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        let mut state = AppState::default();
+        let iwad_path = dir.path().join("doom2.wad");
+        write_minimal_wad(&iwad_path, b"IWAD");
+        let mod_path = dir.path().join("edit_me.wad");
+        write_minimal_wad(&mod_path, b"PWAD");
+        let iwad = add_iwad(
+            &mut state,
+            &paths,
+            &iwad_path,
+            IwadSource::Imported,
+            None,
+            None,
+        )
+        .unwrap();
+        let profile = create_profile(
+            &mut state,
+            &paths,
+            Some("Rehash"),
+            None,
+            &iwad.id,
+            std::slice::from_ref(&mod_path),
+            ProfileSource::Custom,
+        )
+        .unwrap();
+        let id = profile.id.clone();
+        let original = state.profile(&id).unwrap().mods[0].clone();
+        assert!(original.sha256.is_some());
+        assert_eq!(original.size, 12);
+        assert!(original.file_mtime.is_some());
+
+        // Unchanged file: no work, no update.
+        let mut profile = state.profile(&id).unwrap().clone();
+        assert!(refresh_changed_mod_metadata(&mut profile).is_empty());
+
+        // External edit: rewrite with a larger PWAD; hashes and size update.
+        write_minimal_wad(&mod_path, b"PWAD");
+        let mut bytes = std::fs::read(&mod_path).unwrap();
+        bytes.extend_from_slice(&[0u8; 8]);
+        std::fs::write(&mod_path, bytes).unwrap();
+        let mut profile = state.profile(&id).unwrap().clone();
+        let updates = refresh_changed_mod_metadata(&mut profile);
+        assert_eq!(updates.len(), 1);
+        assert!(updates[0].content_changed);
+        assert_eq!(updates[0].size, 20);
+        assert_ne!(updates[0].sha256, original.sha256);
+        assert_eq!(profile.mods[0].sha256, updates[0].sha256);
+        assert_eq!(profile.mods[0].size, 20);
+        assert!(refresh_changed_mod_metadata(&mut profile).is_empty());
+
+        // Old state files lack timestamps: adopt them without a forced rehash
+        // when the recorded size still matches.
+        profile.mods[0].file_mtime = None;
+        profile.mods[0].file_ctime = None;
+        let legacy_sha = profile.mods[0].sha256.clone();
+        let updates = refresh_changed_mod_metadata(&mut profile);
+        assert_eq!(updates.len(), 1);
+        assert!(!updates[0].content_changed);
+        assert_eq!(updates[0].sha256, legacy_sha);
+        assert!(profile.mods[0].file_mtime.is_some());
     }
 }

@@ -37,6 +37,50 @@ pub fn file_mtime_nanos(path: &Path) -> Option<u64> {
         .map(|d| d.as_nanos().min(u64::MAX as u128) as u64)
 }
 
+/// Filesystem change stamp for a readable file. `modified` and, on Unix,
+/// `changed` (ctime) are nanoseconds since the Unix epoch; `len` is bytes.
+/// Used to detect external edits and refresh stored mod hashes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    pub len: u64,
+    pub modified: Option<u64>,
+    pub changed: Option<u64>,
+}
+
+pub fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|duration| duration.as_nanos().min(u64::MAX as u128) as u64);
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        let secs = meta.ctime();
+        let nsec = meta.ctime_nsec();
+        if secs >= 0 && nsec >= 0 {
+            Some(
+                (secs as u64)
+                    .saturating_mul(1_000_000_000)
+                    .saturating_add(nsec as u64),
+            )
+        } else {
+            None
+        }
+    };
+    #[cfg(not(unix))]
+    let changed = None;
+    Some(FileStamp {
+        len: meta.len(),
+        modified,
+        changed,
+    })
+}
+
 /// Lowercase ASCII slug used for file names and desktop entries.
 /// Never returns an empty string and never contains path separators.
 pub fn slugify(input: &str) -> String {
@@ -413,5 +457,20 @@ mod tests {
         assert_eq!(format_playtime(5000), "1h 23m");
         assert_eq!(format_playtime(86_400), "1d");
         assert_eq!(format_playtime(90_000), "1d 1h");
+    }
+
+    #[test]
+    fn file_stamp_tracks_len_and_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.bin");
+        fs::write(&path, b"abc").unwrap();
+        let first = file_stamp(&path).unwrap();
+        assert_eq!(first.len, 3);
+        assert!(first.modified.is_some());
+        fs::write(&path, b"abcdef").unwrap();
+        let second = file_stamp(&path).unwrap();
+        assert_eq!(second.len, 6);
+        assert_ne!(first, second);
+        assert!(file_stamp(&dir.path().join("missing")).is_none());
     }
 }

@@ -407,6 +407,12 @@ pub struct ModEntry {
     pub sha256: Option<String>,
     #[serde(default)]
     pub size: u64,
+    /// Filesystem mtime/ctime (nanoseconds since Unix epoch) captured when
+    /// `sha256` and `size` were last computed, used to detect external edits.
+    #[serde(default)]
+    pub file_mtime: Option<u64>,
+    #[serde(default)]
+    pub file_ctime: Option<u64>,
     #[serde(default)]
     pub note: String,
 }

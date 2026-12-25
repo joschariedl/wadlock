@@ -1645,6 +1645,8 @@ TIP_PB_SIMPLE = "Simplify the monster behaviours.";
             title: Some("Cool Mod".into()),
             sha256: None,
             size: 0,
+            file_mtime: None,
+            file_ctime: None,
             note: String::new(),
         }];
         let discovered = discover_mod_options(&mods);
@@ -1683,6 +1685,8 @@ TIP_PB_SIMPLE = "Simplify the monster behaviours.";
             title: Some("Key Mod".into()),
             sha256: None,
             size: 0,
+            file_mtime: None,
+            file_ctime: None,
             note: String::new(),
         }];
         let (_options, keybinds) = discover_mod_configuration(&mods);

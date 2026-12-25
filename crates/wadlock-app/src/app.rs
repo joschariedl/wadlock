@@ -352,17 +352,20 @@ struct ReportCache {
     mod_keybinds: Arc<Vec<ModKeybindSource>>,
 }
 
+type ReportScanResult = (
+    CompatibilityReport,
+    Vec<ModOptionSource>,
+    Vec<ModKeybindSource>,
+    Vec<library::ModMetadataUpdate>,
+);
+
 /// A background profile scan (compatibility + mod options). Reading large mod
 /// archives (for example a several-hundred-MB PK3) must never block the UI
 /// thread that just opened a profile.
 struct PendingReport {
     profile_id: String,
     key: u64,
-    receiver: mpsc::Receiver<(
-        CompatibilityReport,
-        Vec<ModOptionSource>,
-        Vec<ModKeybindSource>,
-    )>,
+    receiver: mpsc::Receiver<ReportScanResult>,
 }
 
 /// Result of asking for a profile's compatibility report.
@@ -806,20 +809,18 @@ impl WadlockApp {
             iwad.path.hash(&mut hasher);
             (iwad.game as u8).hash(&mut hasher);
             iwad.path.is_file().hash(&mut hasher);
-            let meta = std::fs::metadata(&iwad.path)
-                .ok()
-                .map(|md| (md.len(), md.modified().ok()));
-            meta.hash(&mut hasher);
+            let stamp = util::file_stamp(&iwad.path).map(|s| (s.len, s.modified, s.changed));
+            stamp.hash(&mut hasher);
         }
         for m in &profile.mods {
             m.path.hash(&mut hasher);
             m.enabled.hash(&mut hasher);
             m.title.hash(&mut hasher);
-            m.sha256.hash(&mut hasher);
-            let meta = std::fs::metadata(&m.path)
-                .ok()
-                .map(|md| (md.len(), md.modified().ok()));
-            meta.hash(&mut hasher);
+            // Stored sha256 is refreshed by the scan when metadata changes;
+            // fingerprint the current filesystem stamp instead so the key
+            // stays stable before/after that refresh.
+            let stamp = util::file_stamp(&m.path).map(|s| (s.len, s.modified, s.changed));
+            stamp.hash(&mut hasher);
         }
         let key = hasher.finish();
         self.report_key_cache.insert(
@@ -844,6 +845,40 @@ impl WadlockApp {
         }
     }
 
+    fn apply_mod_metadata_updates(
+        &mut self,
+        profile_id: &str,
+        updates: &[library::ModMetadataUpdate],
+    ) -> bool {
+        if updates.is_empty() {
+            return false;
+        }
+        let Some(profile) = self.state.profile_mut(profile_id) else {
+            return false;
+        };
+        let mut changed = false;
+        for update in updates {
+            let Some(entry) = profile.mods.iter_mut().find(|m| m.path == update.path) else {
+                continue;
+            };
+            if entry.sha256 != update.sha256
+                || entry.size != update.size
+                || entry.file_mtime != update.file_mtime
+                || entry.file_ctime != update.file_ctime
+            {
+                entry.sha256 = update.sha256.clone();
+                entry.size = update.size;
+                entry.file_mtime = update.file_mtime;
+                entry.file_ctime = update.file_ctime;
+                changed = true;
+            }
+        }
+        if changed {
+            profile.touch();
+        }
+        changed
+    }
+
     fn poll_report(&mut self) {
         let polled = self
             .pending_report
@@ -851,8 +886,11 @@ impl WadlockApp {
             .map(|pending| pending.receiver.try_recv());
         match polled {
             None | Some(Err(TryRecvError::Empty)) => {}
-            Some(Ok((report, mod_options, mod_keybinds))) => {
+            Some(Ok((report, mod_options, mod_keybinds, mod_updates))) => {
                 if let Some(pending) = self.pending_report.take() {
+                    let content_changed = mod_updates.iter().any(|update| update.content_changed);
+                    let metadata_changed =
+                        self.apply_mod_metadata_updates(&pending.profile_id, &mod_updates);
                     let cached = compat::CachedReport {
                         version: compat::REPORT_CACHE_VERSION,
                         profile_id: pending.profile_id.clone(),
@@ -864,13 +902,31 @@ impl WadlockApp {
                     if let Err(err) = compat::save_cached_report(&self.paths, &cached) {
                         eprintln!("Could not write compatibility cache: {err:#}");
                     }
+                    let title = self
+                        .state
+                        .profile(&pending.profile_id)
+                        .map(|p| p.title.clone())
+                        .unwrap_or_else(|| pending.profile_id.clone());
                     self.report_cache = Some(ReportCache {
-                        profile_id: pending.profile_id,
+                        profile_id: pending.profile_id.clone(),
                         key: pending.key,
                         report: Arc::new(report),
                         mod_options: Arc::new(mod_options),
                         mod_keybinds: Arc::new(mod_keybinds),
                     });
+                    if metadata_changed {
+                        // Persist refreshed hashes/size/timestamps.
+                        self.dirty();
+                        self.save_now();
+                    }
+                    if content_changed {
+                        // The mod's contents changed: refresh artwork and let
+                        // the user know the stored hash was updated.
+                        self.schedule_artwork_refresh(&pending.profile_id, false);
+                        self.toast_info(format!(
+                            "Refreshed modified mod files for \u{201c}{title}\u{201d}."
+                        ));
+                    }
                 }
             }
             Some(Err(TryRecvError::Disconnected)) => {
@@ -914,7 +970,7 @@ impl WadlockApp {
             return ReportState::Pending;
         }
 
-        let profile_owned = profile.clone();
+        let mut profile_owned = profile.clone();
         let iwad = profile
             .iwad_id
             .as_deref()
@@ -925,6 +981,7 @@ impl WadlockApp {
         let spawned = std::thread::Builder::new()
             .name("wadlock-compat".into())
             .spawn(move || {
+                let mod_updates = library::refresh_changed_mod_metadata(&mut profile_owned);
                 let checked = compat::inspect_profile(&profile_owned);
                 let iwad_info = iwad.as_ref().map(|w| inspect_mod(&w.path));
                 let report = compat::check_profile(
@@ -935,7 +992,7 @@ impl WadlockApp {
                 );
                 let (mod_options, mod_keybinds) =
                     mod_options::discover_mod_configuration(&profile_owned.mods);
-                let _ = sender.send((report, mod_options, mod_keybinds));
+                let _ = sender.send((report, mod_options, mod_keybinds, mod_updates));
                 ctx.request_repaint();
             });
         match spawned {
@@ -950,15 +1007,18 @@ impl WadlockApp {
             Err(_) => {
                 // Thread creation failed (extremely rare): fall back to an
                 // inline scan rather than leaving the profile stuck checking.
-                let checked = compat::inspect_profile(profile);
+                let mut profile_owned = profile.clone();
+                let mod_updates = library::refresh_changed_mod_metadata(&mut profile_owned);
+                let checked = compat::inspect_profile(&profile_owned);
                 let iwad = profile
                     .iwad_id
                     .as_deref()
                     .and_then(|id| self.state.iwad(id));
                 let iwad_info = iwad.map(|w| inspect_mod(&w.path));
-                let report = compat::check_profile(profile, iwad, iwad_info.as_ref(), &checked);
+                let report =
+                    compat::check_profile(&profile_owned, iwad, iwad_info.as_ref(), &checked);
                 let (mod_options, mod_keybinds) =
-                    mod_options::discover_mod_configuration(&profile.mods);
+                    mod_options::discover_mod_configuration(&profile_owned.mods);
                 let cached = compat::CachedReport {
                     version: compat::REPORT_CACHE_VERSION,
                     profile_id: profile.id.clone(),
@@ -968,6 +1028,8 @@ impl WadlockApp {
                     mod_keybinds: mod_keybinds.clone(),
                 };
                 let _ = compat::save_cached_report(&self.paths, &cached);
+                let content_changed = mod_updates.iter().any(|update| update.content_changed);
+                let metadata_changed = self.apply_mod_metadata_updates(&profile.id, &mod_updates);
                 let report = Arc::new(report);
                 self.report_cache = Some(ReportCache {
                     profile_id: profile.id.clone(),
@@ -976,6 +1038,13 @@ impl WadlockApp {
                     mod_options: Arc::new(mod_options),
                     mod_keybinds: Arc::new(mod_keybinds),
                 });
+                if metadata_changed {
+                    self.dirty();
+                    self.save_now();
+                }
+                if content_changed {
+                    self.schedule_artwork_refresh(&profile.id, false);
+                }
                 ReportState::Ready(report)
             }
         }

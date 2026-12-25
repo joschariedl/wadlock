@@ -602,6 +602,8 @@ mod tests {
                     title: None,
                     sha256: None,
                     size: 12,
+                    file_mtime: None,
+                    file_ctime: None,
                     note: String::new(),
                 },
                 ModEntry {
@@ -611,6 +613,8 @@ mod tests {
                     title: None,
                     sha256: None,
                     size: 1,
+                    file_mtime: None,
+                    file_ctime: None,
                     note: String::new(),
                 },
             ],

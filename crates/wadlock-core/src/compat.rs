@@ -676,6 +676,8 @@ mod tests {
             title: None,
             sha256: None,
             size: 1,
+            file_mtime: None,
+            file_ctime: None,
             note: String::new(),
         }]);
         let checked = vec![CheckedMod {
