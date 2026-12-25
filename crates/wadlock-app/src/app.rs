@@ -514,6 +514,7 @@ pub struct WadlockApp {
     window_focused: bool,
     dirty: bool,
     dirty_at: Instant,
+    modal_last_frame: Option<u64>,
 }
 
 impl WadlockApp {
@@ -556,6 +557,7 @@ impl WadlockApp {
             window_focused: cc.egui_ctx.input(|i| i.focused),
             dirty: false,
             dirty_at: Instant::now(),
+            modal_last_frame: None,
         };
 
         for warning in loaded.warnings {
@@ -3967,8 +3969,14 @@ impl WadlockApp {
 
     fn modal_overlay(&mut self, ctx: &egui::Context) {
         let Some(modal) = self.ui.modal.clone() else {
+            self.modal_last_frame = None;
             return;
         };
+        let frame = ctx.cumulative_frame_nr();
+        let fresh_modal = self.modal_last_frame != Some(frame.wrapping_sub(1));
+        self.modal_last_frame = Some(frame);
+        let enter_pressed = ctx.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.any());
+        let escape_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut decision: Option<bool> = None;
         let response = egui::Modal::new(Id::unique("wadlock-modal"))
             .frame(
@@ -4385,11 +4393,17 @@ impl WadlockApp {
                     }
                 }
             });
-        if response.should_close() && decision.is_none() {
-            decision = Some(false);
+        if decision.is_none() {
+            decision = modal_keyboard_decision(
+                fresh_modal,
+                enter_pressed,
+                escape_pressed,
+                response.should_close(),
+            );
         }
         if let Some(confirmed) = decision {
             self.ui.modal = None;
+            self.modal_last_frame = None;
             if confirmed {
                 match modal {
                     ModalState::DeleteProfile { id, .. } => self.delete_profile_execute(&id),
@@ -4920,6 +4934,27 @@ pub(crate) fn compare_profiles(a: &Profile, b: &Profile, sort: LibrarySort) -> s
     }
 }
 
+fn modal_keyboard_decision(
+    fresh_modal: bool,
+    enter_pressed: bool,
+    escape_pressed: bool,
+    should_close: bool,
+) -> Option<bool> {
+    if should_close {
+        return Some(false);
+    }
+    if fresh_modal {
+        return None;
+    }
+    if enter_pressed {
+        Some(true)
+    } else if escape_pressed {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4937,5 +4972,25 @@ mod tests {
         assert_eq!(quick_launch_visible_count(0, 620.0, 8.0), 0);
         // Unexpectedly L-shaped available height never drops below one row.
         assert_eq!(quick_launch_visible_count(6, -100.0, 8.0), 1);
+    }
+
+    #[test]
+    fn modal_keyboard_confirm_cancel_and_fresh_frame_guard() {
+        // Opening a modal with Enter must not immediately confirm it.
+        assert_eq!(modal_keyboard_decision(true, true, false, false), None);
+        // Subsequent Enter confirms; Escape or a close request cancels.
+        assert_eq!(
+            modal_keyboard_decision(false, true, false, false),
+            Some(true)
+        );
+        assert_eq!(
+            modal_keyboard_decision(false, false, true, false),
+            Some(false)
+        );
+        assert_eq!(
+            modal_keyboard_decision(false, true, false, true),
+            Some(false)
+        );
+        assert_eq!(modal_keyboard_decision(false, false, false, false), None);
     }
 }

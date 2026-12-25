@@ -425,6 +425,7 @@ impl WadlockApp {
                                 .small()
                                 .height(30.0),
                         )
+                        .on_hover_text("Save profile details (Ctrl+Enter)")
                         .clicked()
                     {
                         save_clicked = true;
@@ -513,6 +514,9 @@ impl WadlockApp {
                     .font(theme::body(11.5))
                     .color(TEXT_FAINT),
             );
+            if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) && dirty {
+                save_clicked = true;
+            }
         });
         if save_clicked {
             self.save_profile_draft(true);

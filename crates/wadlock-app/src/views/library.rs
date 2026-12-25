@@ -201,6 +201,7 @@ impl WadlockApp {
             }
 
             // Grid header ──────────────────────────────────────────────────
+            let grid_w = ui.available_width();
             ui.horizontal(|ui| {
                 let title = if !query.is_empty() {
                     "Search results"
@@ -243,49 +244,22 @@ impl WadlockApp {
                         .font(theme::body(13.0))
                         .color(TEXT_FAINT),
                 );
-                self.library_filter_controls(ui, favorite_count, &all_tags);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if filtering {
-                        if ui.add(Btn::ghost("Clear filters").small()).clicked() {
-                            self.ui.search.clear();
-                            self.ui.library_favorites_only = false;
-                            self.ui.library_tag_filter = None;
-                        }
-                        ui.add_space(6.0);
-                        let (divider, _) = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
-                        ui.painter().rect_filled(divider, 0, alpha(BORDER, 180));
-                        ui.add_space(2.0);
-                        self.card_size_slider(ui);
-                    } else {
-                        let current = self.state.ui.sort;
-                        for (sort, label) in SORTS.iter().rev() {
-                            let selected = current == *sort;
-                            if ui
-                                .add(Btn::new(*label).small().height(28.0).kind(if selected {
-                                    BtnKind::Primary
-                                } else {
-                                    BtnKind::Secondary
-                                }))
-                                .clicked()
-                                && !selected
-                            {
-                                self.state.ui.sort = *sort;
-                                self.dirty();
-                            }
-                        }
-                        ui.label(
-                            RichText::new("SORT")
-                                .font(theme::semibold(10.5))
-                                .color(TEXT_FAINT),
-                        );
-                        ui.add_space(6.0);
-                        let (divider, _) = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
-                        ui.painter().rect_filled(divider, 0, alpha(BORDER, 180));
-                        ui.add_space(2.0);
-                        self.card_size_slider(ui);
-                    }
-                });
+                if grid_w >= 980.0 {
+                    self.library_filter_controls(ui, favorite_count, &all_tags);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.library_sort_controls(ui, filtering);
+                    });
+                }
             });
+            if grid_w < 980.0 {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    self.library_filter_controls(ui, favorite_count, &all_tags);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.library_sort_controls(ui, filtering);
+                    });
+                });
+            }
             ui.add_space(12.0);
 
             if filtering {
@@ -319,6 +293,48 @@ impl WadlockApp {
             self.render_grid(ui, &items);
             ui.add_space(6.0);
         });
+    }
+
+    fn library_sort_controls(&mut self, ui: &mut Ui, filtering: bool) {
+        if filtering {
+            if ui.add(Btn::ghost("Clear filters").small()).clicked() {
+                self.ui.search.clear();
+                self.ui.library_favorites_only = false;
+                self.ui.library_tag_filter = None;
+            }
+            ui.add_space(6.0);
+            let (divider, _) = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
+            ui.painter().rect_filled(divider, 0, alpha(BORDER, 180));
+            ui.add_space(2.0);
+            self.card_size_slider(ui);
+        } else {
+            let current = self.state.ui.sort;
+            for (sort, label) in SORTS.iter().rev() {
+                let selected = current == *sort;
+                if ui
+                    .add(Btn::new(*label).small().height(28.0).kind(if selected {
+                        BtnKind::Primary
+                    } else {
+                        BtnKind::Secondary
+                    }))
+                    .clicked()
+                    && !selected
+                {
+                    self.state.ui.sort = *sort;
+                    self.dirty();
+                }
+            }
+            ui.label(
+                RichText::new("SORT")
+                    .font(theme::semibold(10.5))
+                    .color(TEXT_FAINT),
+            );
+            ui.add_space(6.0);
+            let (divider, _) = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
+            ui.painter().rect_filled(divider, 0, alpha(BORDER, 180));
+            ui.add_space(2.0);
+            self.card_size_slider(ui);
+        }
     }
 
     fn library_filter_controls(&mut self, ui: &mut Ui, favorite_count: usize, all_tags: &[String]) {

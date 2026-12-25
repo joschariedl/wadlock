@@ -474,6 +474,7 @@ impl WadlockApp {
                                 .height(40.0)
                                 .width(170.0),
                         )
+                        .on_hover_text("Create the profile (Ctrl+Enter)")
                         .clicked()
                     {
                         create_clicked = true;
@@ -493,6 +494,9 @@ impl WadlockApp {
                     }
                 });
             });
+            if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
+                create_clicked = true;
+            }
         });
 
         if clear_mods {

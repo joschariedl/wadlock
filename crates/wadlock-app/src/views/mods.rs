@@ -559,7 +559,7 @@ impl WadlockApp {
                         .font(theme::semibold(10.5))
                         .color(TEXT_FAINT),
                 );
-                ui.add(
+                let title_resp = ui.add(
                     TextEdit::singleline(&mut draft.title)
                         .align(Align2::LEFT_CENTER)
                         .char_limit(80)
@@ -574,7 +574,7 @@ impl WadlockApp {
                         .font(theme::semibold(10.5))
                         .color(TEXT_FAINT),
                 );
-                ui.add(
+                let note_resp = ui.add(
                     TextEdit::singleline(&mut draft.note)
                         .align(Align2::LEFT_CENTER)
                         .char_limit(300)
@@ -592,11 +592,16 @@ impl WadlockApp {
                                 .small()
                                 .height(32.0),
                         )
+                        .on_hover_text("Save mod title and note (Enter in a field)")
                         .clicked()
                     {
                         save_clicked = true;
                     }
-                    if ui.add(Btn::new("Cancel").small().height(32.0)).clicked() {
+                    if ui
+                        .add(Btn::new("Cancel").small().height(32.0))
+                        .on_hover_text("Cancel editing (Esc)")
+                        .clicked()
+                    {
                         cancel_clicked = true;
                     }
                     ui.add(
@@ -608,6 +613,14 @@ impl WadlockApp {
                         .truncate(),
                     );
                 });
+                if ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    && (title_resp.lost_focus() || note_resp.lost_focus())
+                {
+                    save_clicked = true;
+                }
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    cancel_clicked = true;
+                }
             });
         if save_clicked {
             match library::update_mod_text(&mut self.state, &entry.path, &draft.title, &draft.note)

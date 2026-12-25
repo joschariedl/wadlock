@@ -88,7 +88,9 @@ impl WadlockApp {
             self.ui.options.scope_profile = None;
         }
 
-        // Title + scope picker.
+        // Title + scope picker. Stack the picker under the title on narrower
+        // windows and constrain the heading column beside it at wide widths so
+        // the subtitle wraps instead of running beneath the dropdown.
         Frame::new()
             .inner_margin(Margin {
                 left: 28,
@@ -97,82 +99,57 @@ impl WadlockApp {
                 bottom: 4,
             })
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        h1(ui, "UZDoom Options");
-                        ui.add_space(1.0);
-                        ui.label(
-                            RichText::new(
-                                "Every UZDoom engine, game, mod and custom option, plus key bindings. Vanilla UZDoom defaults are the baseline; Global defaults override vanilla, and profile or in-game edits override Global until reset.",
-                            )
-                            .font(theme::body(13.0))
-                            .color(TEXT_FAINT),
-                        );
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let selected_text = match &self.ui.options.scope_profile {
-                            None => "Global defaults".to_string(),
-                            Some(id) => profiles
-                                .iter()
-                                .find(|(pid, _)| pid == id)
-                                .map(|(_, title)| truncate(title, 28))
-                                .unwrap_or_else(|| "Profile".to_string()),
-                        };
-                        ComboBox::from_id_salt("options-scope-picker")
-                            .selected_text(
-                                RichText::new(selected_text)
-                                    .font(theme::medium(13.5))
-                                    .color(TEXT),
-                            )
-                            .width(228.0)
-                            .show_ui(ui, |ui| {
-                                if ui
-                                    .selectable_label(
-                                        self.ui.options.scope_profile.is_none(),
-                                        RichText::new("Global defaults")
-                                            .font(theme::body(13.5)),
-                                    )
-                                    .clicked()
-                                {
-                                    self.ui.options.scope_profile = None;
-                                }
-                                if !profiles.is_empty() {
-                                    ui.separator();
-                                    ui.label(
-                                        RichText::new("PROFILES")
-                                            .font(theme::semibold(10.5))
-                                            .color(TEXT_FAINT),
-                                    );
-                                }
-                                for (id, title) in &profiles {
-                                    let selected = self
-                                        .ui
-                                        .options
-                                        .scope_profile
-                                        .as_deref()
-                                        == Some(id.as_str());
-                                    if ui
-                                        .selectable_label(
-                                            selected,
-                                            RichText::new(truncate(title, 34))
-                                                .font(theme::body(13.5)),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.ui.options.scope_profile = Some(id.clone());
-                                    }
-                                }
-                            });
-                        ui.label(
-                            RichText::new("Editing")
-                                .font(theme::semibold(12.0))
+                let subtitle = "Every UZDoom engine, game, mod and custom option, plus key bindings. Vanilla UZDoom defaults are the baseline; Global defaults override vanilla, and profile or in-game edits override Global until reset.";
+                if ui.available_width() < 880.0 {
+                    h1(ui, "UZDoom Options");
+                    ui.add_space(1.0);
+                    ui.add(
+                        Label::new(
+                            RichText::new(subtitle)
+                                .font(theme::body(13.0))
                                 .color(TEXT_FAINT),
                         )
-                        .on_hover_text(
-                            "Global defaults apply to every profile that inherits them. Pick a profile to edit its own options.",
-                        );
+                        .wrap(),
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            options_scope_picker(
+                                ui,
+                                &mut self.ui.options.scope_profile,
+                                &profiles,
+                            );
+                        });
                     });
-                });
+                } else {
+                    ui.horizontal_top(|ui| {
+                        let left_w = (ui.available_width() - 292.0).max(280.0);
+                        ui.allocate_ui_with_layout(
+                            vec2(left_w, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(left_w);
+                                h1(ui, "UZDoom Options");
+                                ui.add_space(1.0);
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(subtitle)
+                                            .font(theme::body(13.0))
+                                            .color(TEXT_FAINT),
+                                    )
+                                    .wrap(),
+                                );
+                            },
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                            options_scope_picker(
+                                ui,
+                                &mut self.ui.options.scope_profile,
+                                &profiles,
+                            );
+                        });
+                    });
+                }
             });
 
         // Trigger the background profile scan so Mod options are discovered
@@ -317,36 +294,58 @@ impl WadlockApp {
 
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
+            let changed = total_changed_count(&scope);
+            let changed_label = RichText::new(format!("{changed} changed"))
+                .font(theme::semibold(12.5))
+                .color(if changed > 0 { HIGHLIGHT } else { TEXT_FAINT });
+            let subtitle = if scope.inherit_global {
+                "Rows use bundled vanilla UZDoom defaults as the baseline, overridden by Global defaults. Profile edits and in-game changes override Global; Reset to Global removes the profile value so Global applies again. Each launch writes a fresh layered runtime config for this profile. Changes save automatically."
+            } else {
+                "Use global settings as base is off for this profile, so vanilla UZDoom defaults are the baseline. Profile edits and in-game changes override them; reset an option to return to vanilla. Changes save automatically."
+            };
+            if ui.available_width() < 840.0 {
+                ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("All UZDoom options")
                             .font(theme::display(23.0))
                             .color(TEXT),
                     );
-                    ui.add_space(1.0);
-                    ui.add(
-                        Label::new(
-                            RichText::new(if scope.inherit_global {
-                                "Rows use bundled vanilla UZDoom defaults as the baseline, overridden by Global defaults. Profile edits and in-game changes override Global; Reset to Global removes the profile value so Global applies again. Each launch writes a fresh layered runtime config for this profile. Changes save automatically."
-                            } else {
-                                "Use global settings as base is off for this profile, so vanilla UZDoom defaults are the baseline. Profile edits and in-game changes override them; reset an option to return to vanilla. Changes save automatically."
-                            })
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(changed_label);
+                    });
+                });
+                ui.add_space(1.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(subtitle)
                             .font(theme::body(12.5))
                             .color(TEXT_FAINT),
-                        )
-                        .wrap(),
-                    );
+                    )
+                    .wrap(),
+                );
+            } else {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("All UZDoom options")
+                                .font(theme::display(23.0))
+                                .color(TEXT),
+                        );
+                        ui.add_space(1.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(subtitle)
+                                    .font(theme::body(12.5))
+                                    .color(TEXT_FAINT),
+                            )
+                            .wrap(),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(changed_label);
+                    });
                 });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let changed = total_changed_count(&scope);
-                    ui.label(
-                        RichText::new(format!("{changed} changed"))
-                            .font(theme::semibold(12.5))
-                            .color(if changed > 0 { HIGHLIGHT } else { TEXT_FAINT }),
-                    );
-                });
-            });
+            }
             ui.add_space(10.0);
             explorer_controls(ui, &mut local_ui, &scope, true);
             ui.add_space(4.0);
@@ -564,6 +563,63 @@ fn truncate(text: &str, max: usize) -> String {
     util::truncate_chars(text, max)
 }
 
+fn options_scope_picker(ui: &mut Ui, selected: &mut Option<String>, profiles: &[(String, String)]) {
+    let selected_text = match selected {
+        None => "Global defaults".to_string(),
+        Some(id) => profiles
+            .iter()
+            .find(|(pid, _)| pid == id)
+            .map(|(_, title)| truncate(title, 28))
+            .unwrap_or_else(|| "Profile".to_string()),
+    };
+    ComboBox::from_id_salt("options-scope-picker")
+        .selected_text(
+            RichText::new(selected_text)
+                .font(theme::medium(13.5))
+                .color(TEXT),
+        )
+        .width(228.0)
+        .show_ui(ui, |ui| {
+            if ui
+                .selectable_label(
+                    selected.is_none(),
+                    RichText::new("Global defaults").font(theme::body(13.5)),
+                )
+                .clicked()
+            {
+                *selected = None;
+            }
+            if !profiles.is_empty() {
+                ui.separator();
+                ui.label(
+                    RichText::new("PROFILES")
+                        .font(theme::semibold(10.5))
+                        .color(TEXT_FAINT),
+                );
+            }
+            for (id, title) in profiles {
+                let is_selected = selected.as_deref() == Some(id.as_str());
+                if ui
+                    .selectable_label(
+                        is_selected,
+                        RichText::new(truncate(title, 34)).font(theme::body(13.5)),
+                    )
+                    .clicked()
+                {
+                    *selected = Some(id.clone());
+                }
+            }
+        });
+    ui.label(
+        RichText::new("Editing")
+            .font(theme::semibold(12.0))
+            .color(TEXT_FAINT),
+    )
+    .on_hover_text(
+        "Global defaults apply to every profile that inherits them. Pick a profile to edit its own options.",
+    );
+}
+
 fn explorer_controls(
     ui: &mut Ui,
     opt_ui: &mut OptionsUiState,
@@ -650,8 +706,12 @@ fn search_field(ui: &mut Ui, text: &mut String, width: f32) {
                         .frame(Frame::NONE)
                         .align(Align2::LEFT_CENTER)
                         .hint_text(
-                            RichText::new("Search options, cvars, keys, descriptions")
-                                .color(TEXT_FAINT),
+                            RichText::new(if width >= 300.0 {
+                                "Search options, cvars, keys, descriptions"
+                            } else {
+                                "Search options, cvars, keys"
+                            })
+                            .color(TEXT_FAINT),
                         )
                         .font(theme::body(13.5))
                         .desired_width(width)
@@ -1216,6 +1276,10 @@ fn options_search_results(
 
     // Key bindings.
     if !keymap_matches.is_empty() {
+        if opt_ui.keymap_capture.is_some() {
+            keymap_capture_banner(ui, opt_ui);
+            ui.add_space(10.0);
+        }
         search_section_heading(ui, &format!("Key bindings  ·  {}", keymap_matches.len()));
         changed |= render_keymap_groups(ui, scope, &keymap_matches, opt_ui, &keymap_baseline_map);
     }
@@ -4678,6 +4742,9 @@ fn keymap_custom_binding_card(
         }
         ui.add_space(8.0);
         row_divider(ui);
+        let mut bind_clicked = false;
+        let mut key_resp: Option<egui::Response> = None;
+        let mut command_resp: Option<egui::Response> = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.spacing_mut().item_spacing.y = 6.0;
@@ -4701,22 +4768,22 @@ fn keymap_custom_binding_card(
                         }
                     }
                 });
-            ui.add(
+            key_resp = Some(ui.add(
                 TextEdit::singleline(&mut opt_ui.keymap_custom_key)
                     .align(Align2::LEFT_CENTER)
                     .hint_text("Key (e.g. G, Mouse4, KP+)")
                     .font(theme::mono(12.5))
                     .desired_width(170.0)
                     .margin(Margin::symmetric(8, 7)),
-            );
-            ui.add(
+            ));
+            command_resp = Some(ui.add(
                 TextEdit::singleline(&mut opt_ui.keymap_custom_command)
                     .align(Align2::LEFT_CENTER)
                     .hint_text("Command (e.g. +user1)")
                     .font(theme::mono(12.5))
                     .desired_width(260.0)
                     .margin(Margin::symmetric(8, 7)),
-            );
+            ));
             if ui
                 .add(
                     Btn::primary("Bind key")
@@ -4724,34 +4791,50 @@ fn keymap_custom_binding_card(
                         .small()
                         .height(32.0),
                 )
+                .on_hover_text("Bind this key and command (Enter in a field)")
                 .clicked()
             {
-                let key = keymap::normalize_key_input(&opt_ui.keymap_custom_key);
-                let command = opt_ui.keymap_custom_command.trim().to_string();
-                match key {
-                    None => {
-                        opt_ui.keymap_custom_error = Some(
-                            "Enter a valid key name such as G, Mouse4, KP+ or Space.".to_string(),
-                        );
-                    }
-                    Some(_) if !keymap::validate_binding_command(&command, false) => {
-                        opt_ui.keymap_custom_error =
-                            Some("Enter a single-line command (up to 512 characters).".to_string());
-                    }
-                    Some(key) => {
-                        let kind = opt_ui.keymap_custom_kind;
-                        let warning =
-                            keymap_bind_conflict_warning(scope, baseline, kind, &key, &command);
-                        let _ = keymap_bind_key(scope, baseline, kind, &key, &command);
-                        opt_ui.keymap_warning = warning;
-                        changed = true;
-                        opt_ui.keymap_custom_key.clear();
-                        opt_ui.keymap_custom_command.clear();
-                        opt_ui.keymap_custom_error = None;
-                    }
-                }
+                bind_clicked = true;
             }
         });
+        if ui.input(|i| i.key_pressed(egui::Key::Enter))
+            && (key_resp.as_ref().is_some_and(|r| r.lost_focus())
+                || command_resp.as_ref().is_some_and(|r| r.lost_focus()))
+        {
+            bind_clicked = true;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            opt_ui.keymap_custom_open = false;
+            opt_ui.keymap_custom_error = None;
+            opt_ui.keymap_custom_key.clear();
+            opt_ui.keymap_custom_command.clear();
+        }
+        if bind_clicked {
+            let key = keymap::normalize_key_input(&opt_ui.keymap_custom_key);
+            let command = opt_ui.keymap_custom_command.trim().to_string();
+            match key {
+                None => {
+                    opt_ui.keymap_custom_error = Some(
+                        "Enter a valid key name such as G, Mouse4, KP+ or Space.".to_string(),
+                    );
+                }
+                Some(_) if !keymap::validate_binding_command(&command, false) => {
+                    opt_ui.keymap_custom_error =
+                        Some("Enter a single-line command (up to 512 characters).".to_string());
+                }
+                Some(key) => {
+                    let kind = opt_ui.keymap_custom_kind;
+                    let warning =
+                        keymap_bind_conflict_warning(scope, baseline, kind, &key, &command);
+                    let _ = keymap_bind_key(scope, baseline, kind, &key, &command);
+                    opt_ui.keymap_warning = warning;
+                    changed = true;
+                    opt_ui.keymap_custom_key.clear();
+                    opt_ui.keymap_custom_command.clear();
+                    opt_ui.keymap_custom_error = None;
+                }
+            }
+        }
         if let Some(error) = &opt_ui.keymap_custom_error {
             ui.add_space(4.0);
             ui.label(
