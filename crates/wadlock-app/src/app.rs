@@ -87,20 +87,20 @@ pub enum View {
 pub enum DetailTab {
     Loadout,
     Launch,
-    Backups,
     Keymap,
     Options,
     Artwork,
+    Backups,
 }
 
 impl DetailTab {
     pub const ALL: [DetailTab; 6] = [
         DetailTab::Loadout,
         DetailTab::Launch,
-        DetailTab::Backups,
         DetailTab::Keymap,
         DetailTab::Options,
         DetailTab::Artwork,
+        DetailTab::Backups,
     ];
     pub fn label(self) -> &'static str {
         match self {
