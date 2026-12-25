@@ -1565,11 +1565,21 @@ impl WadlockApp {
                     .profile(profile_id)
                     .map(|p| p.title.clone())
                     .unwrap_or_default();
+                let fallback = if cfg!(windows) {
+                    "wadlock.lnk"
+                } else {
+                    "wadlock.desktop"
+                };
+                let kind = if cfg!(windows) {
+                    "Start Menu shortcut"
+                } else {
+                    "Desktop shortcut"
+                };
                 self.toast_success(format!(
-                    "Desktop shortcut ready for {label}. It opens from your app launcher ({}).",
+                    "{kind} ready for {label}. It opens from your app launcher ({}).",
                     path.file_name()
                         .and_then(|n| n.to_str())
-                        .unwrap_or("wadlock.desktop")
+                        .unwrap_or(fallback)
                 ));
             }
             Err(err) => {
@@ -1578,10 +1588,7 @@ impl WadlockApp {
                 } else {
                     ""
                 };
-                self.alert(
-                    "Couldn't create the desktop shortcut",
-                    format!("{err:#}{hint}"),
-                );
+                self.alert("Couldn't create the shortcut", format!("{err:#}{hint}"));
             }
         }
     }
@@ -1603,7 +1610,11 @@ impl WadlockApp {
         }
         self.dirty();
         self.save_now();
-        self.toast_info("Desktop shortcut removed.");
+        self.toast_info(if cfg!(windows) {
+            "Start Menu shortcut removed."
+        } else {
+            "Desktop shortcut removed."
+        });
     }
 
     pub(crate) fn toggle_favorite(&mut self, profile_id: &str) {

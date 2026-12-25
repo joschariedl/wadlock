@@ -101,9 +101,9 @@ fn end_to_end_profile_shortcut_launch_backup_bundle_and_duplicate() {
         profile.desktop.enabled = true;
     }
 
-    // 1. Desktop shortcut creation and validation. Linux writes a validated
-    // freedesktop entry; Windows `.lnk` support is not implemented yet, so
-    // there the platform boundary reports a clear unsupported error.
+    // 1. Shortcut creation and validation. Linux writes a validated
+    // freedesktop entry; Windows writes a Start Menu `.lnk` through the Shell
+    // API with a generated multi-size `.ico` icon.
     #[cfg(target_os = "linux")]
     {
         let desktop_file = {
@@ -117,7 +117,25 @@ fn end_to_end_profile_shortcut_launch_backup_bundle_and_duplicate() {
         assert!(desktop_text.contains(&profile_id));
         assert!(desktop_text.contains(&format!("X-WADlock-Profile={profile_id}")));
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        let desktop_file = {
+            let profile = state.profile(&profile_id).unwrap();
+            let icon = profile.icon.as_ref().expect("generated profile icon");
+            desktop::install_desktop(profile, &app_bin, icon, &paths).unwrap()
+        };
+        assert!(desktop_file.is_file());
+        assert_eq!(
+            desktop_file.extension().and_then(|ext| ext.to_str()),
+            Some("lnk")
+        );
+        assert!(fs::metadata(&desktop_file).unwrap().len() > 32);
+        let ico = paths
+            .artwork_dir
+            .join(format!("profile-{profile_id}-shortcut.ico"));
+        assert!(ico.is_file());
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         let profile = state.profile(&profile_id).unwrap();
         let icon = profile.icon.as_ref().expect("generated profile icon");

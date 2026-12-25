@@ -3388,6 +3388,7 @@ dependencies = [
  "tempfile",
  "ureq",
  "uuid",
+ "windows",
  "windows-sys 0.61.2",
  "zip",
 ]

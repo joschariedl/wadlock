@@ -1,15 +1,28 @@
 //! Desktop shortcut installation for the current platform.
 //!
-//! Linux writes and validates freedesktop `.desktop` entries. Windows `.lnk`
-//! shortcuts are not implemented yet; those actions return a clear error so
-//! the rest of the app can keep one portable API.
+//! Linux writes and validates freedesktop `.desktop` entries. Windows writes
+//! Start Menu `.lnk` shortcuts through the Shell COM API with a generated
+//! multi-size `.ico` icon.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
+#[cfg(target_os = "windows")]
+use std::fs;
+
+#[cfg(target_os = "windows")]
+use anyhow::{Context, bail};
+
 use crate::model::Profile;
 use crate::paths::AppPaths;
+
+#[cfg(target_os = "windows")]
+use crate::desktop::desktop_file_name;
+#[cfg(target_os = "windows")]
+use crate::ico::write_shortcut_icon;
+#[cfg(target_os = "windows")]
+use crate::util::{ensure_dir, now_unix_nanos, truncate_chars, valid_id};
 
 #[cfg(target_os = "linux")]
 use std::fs;
@@ -56,12 +69,197 @@ pub fn install_desktop(
 
 #[cfg(target_os = "windows")]
 pub fn install_desktop(
-    _profile: &Profile,
-    _exe: &Path,
-    _icon: &Path,
-    _paths: &AppPaths,
+    profile: &Profile,
+    exe: &Path,
+    icon: &Path,
+    paths: &AppPaths,
 ) -> Result<PathBuf> {
-    anyhow::bail!("Windows shortcuts (.lnk) are not implemented yet.")
+    if !valid_id(&profile.id) {
+        bail!("Profile id is unsafe for a shortcut.");
+    }
+    if profile.title.trim().is_empty() {
+        bail!("Profile has no title.");
+    }
+    if !exe.is_file() {
+        bail!("WADlock executable not found at {}", exe.display());
+    }
+    if !icon.is_file() {
+        bail!("Profile icon not found at {}", icon.display());
+    }
+    let exe = shortcut_absolute_path(exe);
+    let icon = shortcut_absolute_path(icon);
+
+    ensure_dir(&paths.artwork_dir)?;
+    let ico_path = paths
+        .artwork_dir
+        .join(format!("profile-{}-shortcut.ico", profile.id));
+    write_shortcut_icon(&icon, &ico_path)?;
+    let ico_path = shortcut_absolute_path(&ico_path);
+
+    ensure_dir(&paths.desktop_dir)?;
+    let target = paths.desktop_dir.join(desktop_file_name(profile));
+    let temp = paths.desktop_dir.join(format!(
+        "wadlock-{}-tmp-{}.lnk",
+        profile.id,
+        now_unix_nanos()
+    ));
+    let arguments = format!("--launch {}", profile.id);
+    let description = shortcut_description(profile);
+    let working_dir = exe.parent().map(Path::to_path_buf);
+
+    if let Err(err) = write_windows_shortcut(
+        &temp,
+        &exe,
+        &arguments,
+        working_dir.as_deref(),
+        &ico_path,
+        &description,
+    ) {
+        let _ = fs::remove_file(&temp);
+        return Err(err);
+    }
+    if target.exists()
+        && let Err(err) = fs::remove_file(&target)
+    {
+        let _ = fs::remove_file(&temp);
+        return Err(err)
+            .with_context(|| format!("Cannot replace the old shortcut {}", target.display()));
+    }
+    if let Err(err) = fs::rename(&temp, &target) {
+        let _ = fs::remove_file(&temp);
+        return Err(err).with_context(|| format!("Cannot move shortcut into {}", target.display()));
+    }
+    Ok(target)
+}
+
+/// Absolute path without the `\\?\` verbatim prefix, so Explorer and the
+/// Shell link object can display/use the target and icon across drive APIs.
+#[cfg(target_os = "windows")]
+fn shortcut_absolute_path(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let Some(text) = absolute.to_str() else {
+        return absolute;
+    };
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        absolute
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn shortcut_description(profile: &Profile) -> String {
+    let line = profile
+        .description
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.chars().filter(|c| !c.is_control()).collect::<String>())
+        .unwrap_or_default();
+    if line.is_empty() {
+        format!("Launch {} with UZDoom", profile.title.trim())
+    } else {
+        truncate_chars(&line, 260)
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct ComGuard(bool);
+
+#[cfg(target_os = "windows")]
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: balances a successful CoInitializeEx on this thread.
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn init_com() -> Result<ComGuard> {
+    use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    // SAFETY: CoInitializeEx has no pointer arguments.
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    if hr.is_ok() {
+        Ok(ComGuard(true))
+    } else if hr == RPC_E_CHANGED_MODE {
+        // COM is already initialized on this thread with another apartment
+        // model; ShellLink can still be created.
+        Ok(ComGuard(false))
+    } else {
+        bail!(
+            "Could not initialize COM for the shortcut: {}",
+            windows::core::Error::from(hr)
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn wide_hstring(value: &std::ffi::OsStr) -> windows::core::HSTRING {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = value.encode_wide().collect();
+    windows::core::HSTRING::from_wide(&wide)
+}
+
+#[cfg(target_os = "windows")]
+fn write_windows_shortcut(
+    lnk_path: &Path,
+    exe: &Path,
+    arguments: &str,
+    working_dir: Option<&Path>,
+    icon: &Path,
+    description: &str,
+) -> Result<()> {
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::{HSTRING, Interface};
+
+    let _guard = init_com()?;
+    // SAFETY: COM is initialized above; interfaces are released before
+    // returning and HSTRING buffers outlive each call.
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(
+            &ShellLink,
+            None::<&windows::core::IUnknown>,
+            CLSCTX_INPROC_SERVER,
+        )
+        .context("Could not create the Windows shortcut object")?;
+        link.SetPath(&wide_hstring(exe.as_os_str()))
+            .context("Could not set the shortcut target")?;
+        link.SetArguments(&HSTRING::from(arguments))
+            .context("Could not set the shortcut arguments")?;
+        link.SetDescription(&HSTRING::from(description))
+            .context("Could not set the shortcut description")?;
+        link.SetIconLocation(&wide_hstring(icon.as_os_str()), 0)
+            .context("Could not set the shortcut icon")?;
+        if let Some(dir) = working_dir {
+            link.SetWorkingDirectory(&wide_hstring(dir.as_os_str()))
+                .context("Could not set the shortcut working directory")?;
+        }
+        let persist: IPersistFile = link
+            .cast()
+            .context("Could not access the shortcut file writer")?;
+        persist
+            .Save(&wide_hstring(lnk_path.as_os_str()), true)
+            .with_context(|| format!("Could not write shortcut {}", lnk_path.display()))?;
+    }
+    if !lnk_path.is_file() {
+        bail!(
+            "Windows did not create the shortcut file {}.",
+            lnk_path.display()
+        );
+    }
+    Ok(())
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
@@ -156,11 +354,183 @@ pub fn remove_desktop(paths: &AppPaths, desktop_file: &Path) -> Result<bool> {
 }
 
 #[cfg(target_os = "windows")]
-pub fn remove_desktop(_paths: &AppPaths, _desktop_file: &Path) -> Result<bool> {
-    anyhow::bail!("Windows shortcuts (.lnk) are not implemented yet.")
+pub fn remove_desktop(paths: &AppPaths, desktop_file: &Path) -> Result<bool> {
+    let Some(name) = desktop_file.file_name().and_then(|name| name.to_str()) else {
+        return Ok(false);
+    };
+    let lower = name.to_ascii_lowercase();
+    if !lower.starts_with("wadlock-") || !lower.ends_with(".lnk") {
+        bail!(
+            "Refusing to remove a non-WADlock shortcut: {}",
+            desktop_file.display()
+        );
+    }
+    let Some(parent) = desktop_file.parent() else {
+        return Ok(false);
+    };
+    let parent_canon = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    let expected =
+        fs::canonicalize(&paths.desktop_dir).unwrap_or_else(|_| paths.desktop_dir.clone());
+    if parent_canon != expected {
+        bail!(
+            "Refusing to remove a shortcut outside {}: {}",
+            paths.desktop_dir.display(),
+            desktop_file.display()
+        );
+    }
+    if desktop_file.exists() {
+        fs::remove_file(desktop_file)
+            .with_context(|| format!("Cannot remove {}", desktop_file.display()))?;
+        Ok(true)
+    } else {
+        Ok(false)
+    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub fn remove_desktop(_paths: &AppPaths, _desktop_file: &Path) -> Result<bool> {
     anyhow::bail!("Desktop shortcuts are only available on Linux.")
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod windows_tests {
+    use super::*;
+    use crate::desktop::{desktop_file_name, install_desktop, remove_desktop};
+    use crate::model::Profile;
+    use crate::paths::AppPaths;
+    use std::path::Path;
+
+    fn test_profile() -> Profile {
+        Profile {
+            id: "12345678-aaaa-bbbb-cccc-1234567890ab".into(),
+            title: "Freedoom: Phase 1 & \"Friends\" 100%".into(),
+            description: "A test profile.\nSecond line.".into(),
+            iwad_id: None,
+            mods: vec![],
+            banner: None,
+            icon: None,
+            artwork_auto: true,
+            banner_choices: Vec::new(),
+            selected_banner: None,
+            banner_choices_scanned: false,
+            artwork_version: 0,
+            inherit_global_settings: true,
+            settings: Default::default(),
+            launch: Default::default(),
+            desktop: Default::default(),
+            favorite: false,
+            tags: vec![],
+            source: Default::default(),
+            created_at: 0,
+            updated_at: 0,
+            last_played: None,
+            playtime_secs: 0,
+            ingame_cvars: Default::default(),
+            ingame_bindings: Default::default(),
+        }
+    }
+
+    fn wide_string(buffer: &[u16]) -> String {
+        let len = buffer
+            .iter()
+            .position(|&unit| unit == 0)
+            .unwrap_or(buffer.len());
+        String::from_utf16_lossy(&buffer[..len])
+    }
+
+    fn read_shortcut(path: &Path) -> (String, String, String, String) {
+        use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
+        use windows::Win32::System::Com::{
+            CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ,
+        };
+        use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+        use windows::core::{HSTRING, Interface};
+
+        let _guard = init_com().unwrap();
+        unsafe {
+            let link: IShellLinkW = CoCreateInstance(
+                &ShellLink,
+                None::<&windows::core::IUnknown>,
+                CLSCTX_INPROC_SERVER,
+            )
+            .unwrap();
+            let persist: IPersistFile = link.cast().unwrap();
+            persist
+                .Load(&HSTRING::from(path.to_str().unwrap()), STGM_READ)
+                .unwrap();
+            let mut target = [0u16; 2048];
+            let mut find: WIN32_FIND_DATAW = std::mem::zeroed();
+            link.GetPath(&mut target, &mut find, 0).unwrap();
+            let mut arguments = [0u16; 2048];
+            link.GetArguments(&mut arguments).unwrap();
+            let mut icon = [0u16; 2048];
+            let mut icon_index = 0i32;
+            link.GetIconLocation(&mut icon, &mut icon_index).unwrap();
+            let mut description = [0u16; 2048];
+            link.GetDescription(&mut description).unwrap();
+            (
+                wide_string(&target),
+                wide_string(&arguments),
+                wide_string(&icon),
+                wide_string(&description),
+            )
+        }
+    }
+
+    #[test]
+    fn installs_windows_shortcut_with_icon_and_removes_only_managed_lnk() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        let exe = dir.path().join("bin").join("wadlock.exe");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, b"fake exe").unwrap();
+        let icon = paths.artwork_dir.join("profile-test-icon.png");
+        let image = image::RgbaImage::from_fn(64, 64, |x, y| {
+            image::Rgba([(x * 4) as u8, (y * 4) as u8, 120, 255])
+        });
+        image::DynamicImage::ImageRgba8(image).save(&icon).unwrap();
+
+        let profile = test_profile();
+        let name = desktop_file_name(&profile);
+        assert_eq!(name, "wadlock-freedoom-phase-1-friends-100-12345678.lnk");
+
+        let installed = install_desktop(&profile, &exe, &icon, &paths).unwrap();
+        assert_eq!(installed, paths.desktop_dir.join(&name));
+        assert!(installed.is_file());
+        assert!(fs::metadata(&installed).unwrap().len() > 0);
+        let ico = paths
+            .artwork_dir
+            .join(format!("profile-{}-shortcut.ico", profile.id));
+        assert!(ico.is_file());
+
+        let (target, arguments, icon_location, description) = read_shortcut(&installed);
+        assert_eq!(Path::new(&target), shortcut_absolute_path(&exe));
+        assert_eq!(arguments, format!("--launch {}", profile.id));
+        assert_eq!(
+            Path::new(&icon_location),
+            shortcut_absolute_path(&ico).as_path()
+        );
+        assert!(description.starts_with("A test profile."), "{description}");
+
+        // Updating overwrites the shortcut cleanly.
+        let updated = install_desktop(&profile, &exe, &icon, &paths).unwrap();
+        assert_eq!(updated, installed);
+        assert!(updated.is_file());
+
+        // Foreign or outside files are never removed.
+        let foreign = paths.desktop_dir.join("other.lnk");
+        fs::write(&foreign, b"not ours").unwrap();
+        assert!(remove_desktop(&paths, &foreign).is_err());
+        assert!(foreign.is_file());
+        let outside = dir.path().join("wadlock-evil.lnk");
+        fs::write(&outside, b"outside").unwrap();
+        assert!(remove_desktop(&paths, &outside).is_err());
+        assert!(outside.is_file());
+
+        assert!(remove_desktop(&paths, &installed).unwrap());
+        assert!(!installed.exists());
+        assert!(!remove_desktop(&paths, &installed).unwrap());
+        assert!(foreign.is_file());
+    }
 }

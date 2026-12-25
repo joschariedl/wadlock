@@ -27,7 +27,11 @@ pub fn desktop_file_name(profile: &Profile) -> String {
     } else {
         id_bit
     };
-    format!("wadlock-{slug}-{id_bit}.desktop")
+    #[cfg(target_os = "windows")]
+    let extension = "lnk";
+    #[cfg(not(target_os = "windows"))]
+    let extension = "desktop";
+    format!("wadlock-{slug}-{id_bit}.{extension}")
 }
 
 /// Quote one argument for the Exec key.

@@ -1953,6 +1953,27 @@ impl WadlockApp {
         let stale = desktop_enabled && !desktop_exists;
         let desktop_name = desktop::desktop_file_name(profile);
         let target_path = self.paths.desktop_dir.join(&desktop_name);
+        let windows = cfg!(windows);
+        let card_title = if windows {
+            "Start Menu shortcut"
+        } else {
+            "Desktop shortcut"
+        };
+        let create_label = if windows {
+            "Create Start Menu shortcut"
+        } else {
+            "Create desktop shortcut"
+        };
+        let launch_command = if windows {
+            format!("wadlock.exe --launch {}", profile.id)
+        } else {
+            format!("wadlock --launch {}", profile.id)
+        };
+        let footer = if windows {
+            "The shortcut calls wadlock.exe --launch <profile-id> so no shell command is stored in the file. Configure opens this page; WADlock keeps its shortcuts in a WADlock folder in the Start Menu."
+        } else {
+            "The entry calls wadlock --launch <profile-id> so no shell command is stored in the file. Configure opens this page; WADlock validates the entry with desktop-file-validate and refreshes the launcher database."
+        };
 
         let mut create_clicked = false;
         let mut update_clicked = false;
@@ -1962,7 +1983,7 @@ impl WadlockApp {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("Desktop shortcut")
+                    RichText::new(card_title)
                         .font(theme::display(21.0))
                         .color(TEXT),
                 );
@@ -2026,7 +2047,11 @@ impl WadlockApp {
             };
             path_line(
                 ui,
-                if desktop_exists { "Desktop file" } else { "Will be installed to" },
+                if desktop_exists {
+                    if windows { "Shortcut file" } else { "Desktop file" }
+                } else {
+                    "Will be installed to"
+                },
                 &shown_file,
                 None,
             );
@@ -2038,7 +2063,7 @@ impl WadlockApp {
             );
             ui.add(
                 Label::new(
-                    RichText::new(format!("wadlock --launch {}", profile.id))
+                    RichText::new(launch_command)
                         .font(theme::mono(12.0))
                         .color(TEXT_MUTED),
                 )
@@ -2074,7 +2099,7 @@ impl WadlockApp {
                 }
                 if ui
                     .add(
-                        Btn::primary("Create desktop shortcut")
+                        Btn::primary(create_label)
                             .icon(Icon::Desktop)
                             .height(36.0)
                             .fill_width(),
@@ -2086,11 +2111,9 @@ impl WadlockApp {
             }
             ui.add_space(8.0);
             ui.label(
-                RichText::new(
-                    "The entry calls wadlock --launch <profile-id> so no shell command is stored in the file. Configure opens this page; WADlock validates the entry with desktop-file-validate and refreshes the launcher database.",
-                )
-                .font(theme::body(12.0))
-                .color(TEXT_FAINT),
+                RichText::new(footer)
+                    .font(theme::body(12.0))
+                    .color(TEXT_FAINT),
             );
         });
 

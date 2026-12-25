@@ -11,6 +11,7 @@ pub mod compat;
 pub mod desktop;
 pub mod download;
 pub mod engine;
+mod ico;
 pub mod keymap;
 pub mod launch;
 pub mod library;
