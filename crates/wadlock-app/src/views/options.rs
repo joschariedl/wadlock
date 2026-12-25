@@ -112,15 +112,11 @@ impl WadlockApp {
                         .wrap(),
                     );
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            options_scope_picker(
-                                ui,
-                                &mut self.ui.options.scope_profile,
-                                &profiles,
-                            );
-                        });
-                    });
+                    options_scope_picker(
+                        ui,
+                        &mut self.ui.options.scope_profile,
+                        &profiles,
+                    );
                 } else {
                     ui.horizontal_top(|ui| {
                         let left_w = (ui.available_width() - 292.0).max(280.0);
@@ -141,13 +137,11 @@ impl WadlockApp {
                                 );
                             },
                         );
-                        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                            options_scope_picker(
-                                ui,
-                                &mut self.ui.options.scope_profile,
-                                &profiles,
-                            );
-                        });
+                        options_scope_picker(
+                            ui,
+                            &mut self.ui.options.scope_profile,
+                            &profiles,
+                        );
                     });
                 }
             });
@@ -564,60 +558,64 @@ fn truncate(text: &str, max: usize) -> String {
 }
 
 fn options_scope_picker(ui: &mut Ui, selected: &mut Option<String>, profiles: &[(String, String)]) {
-    let selected_text = match selected {
-        None => "Global defaults".to_string(),
-        Some(id) => profiles
-            .iter()
-            .find(|(pid, _)| pid == id)
-            .map(|(_, title)| truncate(title, 28))
-            .unwrap_or_else(|| "Profile".to_string()),
-    };
-    ComboBox::from_id_salt("options-scope-picker")
-        .selected_text(
-            RichText::new(selected_text)
-                .font(theme::medium(13.5))
-                .color(TEXT),
-        )
-        .width(228.0)
-        .show_ui(ui, |ui| {
-            if ui
-                .selectable_label(
-                    selected.is_none(),
-                    RichText::new("Global defaults").font(theme::body(13.5)),
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let selected_text = match selected {
+                None => "Global defaults".to_string(),
+                Some(id) => profiles
+                    .iter()
+                    .find(|(pid, _)| pid == id)
+                    .map(|(_, title)| truncate(title, 28))
+                    .unwrap_or_else(|| "Profile".to_string()),
+            };
+            ComboBox::from_id_salt("options-scope-picker")
+                .selected_text(
+                    RichText::new(selected_text)
+                        .font(theme::medium(13.5))
+                        .color(TEXT),
                 )
-                .clicked()
-            {
-                *selected = None;
-            }
-            if !profiles.is_empty() {
-                ui.separator();
-                ui.label(
-                    RichText::new("PROFILES")
-                        .font(theme::semibold(10.5))
-                        .color(TEXT_FAINT),
-                );
-            }
-            for (id, title) in profiles {
-                let is_selected = selected.as_deref() == Some(id.as_str());
-                if ui
-                    .selectable_label(
-                        is_selected,
-                        RichText::new(truncate(title, 34)).font(theme::body(13.5)),
-                    )
-                    .clicked()
-                {
-                    *selected = Some(id.clone());
-                }
-            }
+                .width(228.0)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(
+                            selected.is_none(),
+                            RichText::new("Global defaults").font(theme::body(13.5)),
+                        )
+                        .clicked()
+                    {
+                        *selected = None;
+                    }
+                    if !profiles.is_empty() {
+                        ui.separator();
+                        ui.label(
+                            RichText::new("PROFILES")
+                                .font(theme::semibold(10.5))
+                                .color(TEXT_FAINT),
+                        );
+                    }
+                    for (id, title) in profiles {
+                        let is_selected = selected.as_deref() == Some(id.as_str());
+                        if ui
+                            .selectable_label(
+                                is_selected,
+                                RichText::new(truncate(title, 34)).font(theme::body(13.5)),
+                            )
+                            .clicked()
+                        {
+                            *selected = Some(id.clone());
+                        }
+                    }
+                });
+            ui.label(
+                RichText::new("Editing")
+                    .font(theme::semibold(14.0))
+                    .color(TEXT_MUTED),
+            )
+            .on_hover_text(
+                "Global defaults apply to every profile that inherits them. Pick a profile to edit its own options.",
+            );
         });
-    ui.label(
-        RichText::new("Editing")
-            .font(theme::semibold(12.0))
-            .color(TEXT_FAINT),
-    )
-    .on_hover_text(
-        "Global defaults apply to every profile that inherits them. Pick a profile to edit its own options.",
-    );
+    });
 }
 
 fn explorer_controls(
