@@ -1311,7 +1311,7 @@ impl WadlockApp {
                 self.alert(
                     format!("Couldn't launch \u{201c}{title}\u{201d}"),
                     format!(
-                        "{err}\n\nCheck the loadout and the engine in Settings, then try again."
+                        "{err}\n\nCheck the loadout and the engine in Engine & IWADs, then try again."
                     ),
                 );
                 return;
@@ -1738,7 +1738,7 @@ impl WadlockApp {
         }
         if !errors.is_empty() {
             self.alert(
-                "Some mods could not be added to the Mods library",
+                "Some mods couldn't be added to the Mods library",
                 errors.join("\n"),
             );
         }
@@ -2562,10 +2562,7 @@ impl WadlockApp {
                     "Imported profile bundle from {file} into \u{201c}{title}\u{201d}."
                 ));
                 if let Some(err) = desktop_error {
-                    self.alert(
-                        "Profile bundle applied, but the desktop shortcut couldn't be updated",
-                        err,
-                    );
+                    self.alert("Bundle applied — desktop shortcut not updated", err);
                 }
             }
             Err(err) => self.toast_error(format!("Couldn't import profile bundle: {err:#}")),
@@ -3021,7 +3018,7 @@ impl WadlockApp {
                 });
                 if let Some(err) = desktop_error {
                     self.alert(
-                        "Profile created and bundle applied, but the desktop shortcut couldn't be created",
+                        "Bundle applied — desktop shortcut not created",
                         format!(
                             "{err}\n\nYou can create the shortcut later from the profile's Launch & desktop tab."
                         ),
@@ -3355,7 +3352,7 @@ impl WadlockApp {
     fn finish_flatpak_reset(&mut self, result: Result<String, String>) {
         match result {
             Ok(_) => self.toast_success(
-                "Flatpak sandbox overrides reset. The next launch will grant only the paths it needs.",
+                "Flatpak sandbox overrides reset. The next launch grants only the paths it needs.",
             ),
             Err(err) => self.toast_error(format!("Couldn't reset Flatpak access: {err}")),
         }
@@ -3391,9 +3388,9 @@ impl WadlockApp {
                 self.dirty();
                 self.save_now();
                 self.toast_success(if was_selected {
-                    "UZDoom Flatpak uninstalled and engine strategy switched to Auto. Profiles, saves and WADlock data are untouched."
+                    "UZDoom Flatpak uninstalled and engine strategy switched to Auto. Profiles, saves and WADlock data stay untouched."
                 } else {
-                    "UZDoom Flatpak uninstalled. Profiles, saves and WADlock data are untouched."
+                    "UZDoom Flatpak uninstalled. Profiles, saves and WADlock data stay untouched."
                 });
             }
             Err(err) => self.toast_error(format!("Couldn't uninstall the UZDoom Flatpak: {err}")),
@@ -3433,9 +3430,9 @@ impl WadlockApp {
                 self.dirty();
                 self.save_now();
                 self.toast_success(if was_selected {
-                    "UZDoom AppImage uninstalled and engine strategy switched to Auto. Profiles, saves and WADlock data are untouched."
+                    "UZDoom AppImage uninstalled and engine strategy switched to Auto. Profiles, saves and WADlock data stay untouched."
                 } else {
-                    "UZDoom AppImage uninstalled. Profiles, saves and WADlock data are untouched."
+                    "UZDoom AppImage uninstalled. Profiles, saves and WADlock data stay untouched."
                 });
             }
             Err(err) => self.toast_error(format!("Couldn't uninstall the UZDoom AppImage: {err}")),
@@ -4026,7 +4023,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(
-                                    "Only Global defaults (global UZDoom options, overrides and key bindings) are replaced. Profiles keep their own overrides, launch options, tags, saves and shortcuts; profiles that inherit Global settings will use the restored defaults. Game IWADs, mod files, artwork and saves stay untouched.",
+                                    "Only Global defaults are replaced — global UZDoom options, overrides and key bindings. Profiles keep their own overrides, launch options, tags, saves and shortcuts; inheriting profiles use the restored defaults. Your game IWADs, mod files, artwork and saves stay untouched.",
                                 )
                                 .font(theme::body(13.0))
                                 .color(TEXT_MUTED),
@@ -4054,7 +4051,7 @@ impl WadlockApp {
                         ui.add_space(8.0);
                         ui.label(
                             RichText::new(format!(
-                                "\u{201c}{title}\u{201d} will be removed from your library, along with its desktop shortcut if it has one. Its saves folder and artwork stay on disk, so nothing is destroyed."
+                                "\u{201c}{title}\u{201d} will be removed from your library, along with its desktop shortcut if it has one. Its saves folder and artwork stay on disk — nothing else is deleted."
                             ))
                             .font(theme::body(14.0))
                             .color(TEXT_MUTED),
@@ -4074,7 +4071,7 @@ impl WadlockApp {
                         ui.add_space(8.0);
                         ui.label(
                             RichText::new(format!(
-                                "\u{201c}{name}\u{201d} will be unregistered from WADlock. The file stays exactly where it is on disk. Profiles that still use it must be changed or deleted first."
+                                "\u{201c}{name}\u{201d} will be removed from WADlock's IWAD library; the file stays on disk. Change or delete any profile still using it first."
                             ))
                             .font(theme::body(14.0))
                             .color(TEXT_MUTED),
@@ -4090,11 +4087,11 @@ impl WadlockApp {
                         });
                     }
                     ModalState::RemoveFreedoomFile { name, path, .. } => {
-                        ui.label(RichText::new("Delete downloaded WAD?").font(theme::display(23.0)).color(TEXT));
+                        ui.label(RichText::new("Delete downloaded IWAD?").font(theme::display(23.0)).color(TEXT));
                         ui.add_space(8.0);
                         ui.label(
                             RichText::new(format!(
-                                "\u{201c}{name}\u{201d} was downloaded by WADlock. Deleting it removes {} from disk. Any profile using it will stop working until you reinstall it.",
+                                "\u{201c}{name}\u{201d} was downloaded by WADlock. Deleting it removes {} from disk, and any profile using it stops working until you reinstall it.",
                                 path.display()
                             ))
                             .font(theme::body(14.0))
@@ -4149,7 +4146,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(
-                                    "The current saves are snapshotted first as a safety copy. WADs, mods, settings and artwork are never touched.",
+                                    "Current saves are snapshotted first as a safety copy. Game IWADs, mods, settings and artwork are never touched.",
                                 )
                                 .font(theme::body(13.0))
                                 .color(TEXT_MUTED),
@@ -4255,7 +4252,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(format!(
-                                    "\u{201c}{name}\u{201d} will be removed from WADlock's shared mod metadata and hash cache. The mod file stays exactly where it is on disk, no profile is using it, and you can add it again later."
+                                    "\u{201c}{name}\u{201d} will be removed from WADlock's shared mod metadata and hash cache. The file stays on disk, no profile is using it, and you can add it again later."
                                 ))
                                 .font(theme::body(14.0))
                                 .color(TEXT_MUTED),
@@ -4285,7 +4282,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(format!(
-                                    "This removes the per-user Flathub application \u{201c}{id}\u{201d} from your account and frees its disk space. Your WADlock library, profiles, game IWADs, mods, saves, settings and configs stay untouched. If this was your selected engine, the engine strategy switches to Auto."
+                                    "Removes the per-user Flathub application \u{201c}{id}\u{201d} from your account and frees its disk space. Your WADlock library, profiles, game IWADs, mods, saves and settings stay untouched. If it was your selected engine, the strategy switches to Auto."
                                 ))
                                 .font(theme::body(14.0))
                                 .color(TEXT_MUTED),
@@ -4320,12 +4317,12 @@ impl WadlockApp {
                             Label::new(
                                 RichText::new(if let Some(version) = version {
                                     format!(
-                                        "This deletes WADlock's downloaded UZDoom {version} AppImage from its engines folder ({}). Your WADlock library, profiles, game IWADs, mods, saves, settings and configs stay untouched. If this was your selected engine, the engine strategy switches to Auto.",
+                                        "Deletes WADlock's downloaded UZDoom {version} AppImage from its engines folder ({}). Your WADlock library, profiles, game IWADs, mods, saves and settings stay untouched. If it was your selected engine, the strategy switches to Auto.",
                                         path.display()
                                     )
                                 } else {
                                     format!(
-                                        "This deletes WADlock's downloaded {file} from its engines folder ({}). Your WADlock library, profiles, game IWADs, mods, saves, settings and configs stay untouched. If this was your selected engine, the engine strategy switches to Auto.",
+                                        "Deletes WADlock's downloaded {file} from its engines folder ({}). Your WADlock library, profiles, game IWADs, mods, saves and settings stay untouched. If it was your selected engine, the strategy switches to Auto.",
                                         path.display()
                                     )
                                 })
@@ -4353,7 +4350,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(format!(
-                                    "This clears every user filesystem override for the UZDoom Flatpak ({id}), including any you added by hand. Your files, saves and configs are not touched, and the next launch will grant only the paths that profile needs."
+                                    "Clears every user filesystem override for the UZDoom Flatpak ({id}), including any you added by hand. Your files, saves and configs are untouched, and the next launch grants only the paths that profile needs."
                                 ))
                                 .font(theme::body(14.0))
                                 .color(TEXT_MUTED),

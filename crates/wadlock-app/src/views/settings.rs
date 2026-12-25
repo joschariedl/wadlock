@@ -23,7 +23,7 @@ impl WadlockApp {
                     ui.add_space(-2.0);
                     ui.label(
                         RichText::new(
-                            "Preferences for WADlock itself, where it keeps your library on disk, settings backups, and information about the app. UZDoom engine and profile options live in UZDoom Options.",
+                            "Compatibility workarounds, storage locations, Global defaults backups and app info for WADlock itself. UZDoom engine and profile options live in UZDoom Options.",
                         )
                         .font(theme::body(13.5))
                         .color(TEXT_FAINT),
@@ -80,7 +80,7 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.label(
                 RichText::new(
-                    "Workarounds for running UZDoom's SDL window on modern Linux desktops.",
+                    "Workarounds for UZDoom's SDL window on modern Linux desktops.",
                 )
                 .font(theme::body(12.5))
                 .color(TEXT_FAINT),
@@ -90,12 +90,12 @@ impl WadlockApp {
             let display = wadlock_core::launch::detect_single_display_size();
             let display_line = match display {
                 Some((w, h)) => format!(
-                    "Detected single display: {w} × {h}. Fullscreen windows are also pinned to that display's top-left corner."
+                    "Detected single display: {w} × {h} — fullscreen windows are also pinned to its top-left corner."
                 ),
-                None => "No single display could be detected (multi-monitor setup or no queryable display). Only an explicit Resolution sets the window size; no display position is pinned.".to_string(),
+                None => "No single display detected (multi-monitor or unqueryable). Only an explicit Resolution sets the window size; no display position is pinned.".to_string(),
             };
             let help = format!(
-                "UZDoom normally creates its SDL window at 80% of the display. With fractional scaling on Wayland/XWayland that can leave the game cut off with black bars on the right and bottom. While this is on (the default), WADlock passes win_w / win_h from the profile's Resolution, or from the single detected display in fullscreen, plus win_x = 0 and win_y = 0 in fullscreen. {display_line} Turn this off to let UZDoom choose its own window size and position."
+                "UZDoom opens its SDL window at 80% of the display. Fractional scaling on Wayland/XWayland can clip the game with black bars on the right and bottom.\nWhile this is on (default), WADlock sets win_w / win_h from the profile's Resolution — or the single detected display in fullscreen — and pins win_x / win_y to 0. {display_line}\nTurn off to let UZDoom size and position its own window."
             );
             let mut new_value = fix_on;
             setting_row(
@@ -129,7 +129,7 @@ impl WadlockApp {
             setting_row(
                 ui,
                 "Check GitHub for UZDoom updates",
-                "When on, opening Engine & IWADs checks the latest UZDoom release, reusing the result for six hours. Turn off to stay offline; the Check now / Retry buttons still work manually.",
+                "Opening Engine & IWADs checks GitHub for the latest UZDoom release and reuses the answer for six hours. Turn off to skip the automatic check; Check now / Retry still work.",
                 |ui| {
                     if widgets::toggle(ui, auto_check).clicked() {
                         new_auto_check = !auto_check;
@@ -170,7 +170,7 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.label(
                 RichText::new(
-                    "WADlock follows the XDG base directories on Linux and keeps everything in plain files you can inspect or back up.",
+                    "WADlock follows the Linux XDG base directories and keeps everything in plain files you can inspect or back up.",
                 )
                 .font(theme::body(12.5))
                 .color(TEXT_FAINT),
@@ -187,7 +187,7 @@ impl WadlockApp {
             storage_row(
                 ui,
                 "Data",
-                "Profiles, generated artwork, installed engines, WADs and logs.",
+                "Profiles, artwork, installed engines, IWADs and logs.",
                 &paths.data_dir,
                 &mut open_target,
             );
@@ -202,7 +202,7 @@ impl WadlockApp {
             setting_row(
                 ui,
                 "Save-game snapshots",
-                "Keep up to 8 automatic ZIP snapshots per profile before loadout changes, restore replacements and manual restores. Manual save backup/restore and safety snapshots always work.",
+                "Keep up to 8 automatic ZIP snapshots per profile before loadout changes and restore replacements. Manual backups and the safety snapshot before restores still work when off.",
                 |ui| {
                     if widgets::toggle(ui, auto_saves).clicked() {
                         selected_auto = !auto_saves;
@@ -235,7 +235,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Every launch appends its command line and UZDoom's own output here, including launches started from a desktop shortcut.",
+                        "Every launch appends its command line and UZDoom's output here — including launches started from desktop shortcuts.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -298,7 +298,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "WADlock is a local-first library and launcher for UZDoom: engines, IWADs, mods, per-profile settings, artwork and desktop shortcuts in one native window — no account, no telemetry, no web view.",
+                        "WADlock is a local-first library and launcher for UZDoom: engines, IWADs, mods, per-profile settings, artwork and desktop shortcuts in one native window — no account, telemetry or web view.",
                     )
                     .font(theme::body(13.5))
                     .color(TEXT_MUTED),
@@ -308,19 +308,23 @@ impl WadlockApp {
             ui.add_space(8.0);
             about_bullet(
                 ui,
-                "Downloads are verified. The UZDoom AppImage must match the SHA-256 digest in GitHub's release and every Freedoom WAD must match the hash published by the Freedoom project before it is used.",
+                "Verified downloads",
+                "The UZDoom AppImage is checked against GitHub's published SHA-256 digest, and Freedoom IWADs against the hashes published by the Freedoom project.",
             );
             about_bullet(
                 ui,
-                "No shell is involved at launch. Engine and game arguments are passed directly as an argument vector, and the .desktop entry only calls `wadlock --launch <profile-id>`.",
+                "No shell at launch",
+                "Engine and game arguments are passed as an argument vector, and desktop entries only call wadlock --launch <profile-id>.",
             );
             about_bullet(
                 ui,
-                "Typed typography: Barlow and Barlow Condensed, used under the SIL Open Font License 1.1. Other icons and artwork fallbacks are painted or generated locally.",
+                "Typography",
+                "Barlow and Barlow Condensed (SIL OFL 1.1). Other icons and fallback artwork are painted or generated locally.",
             );
             about_bullet(
                 ui,
-                "Branding: the WADlock icon is an original pixel-built cyan W on a deep-teal tile, inspired by UZDoom's official cyan and deep-teal palette. WADlock is an independent project, not affiliated with or endorsed by the UZDoom Team.",
+                "Branding",
+                "The WADlock icon is original pixel art — a cyan W on a deep-teal tile inspired by UZDoom's palette. WADlock is an independent project, not affiliated with or endorsed by the UZDoom Team.",
             );
             ui.add_space(10.0);
             let (divider, _) =
@@ -352,7 +356,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Saves or loads only the Global defaults: the UZDoom options, cvar/mod-option overrides and key bindings shared by profiles that inherit Global settings. It does not back up individual profiles, game IWADs, mods, saves, artwork, launch options, tags or desktop shortcuts.",
+                        "Global UZDoom options, cvar/mod-option overrides and keybindings shared by profiles that inherit Global settings. Profiles, game IWADs, mods, saves, artwork, launch options, tags and desktop shortcuts are not included.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -372,7 +376,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Portable JSON · Global defaults only · restore asks for confirmation · never changes profiles, game IWADs, mods, saves, artwork or shortcuts.",
+                        "Portable JSON · Global defaults only · restore confirms first · profiles and files stay untouched.",
                     )
                     .font(theme::body(11.8))
                     .color(TEXT_FAINT),
@@ -390,14 +394,14 @@ impl WadlockApp {
                 ui.add_space(6.0);
                 backup_annotation_row(
                     ui,
-                    "Save-game backup (ZIP):",
-                    "Profile → Backup/Restore → Save-game backup. Back up saves… writes only this profile's saves folder to a portable ZIP; Restore saves… or Restore latest snapshot replaces the saves after confirmation and snapshots the current saves first. Automatic snapshots keep up to 8 safety copies before loadout changes and restores. Settings, game IWADs, mods and artwork are not included.",
+                    "Save-game backup (ZIP)",
+                    "Profile → Backup/Restore → Save-game backup. Backs up only this profile's saves folder as a ZIP; settings, IWADs, mods and artwork stay untouched.",
                 );
-                ui.add_space(5.0);
+                ui.add_space(7.0);
                 backup_annotation_row(
                     ui,
-                    "Profile bundle (JSON):",
-                    "Profile → Backup/Restore → Profile bundle. Export bundle… saves this profile's configuration — UZDoom options, cvar/mod-option overrides, keymaps, launch options, tags and desktop-shortcut preference; Import bundle… applies it to an existing profile after confirmation. Saves, game IWADs, mod files and artwork are not included.",
+                    "Profile bundle (JSON)",
+                    "Profile → Backup/Restore → Profile bundle. Saves this profile's settings, keymaps, launch options, tags and desktop preference; no saves, IWADs, mods or artwork.",
                 );
             });
         });
@@ -414,7 +418,7 @@ fn backup_action_tile(ui: &mut Ui, width: f32, backup: bool, clicked: &mut bool)
     let (title, desc, button_label, icon, icon_color, fill, border) = if backup {
         (
             "Save Global defaults backup",
-            "Write Global defaults to JSON: UZDoom options, cvar/mod-option overrides and key bindings shared by inheriting profiles.",
+            "Writes Global defaults as JSON: UZDoom options, overrides and keybindings inherited by profiles.",
             "Back up Global defaults…",
             Icon::Backup,
             ACCENT,
@@ -424,7 +428,7 @@ fn backup_action_tile(ui: &mut Ui, width: f32, backup: bool, clicked: &mut bool)
     } else {
         (
             "Restore Global defaults backup",
-            "Replace only Global defaults from a JSON backup after confirmation. Profiles keep their own overrides and files.",
+            "Replaces Global defaults from a JSON backup after confirmation. Profiles keep their own overrides and files.",
             "Restore Global defaults…",
             Icon::Restore,
             TEXT,
@@ -490,10 +494,15 @@ fn backup_annotation_row(ui: &mut Ui, title: &str, body: &str) {
         let width = ui.available_width().max(120.0);
         ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
             ui.set_width(width);
+            ui.label(
+                RichText::new(title)
+                    .font(theme::semibold(12.2))
+                    .color(HIGHLIGHT),
+            );
             ui.add(
                 Label::new(
-                    RichText::new(format!("{title} {body}"))
-                        .font(theme::body(11.8))
+                    RichText::new(body)
+                        .font(theme::body(12.0))
                         .color(TEXT_MUTED),
                 )
                 .wrap(),
@@ -549,7 +558,7 @@ fn storage_row(
     ui.add_space(8.0);
 }
 
-fn about_bullet(ui: &mut Ui, text: &str) {
+fn about_bullet(ui: &mut Ui, lead: &str, body: &str) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
@@ -559,14 +568,7 @@ fn about_bullet(ui: &mut Ui, text: &str) {
         let w = ui.available_width().max(80.0);
         ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| {
             ui.set_width(w);
-            ui.add(
-                Label::new(
-                    RichText::new(text)
-                        .font(theme::body(13.0))
-                        .color(TEXT_MUTED),
-                )
-                .wrap(),
-            );
+            widgets::lead_note(ui, lead, body);
         });
     });
     ui.add_space(5.0);

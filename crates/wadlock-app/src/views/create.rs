@@ -41,7 +41,7 @@ impl WadlockApp {
                     ui.add(
                         Label::new(
                             RichText::new(
-                                "Combine a game IWAD with the mods you want, then give it its own name, settings and saves.",
+                                "Start with a game IWAD, add optional mods, then name the profile. It gets its own settings and saves.",
                             )
                             .font(theme::body(14.0))
                             .color(TEXT_FAINT),
@@ -99,10 +99,10 @@ impl WadlockApp {
                             Label::new(
                                 RichText::new(if let Some(name) = &loaded {
                                     format!(
-                                        "{name} is loaded. Its UZDoom options, cvar/mod-option overrides, keymaps, launch options, tags and desktop-shortcut preference will be applied when you create the profile. Game IWADs, mod files, saves and artwork are not included — choose an IWAD and optional mods below."
+                                        "{name} is loaded. Its UZDoom options, overrides, keymaps, launch options, tags and desktop preference will be applied when the profile is created. Game IWADs, mod files, saves and artwork are not included — choose an IWAD and optional mods below."
                                     )
                                 } else {
-                                    "Moving from another WADlock library? Load an exported profile bundle to prefill this profile's UZDoom options, keymaps, launch options, tags and desktop-shortcut preference. Bundles never include game IWADs, mod files, saves or artwork, so pick an IWAD and optional mods below."
+                                    "Bringing a profile from another library? Load an exported bundle to prefill UZDoom options, keymaps, launch options, tags and desktop preference. Bundles never include game IWADs, mod files, saves or artwork — pick an IWAD and optional mods below."
                                         .to_string()
                                 })
                                 .font(theme::body(12.2))
@@ -167,7 +167,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "Install Freedoom (free and open source) or import a game IWAD you already own — doom.wad, doom2.wad, heretic.wad, hexen.wad, and so on. Freedoom lives in Engine & IWADs, right next to the engine download.",
+                            "Install Freedoom (free and open source) or import a game IWAD you already own, such as doom.wad, doom2.wad, heretic.wad or hexen.wad. You'll find Freedoom in Engine & IWADs.",
                         )
                         .font(theme::body(13.5))
                         .color(TEXT_MUTED),
@@ -227,7 +227,7 @@ impl WadlockApp {
             ui.label(RichText::new("Identity").font(theme::display(21.0)).color(TEXT));
             ui.add_space(1.0);
             ui.label(
-                RichText::new("The title appears on the library card, the hero banner and the desktop shortcut.")
+                RichText::new("Shown on library cards, the Spotlight and desktop shortcuts.")
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
             );
@@ -261,7 +261,7 @@ impl WadlockApp {
                 TextEdit::multiline(&mut self.ui.create.description)
                     .char_limit(600)
                     .desired_rows(3)
-                    .hint_text("A sentence shown on the library card")
+                    .hint_text("A short description for this profile and what makes it fun")
                     .font(theme::body(14.0))
                     .margin(egui::Margin::symmetric(10, 8))
                     .desired_width(ui.available_width()),
@@ -279,7 +279,7 @@ impl WadlockApp {
             ui.label(RichText::new("Game IWAD").font(theme::display(21.0)).color(TEXT));
             ui.add_space(1.0);
             ui.label(
-                RichText::new("The core game (IWAD) this profile starts from.")
+                RichText::new("The core game IWAD this profile starts from.")
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
             );
@@ -376,7 +376,7 @@ impl WadlockApp {
             });
             ui.add_space(1.0);
             ui.label(
-                RichText::new("They load in the order listed. Reorder, disable or add more any time from the profile's Loadout tab.")
+                RichText::new("They load in the order listed. Reorder, disable or add more later in the Loadout tab.")
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
             );

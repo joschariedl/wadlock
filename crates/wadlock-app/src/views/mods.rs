@@ -98,7 +98,7 @@ impl WadlockApp {
                                 .width(150.0),
                         )
                         .on_hover_text(
-                            "Register mod files in the shared library without adding them to a profile",
+                            "Add mod files to the shared library without assigning them to a profile",
                         )
                         .clicked()
                     {
@@ -113,7 +113,7 @@ impl WadlockApp {
                                     .height(38.0),
                             )
                             .on_hover_text(
-                                "Rehash changed or never-hashed mod files in the library and update profiles that use them",
+                                "Rehash changed or never-hashed mods and refresh profiles that use them",
                             )
                             .clicked()
                     {
@@ -224,7 +224,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(
-                                    "No mods in the library match this search. Try a filename, path, format or SHA-256 prefix.",
+                                    "No mods match this search. Try a filename, path, format or SHA-256 prefix.",
                                 )
                                 .font(theme::body(13.5))
                                 .color(TEXT_MUTED),
@@ -286,7 +286,7 @@ impl WadlockApp {
         }
         let (usage_line, usage_color) = if usage.is_empty() {
             (
-                "Not used in any profile yet — reuse it from a Loadout's mod library picker."
+                "Not used in any profile yet — reuse it from a profile's Loadout with Reuse from mod library."
                     .to_string(),
                 TEXT_MUTED,
             )
@@ -546,7 +546,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "The title replaces the filename in the Mods library and profile loadouts; the note appears on the mod row. File path, hash, timestamps and contents are unchanged, and every profile using this path is updated.",
+                            "Title replaces the filename in Mods library and profile loadouts; note appears on this row. Path, hash, timestamps and the file stay unchanged. Profiles using this mod are updated too.",
                         )
                         .font(theme::body(12.0))
                         .color(TEXT_FAINT),
@@ -656,7 +656,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "The Mods library keeps reusable size, timestamp and SHA-256 metadata for the WAD, PK3/IPK3/PKE/ZIP, PK7 and DeHackEd files you use. Add mods here, drop files or folders onto this page, or add mods from a profile loadout — unchanged files are then reused without hashing them again.",
+                            "The Mods library caches size, timestamp and SHA-256 metadata for the WAD, PK3/ZIP, PK7 and DeHackEd mods you use. Add mods here, drop files or folders onto this page, or add them from a profile loadout; unchanged files are reused without rehashing.",
                         )
                         .font(theme::body(13.5))
                         .color(TEXT_MUTED),

@@ -294,7 +294,7 @@ impl WadlockApp {
                         ui,
                         Icon::Search,
                         "No profiles match these filters",
-                        "Try a different search or tag, or clear the filters to see every profile in your library.",
+                        "Try a different search or tag, or clear the filters to see every profile.",
                     );
                     return;
                 }
@@ -538,7 +538,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "A profile is one way to play: a game IWAD, an ordered list of mods, its own settings, saves and optional desktop shortcut.",
+                            "A profile is one way to play: a game IWAD, an ordered mod list, its own settings, saves and an optional desktop shortcut.",
                         )
                         .font(theme::body(14.5))
                         .color(TEXT_MUTED),
@@ -579,7 +579,7 @@ impl WadlockApp {
                 });
                 ui.add_space(12.0);
                 ui.label(
-                    RichText::new("No engine or game IWADs yet? Setup can download Freedoom and UZDoom for you.")
+                    RichText::new("No engine or IWADs yet? Setup can download Freedoom and UZDoom for you.")
                         .font(theme::body(12.5))
                         .color(TEXT_FAINT),
                 );
@@ -720,7 +720,7 @@ impl WadlockApp {
         let meta_font = theme::body(12.5);
         let desc_font = theme::body(14.0);
         let description = if profile.description.trim().is_empty() {
-            "No description yet. Open the profile to add one.".to_string()
+            "No description yet — open the profile to add one.".to_string()
         } else {
             util::truncate_chars(profile.description.trim(), 190).to_string()
         };
@@ -887,7 +887,7 @@ impl WadlockApp {
                             if action_tile(
                                 ui,
                                 "Engine & IWADs",
-                                "Install UZDoom, Freedoom and import game IWADs",
+                                "Install UZDoom, Freedoom and import IWADs",
                                 Icon::Download,
                                 card_w,
                                 "engine-setup",

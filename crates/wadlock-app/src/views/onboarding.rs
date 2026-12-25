@@ -225,20 +225,20 @@ impl WadlockApp {
                     feature_row(
                         ui,
                         Icon::Lock,
-                        "Profiles keep saves, config and keybinds separate",
-                        "Every profile gets its own saves folder. Share one config or give it a private copy, and pick desktop shortcuts per profile.",
+                        "Profiles keep saves, settings and keybinds separate",
+                        "Each profile gets its own saves folder, settings layer and keymaps, plus an optional desktop shortcut. Share Global defaults when you want them.",
                     );
                     feature_row(
                         ui,
                         Icon::Picture,
                         "Automatic banners and icons from your WADs",
-                        "TITLEPIC and M_DOOM are read straight from your files and rendered into a clean 8:5 banner and a launcher icon — no image hunting.",
+                        "TITLEPIC and M_DOOM are read straight from your files and rendered into a clean 8:5 banner and launcher icon — no image hunting.",
                     );
                     feature_row(
                         ui,
                         Icon::Desktop,
                         "One click from your desktop to the game",
-                        "Create a validated desktop shortcut that launches this exact loadout, mods, settings and saves included.",
+                        "Create a validated desktop shortcut that launches this exact loadout — mods, settings and saves included.",
                     );
                     feature_row(
                         ui,
@@ -357,7 +357,7 @@ impl WadlockApp {
                             Err(_) => {
                                 ui.label(
                                     RichText::new(
-                                        "Choose one of the options below. Installing can take a few minutes depending on your connection.",
+                                        "Pick an option below. Installing can take a few minutes on a slow connection.",
                                     )
                                     .font(theme::body(12.5))
                                     .color(TEXT_MUTED),
@@ -406,7 +406,7 @@ impl WadlockApp {
                     if installed.is_some() {
                         ui.label(
                             RichText::new(
-                                "Already installed for your user. WADlock will grant the sandbox access only to the WAD folders and profile config/saves it needs when launching.",
+                                "Already installed for your user. WADlock grants the sandbox read-only access to the game files it needs and read-write access only to the profile config and saves.",
                             )
                             .font(theme::body(13.0))
                             .color(TEXT_MUTED),
@@ -426,7 +426,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(if flatpak_bin {
-                                    "Installs org.zdoom.UZDoom per-user from Flathub. No root password needed; the Flathub remote is added if it is missing. Needs an internet connection."
+                                    "Installs UZDoom per-user from Flathub — no root password needed. Adds the Flathub remote if missing; needs an internet connection."
                                 } else {
                                     "Flatpak is not installed on this system, so this option is unavailable. Install Flatpak first, or use the official AppImage below."
                                 })
@@ -515,7 +515,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(
-                                    "Downloads the latest Linux x86_64 release from the official UZDoom GitHub repository, checks it against GitHub's published SHA-256 digest, marks it executable and keeps it in WADlock's data folder.",
+                                    "Downloads the latest Linux x86_64 release from UZDoom's GitHub repository, verifies GitHub's published SHA-256 digest, marks it executable and stores it in WADlock's data folder.",
                                 )
                                 .font(theme::body(13.0))
                                 .color(TEXT_MUTED),
@@ -691,7 +691,7 @@ impl WadlockApp {
         ui.add_space(2.0);
         ui.label(
             RichText::new(
-                "A game IWAD is the core game file of every profile. Freedoom is free, open source and works with most Doom mods — download it below, or bring a game you already own.",
+                "A game IWAD is the core game file of every profile. Freedoom is free, open source and works with most Doom mods — download it below or bring a game you already own.",
             )
             .font(theme::body(14.0))
             .color(TEXT_FAINT),
@@ -936,7 +936,7 @@ impl WadlockApp {
         ui.add_space(2.0);
         ui.label(
             RichText::new(
-                "This is your first profile. Its banner and icon are generated automatically from the WAD artwork, and everything can be changed later.",
+                "This is your first profile. Its banner and icon are generated automatically from the game artwork, and everything can be changed later.",
             )
             .font(theme::body(14.0))
             .color(TEXT_FAINT),

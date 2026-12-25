@@ -42,7 +42,7 @@ impl WadlockApp {
                 ui.add_space(-2.0);
                 ui.label(
                     RichText::new(
-                        "UZDoom is the engine that runs your games. Game IWADs are the core game files your profiles load.",
+                        "UZDoom runs your games. Game IWADs are the core game files each profile loads.",
                     )
                     .font(theme::body(13.5))
                     .color(TEXT_FAINT),
@@ -185,7 +185,7 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.label(
                 RichText::new(
-                    "Auto picks the first available engine in this order: System, AppImage, Flatpak. Pin one below if you want to be explicit.",
+                    "Auto picks the first available engine: System → AppImage → Flatpak. Pin one below to force a specific engine.",
                 )
                 .font(theme::body(12.5))
                 .color(TEXT_FAINT),
@@ -298,7 +298,7 @@ impl WadlockApp {
                 status_badge(ui, &format!("Installed  ·  {version}"), SUCCESS);
             } else if available {
                 ui.label(
-                    RichText::new("Not installed yet. Flathub will download it for your user.")
+                    RichText::new("Not installed yet — Flathub will install it for your user.")
                         .font(theme::body(13.0))
                         .color(TEXT_MUTED),
                 );
@@ -315,7 +315,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Installs the Flatpak per-user from Flathub — no root password needed. When a profile launches, the sandbox is granted access only to the WAD folders it needs (read-only) and that profile's config and saves (read-write). The Flathub remote is added if missing.",
+                        "Installs per-user from Flathub — no root password needed. At launch, the sandbox gets read-only access to the needed game files and read-write access only to this profile's config and saves; the Flathub remote is added if missing.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -537,7 +537,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "WADlock downloads the AppImage from the UZDoom/UZDoom GitHub release, verifies it against the SHA-256 digest published by GitHub, marks it executable and selects it as the engine. Portable and independent of Flatpak.",
+                        "Downloads UZDoom's official AppImage from GitHub, verifies GitHub's published SHA-256 digest, marks it executable and selects it. Portable and independent of Flatpak.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -679,7 +679,7 @@ impl WadlockApp {
                 None => {
                     ui.label(
                         RichText::new(
-                            "No uzdoom executable was found in PATH. Locate one manually if you keep it somewhere else.",
+                            "No uzdoom executable found in PATH. Locate one manually if it lives elsewhere.",
                         )
                         .font(theme::body(13.0))
                         .color(TEXT_MUTED),
@@ -796,7 +796,7 @@ impl WadlockApp {
                 ui.add_space(-1.0);
                 ui.label(
                     RichText::new(
-                        "The core game files your profiles load. Freedoom is free and open source; you can also import games you already own.",
+                        "The core game files your profiles load. Freedoom is free and open source, or import games you already own.",
                     )
                     .font(theme::body(13.5))
                     .color(TEXT_FAINT),
@@ -851,7 +851,7 @@ impl WadlockApp {
         ui.add_space(2.0);
         ui.label(
             RichText::new(
-                "Freedoom is a complete, free Doom-compatible game. Phase 2 is the right pick for most Doom 2 mods; Phase 1 matches Doom 1 / Ultimate Doom episode mods; FreeDM is a deathmatch-only game. Each download is unpacked in memory and only the verified IWAD is written to WADlock's game IWAD folder.",
+                "Freedoom is a complete, free Doom-compatible game. Pick Phase 2 for most Doom 2 mods, Phase 1 for Doom 1 / Ultimate Doom episodes, or FreeDM for deathmatch. Each download is unpacked in memory; only the verified IWAD is written to WADlock's IWAD folder.",
             )
             .font(theme::body(12.5))
             .color(TEXT_FAINT),
@@ -1045,7 +1045,7 @@ impl WadlockApp {
                             if ui
                                 .add(IconBtn::ghost(Icon::Trash).size(32.0))
                                 .on_hover_text(if downloaded {
-                                    "Delete the downloaded WAD file from disk and unregister it"
+                                    "Delete the downloaded IWAD from disk and unregister it"
                                 } else {
                                     "Remove from WADlock (the file stays on disk)"
                                 })
@@ -1235,7 +1235,7 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.label(
                 RichText::new(
-                    "WADlock never fetches games from third-party sites. Here is how to play more than Freedoom, the free way or with games you own.",
+                    "WADlock never downloads games from third-party sites. Here are more ways to play beyond Freedoom — freely or with games you own.",
                 )
                 .font(theme::body(13.0))
                 .color(TEXT_FAINT),
@@ -1244,22 +1244,22 @@ impl WadlockApp {
             bullet(
                 ui,
                 Icon::Check,
-                "Own a copy already? Import doom.wad, doom2.wad, TNT.WAD, PLUTONIA.WAD, heretic.wad, hexen.wad, strife1.wad or chex.wad straight from a GOG, Steam or CD install — Import IWADs only registers files that are on this computer.",
+                "Own the game already? Import doom.wad, doom2.wad, TNT.WAD, PLUTONIA.WAD, heretic.wad, hexen.wad, strife1.wad or chex.wad from a GOG, Steam or CD install. Import IWADs only registers files already on this computer.",
             );
             bullet(
                 ui,
                 Icon::Info,
-                "Freedoom Phase 1, Phase 2 and FreeDM (above) cover Doom 1, Doom 2 and deathmatch for free.",
+                "Freedoom Phase 1, Phase 2 and FreeDM above cover Doom 1, Doom 2 and deathmatch for free.",
             );
             bullet(
                 ui,
                 Icon::Info,
-                "Blasphemer is a free, Heretic-compatible IWAD developed by its own community on GitHub. Download it from that project, then import it here like any other game IWAD.",
+                "Blasphemer is a free, Heretic-compatible IWAD from its own community on GitHub. Download it there and import it here like any other IWAD.",
             );
             bullet(
                 ui,
                 Icon::Info,
-                "Doom 3: BFG Edition and some store installs ship their WADs inside a base folder — point Import IWADs at the WAD files themselves.",
+                "Some store installs keep their WADs in a base folder — point Import IWADs at the WAD files themselves.",
             );
         });
     }
