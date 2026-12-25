@@ -792,12 +792,16 @@ mod tests {
         profile.settings.width = Some(3840);
         profile.settings.height = Some(2160);
         state.wayland_window_fix = true;
+        // Display detection varies by host (headless CI has no display), so
+        // only assert position pinning when a single display is detected.
+        // `window_fix_args_covers_wayland_scaling_cases` covers both cases.
+        let single_display = detect_single_display_size().is_some();
         let args = args_strings(&build_plan(&state, &profile, &paths).unwrap());
         assert!(args.contains(&"+vid_defwidth".to_string()));
         assert!(args.contains(&"+win_w".to_string()));
         assert!(args.contains(&"+win_h".to_string()));
-        assert!(args.contains(&"+win_x".to_string()));
-        assert!(args.contains(&"+win_y".to_string()));
+        assert_eq!(args.contains(&"+win_x".to_string()), single_display);
+        assert_eq!(args.contains(&"+win_y".to_string()), single_display);
 
         state.wayland_window_fix = false;
         let args = args_strings(&build_plan(&state, &profile, &paths).unwrap());
