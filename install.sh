@@ -266,6 +266,12 @@ if [ "$NO_BUILD" -eq 1 ]; then
     [ -x "$BINARY_SRC" ] || die "--no-build was given but $BINARY_SRC does not exist. Run ./install.sh without --no-build first."
 else
     command -v cargo >/dev/null 2>&1 || die "cargo was not found. Install Rust 1.95 or newer from https://rustup.rs, then run ./install.sh again."
+    if ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists libudev 2>/dev/null; then
+        die "Controller support needs pkg-config and the libudev development files.
+    Debian/Ubuntu: sudo apt install pkg-config libudev-dev
+    Fedora: sudo dnf install pkgconf-pkg-config systemd-devel
+    Arch: sudo pacman -S pkgconf systemd-libs"
+    fi
     info "Building WADlock in release mode from $SCRIPT_DIR ..."
     (cd "$SCRIPT_DIR" && cargo build --release --locked)
     [ -x "$BINARY_SRC" ] || die "The build finished but $BINARY_SRC was not produced."

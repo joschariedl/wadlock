@@ -560,6 +560,37 @@ pub fn display_key_label(id: &str) -> String {
         "rshift" => "RShift".into(),
         "rctrl" => "RCtrl".into(),
         "ralt" => "RAlt".into(),
+        "pad_a" => "Pad A".into(),
+        "pad_b" => "Pad B".into(),
+        "pad_x" => "Pad X".into(),
+        "pad_y" => "Pad Y".into(),
+        "pad_start" => "Start".into(),
+        "pad_back" => "Back".into(),
+        "pad_misc" => "Misc".into(),
+        "pad_touchpad" => "Touchpad".into(),
+        "guide" => "Guide".into(),
+        "lthumb" => "L3".into(),
+        "rthumb" => "R3".into(),
+        "lshoulder" => "L Shoulder".into(),
+        "rshoulder" => "R Shoulder".into(),
+        "ltrigger" => "L Trigger".into(),
+        "rtrigger" => "R Trigger".into(),
+        "lstickup" => "L Stick Up".into(),
+        "lstickdown" => "L Stick Down".into(),
+        "lstickleft" => "L Stick Left".into(),
+        "lstickright" => "L Stick Right".into(),
+        "rstickup" => "R Stick Up".into(),
+        "rstickdown" => "R Stick Down".into(),
+        "rstickleft" => "R Stick Left".into(),
+        "rstickright" => "R Stick Right".into(),
+        "dpadup" => "D-Pad Up".into(),
+        "dpaddown" => "D-Pad Down".into(),
+        "dpadleft" => "D-Pad Left".into(),
+        "dpadright" => "D-Pad Right".into(),
+        "paddle_1" => "Paddle 1".into(),
+        "paddle_2" => "Paddle 2".into(),
+        "paddle_3" => "Paddle 3".into(),
+        "paddle_4" => "Paddle 4".into(),
         _ => {
             let name = config_key_name(id);
             if name.starts_with("KP") {
@@ -706,6 +737,13 @@ mod tests {
             ("Axis3Minus", "axis3minus", "Axis3Minus"),
             ("F12", "f12", "F12"),
             ("UpArrow", "uparrow", "UpArrow"),
+            ("Pad_A", "pad_a", "Pad_A"),
+            ("Pad_Start", "pad_start", "Pad_Start"),
+            ("LShoulder", "lshoulder", "LShoulder"),
+            ("LTrigger", "ltrigger", "LTrigger"),
+            ("DPadUp", "dpadup", "DPadUp"),
+            ("LStickLeft", "lstickleft", "LStickLeft"),
+            ("Paddle_2", "paddle_2", "Paddle_2"),
         ];
         for (config, id, back) in cases {
             assert_eq!(key_id_from_config(config).as_deref(), Some(id), "{config}");
@@ -715,6 +753,18 @@ mod tests {
         assert!(normalize_key_input("").is_none());
         assert!(normalize_key_input("bad key").is_none());
         assert!(normalize_key_input("bad=key").is_none());
+    }
+
+    #[test]
+    fn controller_key_labels_are_readable() {
+        assert_eq!(display_key_label("pad_a"), "Pad A");
+        assert_eq!(display_key_label("pad_y"), "Pad Y");
+        assert_eq!(display_key_label("lshoulder"), "L Shoulder");
+        assert_eq!(display_key_label("rtrigger"), "R Trigger");
+        assert_eq!(display_key_label("lstickleft"), "L Stick Left");
+        assert_eq!(display_key_label("dpadup"), "D-Pad Up");
+        assert_eq!(display_key_label("lthumb"), "L3");
+        assert_eq!(display_key_label("paddle_2"), "Paddle 2");
     }
 
     #[test]

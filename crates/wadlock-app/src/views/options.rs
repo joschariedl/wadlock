@@ -4203,7 +4203,7 @@ fn keymap_content(
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Click a key chip to rebind, × to unbind, or press + Key then a key or mouse button. Vanilla UZDoom bindings < Global defaults < profile and In-game changes. Mod KEYCONF actions appear automatically; use Custom binding for any other console command.",
+                        "Click a key chip to rebind, × to unbind, or press + Key then a key, mouse button or controller button. Vanilla UZDoom bindings < Global defaults < profile and In-game changes. Mod KEYCONF actions appear automatically; use Custom binding for any other console command.",
                     )
                     .font(theme::body(13.0))
                     .color(TEXT_MUTED),
@@ -4295,13 +4295,13 @@ fn keymap_capture_banner(ui: &mut Ui, opt_ui: &OptionsUiState) {
     if let Some(capture) = &opt_ui.keymap_capture {
         let text = if let Some(old) = &capture.replace_key {
             format!(
-                "Press a new key or mouse button for \u{201c}{}\u{201d} (replacing {}) — Esc cancels.",
+                "Press a new key, mouse button or controller button for \u{201c}{}\u{201d} (replacing {}) — Esc cancels.",
                 capture.action_label,
                 keylayout::display_key_label(old)
             )
         } else {
             format!(
-                "Press a key or mouse button for \u{201c}{}\u{201d} — Esc cancels.",
+                "Press a key, mouse button or controller button for \u{201c}{}\u{201d} — Esc cancels.",
                 capture.action_label
             )
         };
@@ -4539,7 +4539,7 @@ fn keymap_row_controls(
     }
     let capture_button = ui
         .add(Btn::new("Key").icon(Icon::Plus).small().height(28.0))
-        .on_hover_text("Capture a key or mouse button for this action");
+        .on_hover_text("Capture a key, mouse button or controller button for this action");
     if capture_button.clicked() {
         opt_ui.keymap_warning = None;
         opt_ui.keymap_capture = Some(KeymapCapture {
@@ -4572,7 +4572,7 @@ fn keymap_row_controls(
         }
         let key_button = ui
             .add(Btn::new(label).small().height(28.0))
-            .on_hover_text("Click to capture a replacement key (Esc cancels)");
+            .on_hover_text("Click to capture a replacement key or controller button (Esc cancels)");
         if key_button.clicked() {
             opt_ui.keymap_warning = None;
             opt_ui.keymap_capture = Some(KeymapCapture {
@@ -4771,7 +4771,7 @@ fn keymap_custom_binding_card(
             key_resp = Some(ui.add(
                 TextEdit::singleline(&mut opt_ui.keymap_custom_key)
                     .align(Align2::LEFT_CENTER)
-                    .hint_text("Key (e.g. G, Mouse4, KP+)")
+                    .hint_text("Key (e.g. G, Mouse4, Pad_A)")
                     .font(theme::mono(12.5))
                     .desired_width(170.0)
                     .margin(Margin::symmetric(8, 7)),
@@ -4972,6 +4972,7 @@ fn process_keymap_capture(
     if capture.started_frame >= frame {
         return false;
     }
+    let gamepad_capture = opt_ui.keymap_capture_gamepad.take();
     let events = ui.input_mut(|input| std::mem::take(&mut input.events));
     let mut consumed = vec![false; events.len()];
     let mut captured: Option<String> = None;
@@ -5062,10 +5063,15 @@ fn process_keymap_capture(
 
     if cancel {
         opt_ui.keymap_capture = None;
+        opt_ui.keymap_capture_gamepad = None;
         return false;
     }
-    let Some(key) = captured else {
-        return false;
+    let key = match captured.or_else(|| gamepad_capture.clone()) {
+        Some(key) => key,
+        None => {
+            opt_ui.keymap_capture_gamepad = gamepad_capture;
+            return false;
+        }
     };
     let mut changed = false;
     let warning =

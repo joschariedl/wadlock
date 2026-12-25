@@ -370,6 +370,7 @@ impl WadlockApp {
             }
             self.ui.detail_tab = tab;
             self.ui.options.keymap_capture = None;
+            self.ui.options.keymap_capture_gamepad = None;
             self.ui.reset_scroll = true;
         }
     }

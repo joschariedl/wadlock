@@ -188,6 +188,39 @@ fn keymap_capture_consumes_the_key_event_and_replaces_the_key() {
 }
 
 #[test]
+fn keymap_capture_accepts_controller_button() {
+    let mut scope = keymap_scope(None);
+    let baseline = keymap_baseline(&scope);
+    let mut opt_ui = OptionsUiState {
+        keymap_capture: Some(KeymapCapture {
+            kind: BindingKind::Game,
+            command: "+jump".into(),
+            action_label: "Jump".into(),
+            replace_key: None,
+            started_frame: 0,
+        }),
+        keymap_capture_gamepad: Some("pad_a".into()),
+        ..Default::default()
+    };
+    let ctx = egui::Context::default();
+    let mut changed = false;
+    for _ in 0..2 {
+        let raw = egui::RawInput::default();
+        let mut output = ctx.run_ui(raw, |ui| {
+            changed = process_keymap_capture(ui, &mut scope, &mut opt_ui, &baseline);
+        });
+        output.textures_delta.clear();
+    }
+    assert!(changed);
+    assert!(opt_ui.keymap_capture.is_none());
+    assert!(opt_ui.keymap_capture_gamepad.is_none());
+    assert_eq!(
+        scope.edit.keymap.get(BindingKind::Game, "pad_a"),
+        Some("+jump")
+    );
+}
+
+#[test]
 fn keymap_capture_consumes_printed_text_for_layout_symbols() {
     let mut scope = keymap_scope(None);
     let baseline = keymap_baseline(&scope);

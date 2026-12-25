@@ -7,6 +7,7 @@
 
 mod app;
 mod dialogs;
+mod gamepad;
 mod images;
 mod jobs;
 mod keylayout;

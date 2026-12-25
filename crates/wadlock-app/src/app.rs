@@ -265,6 +265,9 @@ pub struct OptionsUiState {
     pub custom_error: Option<String>,
     /// Keymap editor transient state.
     pub keymap_capture: Option<KeymapCapture>,
+    /// Key id captured from a controller event by the background gamepad
+    /// listener, consumed by the next keymap-capture pass.
+    pub keymap_capture_gamepad: Option<String>,
     pub keymap_custom_open: bool,
     pub keymap_custom_kind: BindingKind,
     pub keymap_custom_key: String,
@@ -285,6 +288,7 @@ impl Default for OptionsUiState {
             custom_value: String::new(),
             custom_error: None,
             keymap_capture: None,
+            keymap_capture_gamepad: None,
             keymap_custom_open: false,
             keymap_custom_kind: BindingKind::Game,
             keymap_custom_key: String::new(),
@@ -502,6 +506,7 @@ pub struct WadlockApp {
     pub job: Option<JobHandle>,
     pub dialog: Option<DialogHandle>,
     pub toasts: Vec<Toast>,
+    gamepad: crate::gamepad::GamepadInput,
     active_games: Vec<ActiveGame>,
     artwork_job: Option<ArtworkJob>,
     /// Profiles waiting for a debounced background artwork refresh; the bool
@@ -547,6 +552,7 @@ impl WadlockApp {
             job: None,
             dialog: None,
             toasts: Vec::new(),
+            gamepad: crate::gamepad::GamepadInput::new(cc.egui_ctx.clone()),
             active_games: Vec::new(),
             artwork_job: None,
             pending_artwork: BTreeMap::new(),
@@ -4671,6 +4677,17 @@ impl WadlockApp {
 
 impl eframe::App for WadlockApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.ui.options.keymap_capture.is_some() {
+            if self.ui.options.keymap_capture_gamepad.is_none()
+                && let Some(id) = self.gamepad.pop_press()
+            {
+                self.ui.options.keymap_capture_gamepad = Some(id);
+                ctx.request_repaint();
+            }
+        } else {
+            self.ui.options.keymap_capture_gamepad = None;
+            self.gamepad.set_active(false);
+        }
         self.poll_dialog();
         self.poll_report();
         self.poll_job();
@@ -4726,6 +4743,8 @@ impl eframe::App for WadlockApp {
             self.main_view(ui);
         }
         self.overlays(&ctx);
+        self.gamepad
+            .set_active(self.ui.options.keymap_capture.is_some());
         if self.dirty {
             // Make sure `logic` wakes up to flush the debounced save even if
             // no further input or animation would repaint the window.
