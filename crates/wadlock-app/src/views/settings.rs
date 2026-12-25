@@ -206,7 +206,7 @@ impl WadlockApp {
                     ui.add(
                         Label::new(
                             RichText::new(
-                                "A local-first Doom library and launcher for UZDoom. No account, no telemetry and no web view: just a single native window that manages engines, IWADs, mods, artwork and desktop shortcuts.",
+                                "WADlock is a local-first library and launcher for UZDoom: engines, IWADs, mods, per-profile settings, artwork and desktop shortcuts in one native window — no account, no telemetry, no web view.",
                             )
                             .font(theme::body(13.5))
                             .color(TEXT_MUTED),
