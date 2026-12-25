@@ -244,7 +244,11 @@ impl WadlockApp {
                         ui,
                         Icon::Check,
                         "Free engine and game, or bring your own",
-                        "WADlock can install the UZDoom Flatpak or official AppImage and download Freedoom, all verified. Already own Doom, Heretic or Hexen? Import those files instead.",
+                        if cfg!(windows) {
+                            "WADlock can download the official UZDoom Windows build and Freedoom, all verified. Already own Doom, Heretic or Hexen? Import those files instead."
+                        } else {
+                            "WADlock can install the UZDoom Flatpak or official AppImage and download Freedoom, all verified. Already own Doom, Heretic or Hexen? Import those files instead."
+                        },
                     );
                 });
             });
@@ -379,51 +383,52 @@ impl WadlockApp {
         let busy = self.job_active();
         let current_kind = self.state.engine.kind;
 
-        // Flatpak option ───────────────────────────────────────────────────
-        {
-            let flatpak_bin = self.engine.flatpak_bin;
-            let installed = self.engine.flatpak_version.clone();
-            let selected = current_kind == EngineKind::Flatpak;
-            let badge = if selected && installed.is_some() {
-                Some(("Selected".to_owned(), ACCENT_HOVER))
-            } else if installed.is_some() {
-                Some((
-                    format!("Installed  ·  {}", installed.clone().unwrap_or_default()),
-                    SUCCESS,
-                ))
-            } else {
-                None
-            };
-            let mut install = false;
-            let mut use_it = false;
-            option_card(
-                ui,
-                Icon::Engine,
-                "UZDoom Flatpak",
-                "Recommended on Steam Deck and immutable systems",
-                badge,
-                |ui| {
-                    if installed.is_some() {
-                        ui.label(
+        if !cfg!(windows) {
+            // Flatpak option ───────────────────────────────────────────────────
+            {
+                let flatpak_bin = self.engine.flatpak_bin;
+                let installed = self.engine.flatpak_version.clone();
+                let selected = current_kind == EngineKind::Flatpak;
+                let badge = if selected && installed.is_some() {
+                    Some(("Selected".to_owned(), ACCENT_HOVER))
+                } else if installed.is_some() {
+                    Some((
+                        format!("Installed  ·  {}", installed.clone().unwrap_or_default()),
+                        SUCCESS,
+                    ))
+                } else {
+                    None
+                };
+                let mut install = false;
+                let mut use_it = false;
+                option_card(
+                    ui,
+                    Icon::Engine,
+                    "UZDoom Flatpak",
+                    "Recommended on Steam Deck and immutable systems",
+                    badge,
+                    |ui| {
+                        if installed.is_some() {
+                            ui.label(
                             RichText::new(
                                 "Already installed for your user. WADlock grants the sandbox read-only access to the game files it needs and read-write access only to the profile config and saves.",
                             )
                             .font(theme::body(13.0))
                             .color(TEXT_MUTED),
                         );
-                        ui.add_space(10.0);
-                        if !selected
-                            && ui
-                                .add_enabled(
-                                    !busy,
-                                    Btn::primary("Use Flatpak").icon(Icon::Check).height(32.0),
-                                )
-                                .clicked()
-                        {
-                            use_it = true;
-                        }
-                    } else {
-                        ui.add(
+                            ui.add_space(10.0);
+                            if !selected
+                                && ui
+                                    .add_enabled(
+                                        !busy,
+                                        Btn::primary("Use Flatpak").icon(Icon::Check).height(32.0),
+                                    )
+                                    .clicked()
+                            {
+                                use_it = true;
+                            }
+                        } else {
+                            ui.add(
                             Label::new(
                                 RichText::new(if flatpak_bin {
                                     "Installs UZDoom per-user from Flathub — no root password needed. Adds the Flathub remote if missing; needs an internet connection."
@@ -435,47 +440,133 @@ impl WadlockApp {
                             )
                             .wrap(),
                         );
-                        ui.add_space(10.0);
-                        if ui
-                            .add_enabled(
-                                flatpak_bin && !busy,
-                                Btn::primary("Install from Flathub")
-                                    .icon(Icon::Download)
-                                    .height(32.0),
-                            )
-                            .clicked()
-                        {
-                            install = true;
+                            ui.add_space(10.0);
+                            if ui
+                                .add_enabled(
+                                    flatpak_bin && !busy,
+                                    Btn::primary("Install from Flathub")
+                                        .icon(Icon::Download)
+                                        .height(32.0),
+                                )
+                                .clicked()
+                            {
+                                install = true;
+                            }
                         }
+                    },
+                );
+                if install {
+                    self.start_flatpak_install(ctx);
+                }
+                if use_it {
+                    self.state.engine.kind = EngineKind::Flatpak;
+                    self.refresh_engine();
+                    self.dirty();
+                    self.save_now();
+                    if self.engine.ready() {
+                        self.ui.onboarding.step = OnboardingStep::GameWad;
                     }
-                },
-            );
-            if install {
-                self.start_flatpak_install(ctx);
-            }
-            if use_it {
-                self.state.engine.kind = EngineKind::Flatpak;
-                self.refresh_engine();
-                self.dirty();
-                self.save_now();
-                if self.engine.ready() {
-                    self.ui.onboarding.step = OnboardingStep::GameWad;
                 }
             }
-        }
-        ui.add_space(7.0);
+            ui.add_space(7.0);
 
-        // AppImage option ──────────────────────────────────────────────────
-        {
-            let appimage_ok = self.engine.appimage_ok;
-            let installed = self.state.engine.appimage_version.clone();
-            let selected = current_kind == EngineKind::AppImage;
-            let badge = if selected && appimage_ok {
+            // AppImage option ──────────────────────────────────────────────────
+            {
+                let appimage_ok = self.engine.appimage_ok;
+                let installed = self.state.engine.appimage_version.clone();
+                let selected = current_kind == EngineKind::AppImage;
+                let badge = if selected && appimage_ok {
+                    Some(("Selected".to_owned(), ACCENT_HOVER))
+                } else if appimage_ok {
+                    Some((
+                        format!(
+                            "Installed  ·  {}",
+                            installed.clone().unwrap_or_else(|| "ready".into())
+                        ),
+                        SUCCESS,
+                    ))
+                } else {
+                    None
+                };
+                let mut download = false;
+                let mut use_it = false;
+                option_card(
+                    ui,
+                    Icon::Download,
+                    "Official AppImage",
+                    "Portable, self-contained, nothing to install",
+                    badge,
+                    |ui| {
+                        if appimage_ok {
+                            ui.label(
+                            RichText::new(
+                                "The verified AppImage is already stored in WADlock's data folder. Reinstall or update it later from Engine & IWADs.",
+                            )
+                            .font(theme::body(13.0))
+                            .color(TEXT_MUTED),
+                        );
+                            ui.add_space(10.0);
+                            if !selected
+                                && ui
+                                    .add_enabled(
+                                        !busy,
+                                        Btn::primary("Use AppImage").icon(Icon::Check).height(32.0),
+                                    )
+                                    .clicked()
+                            {
+                                use_it = true;
+                            }
+                        } else {
+                            ui.add(
+                            Label::new(
+                                RichText::new(
+                                    "Downloads the latest Linux x86_64 release from UZDoom's GitHub repository, verifies GitHub's published SHA-256 digest, marks it executable and stores it in WADlock's data folder.",
+                                )
+                                .font(theme::body(13.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                            ui.add_space(10.0);
+                            if ui
+                                .add_enabled(
+                                    !busy,
+                                    Btn::primary("Download AppImage")
+                                        .icon(Icon::Download)
+                                        .height(32.0),
+                                )
+                                .clicked()
+                            {
+                                download = true;
+                            }
+                        }
+                    },
+                );
+                if download {
+                    self.start_appimage_download(ctx);
+                }
+                if use_it {
+                    self.state.engine.kind = EngineKind::AppImage;
+                    self.refresh_engine();
+                    self.dirty();
+                    self.save_now();
+                    if self.engine.ready() {
+                        self.ui.onboarding.step = OnboardingStep::GameWad;
+                    }
+                }
+            }
+            ui.add_space(7.0);
+        }
+        if cfg!(windows) {
+            let windows_ok = self.engine.windows_ok;
+            let installed = self.state.engine.windows_version.clone();
+            let selected = current_kind == EngineKind::WindowsZip;
+            let badge = if selected && windows_ok {
                 Some(("Selected".to_owned(), ACCENT_HOVER))
-            } else if appimage_ok {
+            } else if windows_ok {
                 Some((
                     format!(
-                        "Installed  ·  {}",
+                        "Installed  ·  v{}",
                         installed.clone().unwrap_or_else(|| "ready".into())
                     ),
                     SUCCESS,
@@ -488,14 +579,14 @@ impl WadlockApp {
             option_card(
                 ui,
                 Icon::Download,
-                "Official AppImage",
-                "Portable, self-contained, nothing to install",
+                "Official Windows build",
+                "Verified download from UZDoom on GitHub",
                 badge,
                 |ui| {
-                    if appimage_ok {
+                    if windows_ok {
                         ui.label(
                             RichText::new(
-                                "The verified AppImage is already stored in WADlock's data folder. Reinstall or update it later from Engine & IWADs.",
+                                "The verified official Windows build is already stored in WADlock's data folder. Reinstall or update it later from Engine & IWADs.",
                             )
                             .font(theme::body(13.0))
                             .color(TEXT_MUTED),
@@ -505,7 +596,9 @@ impl WadlockApp {
                             && ui
                                 .add_enabled(
                                     !busy,
-                                    Btn::primary("Use AppImage").icon(Icon::Check).height(32.0),
+                                    Btn::primary("Use Windows build")
+                                        .icon(Icon::Check)
+                                        .height(32.0),
                                 )
                                 .clicked()
                         {
@@ -515,7 +608,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(
-                                    "Downloads the latest Linux x86_64 release from UZDoom's GitHub repository, verifies GitHub's published SHA-256 digest, marks it executable and stores it in WADlock's data folder.",
+                                    "Downloads the latest Windows x86_64 release from UZDoom's GitHub repository, verifies GitHub's published SHA-256 digest, extracts it safely into WADlock's data folder and selects it.",
                                 )
                                 .font(theme::body(13.0))
                                 .color(TEXT_MUTED),
@@ -526,7 +619,7 @@ impl WadlockApp {
                         if ui
                             .add_enabled(
                                 !busy,
-                                Btn::primary("Download AppImage")
+                                Btn::primary("Download Windows build")
                                     .icon(Icon::Download)
                                     .height(32.0),
                             )
@@ -538,10 +631,10 @@ impl WadlockApp {
                 },
             );
             if download {
-                self.start_appimage_download(ctx);
+                self.start_windows_download(ctx);
             }
             if use_it {
-                self.state.engine.kind = EngineKind::AppImage;
+                self.state.engine.kind = EngineKind::WindowsZip;
                 self.refresh_engine();
                 self.dirty();
                 self.save_now();
@@ -549,9 +642,8 @@ impl WadlockApp {
                     self.ui.onboarding.step = OnboardingStep::GameWad;
                 }
             }
+            ui.add_space(7.0);
         }
-        ui.add_space(7.0);
-
         // System option ─────────────────────────────────────────────────────
         {
             let found = self.engine.system_engine.clone();
@@ -567,7 +659,11 @@ impl WadlockApp {
                 ui,
                 Icon::Desktop,
                 "Existing installation",
-                "Point at a UZDoom binary already on this computer",
+                if cfg!(windows) {
+                    "Point at a uzdoom.exe already on this computer"
+                } else {
+                    "Point at a UZDoom binary already on this computer"
+                },
                 badge,
                 |ui| {
                     match &found {
@@ -588,9 +684,11 @@ impl WadlockApp {
                         }
                         None => {
                             ui.label(
-                                RichText::new(
-                                    "No uzdoom executable was found in PATH. If you keep one elsewhere, locate it yourself.",
-                                )
+                                RichText::new(if cfg!(windows) {
+                                    "No uzdoom.exe was found in PATH. If you keep one elsewhere, locate it yourself."
+                                } else {
+                                    "No uzdoom executable was found in PATH. If you keep one elsewhere, locate it yourself."
+                                })
                                 .font(theme::body(13.0))
                                 .color(TEXT_MUTED),
                             );

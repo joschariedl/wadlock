@@ -6,7 +6,7 @@
 //! read entry-by-entry and only the requested IWAD is written, after its
 //! SHA-256 matches the hash published by the Freedoom project.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -522,6 +522,384 @@ pub fn uninstall_uzdoom_appimage(paths: &AppPaths, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Maximum compressed download size for the official Windows build.
+const MAX_WINDOWS_ZIP_BYTES: u64 = 512 * 1024 * 1024;
+/// Maximum total bytes a Windows engine archive may expand to.
+const MAX_WINDOWS_EXTRACTED_BYTES: u64 = 1024 * 1024 * 1024;
+/// Maximum size of a single extracted file.
+const MAX_WINDOWS_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
+/// Maximum number of entries accepted in the Windows engine archive.
+const MAX_WINDOWS_ZIP_ENTRIES: usize = 4096;
+
+fn valid_windows_version(version: &str) -> bool {
+    !version.is_empty()
+        && version.len() <= 64
+        && version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+fn is_safe_windows_component(part: &str) -> bool {
+    if part.is_empty()
+        || part == "."
+        || part == ".."
+        || part.ends_with('.')
+        || part.ends_with(' ')
+        || part.chars().any(|c| {
+            matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*' | '/' | '\\') || c.is_control()
+        })
+    {
+        return false;
+    }
+    let stem = part
+        .split('.')
+        .next()
+        .unwrap_or(part)
+        .trim()
+        .to_ascii_uppercase();
+    !matches!(
+        stem.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+/// Validate and normalise a ZIP entry name for extraction on Windows (and
+/// identically in tests on other platforms). Returns the relative path and
+/// whether the entry is a directory. Rejects drive/UNC paths, traversal,
+/// absolute paths, colons, Windows-reserved device names and trailing
+/// dots/spaces.
+fn safe_windows_archive_path(name: &str) -> Option<(PathBuf, bool)> {
+    if name.is_empty()
+        || name.starts_with('/')
+        || name.starts_with('\\')
+        || name.chars().any(|c| c.is_control() || c == '\0')
+    {
+        return None;
+    }
+    let normalized = name.replace('\\', "/");
+    let is_dir = normalized.ends_with('/');
+    let trimmed = normalized.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for part in trimmed.split('/') {
+        if !is_safe_windows_component(part) {
+            return None;
+        }
+        out.push(part);
+    }
+    Some((out, is_dir))
+}
+
+fn extract_windows_engine_zip(paths: &AppPaths, zip_path: &Path, version: &str) -> Result<PathBuf> {
+    if !valid_windows_version(version) {
+        bail!("UZDoom release version is not safe for an engine folder name.");
+    }
+    ensure_dir(&paths.engines_dir)?;
+    let staging = paths.engines_dir.join(format!(
+        ".UZDoom-{version}-windows-x86_64.part-{}-{}",
+        std::process::id(),
+        crate::util::now_unix_nanos()
+    ));
+    fs::create_dir(&staging)
+        .with_context(|| format!("Cannot create staging folder {}", staging.display()))?;
+
+    struct PlannedEntry {
+        index: usize,
+        relative: PathBuf,
+        is_dir: bool,
+    }
+
+    let prepared = (|| -> Result<(PathBuf, PathBuf)> {
+        let file =
+            File::open(zip_path).with_context(|| format!("Cannot open {}", zip_path.display()))?;
+        let mut archive = zip::ZipArchive::new(file).with_context(|| {
+            format!(
+                "The downloaded UZDoom archive is not a readable zip: {}",
+                zip_path.display()
+            )
+        })?;
+        if archive.len() > MAX_WINDOWS_ZIP_ENTRIES {
+            bail!(
+                "The UZDoom archive contains too many entries ({}).",
+                archive.len()
+            );
+        }
+
+        // First pass: validate every entry and locate uzdoom.exe before
+        // writing anything to disk.
+        let mut plan: Vec<PlannedEntry> = Vec::with_capacity(archive.len());
+        let mut seen_files: BTreeSet<String> = BTreeSet::new();
+        let mut declared_total = 0u64;
+        let mut exe_entry: Option<PathBuf> = None;
+        for index in 0..archive.len() {
+            let entry = archive
+                .by_index(index)
+                .with_context(|| format!("Cannot read an entry in {}", zip_path.display()))?;
+            if entry.encrypted() {
+                bail!("The UZDoom archive is encrypted and cannot be extracted.");
+            }
+            let name = entry
+                .name()
+                .context("UZDoom archive entry name is not valid UTF-8")?;
+            let Some((relative, is_dir)) = safe_windows_archive_path(&name) else {
+                bail!("The UZDoom archive contains an unsafe entry path: {name}");
+            };
+            let is_dir = is_dir || entry.is_dir();
+            if entry.is_symlink() {
+                bail!("The UZDoom archive contains a symbolic link entry: {name}");
+            }
+            if is_dir {
+                if entry.size() != 0 {
+                    bail!("Invalid directory entry in the UZDoom archive: {name}");
+                }
+            } else {
+                if entry.size() > MAX_WINDOWS_ENTRY_BYTES {
+                    bail!("An entry in the UZDoom archive is too large: {name}");
+                }
+                declared_total = declared_total.saturating_add(entry.size());
+                if declared_total > MAX_WINDOWS_EXTRACTED_BYTES {
+                    bail!("The UZDoom archive expands beyond the extraction size limit.");
+                }
+                let key = relative.to_string_lossy().to_ascii_lowercase();
+                if !seen_files.insert(key) {
+                    bail!("The UZDoom archive contains duplicate entry paths: {name}");
+                }
+                if relative
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.eq_ignore_ascii_case("uzdoom.exe"))
+                    && exe_entry.as_ref().is_none_or(|best| {
+                        best.components().count() > relative.components().count()
+                    })
+                {
+                    exe_entry = Some(relative.clone());
+                }
+            }
+            plan.push(PlannedEntry {
+                index,
+                relative,
+                is_dir,
+            });
+        }
+        let relative_exe =
+            exe_entry.context("The UZDoom Windows archive did not contain uzdoom.exe.")?;
+
+        // Second pass: extract with a hard total-size budget.
+        let mut total_written = 0u64;
+        for item in &plan {
+            let mut entry = archive
+                .by_index(item.index)
+                .with_context(|| format!("Cannot read an entry in {}", zip_path.display()))?;
+            let dest = staging.join(&item.relative);
+            if item.is_dir {
+                fs::create_dir_all(&dest).with_context(|| {
+                    format!(
+                        "Cannot create folder in the UZDoom archive: {}",
+                        item.relative.display()
+                    )
+                })?;
+                continue;
+            }
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).with_context(|| {
+                    format!(
+                        "Cannot create folder in the UZDoom archive: {}",
+                        parent.display()
+                    )
+                })?;
+            }
+            let mut out = File::create(&dest).with_context(|| {
+                format!(
+                    "Cannot write extracted UZDoom file {}",
+                    item.relative.display()
+                )
+            })?;
+            let remaining = MAX_WINDOWS_EXTRACTED_BYTES.saturating_sub(total_written);
+            let copied = std::io::copy(&mut (&mut entry).take(remaining + 1), &mut out)
+                .with_context(|| {
+                    format!("Cannot extract UZDoom file {}", item.relative.display())
+                })?;
+            total_written = total_written.saturating_add(copied);
+            if total_written > MAX_WINDOWS_EXTRACTED_BYTES {
+                bail!("The UZDoom archive expanded beyond the extraction size limit.");
+            }
+        }
+        if !staging.join(&relative_exe).is_file() {
+            bail!("The UZDoom Windows archive did not yield uzdoom.exe.");
+        }
+        Ok((staging.join(&relative_exe), relative_exe))
+    })();
+
+    let (_staged_exe, relative_exe) = match prepared {
+        Ok(value) => value,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(err);
+        }
+    };
+
+    let dest = paths
+        .engines_dir
+        .join(format!("UZDoom-{version}-windows-x86_64"));
+    if dest.exists()
+        && let Err(err) = fs::remove_dir_all(&dest)
+    {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(err).with_context(|| {
+            format!(
+                "Cannot replace the old UZDoom Windows build at {}",
+                dest.display()
+            )
+        });
+    }
+    if let Err(err) = fs::rename(&staging, &dest) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(err).with_context(|| {
+            format!(
+                "Cannot move the extracted UZDoom build into {}",
+                dest.display()
+            )
+        });
+    }
+    Ok(dest.join(relative_exe))
+}
+
+/// Download, verify and safely extract the official UZDoom Windows x86_64 zip
+/// into WADlock's engines folder. Returns the path to the extracted
+/// `uzdoom.exe` executable.
+pub fn install_uzdoom_windows_zip(
+    paths: &AppPaths,
+    release: &UzdoomRelease,
+    asset: &ReleaseAsset,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+    cancel: &dyn Fn() -> bool,
+) -> Result<PathBuf> {
+    let expected = asset.sha256().context(
+        "GitHub did not publish a SHA-256 digest for this Windows build, so WADlock will not extract or run it.",
+    )?;
+    let version = release.version();
+    if version.is_empty() {
+        bail!("Release has no version tag.");
+    }
+    if !valid_windows_version(&version) {
+        bail!("UZDoom release version is not safe for an engine folder name.");
+    }
+    if !asset
+        .browser_download_url
+        .starts_with("https://github.com/UZDoom/")
+    {
+        bail!(
+            "Unexpected download host for UZDoom: {}",
+            asset.browser_download_url
+        );
+    }
+    let limit = if asset.size > 0 {
+        asset.size + 1024 * 1024
+    } else {
+        MAX_WINDOWS_ZIP_BYTES
+    };
+    let part = paths
+        .downloads_dir
+        .join(format!("UZDoom-{version}-windows-x86_64.zip.part"));
+    let (sha256, _size) = stream_download(
+        &asset.browser_download_url,
+        &part,
+        limit.min(MAX_WINDOWS_ZIP_BYTES),
+        progress,
+        cancel,
+    )?;
+    if let Err(err) = verify_sha256(&sha256, &expected, "the UZDoom Windows build") {
+        let _ = fs::remove_file(&part);
+        return Err(err);
+    }
+    let result = extract_windows_engine_zip(paths, &part, &version);
+    let _ = fs::remove_file(&part);
+    result
+}
+
+/// Remove a WADlock-managed official Windows UZDoom build. Refuses anything
+/// outside `paths.engines_dir`, folders not named like WADlock's extracted
+/// builds and non-regular executables; profiles, saves, settings and other
+/// files are never touched.
+pub fn uninstall_uzdoom_windows(paths: &AppPaths, exe_path: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(exe_path)
+        .with_context(|| format!("Cannot access {}", exe_path.display()))?;
+    if !meta.file_type().is_file() {
+        bail!(
+            "Refusing to uninstall {}: not a regular file.",
+            exe_path.display()
+        );
+    }
+    let engines = fs::canonicalize(&paths.engines_dir)
+        .with_context(|| format!("Cannot access {}", paths.engines_dir.display()))?;
+    let exe = fs::canonicalize(exe_path)
+        .with_context(|| format!("Cannot access {}", exe_path.display()))?;
+    let mut current = exe.parent();
+    let mut install_dir: Option<PathBuf> = None;
+    while let Some(dir) = current {
+        if dir.parent() == Some(engines.as_path()) {
+            install_dir = Some(dir.to_path_buf());
+            break;
+        }
+        if dir == engines.as_path() {
+            break;
+        }
+        current = dir.parent();
+    }
+    let Some(install_dir) = install_dir else {
+        bail!(
+            "Refusing to delete a UZDoom Windows build outside WADlock's engines folder: {}",
+            exe_path.display()
+        );
+    };
+    let dir_meta = fs::symlink_metadata(&install_dir)
+        .with_context(|| format!("Cannot access {}", install_dir.display()))?;
+    if !dir_meta.file_type().is_dir() || dir_meta.file_type().is_symlink() {
+        bail!(
+            "Refusing to delete {} because it is not a regular managed build folder.",
+            install_dir.display()
+        );
+    }
+    let name = install_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    if !name.starts_with("UZDoom-") || !name.ends_with("-windows-x86_64") {
+        bail!(
+            "Refusing to delete {} because it isn't a WADlock-managed UZDoom Windows build.",
+            install_dir.display()
+        );
+    }
+    fs::remove_dir_all(&install_dir)
+        .with_context(|| format!("Cannot delete {}", install_dir.display()))?;
+    Ok(())
+}
+
 /// Download Freedoom, extract only the requested IWAD from the zip, verify the
 /// IWAD's SHA-256, and store it in WADlock's WAD folder.
 pub fn install_freedoom(
@@ -710,5 +1088,154 @@ mod tests {
             assert!(outside.is_file());
             let _ = fs::remove_file(&link);
         }
+    }
+    fn write_engine_test_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        let file = File::create(path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        for (name, data) in entries {
+            writer
+                .start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn extracts_windows_engine_zip_and_uninstall_only_removes_managed_builds() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        let zip_path = dir.path().join("UZDoom-5.0.4-windows-x86_64.zip");
+        write_engine_test_zip(
+            &zip_path,
+            &[
+                ("uzdoom.exe", b"fake exe"),
+                ("uzdoom.pk3", b"pk3 data"),
+                ("docs/readme.txt", b"readme"),
+                ("dlls/", b""),
+            ],
+        );
+        let exe = extract_windows_engine_zip(&paths, &zip_path, "5.0.4").unwrap();
+        let install_dir = paths.engines_dir.join("UZDoom-5.0.4-windows-x86_64");
+        assert_eq!(exe, install_dir.join("uzdoom.exe"));
+        assert_eq!(fs::read(&exe).unwrap(), b"fake exe");
+        assert_eq!(
+            fs::read(install_dir.join("uzdoom.pk3")).unwrap(),
+            b"pk3 data"
+        );
+        assert_eq!(
+            fs::read(install_dir.join("docs/readme.txt")).unwrap(),
+            b"readme"
+        );
+        assert!(install_dir.join("dlls").is_dir());
+        // No staging directory is left behind.
+        let leftovers: Vec<_> = fs::read_dir(&paths.engines_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().starts_with('.'))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+
+        // Reinstall replaces the managed folder.
+        fs::write(&exe, b"changed").unwrap();
+        let exe = extract_windows_engine_zip(&paths, &zip_path, "5.0.4").unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"fake exe");
+
+        // Uninstall refuses files/folders outside WADlock's managed layout.
+        let outside = dir
+            .path()
+            .join("UZDoom-5.0.4-windows-x86_64")
+            .join("uzdoom.exe");
+        fs::create_dir_all(outside.parent().unwrap()).unwrap();
+        fs::write(&outside, b"outside").unwrap();
+        assert!(uninstall_uzdoom_windows(&paths, &outside).is_err());
+        assert!(outside.is_file());
+
+        let foreign = paths.engines_dir.join("OtherApp").join("uzdoom.exe");
+        fs::create_dir_all(foreign.parent().unwrap()).unwrap();
+        fs::write(&foreign, b"foreign").unwrap();
+        assert!(uninstall_uzdoom_windows(&paths, &foreign).is_err());
+        assert!(foreign.is_file());
+
+        uninstall_uzdoom_windows(&paths, &exe).unwrap();
+        assert!(!install_dir.exists());
+        assert!(foreign.is_file());
+    }
+
+    #[test]
+    fn windows_engine_zip_rejects_unsafe_entries() {
+        let cases: &[&str] = &[
+            "../escape.exe",
+            "..\\escape.exe",
+            "/abs.exe",
+            "C:\\evil.exe",
+            "C:/evil.exe",
+            "nested/../../escape.exe",
+            "nested/./file.exe",
+            "COM1/evil.exe",
+            "file.exe.",
+            "con.txt",
+        ];
+        for bad in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = AppPaths::with_root(dir.path());
+            paths.ensure().unwrap();
+            let zip_path = dir.path().join("bad.zip");
+            write_engine_test_zip(&zip_path, &[("uzdoom.exe", b"exe"), (*bad, b"bad")]);
+            let err = extract_windows_engine_zip(&paths, &zip_path, "5.0.4").unwrap_err();
+            assert!(
+                err.to_string().contains("unsafe entry path"),
+                "{bad}: {err}"
+            );
+            assert!(!dir.path().join("escape.exe").exists());
+            assert_eq!(fs::read_dir(&paths.engines_dir).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn windows_engine_zip_rejects_symlinks_missing_exe_duplicates_and_unsafe_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+
+        let missing = dir.path().join("missing-exe.zip");
+        write_engine_test_zip(&missing, &[("readme.txt", b"hi")]);
+        let err = extract_windows_engine_zip(&paths, &missing, "5.0.4").unwrap_err();
+        assert!(
+            err.to_string().contains("did not contain uzdoom.exe"),
+            "{err}"
+        );
+
+        let link_zip = dir.path().join("symlink.zip");
+        {
+            let file = File::create(&link_zip).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            writer
+                .add_symlink(
+                    "uzdoom.exe",
+                    "target.exe",
+                    zip::write::SimpleFileOptions::default(),
+                )
+                .unwrap();
+            writer
+                .start_file("target.exe", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"real exe").unwrap();
+            writer.finish().unwrap();
+        }
+        let err = extract_windows_engine_zip(&paths, &link_zip, "5.0.4").unwrap_err();
+        assert!(err.to_string().contains("symbolic link"), "{err}");
+
+        let dup_zip = dir.path().join("duplicate.zip");
+        write_engine_test_zip(&dup_zip, &[("uzdoom.exe", b"a"), ("UZDOOM.EXE", b"b")]);
+        let err = extract_windows_engine_zip(&paths, &dup_zip, "5.0.4").unwrap_err();
+        assert!(err.to_string().contains("duplicate entry paths"), "{err}");
+
+        let zip_path = dir.path().join("ok.zip");
+        write_engine_test_zip(&zip_path, &[("uzdoom.exe", b"exe")]);
+        let err = extract_windows_engine_zip(&paths, &zip_path, "../escaped").unwrap_err();
+        assert!(err.to_string().contains("not safe"), "{err}");
+        assert_eq!(fs::read_dir(&paths.engines_dir).unwrap().count(), 0);
     }
 }

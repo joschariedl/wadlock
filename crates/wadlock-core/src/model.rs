@@ -114,6 +114,11 @@ pub struct EngineConfig {
     pub appimage_path: Option<PathBuf>,
     #[serde(default)]
     pub appimage_version: Option<String>,
+    /// Extracted `uzdoom.exe` of WADlock's official Windows build.
+    #[serde(default)]
+    pub windows_path: Option<PathBuf>,
+    #[serde(default)]
+    pub windows_version: Option<String>,
     #[serde(default)]
     pub system_path: Option<PathBuf>,
     #[serde(default)]
@@ -135,6 +140,8 @@ impl Default for EngineConfig {
             flatpak_id: default_flatpak_id(),
             appimage_path: None,
             appimage_version: None,
+            windows_path: None,
+            windows_version: None,
             system_path: None,
             last_update_check: None,
             latest_uzdoom_version: None,
@@ -151,6 +158,8 @@ pub enum EngineKind {
     Auto,
     Flatpak,
     AppImage,
+    /// WADlock's official Windows build extracted into the engines folder.
+    WindowsZip,
     System,
 }
 
@@ -160,6 +169,7 @@ impl EngineKind {
             Self::Auto => "Auto",
             Self::Flatpak => "Flatpak",
             Self::AppImage => "AppImage",
+            Self::WindowsZip => "Windows build",
             Self::System => "System",
         }
     }

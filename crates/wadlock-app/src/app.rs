@@ -186,6 +186,10 @@ pub enum ModalState {
         path: PathBuf,
         version: Option<String>,
     },
+    UninstallWindowsBuild {
+        path: PathBuf,
+        version: Option<String>,
+    },
     ForgetLibraryMod {
         path: PathBuf,
         name: String,
@@ -355,6 +359,7 @@ pub struct EngineStatus {
     pub flatpak_user_installed: bool,
     pub system_engine: Option<PathBuf>,
     pub appimage_ok: bool,
+    pub windows_ok: bool,
     pub summary: String,
 }
 
@@ -379,6 +384,7 @@ pub fn probe_engine(state: &AppState) -> EngineStatus {
     let resolved = engine::resolve_engine_with(cfg, flatpak_version.clone(), system_engine.clone())
         .map_err(|err| format!("{err:#}"));
     let appimage_ok = cfg.appimage_path.as_ref().is_some_and(|p| p.is_file());
+    let windows_ok = cfg.windows_path.as_ref().is_some_and(|p| p.is_file());
 
     let summary = match &resolved {
         Ok(eng) => match eng.kind {
@@ -394,6 +400,12 @@ pub fn probe_engine(state: &AppState) -> EngineStatus {
                     .clone()
                     .unwrap_or_else(|| "installed".into())
             ),
+            EngineKind::WindowsZip => format!(
+                "Official Windows build {}",
+                cfg.windows_version
+                    .clone()
+                    .unwrap_or_else(|| "ready".into())
+            ),
             EngineKind::System => "System UZDoom".to_string(),
             EngineKind::Auto => "Auto".to_string(),
         },
@@ -407,6 +419,7 @@ pub fn probe_engine(state: &AppState) -> EngineStatus {
         flatpak_user_installed,
         system_engine,
         appimage_ok,
+        windows_ok,
         summary,
     }
 }
@@ -3341,6 +3354,124 @@ impl WadlockApp {
         }
     }
 
+    pub(crate) fn start_windows_download(&mut self, ctx: &egui::Context) {
+        if !self.can_start_job() {
+            return;
+        }
+        let paths = self.paths.clone();
+        let handle = jobs::spawn_job(
+            ctx,
+            "Downloading UZDoom for Windows",
+            true,
+            move |progress, cancel| {
+                let is_cancelled = || cancel.load(Ordering::Relaxed);
+                let result = (|| -> Result<(PathBuf, String), String> {
+                    progress.set_stage("Checking the latest UZDoom release on GitHub");
+                    let release =
+                        download::fetch_latest_uzdoom().map_err(|err| format!("{err:#}"))?;
+                    let asset = download::windows_zip_asset(&release).ok_or_else(|| {
+                        "The latest UZDoom release has no Windows x86_64 zip.".to_string()
+                    })?;
+                    if asset.sha256().is_none() {
+                        return Err("GitHub published no SHA-256 digest for this Windows build, so WADlock refuses to download and extract it.".to_string());
+                    }
+                    let version = release.version();
+                    progress.set_stage(format!(
+                        "Downloading and extracting UZDoom {version} for Windows"
+                    ));
+                    let path = download::install_uzdoom_windows_zip(
+                        &paths,
+                        &release,
+                        asset,
+                        &mut |done, total| progress.set(done, total),
+                        &is_cancelled,
+                    )
+                    .map_err(|err| format!("{err:#}"))?;
+                    Ok((path, version))
+                })();
+                move |app: &mut WadlockApp| app.finish_windows_download(result)
+            },
+        );
+        self.job = Some(handle);
+    }
+
+    fn finish_windows_download(&mut self, result: Result<(PathBuf, String), String>) {
+        match result {
+            Ok((path, version)) => {
+                if let Some(old) = self.state.engine.windows_path.clone()
+                    && old != path
+                    && let Err(err) = download::uninstall_uzdoom_windows(&self.paths, &old)
+                {
+                    eprintln!(
+                        "WADlock: could not remove the previous Windows engine build: {err:#}"
+                    );
+                }
+                self.state.engine.windows_path = Some(path);
+                self.state.engine.windows_version = Some(version.clone());
+                self.state.engine.kind = EngineKind::WindowsZip;
+                self.refresh_engine();
+                self.dirty();
+                self.save_now();
+                self.toast_success(format!(
+                    "UZDoom {version} for Windows downloaded, checksum verified, extracted and selected as your engine."
+                ));
+                self.after_engine_job(true);
+            }
+            Err(err) => {
+                if err.to_ascii_lowercase().contains("cancel") {
+                    self.toast_info("Download cancelled. Nothing was installed.");
+                } else {
+                    self.toast_error(format!("UZDoom Windows build download failed: {err}"));
+                }
+                self.after_engine_job(false);
+            }
+        }
+    }
+
+    pub(crate) fn start_windows_uninstall(&mut self, path: &Path) {
+        if !self.can_start_job() {
+            return;
+        }
+        let paths = self.paths.clone();
+        let path = path.to_path_buf();
+        let handle = jobs::spawn_job(
+            &self.ctx,
+            "Uninstalling the UZDoom Windows build",
+            false,
+            move |progress, _cancel| {
+                progress.set_stage("Removing WADlock's extracted UZDoom Windows build");
+                let result = download::uninstall_uzdoom_windows(&paths, &path)
+                    .map_err(|err| format!("{err:#}"));
+                move |app: &mut WadlockApp| app.finish_windows_uninstall(result)
+            },
+        );
+        self.job = Some(handle);
+    }
+
+    fn finish_windows_uninstall(&mut self, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                let was_selected = self.state.engine.kind == EngineKind::WindowsZip;
+                self.state.engine.windows_path = None;
+                self.state.engine.windows_version = None;
+                if was_selected {
+                    self.state.engine.kind = EngineKind::Auto;
+                }
+                self.refresh_engine();
+                self.dirty();
+                self.save_now();
+                self.toast_success(if was_selected {
+                    "Official Windows UZDoom build uninstalled and engine strategy switched to Auto. Profiles, saves and WADlock data stay untouched."
+                } else {
+                    "Official Windows UZDoom build uninstalled. Profiles, saves and WADlock data stay untouched."
+                });
+            }
+            Err(err) => self.toast_error(format!(
+                "Couldn't uninstall the Windows UZDoom build: {err}"
+            )),
+        }
+    }
+
     /// When onboarding is on its engine step, a successful install moves on.
     pub(crate) fn start_flatpak_reset(&mut self, id: &str) {
         if !self.can_start_job() {
@@ -4377,6 +4508,48 @@ impl WadlockApp {
                             }
                         });
                     }
+                    ModalState::UninstallWindowsBuild { path, version } => {
+                        let shown = path.parent().unwrap_or(path.as_path());
+                        ui.label(
+                            RichText::new("Uninstall the official Windows build?")
+                                .font(theme::display(23.0))
+                                .color(TEXT),
+                        );
+                        ui.add_space(8.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(if let Some(version) = version {
+                                    format!(
+                                        "Deletes WADlock's downloaded UZDoom {version} Windows build and its extracted files from WADlock's engines folder ({}). Your WADlock library, profiles, game IWADs, mods, saves and settings stay untouched. If it was your selected engine, the strategy switches to Auto.",
+                                        shown.display()
+                                    )
+                                } else {
+                                    format!(
+                                        "Deletes WADlock's downloaded UZDoom Windows build and its extracted files from WADlock's engines folder ({}). Your WADlock library, profiles, game IWADs, mods, saves and settings stay untouched. If it was your selected engine, the strategy switches to Auto.",
+                                        shown.display()
+                                    )
+                                })
+                                .font(theme::body(14.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(18.0);
+                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    Btn::danger_solid("Uninstall Windows build")
+                                        .icon(Icon::Trash),
+                                )
+                                .clicked()
+                            {
+                                decision = Some(true);
+                            }
+                            if ui.add(Btn::new("Cancel")).clicked() {
+                                decision = Some(false);
+                            }
+                        });
+                    }
                     ModalState::ResetFlatpakOverrides { id } => {
                         ui.label(RichText::new("Reset Flatpak sandbox access?").font(theme::display(23.0)).color(TEXT));
                         ui.add_space(8.0);
@@ -4444,6 +4617,9 @@ impl WadlockApp {
                     ModalState::UninstallFlatpak { id } => self.start_flatpak_uninstall(&id),
                     ModalState::UninstallAppImage { path, .. } => {
                         self.start_appimage_uninstall(&path)
+                    }
+                    ModalState::UninstallWindowsBuild { path, .. } => {
+                        self.start_windows_uninstall(&path)
                     }
                     ModalState::ForgetLibraryMod { path, .. } => self.forget_library_mod(&path),
                 }
@@ -4994,6 +5170,22 @@ mod tests {
         assert_eq!(quick_launch_visible_count(0, 620.0, 8.0), 0);
         // Unexpectedly L-shaped available height never drops below one row.
         assert_eq!(quick_launch_visible_count(6, -100.0, 8.0), 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn probe_engine_resolves_extracted_windows_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("uzdoom.exe");
+        std::fs::write(&exe, b"").unwrap();
+        let mut state = AppState::default();
+        state.engine.kind = EngineKind::WindowsZip;
+        state.engine.windows_path = Some(exe);
+        state.engine.windows_version = Some("5.0.4".into());
+        let status = probe_engine(&state);
+        assert!(status.ready());
+        assert!(status.windows_ok);
+        assert_eq!(status.summary, "Official Windows build 5.0.4");
     }
 
     #[test]

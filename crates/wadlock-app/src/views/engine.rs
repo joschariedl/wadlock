@@ -71,7 +71,11 @@ impl WadlockApp {
             ui.add_space(14.0);
             self.strategy_card(ui);
             ui.add_space(14.0);
-            self.engine_sources(ui, ctx);
+            if cfg!(windows) {
+                self.windows_card(ui, ctx);
+            } else {
+                self.engine_sources(ui, ctx);
+            }
             ui.add_space(14.0);
             self.system_card(ui);
             return;
@@ -90,9 +94,13 @@ impl WadlockApp {
             });
             ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(col_w);
-                self.flatpak_card(ui, ctx);
-                ui.add_space(14.0);
-                self.appimage_card(ui, ctx);
+                if cfg!(windows) {
+                    self.windows_card(ui, ctx);
+                } else {
+                    self.flatpak_card(ui, ctx);
+                    ui.add_space(14.0);
+                    self.appimage_card(ui, ctx);
+                }
             });
         });
     }
@@ -178,29 +186,52 @@ impl WadlockApp {
 
     fn strategy_card(&mut self, ui: &mut Ui) {
         let current = self.state.engine.kind;
+        let windows = cfg!(windows);
+        let kinds: &[EngineKind] = if windows {
+            &[EngineKind::Auto, EngineKind::WindowsZip, EngineKind::System]
+        } else {
+            &[
+                EngineKind::Auto,
+                EngineKind::Flatpak,
+                EngineKind::AppImage,
+                EngineKind::System,
+            ]
+        };
+        let description = if windows {
+            "Auto picks the first available engine: System UZDoom → official Windows build. Pin one below to force a specific engine."
+        } else {
+            "Auto picks the first available engine: System → AppImage → Flatpak. Pin one below to force a specific engine."
+        };
+        let button_width = if windows { 142.0 } else { 118.0 };
         let mut chosen: Option<EngineKind> = None;
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("Engine strategy").font(theme::display(21.0)).color(TEXT));
+            ui.label(
+                RichText::new("Engine strategy")
+                    .font(theme::display(21.0))
+                    .color(TEXT),
+            );
             ui.add_space(1.0);
             ui.label(
-                RichText::new(
-                    "Auto picks the first available engine: System → AppImage → Flatpak. Pin one below to force a specific engine.",
-                )
-                .font(theme::body(12.5))
-                .color(TEXT_FAINT),
+                RichText::new(description)
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
             );
             ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                for kind in [EngineKind::Auto, EngineKind::Flatpak, EngineKind::AppImage, EngineKind::System] {
+                for &kind in kinds {
                     let selected = current == kind;
                     if ui
                         .add(
                             Btn::new(kind.label())
                                 .height(34.0)
-                                .width(118.0)
-                                .kind(if selected { BtnKind::Primary } else { BtnKind::Secondary }),
+                                .width(button_width)
+                                .kind(if selected {
+                                    BtnKind::Primary
+                                } else {
+                                    BtnKind::Secondary
+                                }),
                         )
                         .clicked()
                         && !selected
@@ -210,12 +241,19 @@ impl WadlockApp {
                 }
                 ui.add_space(4.0);
                 let note = match current {
+                    EngineKind::Auto if windows => "tries System → official Windows build",
                     EngineKind::Auto => "tries System → AppImage → Flatpak",
                     EngineKind::Flatpak => "always uses the Flatpak from Flathub",
                     EngineKind::AppImage => "always uses WADlock's official AppImage",
+                    EngineKind::WindowsZip => "always uses WADlock's official Windows build",
+                    EngineKind::System if windows => "always uses the uzdoom.exe you point at",
                     EngineKind::System => "always uses the uzdoom binary you point at",
                 };
-                ui.label(RichText::new(note).font(theme::body(12.5)).color(TEXT_FAINT));
+                ui.label(
+                    RichText::new(note)
+                        .font(theme::body(12.5))
+                        .color(TEXT_FAINT),
+                );
             });
         });
         if let Some(kind) = chosen {
@@ -617,6 +655,211 @@ impl WadlockApp {
         }
     }
 
+    fn windows_card(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let installed = self.state.engine.windows_version.clone();
+        let windows_path = self.state.engine.windows_path.clone();
+        let windows_ok = self.engine.windows_ok;
+        let selected = self.state.engine.kind == EngineKind::WindowsZip;
+        let busy = self.job_active();
+        let latest = self
+            .release
+            .as_ref()
+            .map(|r| r.version())
+            .or_else(|| self.state.engine.latest_uzdoom_version.clone());
+        let release_error = self.release_error.clone();
+        let checking = !self.release_checked && busy;
+        let mut download = false;
+        let mut select = false;
+        let mut retry = false;
+        let mut uninstall = false;
+
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(rect, CornerRadius::same(10), alpha(HIGHLIGHT, 26));
+                paint_icon(
+                    ui.painter(),
+                    egui::Rect::from_center_size(rect.center(), Vec2::splat(19.0)),
+                    Icon::Download,
+                    HIGHLIGHT,
+                );
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Official Windows build")
+                            .font(theme::semibold(17.0))
+                            .color(TEXT),
+                    );
+                    ui.label(
+                        RichText::new("Windows x86_64  ·  from UZDoom on GitHub")
+                            .font(theme::body(12.5))
+                            .color(TEXT_FAINT),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if selected && windows_ok {
+                        status_badge(ui, "Selected", ACCENT_HOVER);
+                    }
+                });
+            });
+            ui.add_space(10.0);
+            if windows_ok {
+                status_badge(
+                    ui,
+                    &format!(
+                        "Installed  ·  v{}",
+                        installed.clone().unwrap_or_else(|| "ready".into())
+                    ),
+                    SUCCESS,
+                );
+            } else {
+                ui.label(
+                    RichText::new("Not downloaded yet. WADlock stores it in its own data folder.")
+                        .font(theme::body(13.0))
+                        .color(TEXT_MUTED),
+                );
+            }
+            ui.add_space(8.0);
+
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                if let Some(latest) = &latest {
+                    ui.label(
+                        RichText::new(format!("Latest GitHub release: v{latest}"))
+                            .font(theme::medium(12.5))
+                            .color(if windows_ok && installed.as_deref() == Some(latest.as_str()) {
+                                SUCCESS
+                            } else {
+                                TEXT_MUTED
+                            }),
+                    );
+                    if windows_ok && installed.as_deref() != Some(latest.as_str()) {
+                        ui.label(
+                            RichText::new("· update available")
+                                .font(theme::medium(12.5))
+                                .color(HIGHLIGHT),
+                        );
+                    }
+                    if !busy && ui.add(Btn::ghost("Check now").small().height(24.0)).clicked() {
+                        retry = true;
+                    }
+                } else if let Some(err) = &release_error {
+                    ui.label(
+                        RichText::new(format!(
+                            "Couldn't check GitHub: {}",
+                            util::truncate_chars(err, 84)
+                        ))
+                        .font(theme::body(12.5))
+                        .color(WARNING),
+                    );
+                    if !busy && ui.add(Btn::ghost("Retry").small().height(26.0)).clicked() {
+                        retry = true;
+                    }
+                } else if checking {
+                    ui.label(
+                        RichText::new("Checking GitHub for the latest release…")
+                            .font(theme::body(12.5))
+                            .color(TEXT_FAINT),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(
+                            "The latest release will be checked when GitHub is reachable.",
+                        )
+                        .font(theme::body(12.5))
+                        .color(TEXT_FAINT),
+                    );
+                    if !busy && ui.add(Btn::ghost("Check now").small().height(24.0)).clicked() {
+                        retry = true;
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Downloads UZDoom's official Windows x86_64 zip from GitHub, verifies GitHub's published SHA-256 digest, extracts it safely into WADlock's engines folder and selects it.",
+                    )
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                if windows_ok {
+                    if ui
+                        .add_enabled(
+                            !busy,
+                            Btn::new("Reinstall / update Windows build")
+                                .icon(Icon::Download)
+                                .height(34.0),
+                        )
+                        .clicked()
+                    {
+                        download = true;
+                    }
+                    if !selected
+                        && ui
+                            .add_enabled(
+                                !busy,
+                                Btn::primary("Use Windows build").icon(Icon::Check).height(34.0),
+                            )
+                            .clicked()
+                    {
+                        select = true;
+                    }
+                    if ui
+                        .add_enabled(
+                            !busy,
+                            Btn::danger("Uninstall").icon(Icon::Trash).height(34.0),
+                        )
+                        .on_hover_text(
+                            "Delete WADlock's extracted official Windows UZDoom build from its engines folder",
+                        )
+                        .on_disabled_hover_text("A task is running. Wait for it to finish first.")
+                        .clicked()
+                    {
+                        uninstall = true;
+                    }
+                } else if ui
+                    .add_enabled(
+                        !busy,
+                        Btn::primary("Download Windows build")
+                            .icon(Icon::Download)
+                            .height(34.0),
+                    )
+                    .clicked()
+                {
+                    download = true;
+                }
+            });
+        });
+
+        if download {
+            self.start_windows_download(ctx);
+        }
+        if select {
+            self.state.engine.kind = EngineKind::WindowsZip;
+            self.refresh_engine();
+            self.dirty();
+            self.save_now();
+            self.toast_success("The official Windows build is now the selected engine.");
+        }
+        if retry {
+            self.start_release_check(ctx);
+        }
+        if uninstall && let Some(path) = windows_path {
+            self.ui.modal = Some(ModalState::UninstallWindowsBuild {
+                path,
+                version: installed,
+            });
+        }
+    }
+
     fn system_card(&mut self, ui: &mut Ui) {
         let found = self.engine.system_engine.clone();
         let override_path = self.state.engine.system_path.clone();
@@ -644,9 +887,13 @@ impl WadlockApp {
                             .color(TEXT),
                     );
                     ui.label(
-                        RichText::new("Use an existing uzdoom binary on this machine")
-                            .font(theme::body(12.5))
-                            .color(TEXT_FAINT),
+                        RichText::new(if cfg!(windows) {
+                            "Use an existing uzdoom.exe on this machine"
+                        } else {
+                            "Use an existing uzdoom binary on this machine"
+                        })
+                        .font(theme::body(12.5))
+                        .color(TEXT_FAINT),
                     );
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -678,9 +925,11 @@ impl WadlockApp {
                 }
                 None => {
                     ui.label(
-                        RichText::new(
-                            "No uzdoom executable found in PATH. Locate one manually if it lives elsewhere.",
-                        )
+                        RichText::new(if cfg!(windows) {
+                            "No uzdoom.exe found in PATH. Locate one manually if it lives elsewhere."
+                        } else {
+                            "No uzdoom executable found in PATH. Locate one manually if it lives elsewhere."
+                        })
                         .font(theme::body(13.0))
                         .color(TEXT_MUTED),
                     );
@@ -765,13 +1014,17 @@ impl WadlockApp {
             return;
         }
         if !util::is_executable(&file) {
+            let hint = if cfg!(windows) {
+                "Pick the UZDoom executable (uzdoom.exe) itself.".to_string()
+            } else {
+                format!(
+                    "Make it executable first (for example: chmod +x \"{}\") or pick the UZDoom binary itself.",
+                    file.display()
+                )
+            };
             self.alert(
                 "That file isn't executable",
-                format!(
-                    "{}\n\nMake it executable first (for example: chmod +x \"{}\") or pick the UZDoom binary itself.",
-                    file.display(),
-                    file.display()
-                ),
+                format!("{}\n\n{hint}", file.display()),
             );
             return;
         }

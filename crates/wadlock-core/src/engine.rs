@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
-use crate::model::{EngineConfig, EngineKind, FLATPAK_APP_ID};
+#[cfg(target_os = "linux")]
+use crate::model::FLATPAK_APP_ID;
+use crate::model::{EngineConfig, EngineKind};
 use crate::util::is_executable;
 
 pub use crate::platform::engine::{
@@ -44,6 +46,14 @@ pub fn valid_flatpak_id(id: &str) -> bool {
         && id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+}
+
+fn validate_flatpak_id_setting(cfg: &EngineConfig) -> Result<()> {
+    if valid_flatpak_id(&cfg.flatpak_id) || cfg.flatpak_id.trim().is_empty() {
+        Ok(())
+    } else {
+        bail!("Invalid Flatpak application id in settings")
+    }
 }
 
 pub fn find_in_path(name: &str) -> Option<PathBuf> {
@@ -95,12 +105,11 @@ pub fn resolve_engine_with(
     flatpak: Option<String>,
     system: Option<PathBuf>,
 ) -> Result<ResolvedEngine> {
-    let id = if valid_flatpak_id(&cfg.flatpak_id) {
-        cfg.flatpak_id.clone()
-    } else if cfg.flatpak_id.trim().is_empty() {
+    validate_flatpak_id_setting(cfg)?;
+    let id = if cfg.flatpak_id.trim().is_empty() {
         FLATPAK_APP_ID.to_string()
     } else {
-        bail!("Invalid Flatpak application id in settings");
+        cfg.flatpak_id.clone()
     };
 
     let appimage = cfg.appimage_path.as_ref().filter(|p| p.is_file());
@@ -119,6 +128,11 @@ pub fn resolve_engine_with(
                 );
             }
             EngineKind::AppImage
+        }
+        EngineKind::WindowsZip => {
+            bail!(
+                "The official Windows UZDoom build is only available on Windows. Locate a system uzdoom binary or use Flatpak/AppImage."
+            );
         }
         EngineKind::System => {
             if system.is_none() {
@@ -171,37 +185,96 @@ pub fn resolve_engine_with(
             })
         }
         EngineKind::System => Ok(resolved_system(system.expect("checked above"))),
-        EngineKind::Auto => unreachable!("auto is resolved above"),
+        EngineKind::WindowsZip | EngineKind::Auto => unreachable!("resolved above"),
     }
 }
 
-/// Non-Linux platforms have no Flatpak or AppImage integration yet: `Auto`
-/// and `System` resolve a local UZDoom executable, while Linux-only strategies
-/// explain why they cannot run instead of probing tools that do not exist.
-#[cfg(not(target_os = "linux"))]
+/// Windows resolves a local UZDoom executable or WADlock's extracted official
+/// Windows build. Flatpak and AppImage are Linux-only strategies.
+#[cfg(windows)]
 pub fn resolve_engine_with(
     cfg: &EngineConfig,
     _flatpak: Option<String>,
     system: Option<PathBuf>,
 ) -> Result<ResolvedEngine> {
-    let _id = if valid_flatpak_id(&cfg.flatpak_id) {
-        cfg.flatpak_id.clone()
-    } else if cfg.flatpak_id.trim().is_empty() {
-        FLATPAK_APP_ID.to_string()
-    } else {
-        bail!("Invalid Flatpak application id in settings");
-    };
+    validate_flatpak_id_setting(cfg)?;
+    let managed = cfg.windows_path.as_ref().filter(|p| p.is_file());
 
-    match cfg.kind {
-        EngineKind::Flatpak => {
+    let chosen = match cfg.kind {
+        EngineKind::Flatpak | EngineKind::AppImage => {
             bail!(
-                "Flatpak engines are only available on Linux. Locate a system UZDoom executable instead."
+                "Flatpak and AppImage engines are only available on Linux. Use the official Windows build or locate a system UZDoom executable instead."
             );
         }
-        EngineKind::AppImage => {
+        EngineKind::WindowsZip => {
+            if managed.is_none() {
+                bail!(
+                    "The official Windows UZDoom build is not downloaded yet. Download it from Engine & IWADs."
+                );
+            }
+            EngineKind::WindowsZip
+        }
+        EngineKind::System => {
+            if system.is_none() {
+                bail!(
+                    "No uzdoom.exe was found in PATH. Locate it in Settings or download the official Windows build."
+                );
+            }
+            EngineKind::System
+        }
+        EngineKind::Auto => {
+            if system.is_some() {
+                EngineKind::System
+            } else if managed.is_some() {
+                EngineKind::WindowsZip
+            } else {
+                bail!(
+                    "No UZDoom engine found. Download the official Windows build or locate your UZDoom executable in Settings."
+                );
+            }
+        }
+    };
+
+    match chosen {
+        EngineKind::WindowsZip => {
+            let path = managed.expect("checked above").to_path_buf();
+            Ok(ResolvedEngine {
+                kind: EngineKind::WindowsZip,
+                flatpak_id: None,
+                description: format!(
+                    "UZDoom {} · Windows x86_64",
+                    cfg.windows_version.as_deref().unwrap_or("official build")
+                ),
+                program: path,
+                prefix_args: Vec::new(),
+            })
+        }
+        EngineKind::System => Ok(resolved_system(system.expect("checked above"))),
+        EngineKind::Flatpak | EngineKind::AppImage | EngineKind::Auto => {
+            unreachable!("resolved above")
+        }
+    }
+}
+
+/// Other non-Linux platforms have no managed engine download yet: `Auto` and
+/// `System` resolve a local UZDoom executable, while the platform-specific
+/// strategies explain why they cannot run.
+#[cfg(not(any(target_os = "linux", windows)))]
+pub fn resolve_engine_with(
+    cfg: &EngineConfig,
+    _flatpak: Option<String>,
+    system: Option<PathBuf>,
+) -> Result<ResolvedEngine> {
+    validate_flatpak_id_setting(cfg)?;
+
+    match cfg.kind {
+        EngineKind::Flatpak | EngineKind::AppImage => {
             bail!(
-                "AppImage engines are only available on Linux. Locate a system UZDoom executable instead."
+                "Flatpak and AppImage engines are only available on Linux. Locate a system UZDoom executable instead."
             );
+        }
+        EngineKind::WindowsZip => {
+            bail!("The official Windows UZDoom build is only available on Windows.");
         }
         EngineKind::System | EngineKind::Auto => {
             let Some(path) = system else {
@@ -216,11 +289,12 @@ pub fn resolve_engine(cfg: &EngineConfig) -> Result<ResolvedEngine> {
     let system = find_system_engine(cfg.system_path.as_deref());
     let appimage_ready =
         cfg!(target_os = "linux") && cfg.appimage_path.as_ref().is_some_and(|p| p.is_file());
+    let windows_ready = cfg!(windows) && cfg.windows_path.as_ref().is_some_and(|p| p.is_file());
     let needs_flatpak = match cfg.kind {
         EngineKind::Flatpak => true,
         EngineKind::System => system.is_none(),
-        EngineKind::AppImage => false,
-        EngineKind::Auto => system.is_none() && !appimage_ready,
+        EngineKind::AppImage | EngineKind::WindowsZip => false,
+        EngineKind::Auto => system.is_none() && !appimage_ready && !windows_ready,
     };
     let flatpak = if needs_flatpak && flatpak_binary_available() {
         flatpak_version(&cfg.flatpak_id)
@@ -284,5 +358,57 @@ mod tests {
         let resolved = resolve_engine(&cfg).unwrap();
         assert_eq!(resolved.kind, EngineKind::System);
         assert_eq!(resolved.program, exe);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn windows_build_engine_is_rejected_on_linux() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("uzdoom.exe");
+        std::fs::write(&exe, b"").unwrap();
+        let cfg = EngineConfig {
+            kind: EngineKind::WindowsZip,
+            windows_path: Some(exe),
+            windows_version: Some("5.0.4".into()),
+            ..Default::default()
+        };
+        let err = resolve_engine(&cfg).unwrap_err().to_string();
+        assert!(err.contains("only available on Windows"), "{err}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_build_resolves_and_auto_prefers_system() {
+        let dir = tempfile::tempdir().unwrap();
+        let managed = dir.path().join("uzdoom.exe");
+        std::fs::write(&managed, b"").unwrap();
+        let mut cfg = EngineConfig {
+            kind: EngineKind::WindowsZip,
+            windows_path: Some(managed.clone()),
+            windows_version: Some("5.0.4".into()),
+            ..Default::default()
+        };
+        let resolved = resolve_engine(&cfg).unwrap();
+        assert_eq!(resolved.kind, EngineKind::WindowsZip);
+        assert_eq!(resolved.program, managed);
+        assert!(resolved.description.contains("5.0.4"));
+
+        cfg.kind = EngineKind::Auto;
+        let resolved = resolve_engine(&cfg).unwrap();
+        assert_eq!(resolved.kind, EngineKind::WindowsZip);
+
+        // A located system executable wins Auto over the managed build.
+        let system = dir.path().join("uzdoom-system.exe");
+        std::fs::write(&system, b"").unwrap();
+        cfg.system_path = Some(system.clone());
+        let resolved = resolve_engine(&cfg).unwrap();
+        assert_eq!(resolved.kind, EngineKind::System);
+        assert_eq!(resolved.program, system);
+
+        cfg.system_path = None;
+        cfg.kind = EngineKind::WindowsZip;
+        cfg.windows_path = Some(dir.path().join("missing.exe"));
+        let err = resolve_engine(&cfg).unwrap_err().to_string();
+        assert!(err.contains("not downloaded"), "{err}");
     }
 }
