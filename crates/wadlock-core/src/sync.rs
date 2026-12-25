@@ -1468,7 +1468,7 @@ pub fn extra_arg_cvars(args: &[String]) -> BTreeMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{AppState, ConfigMode, GameFamily, GameSettings, Iwad, IwadSource, Profile};
+    use crate::model::{AppState, GameFamily, GameSettings, Iwad, IwadSource, Profile};
 
     fn profile(id: &str, title: &str) -> Profile {
         Profile {
@@ -1484,7 +1484,6 @@ mod tests {
             selected_banner: None,
             banner_choices_scanned: false,
             artwork_version: 0,
-            config_mode: ConfigMode::Global,
             inherit_global_settings: true,
             settings: GameSettings::default(),
             launch: Default::default(),

@@ -53,12 +53,14 @@ pub fn load_state(paths: &AppPaths) -> Result<LoadedState> {
             state.version
         );
     }
+    let mut version_migrated = false;
     if state.version < STATE_VERSION {
         warnings.push(format!(
             "Migrated library state from version {} to {}.",
             state.version, STATE_VERSION
         ));
         state.version = STATE_VERSION;
+        version_migrated = true;
     }
 
     if state.engine.flatpak_id.trim().is_empty() {
@@ -66,7 +68,8 @@ pub fn load_state(paths: &AppPaths) -> Result<LoadedState> {
     }
 
     normalize(&mut state, &mut warnings);
-    let mut migrated = crate::sync::migrate_legacy_layered(&mut state, paths);
+    let mut migrated = version_migrated;
+    migrated |= crate::sync::migrate_legacy_layered(&mut state, paths);
     migrated |= crate::sync::migrate_runtime_keybinds(&mut state, paths);
     if migrated {
         // Persist the migration marker and migrated layers immediately.
@@ -126,6 +129,7 @@ fn normalize(state: &mut AppState, warnings: &mut Vec<String>) {
         state.created_at = now_unix();
     }
     migrate_legacy_cvars(&mut state.global_settings);
+    crate::library::populate_mod_library(state);
     for profile in &mut state.profiles {
         migrate_legacy_cvars(&mut profile.settings);
         if profile.created_at == 0 {
@@ -184,7 +188,6 @@ mod tests {
             selected_banner: None,
             banner_choices_scanned: false,
             artwork_version: 0,
-            config_mode: Default::default(),
             inherit_global_settings: true,
             settings: Default::default(),
             launch: Default::default(),
@@ -299,5 +302,32 @@ mod tests {
         assert!(loaded.created);
         assert!(!loaded.warnings.is_empty());
         assert!(!paths.state_file.exists());
+    }
+
+    #[test]
+    fn version_1_state_migrates_to_version_2_and_ignores_legacy_config_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        let legacy = serde_json::json!({
+            "version": 1,
+            "profiles": [{
+                "id": "p1",
+                "title": "Legacy",
+                "config_mode": "isolated",
+                "created_at": 1,
+                "updated_at": 1
+            }],
+            "created_at": 1,
+            "updated_at": 1
+        });
+        fs::write(&paths.state_file, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let loaded = load_state(&paths).unwrap();
+        assert_eq!(loaded.state.version, 2);
+        assert!(loaded.state.auto_save_snapshots);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&paths.state_file).unwrap()).unwrap();
+        assert_eq!(saved["version"], serde_json::json!(2));
+        assert!(saved["profiles"][0].get("config_mode").is_none());
     }
 }

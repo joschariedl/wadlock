@@ -251,6 +251,320 @@ pub fn refresh_changed_mod_metadata(profile: &mut Profile) -> Vec<ModMetadataUpd
     updates
 }
 
+/// Synchronize the shared mod metadata library from profile entries, filling
+/// missing library entries without discarding existing hashes/timestamps.
+pub fn populate_mod_library(state: &mut AppState) {
+    let mut library = std::mem::take(&mut state.mod_library);
+    for entry in &mut library {
+        entry.enabled = true;
+    }
+    for profile in &state.profiles {
+        for entry in &profile.mods {
+            if let Some(existing) = library.iter_mut().find(|m| m.path == entry.path) {
+                if existing.sha256.is_none() && entry.sha256.is_some() {
+                    existing.sha256 = entry.sha256.clone();
+                }
+                if existing.size == 0 && entry.size > 0 {
+                    existing.size = entry.size;
+                }
+                if existing.file_mtime.is_none() {
+                    existing.file_mtime = entry.file_mtime;
+                }
+                if existing.file_ctime.is_none() {
+                    existing.file_ctime = entry.file_ctime;
+                }
+            } else {
+                let mut copy = entry.clone();
+                copy.enabled = true;
+                library.push(copy);
+            }
+        }
+    }
+    state.mod_library = library;
+}
+
+fn upsert_library_entry(state: &mut AppState, entry: &ModEntry) {
+    let mut lib = entry.clone();
+    lib.enabled = true;
+    if let Some(existing) = state
+        .mod_library
+        .iter_mut()
+        .find(|existing| existing.path == lib.path)
+    {
+        *existing = lib;
+    } else {
+        state.mod_library.push(lib);
+    }
+}
+
+/// Library mods not yet in this profile and still present on disk.
+pub fn library_candidates_for_profile(state: &AppState, profile: &Profile) -> Vec<ModEntry> {
+    let mut out: Vec<ModEntry> = state
+        .mod_library
+        .iter()
+        .filter(|entry| {
+            entry.path.is_file()
+                && !profile
+                    .mods
+                    .iter()
+                    .any(|existing| existing.path == entry.path)
+        })
+        .cloned()
+        .map(|mut entry| {
+            entry.enabled = true;
+            entry
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        a.display_name()
+            .to_lowercase()
+            .cmp(&b.display_name().to_lowercase())
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    out
+}
+
+/// Return a reusable library entry when the file's current size/timestamps
+/// still match the stored metadata and a hash is known. Changed/unknown files
+/// return `None` so the caller hashes them fresh off-thread.
+pub fn reusable_library_entry(state: &AppState, path: &Path) -> Option<ModEntry> {
+    let canonical = fs::canonicalize(path).ok()?;
+    let entry = state
+        .mod_library
+        .iter()
+        .find(|entry| entry.path == canonical)?;
+    let stamp = file_stamp(&entry.path)?;
+    let metadata_matches = entry.sha256.is_some()
+        && entry.size == stamp.len
+        && entry
+            .file_mtime
+            .is_none_or(|mtime| Some(mtime) == stamp.modified)
+        && entry
+            .file_ctime
+            .is_none_or(|ctime| Some(ctime) == stamp.changed);
+    metadata_matches.then(|| {
+        let mut copy = entry.clone();
+        copy.enabled = true;
+        copy
+    })
+}
+
+/// Add an already-known library mod to a profile without rehashing it or
+/// changing the shared metadata library.
+pub fn add_library_mod_without_art(
+    state: &mut AppState,
+    profile_id: &str,
+    path: &Path,
+) -> Result<()> {
+    let mut entry = state
+        .mod_library
+        .iter()
+        .find(|entry| entry.path == path)
+        .cloned()
+        .context("That mod is no longer in the library.")?;
+    if !entry.path.is_file() {
+        bail!("The mod file is missing: {}", entry.path.display());
+    }
+    entry.enabled = true;
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
+    if profile.mods.iter().any(|m| m.path == entry.path) {
+        bail!("That file is already in this profile.");
+    }
+    profile.mods.push(entry);
+    profile.touch();
+    Ok(())
+}
+
+/// Apply externally refreshed mod metadata across the shared mod library and
+/// every profile that uses the same path. Returns the touched profile ids.
+pub fn apply_mod_metadata_updates(
+    state: &mut AppState,
+    updates: &[ModMetadataUpdate],
+) -> Vec<String> {
+    let mut changed_profiles = Vec::new();
+    for update in updates {
+        if let Some(existing) = state
+            .mod_library
+            .iter_mut()
+            .find(|entry| entry.path == update.path)
+            && (existing.sha256 != update.sha256
+                || existing.size != update.size
+                || existing.file_mtime != update.file_mtime
+                || existing.file_ctime != update.file_ctime)
+        {
+            existing.sha256 = update.sha256.clone();
+            existing.size = update.size;
+            existing.file_mtime = update.file_mtime;
+            existing.file_ctime = update.file_ctime;
+        }
+        for profile in &mut state.profiles {
+            let mut changed = false;
+            for entry in &mut profile.mods {
+                if entry.path == update.path
+                    && (entry.sha256 != update.sha256
+                        || entry.size != update.size
+                        || entry.file_mtime != update.file_mtime
+                        || entry.file_ctime != update.file_ctime)
+                {
+                    entry.sha256 = update.sha256.clone();
+                    entry.size = update.size;
+                    entry.file_mtime = update.file_mtime;
+                    entry.file_ctime = update.file_ctime;
+                    changed = true;
+                }
+            }
+            if changed {
+                profile.touch();
+                if !changed_profiles.contains(&profile.id) {
+                    changed_profiles.push(profile.id.clone());
+                }
+            }
+        }
+    }
+    changed_profiles
+}
+
+/// True when the file's current size/timestamps no longer match the metadata
+/// stored for this mod entry (the next background scan refreshes it).
+pub fn mod_changed_on_disk(entry: &ModEntry) -> bool {
+    let Some(stamp) = file_stamp(&entry.path) else {
+        return false;
+    };
+    entry.size != stamp.len
+        || entry
+            .file_mtime
+            .is_some_and(|mtime| Some(mtime) != stamp.modified)
+        || entry
+            .file_ctime
+            .is_some_and(|ctime| Some(ctime) != stamp.changed)
+}
+
+/// Expand dropped files and folders into supported mod files (bounded depth
+/// and count, skipping hidden/symlink entries) for drag-and-drop import.
+pub fn collect_mod_drop_paths(dropped: &[PathBuf]) -> Vec<PathBuf> {
+    const MAX_FILES: usize = 256;
+    const MAX_DEPTH: usize = 4;
+    fn visit(
+        path: &Path,
+        depth: usize,
+        out: &mut Vec<PathBuf>,
+        seen: &mut std::collections::HashSet<PathBuf>,
+    ) {
+        if out.len() >= MAX_FILES {
+            return;
+        }
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return;
+        };
+        if meta.file_type().is_symlink() {
+            return;
+        }
+        if meta.is_file() {
+            if ModKind::from_path(path).extension_allowed() {
+                let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+                if seen.insert(canonical.clone()) {
+                    out.push(canonical);
+                }
+            }
+            return;
+        }
+        if !meta.is_dir() || depth >= MAX_DEPTH {
+            return;
+        }
+        let Ok(entries) = fs::read_dir(path) else {
+            return;
+        };
+        let mut children: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|child| {
+                child
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| !name.starts_with('.'))
+            })
+            .collect();
+        children.sort();
+        for child in children {
+            visit(&child, depth + 1, out, seen);
+        }
+    }
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for path in dropped {
+        visit(path, 0, &mut out, &mut seen);
+        if out.len() >= MAX_FILES {
+            break;
+        }
+    }
+    out
+}
+
+fn unique_duplicate_title(state: &AppState, original: &str) -> String {
+    let first = truncate_chars(&format!("{original} (copy)"), 80);
+    if !state.profiles.iter().any(|p| p.title == first) {
+        return first;
+    }
+    for number in 2..1000 {
+        let candidate = truncate_chars(&format!("{original} (copy {number})"), 80);
+        if !state.profiles.iter().any(|p| p.title == candidate) {
+            return candidate;
+        }
+    }
+    truncate_chars(&format!("{original} (copy {})", now_unix()), 80)
+}
+
+/// Duplicate a profile with a new id, copied artwork and fresh save/play
+/// state. Mod files/IWADs are reused by path; desktop preference is copied but
+/// the new profile has no shortcut file until the caller creates one.
+pub fn duplicate_profile(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+) -> Result<Profile> {
+    paths.ensure()?;
+    let original = state
+        .profile(profile_id)
+        .with_context(|| "Profile not found.")?
+        .clone();
+    let new_id = new_id();
+    let now = now_unix();
+    let copy_art = |src: &Option<PathBuf>, suffix: &str| -> Option<PathBuf> {
+        let src = src.as_ref()?;
+        if !src.is_file() {
+            return None;
+        }
+        ensure_dir(&paths.artwork_dir).ok()?;
+        let dest = paths
+            .artwork_dir
+            .join(format!("profile-{new_id}-{suffix}.png"));
+        fs::copy(src, &dest).ok()?;
+        Some(dest)
+    };
+    let banner = copy_art(&original.banner, "banner-copy");
+    let icon = copy_art(&original.icon, "icon-copy");
+    let mut copy = original.clone();
+    copy.id = new_id;
+    copy.title = unique_duplicate_title(state, &original.title);
+    copy.banner = banner;
+    copy.icon = icon;
+    copy.banner_choices.clear();
+    copy.banner_choices_scanned = false;
+    copy.selected_banner = original.selected_banner;
+    copy.artwork_version = 0;
+    copy.created_at = now;
+    copy.updated_at = now;
+    copy.last_played = None;
+    copy.playtime_secs = 0;
+    copy.ingame_cvars.clear();
+    copy.ingame_bindings.clear();
+    copy.desktop.desktop_file = None;
+    copy.desktop.icon_file = None;
+    state.profiles.push(copy.clone());
+    populate_mod_library(state);
+    Ok(copy)
+}
+
 /// Create a profile from an IWAD, optional mod files and descriptions.
 pub fn create_profile(
     state: &mut AppState,
@@ -324,7 +638,6 @@ pub fn create_profile(
         selected_banner: None,
         banner_choices_scanned: false,
         artwork_version: 0,
-        config_mode: Default::default(),
         inherit_global_settings: true,
         settings: Default::default(),
         launch: Default::default(),
@@ -348,6 +661,9 @@ pub fn create_profile(
         ingame_bindings: Default::default(),
     };
     refresh_auto_art(&mut profile, &iwad, paths);
+    for entry in &profile.mods {
+        upsert_library_entry(state, entry);
+    }
     state.profiles.push(profile.clone());
     Ok(profile)
 }
@@ -549,10 +865,17 @@ pub fn add_prepared_mod_without_art(
     profile_id: &str,
     entry: ModEntry,
 ) -> Result<()> {
-    let profile = state.profile_mut(profile_id).context("Profile not found")?;
-    if profile.mods.iter().any(|m| m.path == entry.path) {
+    if state
+        .profile(profile_id)
+        .context("Profile not found")?
+        .mods
+        .iter()
+        .any(|m| m.path == entry.path)
+    {
         bail!("That file is already in this profile.");
     }
+    upsert_library_entry(state, &entry);
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
     profile.mods.push(entry);
     profile.touch();
     Ok(())
@@ -573,10 +896,17 @@ fn add_mod_inner(
         .as_deref()
         .and_then(|id| state.iwad(id))
         .cloned();
-    let profile = state.profile_mut(profile_id).context("Profile not found")?;
-    if profile.mods.iter().any(|m| m.path == entry.path) {
+    if state
+        .profile(profile_id)
+        .context("Profile not found")?
+        .mods
+        .iter()
+        .any(|m| m.path == entry.path)
+    {
         bail!("That file is already in this profile.");
     }
+    upsert_library_entry(state, &entry);
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
     profile.mods.push(entry);
     profile.touch();
     if refresh_art {
@@ -744,6 +1074,57 @@ pub fn move_mod_without_art(
     move_mod_inner(state, paths, profile_id, index, delta, false)
 }
 
+fn move_mod_to_inner(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    from: usize,
+    to: usize,
+    refresh_art: bool,
+) -> Result<()> {
+    let iwad = iwad_for(
+        state,
+        state.profile(profile_id).context("Profile not found")?,
+    )
+    .cloned();
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
+    let len = profile.mods.len();
+    if from >= len || to >= len {
+        bail!("Mod index out of range.");
+    }
+    if from == to {
+        return Ok(());
+    }
+    let entry = profile.mods.remove(from);
+    profile.mods.insert(to, entry);
+    profile.touch();
+    if refresh_art {
+        refresh_if_auto(profile, iwad.as_ref(), paths);
+    }
+    Ok(())
+}
+
+/// Move a mod to an absolute load-order position (drag-and-drop reorder).
+pub fn move_mod_to(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    from: usize,
+    to: usize,
+) -> Result<()> {
+    move_mod_to_inner(state, paths, profile_id, from, to, true)
+}
+
+pub fn move_mod_to_without_art(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    from: usize,
+    to: usize,
+) -> Result<()> {
+    move_mod_to_inner(state, paths, profile_id, from, to, false)
+}
+
 fn apply_suggested_order_inner(
     state: &mut AppState,
     paths: &AppPaths,
@@ -878,13 +1259,51 @@ pub fn apply_custom_art(
     apply_prepared_custom_art(state, profile_id, banner, icon)
 }
 
-pub fn update_profile_text(profile: &mut Profile, title: &str, description: &str) -> Result<()> {
+/// Parse comma/newline separated editable tags: trimmed, case-insensitively
+/// deduplicated, up to 16 tags of 32 characters.
+pub fn parse_tags_input(input: &str) -> Vec<String> {
+    let mut tags = Vec::new();
+    for raw in input.split([',', '\n']) {
+        let tag = truncate_chars(raw.trim(), 32);
+        if tag.is_empty() || tags.len() >= 16 {
+            continue;
+        }
+        if !tags
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(&tag))
+        {
+            tags.push(tag);
+        }
+    }
+    tags
+}
+
+pub fn update_profile_details(
+    profile: &mut Profile,
+    title: &str,
+    description: &str,
+    tags_input: &str,
+) -> Result<()> {
     let title = title.trim();
     if title.is_empty() {
         bail!("A profile needs a title.");
     }
     profile.title = truncate_chars(title, 80);
     profile.description = truncate_chars(description.trim(), 600);
+    profile.tags = parse_tags_input(tags_input);
+    profile.touch();
+    Ok(())
+}
+
+pub fn update_profile_text(profile: &mut Profile, title: &str, description: &str) -> Result<()> {
+    let tags = profile.tags.clone();
+    let title = title.trim();
+    if title.is_empty() {
+        bail!("A profile needs a title.");
+    }
+    profile.title = truncate_chars(title, 80);
+    profile.description = truncate_chars(description.trim(), 600);
+    profile.tags = tags;
     profile.touch();
     Ok(())
 }
@@ -900,14 +1319,27 @@ fn set_profile_iwad_inner(
         .iwad(iwad_id)
         .cloned()
         .with_context(|| format!("Unknown IWAD id '{iwad_id}'"))?;
+    let old_game_tag = state
+        .profile(profile_id)
+        .and_then(|profile| profile.iwad_id.as_deref())
+        .and_then(|id| state.iwad(id))
+        .filter(|iwad| iwad.game != GameFamily::Unknown)
+        .map(|iwad| iwad.game.short().to_string());
     let profile = state.profile_mut(profile_id).context("Profile not found")?;
     profile.iwad_id = Some(iwad.id.clone());
-    // Keep the auto game-family tag consistent when the IWAD changes.
-    profile.tags = if iwad.game == GameFamily::Unknown {
-        Vec::new()
-    } else {
-        vec![iwad.game.short().to_string()]
-    };
+    // Keep the automatic game-family tag in sync only while the profile has
+    // no custom tags; never overwrite user-edited tags.
+    let only_auto_tag = profile.tags.is_empty()
+        || old_game_tag.as_ref().is_some_and(|tag| {
+            profile.tags.len() == 1 && profile.tags[0].eq_ignore_ascii_case(tag)
+        });
+    if only_auto_tag {
+        profile.tags = if iwad.game == GameFamily::Unknown {
+            Vec::new()
+        } else {
+            vec![iwad.game.short().to_string()]
+        };
+    }
     profile.touch();
     if refresh_art {
         refresh_if_auto(profile, Some(&iwad), paths);
@@ -1276,6 +1708,25 @@ mod tests {
 
         set_profile_iwad_without_art(&mut state, &paths, &id, &heretic.id).unwrap();
         assert_eq!(state.profile(&id).unwrap().tags, vec!["Heretic"]);
+
+        // Editable custom tags deduplicate case-insensitively and survive IWAD
+        // changes instead of being overwritten by the auto family tag.
+        update_profile_details(
+            state.profile_mut(&id).unwrap(),
+            "Playtest",
+            "Description",
+            "Doom 2, My Tag, my tag, , ",
+        )
+        .unwrap();
+        assert_eq!(
+            state.profile(&id).unwrap().tags,
+            vec!["Doom 2".to_string(), "My Tag".to_string()]
+        );
+        set_profile_iwad_without_art(&mut state, &paths, &id, &iwad.id).unwrap();
+        assert_eq!(
+            state.profile(&id).unwrap().tags,
+            vec!["Doom 2".to_string(), "My Tag".to_string()]
+        );
     }
 
     #[test]
@@ -1341,5 +1792,211 @@ mod tests {
         assert!(!updates[0].content_changed);
         assert_eq!(updates[0].sha256, legacy_sha);
         assert!(profile.mods[0].file_mtime.is_some());
+    }
+
+    #[test]
+    fn duplicate_profile_copies_config_with_fresh_saves_and_art() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        let mut state = AppState::default();
+        let iwad_path = dir.path().join("doom2.wad");
+        let mod_path = dir.path().join("maps.wad");
+        write_minimal_wad(&iwad_path, b"IWAD");
+        write_minimal_wad(&mod_path, b"PWAD");
+        let iwad = add_iwad(
+            &mut state,
+            &paths,
+            &iwad_path,
+            IwadSource::Imported,
+            None,
+            None,
+        )
+        .unwrap();
+        let profile = create_profile(
+            &mut state,
+            &paths,
+            Some("Play"),
+            Some("Description"),
+            &iwad.id,
+            std::slice::from_ref(&mod_path),
+            ProfileSource::Custom,
+        )
+        .unwrap();
+        let id = profile.id.clone();
+        {
+            let original = state.profile_mut(&id).unwrap();
+            original.settings.fullscreen = Some(false);
+            original.launch.skill = Some(4);
+            original.launch.map = "MAP01".into();
+            original.tags = vec!["Doom 2".into(), "Favourite mod".into()];
+            original.desktop.enabled = true;
+            original.favorite = true;
+            record_play_start(original, 1234);
+            record_playtime(original, 99);
+            original.ingame_cvars.insert("fov".into());
+        }
+        let original_banner = profile.banner.clone();
+        let copy = duplicate_profile(&mut state, &paths, &id).unwrap();
+        assert_ne!(copy.id, id);
+        assert_eq!(copy.title, "Play (copy)");
+        assert_eq!(copy.description, "Description");
+        assert_eq!(copy.iwad_id, profile.iwad_id);
+        assert_eq!(copy.mods.len(), 1);
+        assert_eq!(copy.mods[0].path, profile.mods[0].path);
+        assert_eq!(copy.mods[0].sha256, profile.mods[0].sha256);
+        assert_eq!(copy.settings.fullscreen, Some(false));
+        assert_eq!(copy.launch.skill, Some(4));
+        assert_eq!(copy.launch.map, "MAP01");
+        assert_eq!(copy.tags, vec!["Doom 2", "Favourite mod"]);
+        assert!(copy.desktop.enabled);
+        assert!(copy.desktop.desktop_file.is_none());
+        assert_eq!(copy.last_played, None);
+        assert_eq!(copy.playtime_secs, 0);
+        assert!(copy.ingame_cvars.is_empty());
+        assert!(copy.banner.as_ref().is_some_and(|path| path.is_file()));
+        assert!(copy.icon.as_ref().is_some_and(|path| path.is_file()));
+        assert_ne!(copy.banner, original_banner);
+        assert!(!paths.profile_saves(&copy.id).exists());
+        // Original untouched.
+        let original = state.profile(&id).unwrap();
+        assert_eq!(original.last_played, Some(1234));
+        assert_eq!(original.playtime_secs, 99);
+        // A second duplicate gets a distinct title.
+        let copy2 = duplicate_profile(&mut state, &paths, &id).unwrap();
+        assert_eq!(copy2.title, "Play (copy 2)");
+    }
+
+    #[test]
+    fn mod_library_reuses_hashes_and_syncs_external_edits_across_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        let mut state = AppState::default();
+        let iwad_path = dir.path().join("doom2.wad");
+        let mod_path = dir.path().join("shared.pk3");
+        write_minimal_wad(&iwad_path, b"IWAD");
+        fs::write(&mod_path, b"not a zip but allowed archive extension").unwrap();
+        let iwad = add_iwad(
+            &mut state,
+            &paths,
+            &iwad_path,
+            IwadSource::Imported,
+            None,
+            None,
+        )
+        .unwrap();
+        let p1 = create_profile(
+            &mut state,
+            &paths,
+            Some("P1"),
+            None,
+            &iwad.id,
+            std::slice::from_ref(&mod_path),
+            ProfileSource::Custom,
+        )
+        .unwrap();
+        let p2 = create_profile(
+            &mut state,
+            &paths,
+            Some("P2"),
+            None,
+            &iwad.id,
+            &[],
+            ProfileSource::Custom,
+        )
+        .unwrap();
+        assert_eq!(state.mod_library.len(), 1);
+        let canonical_mod = state.mod_library[0].path.clone();
+        assert!(reusable_library_entry(&state, &mod_path).is_some());
+        let candidates = library_candidates_for_profile(&state, state.profile(&p2.id).unwrap());
+        assert_eq!(candidates.len(), 1);
+        add_library_mod_without_art(&mut state, &p2.id, &canonical_mod).unwrap();
+        assert_eq!(state.profile(&p2.id).unwrap().mods.len(), 1);
+        let old_hash = state.mod_library[0].sha256.clone();
+
+        // External edit changes the hash; both profiles and the library update.
+        fs::write(&mod_path, b"changed archive contents with different bytes").unwrap();
+        assert!(reusable_library_entry(&state, &mod_path).is_none());
+        let mut scanned = state.profile(&p1.id).unwrap().clone();
+        let updates = refresh_changed_mod_metadata(&mut scanned);
+        assert_eq!(updates.len(), 1);
+        let changed_profiles = apply_mod_metadata_updates(&mut state, &updates);
+        assert_eq!(changed_profiles.len(), 2);
+        let new_hash = state.mod_library[0].sha256.clone();
+        assert_ne!(new_hash, old_hash);
+        for profile in &state.profiles {
+            assert_eq!(profile.mods[0].sha256, new_hash);
+            assert!(!mod_changed_on_disk(&profile.mods[0]));
+        }
+        assert!(reusable_library_entry(&state, &mod_path).is_some());
+    }
+
+    #[test]
+    fn drag_drop_collection_and_absolute_reorder() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        let folder = dir.path().join("dropped");
+        fs::create_dir_all(folder.join("nested")).unwrap();
+        fs::write(folder.join("nested/good.pk3"), b"zip").unwrap();
+        fs::write(folder.join("notes.txt"), b"ignore me").unwrap();
+        fs::write(folder.join(".hidden.wad"), b"ignore").unwrap();
+        let standalone = dir.path().join("standalone.wad");
+        write_minimal_wad(&standalone, b"PWAD");
+        let collected = collect_mod_drop_paths(&[folder, standalone.clone()]);
+        assert_eq!(collected.len(), 2);
+        assert!(collected.iter().any(|p| p.ends_with("good.pk3")));
+        assert!(
+            collected
+                .iter()
+                .any(|p| p == &fs::canonicalize(&standalone).unwrap())
+        );
+        assert!(
+            !collected
+                .iter()
+                .any(|p| p.ends_with("notes.txt") || p.ends_with(".hidden.wad"))
+        );
+
+        let mut state = AppState::default();
+        let iwad_path = dir.path().join("doom2.wad");
+        write_minimal_wad(&iwad_path, b"IWAD");
+        let iwad = add_iwad(
+            &mut state,
+            &paths,
+            &iwad_path,
+            IwadSource::Imported,
+            None,
+            None,
+        )
+        .unwrap();
+        let profile = create_profile(
+            &mut state,
+            &paths,
+            Some("Order"),
+            None,
+            &iwad.id,
+            &[],
+            ProfileSource::Custom,
+        )
+        .unwrap();
+        let other = dir.path().join("second.wad");
+        write_minimal_wad(&other, b"PWAD");
+        add_mod_without_art(&mut state, &paths, &profile.id, &standalone).unwrap();
+        add_mod_without_art(&mut state, &paths, &profile.id, &other).unwrap();
+        let before: Vec<PathBuf> = state
+            .profile(&profile.id)
+            .unwrap()
+            .mods
+            .iter()
+            .map(|m| m.path.clone())
+            .collect();
+        assert_eq!(before.len(), 2);
+        move_mod_to_without_art(&mut state, &paths, &profile.id, 0, 1).unwrap();
+        let after: Vec<PathBuf> = state
+            .profile(&profile.id)
+            .unwrap()
+            .mods
+            .iter()
+            .map(|m| m.path.clone())
+            .collect();
+        assert_eq!(after, vec![before[1].clone(), before[0].clone()]);
     }
 }

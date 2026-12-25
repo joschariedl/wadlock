@@ -4022,6 +4022,40 @@ fn keymap_toolbar(ui: &mut Ui, opt_ui: &mut OptionsUiState, scope: &OptionsScope
     });
 }
 
+fn keymap_default_conflict(row: &KeymapActionRow, effective: &Keymap) -> Option<String> {
+    let key = row.mod_default_key.as_ref()?;
+    let bound = effective.get(row.kind, key)?;
+    if bound.trim().is_empty() || keymap::commands_equal(bound, &row.command) {
+        return None;
+    }
+    Some(bound.to_string())
+}
+
+fn keymap_bind_conflict_warning(
+    scope: &OptionsScope,
+    baseline: &Keymap,
+    kind: BindingKind,
+    key: &str,
+    command: &str,
+) -> Option<String> {
+    let effective = keymap_effective(scope, baseline);
+    let existing = effective.get(kind, key)?;
+    if existing.trim().is_empty() || keymap::commands_equal(existing, command) {
+        return None;
+    }
+    let owner = keymap_actions(scope)
+        .into_iter()
+        .find(|row| row.kind == kind && keymap::commands_equal(&row.command, existing))
+        .map(|row| row.label)
+        .unwrap_or_else(|| existing.to_string());
+    Some(format!(
+        "{} was already bound to {} — binding {} replaces it.",
+        keylayout::display_key_label(key),
+        owner,
+        command
+    ))
+}
+
 fn keymap_content(
     ui: &mut Ui,
     scope: &mut OptionsScope,
@@ -4044,6 +4078,10 @@ fn keymap_content(
             .iter()
             .filter(|row| keymap_row_modified(row, &baseline, &effective))
             .count();
+        let conflict_count = actions
+            .iter()
+            .filter(|row| keymap_default_conflict(row, &effective).is_some())
+            .count();
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -4053,18 +4091,27 @@ fn keymap_content(
                         .color(TEXT),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} changed  ·  {} actions",
+                    let summary = if conflict_count > 0 {
+                        format!(
+                            "{} changed  ·  {} actions  ·  {} conflict{}",
                             changed_count,
-                            actions.len()
-                        ))
-                        .font(theme::medium(12.5))
-                        .color(if changed_count > 0 {
-                            HIGHLIGHT
-                        } else {
-                            TEXT_FAINT
-                        }),
+                            actions.len(),
+                            conflict_count,
+                            if conflict_count == 1 { "" } else { "s" }
+                        )
+                    } else {
+                        format!("{} changed  ·  {} actions", changed_count, actions.len())
+                    };
+                    ui.label(
+                        RichText::new(summary)
+                            .font(theme::medium(12.5))
+                            .color(if conflict_count > 0 {
+                                WARNING
+                            } else if changed_count > 0 {
+                                HIGHLIGHT
+                            } else {
+                                TEXT_FAINT
+                            }),
                     );
                 });
             });
@@ -4079,11 +4126,29 @@ fn keymap_content(
                 )
                 .wrap(),
             );
+            if conflict_count > 0 {
+                ui.add_space(8.0);
+                widgets::callout(
+                    ui,
+                    WARNING,
+                    Icon::Warning,
+                    "Mod default key conflicts",
+                    &format!(
+                        "{conflict_count} mod action{} suggest{} a key that is already bound to another command in this scope. Free the key (unbind it or change the other action) to let the mod default apply; the mod default never silently overwrites your binding.",
+                        if conflict_count == 1 { "" } else { "s" },
+                        if conflict_count == 1 { "s" } else { "" },
+                    ),
+                );
+            }
         });
         ui.add_space(14.0);
     }
     if opt_ui.keymap_capture.is_some() {
         keymap_capture_banner(ui, opt_ui);
+        ui.add_space(10.0);
+    }
+    if let Some(warning) = opt_ui.keymap_warning.clone() {
+        widgets::callout(ui, WARNING, Icon::Warning, "Key already in use", &warning);
         ui.add_space(10.0);
     }
     if scope.mod_keybinds_loading && !scope.is_global {
@@ -4244,7 +4309,7 @@ fn keymap_row_impl(
     let avail = ui.available_width();
     let stacked = avail < 610.0;
     if stacked {
-        keymap_row_text(ui, scope, row, modified, in_game);
+        keymap_row_text(ui, scope, row, modified, in_game, &effective);
         ui.add_space(4.0);
         ui.allocate_ui_with_layout(
             vec2(avail, 28.0),
@@ -4267,7 +4332,7 @@ fn keymap_row_impl(
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(vec2(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(text_w);
-                keymap_row_text(ui, scope, row, modified, in_game);
+                keymap_row_text(ui, scope, row, modified, in_game, &effective);
             });
             let controls_w = control_w.min(ui.available_width().max(200.0));
             ui.allocate_ui_with_layout(
@@ -4305,6 +4370,7 @@ fn keymap_row_text(
     row: &KeymapActionRow,
     modified: bool,
     in_game: bool,
+    effective: &Keymap,
 ) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -4326,6 +4392,14 @@ fn keymap_row_text(
             .on_hover_text(
                 "Suggested by the mod's KEYCONF. UZDoom applies it at runtime when the key and command are free; it is captured into this profile after you play.",
             );
+            if let Some(bound) = keymap_default_conflict(row, effective) {
+                pill(ui, "Key conflict", WARNING, alpha(WARNING, 26)).on_hover_text(format!(
+                    "The mod suggests {} but {} is already bound to {} in this scope. Free that key to let the mod default apply.",
+                    keylayout::display_key_label(key),
+                    keylayout::display_key_label(key),
+                    bound
+                ));
+            }
         }
         if modified {
             let (label, tip) = if in_game {
@@ -4383,6 +4457,7 @@ fn keymap_row_controls(
         .add(Btn::new("Key").icon(Icon::Plus).small().height(28.0))
         .on_hover_text("Capture a key or mouse button for this action");
     if capture_button.clicked() {
+        opt_ui.keymap_warning = None;
         opt_ui.keymap_capture = Some(KeymapCapture {
             kind: row.kind,
             command: row.command.clone(),
@@ -4415,6 +4490,7 @@ fn keymap_row_controls(
             .add(Btn::new(label).small().height(28.0))
             .on_hover_text("Click to capture a replacement key (Esc cancels)");
         if key_button.clicked() {
+            opt_ui.keymap_warning = None;
             opt_ui.keymap_capture = Some(KeymapCapture {
                 kind: row.kind,
                 command: row.command.clone(),
@@ -4644,7 +4720,10 @@ fn keymap_custom_binding_card(
                     }
                     Some(key) => {
                         let kind = opt_ui.keymap_custom_kind;
+                        let warning =
+                            keymap_bind_conflict_warning(scope, baseline, kind, &key, &command);
                         let _ = keymap_bind_key(scope, baseline, kind, &key, &command);
+                        opt_ui.keymap_warning = warning;
                         changed = true;
                         opt_ui.keymap_custom_key.clear();
                         opt_ui.keymap_custom_command.clear();
@@ -4886,12 +4965,15 @@ fn process_keymap_capture(
         return false;
     };
     let mut changed = false;
+    let warning =
+        keymap_bind_conflict_warning(scope, baseline, capture.kind, &key, &capture.command);
     if let Some(old) = capture.replace_key.as_deref()
         && old != key
     {
         changed |= keymap_unbind_key(scope, baseline, capture.kind, old, &capture.command);
     }
     changed |= keymap_bind_key(scope, baseline, capture.kind, &key, &capture.command);
+    opt_ui.keymap_warning = warning;
     opt_ui.keymap_capture = None;
     changed
 }
@@ -5818,5 +5900,49 @@ mod keymap_ui_tests {
         assert_eq!(kick.label, "Kick");
         assert_eq!(kick.group, "Cool Mod · Cool Controls");
         assert_eq!(kick.mod_default_key.as_deref(), Some("q"));
+    }
+
+    #[test]
+    fn keymap_conflict_warnings_detect_overwrites_and_mod_defaults() {
+        let mut s = keymap_scope(None);
+        let baseline = keymap_baseline(&s);
+        let effective = keymap_effective(&s, &baseline);
+        let (key, existing) = effective
+            .section(BindingKind::Game)
+            .and_then(|map| map.iter().next())
+            .map(|(key, command)| (key.clone(), command.clone()))
+            .expect("vanilla gameplay binding");
+        let warning = keymap_bind_conflict_warning(&s, &baseline, BindingKind::Game, &key, "+use")
+            .expect("overwriting a bound key warns");
+        assert!(warning.contains("+use"));
+        assert!(
+            keymap_bind_conflict_warning(&s, &baseline, BindingKind::Game, &key, &existing)
+                .is_none()
+        );
+        let free_key = ["kpenter", "f12", "f11", "pause", "scroll"]
+            .into_iter()
+            .find(|key| effective.get(BindingKind::Game, key).is_none())
+            .expect("an unbound vanilla key");
+        assert!(
+            keymap_bind_conflict_warning(&s, &baseline, BindingKind::Game, free_key, "+use")
+                .is_none()
+        );
+
+        Arc::make_mut(&mut s.mod_keybinds).push(ModKeybindSource {
+            mod_name: "Cool Mod".into(),
+            mod_path: std::path::PathBuf::from("/tmp/cool.pk3"),
+            actions: vec![wadlock_core::keymap::ModKeybindAction {
+                label: "Kick".into(),
+                command: "+kick".into(),
+                group: String::new(),
+                default_key: Some(key.clone()),
+            }],
+        });
+        let effective = keymap_effective(&s, &baseline);
+        let kick = keymap_actions(&s)
+            .into_iter()
+            .find(|row| row.command == "+kick")
+            .expect("mod action");
+        assert_eq!(keymap_default_conflict(&kick, &effective), Some(existing));
     }
 }

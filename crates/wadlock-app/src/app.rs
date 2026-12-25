@@ -30,6 +30,7 @@ use wadlock_core::model::{
     AppState, EngineKind, Iwad, IwadSource, LibrarySort, ModEntry, Profile, ProfileSource,
 };
 use wadlock_core::paths::AppPaths;
+use wadlock_core::saves;
 use wadlock_core::state::{self, LoadedState};
 use wadlock_core::util;
 use wadlock_core::wad::inspect_mod;
@@ -156,6 +157,20 @@ pub enum ModalState {
         backup: Box<SettingsBackup>,
         path: PathBuf,
     },
+    RestoreSaves {
+        profile_id: String,
+        profile_title: String,
+        path: PathBuf,
+        file_count: usize,
+        total_bytes: u64,
+        from_snapshot: bool,
+    },
+    ImportProfileBundle {
+        profile_id: String,
+        profile_title: String,
+        bundle: Box<backup::ProfileBundle>,
+        path: PathBuf,
+    },
     ResetFlatpakOverrides {
         id: String,
     },
@@ -166,6 +181,7 @@ pub struct ProfileDraft {
     pub profile_id: String,
     pub title: String,
     pub description: String,
+    pub tags: String,
     pub dirty: bool,
 }
 
@@ -228,6 +244,8 @@ pub struct OptionsUiState {
     pub keymap_custom_key: String,
     pub keymap_custom_command: String,
     pub keymap_custom_error: Option<String>,
+    /// Transient notice when a binding replaced an already-assigned key.
+    pub keymap_warning: Option<String>,
 }
 
 impl Default for OptionsUiState {
@@ -246,6 +264,7 @@ impl Default for OptionsUiState {
             keymap_custom_key: String::new(),
             keymap_custom_command: String::new(),
             keymap_custom_error: None,
+            keymap_warning: None,
         }
     }
 }
@@ -260,6 +279,13 @@ pub struct UiState {
     pub options: OptionsUiState,
     /// Scope selected in App settings → Backup & restore.
     pub backup_scope: SettingsScope,
+    /// Cached launch command preview for one profile (`Ok(command)` or error).
+    pub launch_preview: Option<(String, Result<String, String>)>,
+    /// Filter text in the profile Loadout's lump-winner inspector.
+    pub lump_filter: String,
+    /// Library filters (transient per session).
+    pub library_favorites_only: bool,
+    pub library_tag_filter: Option<String>,
     /// Ask the detail page to jump back to the top (profile or tab change).
     pub reset_scroll: bool,
 }
@@ -275,6 +301,10 @@ impl Default for UiState {
             onboarding: OnboardingState::default(),
             options: OptionsUiState::default(),
             backup_scope: SettingsScope::Global,
+            launch_preview: None,
+            lump_filter: String::new(),
+            library_favorites_only: false,
+            library_tag_filter: None,
             reset_scroll: true,
         }
     }
@@ -350,6 +380,9 @@ struct ReportCache {
     mod_options: Arc<Vec<ModOptionSource>>,
     /// Mod-defined key actions discovered from enabled mods' KEYCONF lumps.
     mod_keybinds: Arc<Vec<ModKeybindSource>>,
+    /// Lumps shared between enabled mods (last mod in load order wins).
+    lump_overlaps: Arc<Vec<compat::LumpOverlap>>,
+    lump_overlap_count: usize,
 }
 
 type ReportScanResult = (
@@ -357,6 +390,8 @@ type ReportScanResult = (
     Vec<ModOptionSource>,
     Vec<ModKeybindSource>,
     Vec<library::ModMetadataUpdate>,
+    Vec<compat::LumpOverlap>,
+    usize,
 );
 
 /// A background profile scan (compatibility + mod options). Reading large mod
@@ -585,7 +620,35 @@ impl WadlockApp {
         self.dirty_at = Instant::now();
     }
 
+    /// Merge play timestamps/playtime written by a headless shortcut launch
+    /// (or another process) before persisting the GUI's state, so opening
+    /// WADlock cannot clobber stats recorded while it was open.
+    fn merge_external_play_stats(&mut self) -> bool {
+        let Ok(bytes) = std::fs::read(&self.paths.state_file) else {
+            return false;
+        };
+        let Ok(disk) = serde_json::from_slice::<AppState>(&bytes) else {
+            return false;
+        };
+        let mut changed = false;
+        for profile in &mut self.state.profiles {
+            let Some(other) = disk.profile(&profile.id) else {
+                continue;
+            };
+            if other.last_played.unwrap_or(0) > profile.last_played.unwrap_or(0) {
+                profile.last_played = other.last_played;
+                changed = true;
+            }
+            if other.playtime_secs > profile.playtime_secs {
+                profile.playtime_secs = other.playtime_secs;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub(crate) fn save_now(&mut self) {
+        self.merge_external_play_stats();
         match state::save_state(&self.paths, &mut self.state) {
             Ok(()) => {
                 self.dirty = false;
@@ -718,6 +781,7 @@ impl WadlockApp {
                 profile_id: profile.id.clone(),
                 title: profile.title.clone(),
                 description: profile.description.clone(),
+                tags: profile.tags.join(", "),
                 dirty: false,
             });
         }
@@ -734,8 +798,11 @@ impl WadlockApp {
         let id = draft.profile_id.clone();
         let title = draft.title.clone();
         let description = draft.description.clone();
+        let tags = draft.tags.clone();
+        let parsed_tags = library::parse_tags_input(&tags);
         let unchanged = title.trim() == draft_profile.title
-            && description.trim() == draft_profile.description.trim();
+            && description.trim() == draft_profile.description.trim()
+            && parsed_tags == draft_profile.tags;
         if unchanged && !explicit {
             if let Some(d) = self.ui.draft.as_mut() {
                 d.dirty = false;
@@ -749,13 +816,15 @@ impl WadlockApp {
             return false;
         }
         let desktop_enabled = match self.state.profile_mut(&id) {
-            Some(profile) => match library::update_profile_text(profile, &title, &description) {
-                Ok(()) => Some(profile.desktop.enabled),
-                Err(err) => {
-                    self.toast_error(format!("{err:#}"));
-                    None
+            Some(profile) => {
+                match library::update_profile_details(profile, &title, &description, &tags) {
+                    Ok(()) => Some(profile.desktop.enabled),
+                    Err(err) => {
+                        self.toast_error(format!("{err:#}"));
+                        None
+                    }
                 }
-            },
+            }
             None => None,
         };
         let Some(desktop_enabled) = desktop_enabled else {
@@ -765,6 +834,7 @@ impl WadlockApp {
             d.dirty = false;
             d.title = title.trim().to_string();
             d.description = description.trim().to_string();
+            d.tags = parsed_tags.join(", ");
         }
         if desktop_enabled && let Err(err) = self.refresh_desktop_entry(&id) {
             self.toast_error(format!("Couldn't refresh the desktop shortcut: {err:#}"));
@@ -847,36 +917,9 @@ impl WadlockApp {
 
     fn apply_mod_metadata_updates(
         &mut self,
-        profile_id: &str,
         updates: &[library::ModMetadataUpdate],
-    ) -> bool {
-        if updates.is_empty() {
-            return false;
-        }
-        let Some(profile) = self.state.profile_mut(profile_id) else {
-            return false;
-        };
-        let mut changed = false;
-        for update in updates {
-            let Some(entry) = profile.mods.iter_mut().find(|m| m.path == update.path) else {
-                continue;
-            };
-            if entry.sha256 != update.sha256
-                || entry.size != update.size
-                || entry.file_mtime != update.file_mtime
-                || entry.file_ctime != update.file_ctime
-            {
-                entry.sha256 = update.sha256.clone();
-                entry.size = update.size;
-                entry.file_mtime = update.file_mtime;
-                entry.file_ctime = update.file_ctime;
-                changed = true;
-            }
-        }
-        if changed {
-            profile.touch();
-        }
-        changed
+    ) -> Vec<String> {
+        library::apply_mod_metadata_updates(&mut self.state, updates)
     }
 
     fn poll_report(&mut self) {
@@ -886,11 +929,18 @@ impl WadlockApp {
             .map(|pending| pending.receiver.try_recv());
         match polled {
             None | Some(Err(TryRecvError::Empty)) => {}
-            Some(Ok((report, mod_options, mod_keybinds, mod_updates))) => {
+            Some(Ok((
+                report,
+                mod_options,
+                mod_keybinds,
+                mod_updates,
+                lump_overlaps,
+                lump_overlap_count,
+            ))) => {
                 if let Some(pending) = self.pending_report.take() {
                     let content_changed = mod_updates.iter().any(|update| update.content_changed);
-                    let metadata_changed =
-                        self.apply_mod_metadata_updates(&pending.profile_id, &mod_updates);
+                    let changed_profiles = self.apply_mod_metadata_updates(&mod_updates);
+                    let metadata_changed = !changed_profiles.is_empty();
                     let cached = compat::CachedReport {
                         version: compat::REPORT_CACHE_VERSION,
                         profile_id: pending.profile_id.clone(),
@@ -898,6 +948,8 @@ impl WadlockApp {
                         report: report.clone(),
                         mod_options: mod_options.clone(),
                         mod_keybinds: mod_keybinds.clone(),
+                        lump_overlaps: lump_overlaps.clone(),
+                        lump_overlap_count,
                     };
                     if let Err(err) = compat::save_cached_report(&self.paths, &cached) {
                         eprintln!("Could not write compatibility cache: {err:#}");
@@ -913,6 +965,8 @@ impl WadlockApp {
                         report: Arc::new(report),
                         mod_options: Arc::new(mod_options),
                         mod_keybinds: Arc::new(mod_keybinds),
+                        lump_overlaps: Arc::new(lump_overlaps),
+                        lump_overlap_count,
                     });
                     if metadata_changed {
                         // Persist refreshed hashes/size/timestamps.
@@ -920,9 +974,12 @@ impl WadlockApp {
                         self.save_now();
                     }
                     if content_changed {
-                        // The mod's contents changed: refresh artwork and let
-                        // the user know the stored hash was updated.
-                        self.schedule_artwork_refresh(&pending.profile_id, false);
+                        // The mod's contents changed: refresh artwork in every
+                        // profile using it and let the user know the stored
+                        // hash was updated.
+                        for profile_id in &changed_profiles {
+                            self.schedule_artwork_refresh(profile_id, false);
+                        }
                         self.toast_info(format!(
                             "Refreshed modified mod files for \u{201c}{title}\u{201d}."
                         ));
@@ -960,6 +1017,8 @@ impl WadlockApp {
                 report: report.clone(),
                 mod_options: Arc::new(cached.mod_options),
                 mod_keybinds: Arc::new(cached.mod_keybinds),
+                lump_overlaps: Arc::new(cached.lump_overlaps),
+                lump_overlap_count: cached.lump_overlap_count,
             });
             return ReportState::Ready(report);
         }
@@ -992,7 +1051,16 @@ impl WadlockApp {
                 );
                 let (mod_options, mod_keybinds) =
                     mod_options::discover_mod_configuration(&profile_owned.mods);
-                let _ = sender.send((report, mod_options, mod_keybinds, mod_updates));
+                let (lump_overlaps, lump_overlap_count) =
+                    compat::loadout_lump_overlaps(&report.checked, compat::MAX_LUMP_OVERLAPS);
+                let _ = sender.send((
+                    report,
+                    mod_options,
+                    mod_keybinds,
+                    mod_updates,
+                    lump_overlaps,
+                    lump_overlap_count,
+                ));
                 ctx.request_repaint();
             });
         match spawned {
@@ -1019,6 +1087,8 @@ impl WadlockApp {
                     compat::check_profile(&profile_owned, iwad, iwad_info.as_ref(), &checked);
                 let (mod_options, mod_keybinds) =
                     mod_options::discover_mod_configuration(&profile_owned.mods);
+                let (lump_overlaps, lump_overlap_count) =
+                    compat::loadout_lump_overlaps(&report.checked, compat::MAX_LUMP_OVERLAPS);
                 let cached = compat::CachedReport {
                     version: compat::REPORT_CACHE_VERSION,
                     profile_id: profile.id.clone(),
@@ -1026,10 +1096,13 @@ impl WadlockApp {
                     report: report.clone(),
                     mod_options: mod_options.clone(),
                     mod_keybinds: mod_keybinds.clone(),
+                    lump_overlaps: lump_overlaps.clone(),
+                    lump_overlap_count,
                 };
                 let _ = compat::save_cached_report(&self.paths, &cached);
                 let content_changed = mod_updates.iter().any(|update| update.content_changed);
-                let metadata_changed = self.apply_mod_metadata_updates(&profile.id, &mod_updates);
+                let changed_profiles = self.apply_mod_metadata_updates(&mod_updates);
+                let metadata_changed = !changed_profiles.is_empty();
                 let report = Arc::new(report);
                 self.report_cache = Some(ReportCache {
                     profile_id: profile.id.clone(),
@@ -1037,13 +1110,17 @@ impl WadlockApp {
                     report: report.clone(),
                     mod_options: Arc::new(mod_options),
                     mod_keybinds: Arc::new(mod_keybinds),
+                    lump_overlaps: Arc::new(lump_overlaps),
+                    lump_overlap_count,
                 });
                 if metadata_changed {
                     self.dirty();
                     self.save_now();
                 }
                 if content_changed {
-                    self.schedule_artwork_refresh(&profile.id, false);
+                    for profile_id in &changed_profiles {
+                        self.schedule_artwork_refresh(profile_id, false);
+                    }
                 }
                 ReportState::Ready(report)
             }
@@ -1088,6 +1165,22 @@ impl WadlockApp {
             .as_ref()
             .is_some_and(|pending| pending.profile_id == profile.id && pending.key == key);
         (Arc::new(Vec::new()), loading)
+    }
+
+    /// Shared-lump inspector data for the current cached report, plus the
+    /// total overlap count (the vector itself may be capped).
+    pub(crate) fn report_overlaps_for(
+        &mut self,
+        profile: &Profile,
+    ) -> (Arc<Vec<compat::LumpOverlap>>, usize) {
+        let key = self.report_key(profile);
+        if let Some(cache) = &self.report_cache
+            && cache.profile_id == profile.id
+            && cache.key == key
+        {
+            return (cache.lump_overlaps.clone(), cache.lump_overlap_count);
+        }
+        (Arc::new(Vec::new()), 0)
     }
 
     // ── Launching & desktop shortcuts ──────────────────────────────────────
@@ -1478,23 +1571,34 @@ impl WadlockApp {
         if files.is_empty() {
             return;
         }
+        // Reuse already-hashed metadata for unchanged files known to the
+        // shared mod library; only new/changed files are inspected in a worker.
+        let mut results: Vec<(PathBuf, Result<ModEntry, String>)> = Vec::new();
+        let mut to_prepare: Vec<PathBuf> = Vec::new();
+        for file in files {
+            if let Some(entry) = library::reusable_library_entry(&self.state, &file) {
+                results.push((file, Ok(entry)));
+            } else {
+                to_prepare.push(file);
+            }
+        }
+        if to_prepare.is_empty() {
+            self.finish_added_mods(profile_id, results);
+            return;
+        }
         if self.job.is_some() {
-            let results = files
-                .into_iter()
-                .map(|file| {
-                    let result =
-                        library::prepare_mod_entry(&file).map_err(|err| format!("{err:#}"));
-                    (file, result)
-                })
-                .collect();
+            results.extend(to_prepare.into_iter().map(|file| {
+                let prepared = library::prepare_mod_entry(&file).map_err(|err| format!("{err:#}"));
+                (file, prepared)
+            }));
             self.finish_added_mods(profile_id, results);
             return;
         }
         let id = profile_id.to_owned();
         let ctx = self.ctx.clone();
         let handle = jobs::spawn_job(&ctx, "Preparing mods", false, move |progress, _cancel| {
-            let total = files.len();
-            let results: Vec<(PathBuf, Result<ModEntry, String>)> = files
+            let total = to_prepare.len();
+            let prepared: Vec<(PathBuf, Result<ModEntry, String>)> = to_prepare
                 .into_iter()
                 .enumerate()
                 .map(|(index, file)| {
@@ -1508,7 +1612,11 @@ impl WadlockApp {
                     (file, result)
                 })
                 .collect();
-            move |app: &mut WadlockApp| app.finish_added_mods(&id, results)
+            move |app: &mut WadlockApp| {
+                let mut combined = results;
+                combined.extend(prepared);
+                app.finish_added_mods(&id, combined);
+            }
         });
         self.job = Some(handle);
     }
@@ -1518,6 +1626,9 @@ impl WadlockApp {
         profile_id: &str,
         results: Vec<(PathBuf, Result<ModEntry, String>)>,
     ) {
+        if results.iter().any(|(_, result)| result.is_ok()) {
+            self.maybe_auto_snapshot_saves(profile_id);
+        }
         let mut added = 0usize;
         let mut errors: Vec<String> = Vec::new();
         let mut last_added: Option<String> = None;
@@ -1543,6 +1654,7 @@ impl WadlockApp {
         }
         if added > 0 {
             self.report_key_cache.remove(profile_id);
+            self.ui.launch_preview = None;
             self.schedule_artwork_refresh(profile_id, false);
             self.dirty();
             self.save_now();
@@ -1562,6 +1674,10 @@ impl WadlockApp {
     pub(crate) fn apply_loadout_action(&mut self, profile_id: &str, action: LoadoutAction) {
         let was_suggest = matches!(action, LoadoutAction::SuggestOrder);
         let was_regen = matches!(action, LoadoutAction::RegenerateArt);
+        if !was_regen {
+            self.maybe_auto_snapshot_saves(profile_id);
+        }
+        self.ui.launch_preview = None;
         let result = match action {
             LoadoutAction::Move(index, delta) => library::move_mod_without_art(
                 &mut self.state,
@@ -1570,6 +1686,9 @@ impl WadlockApp {
                 index,
                 delta,
             ),
+            LoadoutAction::MoveTo(from, to) => {
+                library::move_mod_to_without_art(&mut self.state, &self.paths, profile_id, from, to)
+            }
             LoadoutAction::Toggle(index, enabled) => library::set_mod_enabled_without_art(
                 &mut self.state,
                 &self.paths,
@@ -1579,6 +1698,9 @@ impl WadlockApp {
             ),
             LoadoutAction::Remove(index) => {
                 library::remove_mod_without_art(&mut self.state, &self.paths, profile_id, index)
+            }
+            LoadoutAction::AddFromLibrary(path) => {
+                library::add_library_mod_without_art(&mut self.state, profile_id, &path)
             }
             LoadoutAction::SuggestOrder => {
                 library::apply_suggested_order_without_art(&mut self.state, &self.paths, profile_id)
@@ -1753,6 +1875,353 @@ impl WadlockApp {
             }
             Err(err) => self.toast_error(format!("{err:#}")),
         }
+    }
+
+    // ── Save-game snapshots, backups & restore ─────────────────────────────
+
+    fn maybe_auto_snapshot_saves(&mut self, profile_id: &str) {
+        if !self.state.auto_save_snapshots || !self.paths.profile_saves(profile_id).is_dir() {
+            return;
+        }
+        if let Err(err) = saves::auto_snapshot_saves(&self.paths, profile_id) {
+            self.toast_error(format!(
+                "Couldn't snapshot saves before loadout change: {err:#}"
+            ));
+        }
+    }
+
+    pub(crate) fn start_backup_saves_dialog(&mut self, profile_id: &str) {
+        let Some(profile) = self.state.profile(profile_id) else {
+            return;
+        };
+        let id = profile.id.clone();
+        let title = profile.title.clone();
+        let file_name = saves::suggested_save_backup_name(profile);
+        self.start_dialog(move || {
+            let path = rfd::FileDialog::new()
+                .set_title(format!("Back up saves for {title}"))
+                .add_filter("Save archive", &["zip"])
+                .set_file_name(file_name)
+                .save_file();
+            move |app: &mut WadlockApp| {
+                if let Some(path) = path {
+                    let path = backup::with_extension(&path, "zip");
+                    app.backup_saves_to_path(&id, path);
+                }
+            }
+        });
+    }
+
+    fn backup_saves_to_path(&mut self, profile_id: &str, path: PathBuf) {
+        if self.job.is_some() {
+            let result = saves::backup_saves_to_zip(&self.paths, profile_id, &path)
+                .map_err(|err| format!("{err:#}"));
+            self.finish_backup_saves(path, result);
+            return;
+        }
+        let paths = self.paths.clone();
+        let id = profile_id.to_owned();
+        let ctx = self.ctx.clone();
+        let handle = jobs::spawn_job(&ctx, "Backing up saves", false, move |progress, _cancel| {
+            progress.set_stage("Packing saves into a portable ZIP");
+            let result =
+                saves::backup_saves_to_zip(&paths, &id, &path).map_err(|err| format!("{err:#}"));
+            move |app: &mut WadlockApp| app.finish_backup_saves(path, result)
+        });
+        self.job = Some(handle);
+    }
+
+    fn finish_backup_saves(&mut self, path: PathBuf, result: Result<usize, String>) {
+        match result {
+            Ok(count) => self.toast_success(format!(
+                "Backed up {count} save file{} to {}",
+                if count == 1 { "" } else { "s" },
+                path.display()
+            )),
+            Err(err) => self.toast_error(format!("Couldn't back up saves: {err}")),
+        }
+    }
+
+    pub(crate) fn start_restore_saves_dialog(&mut self, profile_id: &str) {
+        let Some(profile) = self.state.profile(profile_id) else {
+            return;
+        };
+        let id = profile.id.clone();
+        let title = profile.title.clone();
+        self.start_dialog(move || {
+            let path = rfd::FileDialog::new()
+                .set_title(format!("Restore saves for {title}"))
+                .add_filter("Save archive", &["zip"])
+                .pick_file();
+            let checked = path.map(|path| {
+                let result = saves::inspect_saves_zip(&path).map_err(|err| format!("{err:#}"));
+                (path, result)
+            });
+            let id = id.clone();
+            let title = title.clone();
+            move |app: &mut WadlockApp| {
+                let Some((path, result)) = checked else {
+                    return;
+                };
+                match result {
+                    Ok(summary) => {
+                        app.ui.modal = Some(ModalState::RestoreSaves {
+                            profile_id: id.clone(),
+                            profile_title: title.clone(),
+                            path,
+                            file_count: summary.file_count,
+                            total_bytes: summary.total_bytes,
+                            from_snapshot: false,
+                        });
+                    }
+                    Err(err) => app.toast_error(format!("Couldn't restore saves: {err}")),
+                }
+            }
+        });
+    }
+
+    pub(crate) fn request_restore_snapshot(&mut self, profile_id: &str, snapshot_path: &Path) {
+        let Some(profile) = self.state.profile(profile_id) else {
+            return;
+        };
+        let profile_title = profile.title.clone();
+        match saves::inspect_saves_zip(snapshot_path) {
+            Ok(summary) => {
+                self.ui.modal = Some(ModalState::RestoreSaves {
+                    profile_id: profile_id.to_owned(),
+                    profile_title,
+                    path: snapshot_path.to_path_buf(),
+                    file_count: summary.file_count,
+                    total_bytes: summary.total_bytes,
+                    from_snapshot: true,
+                });
+            }
+            Err(err) => self.toast_error(format!("Couldn't restore that save snapshot: {err:#}")),
+        }
+    }
+
+    fn restore_saves_execute(&mut self, profile_id: &str, path: PathBuf) {
+        if self.job.is_some() {
+            let result = saves::restore_saves_from_zip(&self.paths, profile_id, &path)
+                .map_err(|err| format!("{err:#}"));
+            self.finish_restore_saves(result);
+            return;
+        }
+        let paths = self.paths.clone();
+        let id = profile_id.to_owned();
+        let ctx = self.ctx.clone();
+        let handle = jobs::spawn_job(&ctx, "Restoring saves", false, move |progress, _cancel| {
+            progress.set_stage("Validating and restoring the save archive");
+            let result =
+                saves::restore_saves_from_zip(&paths, &id, &path).map_err(|err| format!("{err:#}"));
+            move |app: &mut WadlockApp| app.finish_restore_saves(result)
+        });
+        self.job = Some(handle);
+    }
+
+    fn finish_restore_saves(&mut self, result: Result<usize, String>) {
+        match result {
+            Ok(count) => {
+                self.ctx.request_repaint();
+                self.toast_success(format!(
+                    "Restored {count} save file{}; the previous saves were snapshotted first.",
+                    if count == 1 { "" } else { "s" }
+                ));
+            }
+            Err(err) => self.alert("Couldn't restore saves", err),
+        }
+    }
+
+    // ── Profile duplication & portable bundles ─────────────────────────────
+
+    pub(crate) fn duplicate_profile(&mut self, profile_id: &str) {
+        match library::duplicate_profile(&mut self.state, &self.paths, profile_id) {
+            Ok(copy) => {
+                let copy_id = copy.id.clone();
+                let desktop_enabled = copy.desktop.enabled;
+                self.report_key_cache.remove(&copy_id);
+                self.ui.launch_preview = None;
+                if desktop_enabled && let Err(err) = self.refresh_desktop_entry(&copy_id) {
+                    self.toast_error(format!(
+                        "Duplicated profile, but couldn't create its desktop shortcut: {err:#}"
+                    ));
+                }
+                self.dirty();
+                self.save_now();
+                self.schedule_artwork_refresh(&copy_id, false);
+                self.go_profile(&copy_id);
+                self.toast_success(format!(
+                    "Duplicated profile as \u{201c}{}\u{201d}.",
+                    copy.title
+                ));
+            }
+            Err(err) => self.toast_error(format!("Couldn't duplicate profile: {err:#}")),
+        }
+    }
+
+    pub(crate) fn start_export_profile_bundle_dialog(&mut self, profile_id: &str) {
+        let Some(profile) = self.state.profile(profile_id) else {
+            return;
+        };
+        let bundle = match backup::create_profile_bundle(profile) {
+            Ok(bundle) => bundle,
+            Err(err) => {
+                self.toast_error(format!("Couldn't prepare profile bundle: {err:#}"));
+                return;
+            }
+        };
+        let title = profile.title.clone();
+        let file_name = backup::suggested_bundle_file_name(profile);
+        self.start_dialog(move || {
+            let path = rfd::FileDialog::new()
+                .set_title(format!("Export profile bundle for {title}"))
+                .add_filter("WADlock profile bundle", &["json"])
+                .set_file_name(file_name)
+                .save_file();
+            move |app: &mut WadlockApp| {
+                if let Some(path) = path {
+                    let path = backup::with_extension(&path, "json");
+                    match backup::write_profile_bundle(&path, &bundle) {
+                        Ok(()) => app.toast_success(format!(
+                            "Exported profile bundle to {}",
+                            path.display()
+                        )),
+                        Err(err) => app.alert("Couldn't export profile bundle", format!("{err:#}")),
+                    }
+                }
+            }
+        });
+    }
+
+    pub(crate) fn start_import_profile_bundle_dialog(&mut self, profile_id: &str) {
+        let Some(profile) = self.state.profile(profile_id) else {
+            return;
+        };
+        let id = profile.id.clone();
+        let title = profile.title.clone();
+        self.start_dialog(move || {
+            let path = rfd::FileDialog::new()
+                .set_title(format!("Import profile bundle into {title}"))
+                .add_filter("WADlock profile bundle", &["json"])
+                .pick_file();
+            let checked = path.map(|path| {
+                let result = backup::read_profile_bundle(&path).map_err(|err| format!("{err:#}"));
+                (path, result)
+            });
+            let id = id.clone();
+            let title = title.clone();
+            move |app: &mut WadlockApp| {
+                let Some((path, result)) = checked else {
+                    return;
+                };
+                match result {
+                    Ok(bundle) => {
+                        app.ui.modal = Some(ModalState::ImportProfileBundle {
+                            profile_id: id.clone(),
+                            profile_title: title.clone(),
+                            bundle: Box::new(bundle),
+                            path,
+                        });
+                    }
+                    Err(err) => app.toast_error(format!("Couldn't import profile bundle: {err}")),
+                }
+            }
+        });
+    }
+
+    fn import_profile_bundle_execute(
+        &mut self,
+        profile_id: &str,
+        bundle: backup::ProfileBundle,
+        path: PathBuf,
+    ) {
+        let desktop_enabled = bundle.desktop_enabled;
+        match backup::apply_profile_bundle(&mut self.state, &self.paths, profile_id, &bundle) {
+            Ok(title) => {
+                self.report_key_cache.remove(profile_id);
+                self.ui.launch_preview = None;
+                let mut desktop_error: Option<String> = None;
+                if desktop_enabled {
+                    if let Err(err) = self.refresh_desktop_entry(profile_id) {
+                        desktop_error = Some(format!("{err:#}"));
+                    }
+                } else {
+                    let existing_file = self
+                        .state
+                        .profile(profile_id)
+                        .and_then(|profile| profile.desktop.desktop_file.clone());
+                    if let Some(file) = existing_file
+                        && file.exists()
+                        && let Err(err) = desktop::remove_desktop(&self.paths, &file)
+                    {
+                        desktop_error = Some(format!("{err:#}"));
+                    }
+                    if desktop_error.is_none()
+                        && let Some(profile) = self.state.profile_mut(profile_id)
+                    {
+                        profile.desktop.enabled = false;
+                        profile.desktop.desktop_file = None;
+                        profile.desktop.icon_file = None;
+                    }
+                }
+                self.dirty();
+                self.save_now();
+                let file = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("profile bundle");
+                self.toast_success(format!(
+                    "Imported profile bundle from {file} into \u{201c}{title}\u{201d}."
+                ));
+                if let Some(err) = desktop_error {
+                    self.alert(
+                        "Profile bundle applied, but the desktop shortcut couldn't be updated",
+                        err,
+                    );
+                }
+            }
+            Err(err) => self.toast_error(format!("Couldn't import profile bundle: {err:#}")),
+        }
+    }
+
+    pub(crate) fn request_launch_preview(&mut self, profile_id: &str, ctx: &egui::Context) {
+        let Some(profile) = self.state.profile(profile_id).cloned() else {
+            return;
+        };
+        if self.job.is_some() {
+            let result = launch::build_plan(&self.state, &profile, &self.paths)
+                .map(|plan| plan.display_command())
+                .map_err(|err| format!("{err:#}"));
+            self.finish_launch_preview(profile_id.to_owned(), result);
+            return;
+        }
+        let id = profile_id.to_owned();
+        let launch_state = AppState {
+            engine: self.state.engine.clone(),
+            iwads: self.state.iwads.clone(),
+            global_settings: self.state.global_settings.clone(),
+            wayland_window_fix: self.state.wayland_window_fix,
+            ..Default::default()
+        };
+        let paths = self.paths.clone();
+        let ctx = ctx.clone();
+        let handle = jobs::spawn_job(
+            &ctx,
+            "Preparing launch command",
+            false,
+            move |progress, _cancel| {
+                progress.set_stage(format!("Building launch command for {}", profile.title));
+                let result = launch::build_plan(&launch_state, &profile, &paths)
+                    .map(|plan| plan.display_command())
+                    .map_err(|err| format!("{err:#}"));
+                move |app: &mut WadlockApp| app.finish_launch_preview(id, result)
+            },
+        );
+        self.job = Some(handle);
+    }
+
+    fn finish_launch_preview(&mut self, profile_id: String, result: Result<String, String>) {
+        self.ui.launch_preview = Some((profile_id, result));
     }
 
     // ── Settings backup & restore ─────────────────────────────────────────
@@ -3101,6 +3570,129 @@ impl WadlockApp {
                             }
                         });
                     }
+                    ModalState::RestoreSaves {
+                        profile_title,
+                        path,
+                        file_count,
+                        total_bytes,
+                        from_snapshot,
+                        ..
+                    } => {
+                        let file = path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("saves.zip");
+                        let source = if *from_snapshot {
+                            format!("the latest automatic snapshot ({file})")
+                        } else {
+                            format!("the archive {file}")
+                        };
+                        ui.label(
+                            RichText::new("Restore save files?")
+                                .font(theme::display(23.0))
+                                .color(TEXT),
+                        );
+                        ui.add_space(8.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!(
+                                    "Replace the saves for \u{201c}{profile_title}\u{201d} with {file_count} file{} ({}) from {source}?",
+                                    if *file_count == 1 { "" } else { "s" },
+                                    util::human_size(*total_bytes)
+                                ))
+                                .font(theme::body(14.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(10.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(
+                                    "The current saves are snapshotted first as a safety copy. WADs, mods, settings and artwork are never touched.",
+                                )
+                                .font(theme::body(13.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(16.0);
+                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(Btn::primary("Restore saves").icon(Icon::Restore))
+                                .clicked()
+                            {
+                                decision = Some(true);
+                            }
+                            if ui.add(Btn::new("Cancel")).clicked() {
+                                decision = Some(false);
+                            }
+                        });
+                    }
+                    ModalState::ImportProfileBundle {
+                        profile_title,
+                        bundle,
+                        path,
+                        ..
+                    } => {
+                        let source = if bundle.source_title.trim().is_empty() {
+                            "the selected file".to_string()
+                        } else {
+                            format!("\u{201c}{}\u{201d}", bundle.source_title.trim())
+                        };
+                        let file = path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("profile-bundle.json");
+                        ui.label(
+                            RichText::new("Import profile bundle?")
+                                .font(theme::display(23.0))
+                                .color(TEXT),
+                        );
+                        ui.add_space(8.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!(
+                                    "Apply the bundle from {source} ({file}) to \u{201c}{profile_title}\u{201d}?"
+                                ))
+                                .font(theme::body(14.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(6.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(backup::profile_bundle_summary(bundle))
+                                    .font(theme::body(12.5))
+                                    .color(TEXT_FAINT),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(8.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(
+                                    "This replaces this profile's UZDoom settings, launch options, tags and desktop-shortcut preference, including its In-game layer. The IWAD, mods, artwork and saves stay untouched.",
+                                )
+                                .font(theme::body(13.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(16.0);
+                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(Btn::primary("Import bundle").icon(Icon::Restore))
+                                .clicked()
+                            {
+                                decision = Some(true);
+                            }
+                            if ui.add(Btn::new("Cancel")).clicked() {
+                                decision = Some(false);
+                            }
+                        });
+                    }
                     ModalState::ResetFlatpakOverrides { id } => {
                         ui.label(RichText::new("Reset Flatpak sandbox access?").font(theme::display(23.0)).color(TEXT));
                         ui.add_space(8.0);
@@ -3151,6 +3743,15 @@ impl WadlockApp {
                         backup,
                         path,
                     } => self.restore_settings_execute(scope, *backup, path),
+                    ModalState::RestoreSaves {
+                        profile_id, path, ..
+                    } => self.restore_saves_execute(&profile_id, path),
+                    ModalState::ImportProfileBundle {
+                        profile_id,
+                        bundle,
+                        path,
+                        ..
+                    } => self.import_profile_bundle_execute(&profile_id, *bundle, path),
                     ModalState::ResetFlatpakOverrides { id } => self.start_flatpak_reset(&id),
                 }
             }
@@ -3329,6 +3930,39 @@ impl WadlockApp {
     }
 }
 
+impl WadlockApp {
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
+        if dropped.is_empty() {
+            return;
+        }
+        let paths: Vec<PathBuf> = dropped
+            .into_iter()
+            .map(|file| file.path().to_path_buf())
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        if let View::Profile(profile_id) = self.view.clone() {
+            let mods = library::collect_mod_drop_paths(&paths);
+            if mods.is_empty() {
+                self.toast_info(
+                    "No supported mod files (WAD, PK3, PK7, DEH) were found in the dropped items.",
+                );
+            } else {
+                self.toast_info(format!(
+                    "Adding {} dropped mod file{}…",
+                    mods.len(),
+                    if mods.len() == 1 { "" } else { "s" }
+                ));
+                self.apply_added_mods(&profile_id, mods);
+            }
+        } else {
+            self.toast_info("Open a profile to drop mod files or folders onto it.");
+        }
+    }
+}
+
 // ── eframe entry points ────────────────────────────────────────────────────
 
 impl eframe::App for WadlockApp {
@@ -3340,10 +3974,14 @@ impl eframe::App for WadlockApp {
         self.poll_artwork_job();
         self.maybe_start_artwork_job();
         self.expire_toasts();
+        self.handle_dropped_files(ctx);
         let focused = ctx.input(|i| i.focused);
         if focused && !self.window_focused {
             self.window_focused = true;
             self.sync_runtime_changes();
+            if self.merge_external_play_stats() {
+                self.dirty();
+            }
         } else {
             self.window_focused = focused;
         }
@@ -3397,8 +4035,10 @@ impl eframe::App for WadlockApp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoadoutAction {
     Move(usize, isize),
+    MoveTo(usize, usize),
     Toggle(usize, bool),
     Remove(usize),
+    AddFromLibrary(PathBuf),
     SuggestOrder,
     SetIwad(String),
     RegenerateArt,

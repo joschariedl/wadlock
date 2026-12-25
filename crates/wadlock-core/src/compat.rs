@@ -157,7 +157,76 @@ impl CompatibilityReport {
 
 /// Version of the on-disk compatibility/mod-options cache. Bump when the
 /// inspection or option-discovery format/logic changes so old caches refetch.
-pub const REPORT_CACHE_VERSION: u32 = 2;
+pub const REPORT_CACHE_VERSION: u32 = 3;
+pub const MAX_LUMP_OVERLAPS: usize = 300;
+
+/// One lump name contained in multiple enabled mods; the last mod in load
+/// order is the one UZDoom ends up using for that lump.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LumpOverlap {
+    pub lump: String,
+    pub winner_index: usize,
+    pub winner_name: String,
+    pub owners: Vec<(usize, String)>,
+}
+
+/// Collect lump names shared by two or more enabled, inspected mods. Owners
+/// are ordered by load position (later wins). Returns the first `limit`
+/// overlaps plus the total overlap count.
+pub fn loadout_lump_overlaps(checked: &[CheckedMod], limit: usize) -> (Vec<LumpOverlap>, usize) {
+    let mut enabled: Vec<&CheckedMod> = checked
+        .iter()
+        .filter(|m| m.enabled && !m.missing && m.info.is_some())
+        .collect();
+    enabled.sort_by_key(|m| m.index);
+    let mut map: HashMap<String, Vec<(usize, String)>> = HashMap::new();
+    let mut display: HashMap<String, String> = HashMap::new();
+    for m in enabled {
+        let Some(info) = &m.info else {
+            continue;
+        };
+        let mut seen = HashSet::new();
+        for lump in &info.lumps {
+            let display_name = lump.trim();
+            if display_name.is_empty() {
+                continue;
+            }
+            let key = display_name.to_ascii_lowercase();
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            display
+                .entry(key.clone())
+                .or_insert_with(|| display_name.to_string());
+            map.entry(key).or_default().push((m.index, m.name.clone()));
+        }
+    }
+    let mut overlaps: Vec<LumpOverlap> = map
+        .into_iter()
+        .filter(|(_, owners)| owners.len() >= 2)
+        .map(|(key, owners)| {
+            let (winner_index, winner_name) = owners
+                .last()
+                .cloned()
+                .expect("filtered to at least two owners");
+            LumpOverlap {
+                lump: display.remove(&key).unwrap_or(key),
+                winner_index,
+                winner_name,
+                owners,
+            }
+        })
+        .collect();
+    overlaps.sort_by(|a, b| {
+        a.lump
+            .to_ascii_lowercase()
+            .cmp(&b.lump.to_ascii_lowercase())
+            .then_with(|| a.winner_index.cmp(&b.winner_index))
+    });
+    let total = overlaps.len();
+    overlaps.truncate(limit);
+    (overlaps, total)
+}
 
 /// Persisted result of one background profile scan (compatibility report +
 /// discovered mod options), keyed by the profile's loadout fingerprint.
@@ -171,6 +240,10 @@ pub struct CachedReport {
     pub mod_options: Vec<ModOptionSource>,
     #[serde(default)]
     pub mod_keybinds: Vec<ModKeybindSource>,
+    #[serde(default)]
+    pub lump_overlaps: Vec<LumpOverlap>,
+    #[serde(default)]
+    pub lump_overlap_count: usize,
 }
 
 pub fn report_cache_path(paths: &AppPaths, profile_id: &str) -> Option<PathBuf> {
@@ -644,7 +717,6 @@ mod tests {
             selected_banner: None,
             banner_choices_scanned: false,
             artwork_version: 0,
-            config_mode: Default::default(),
             inherit_global_settings: true,
             settings: Default::default(),
             launch: Default::default(),
@@ -757,6 +829,8 @@ mod tests {
             report,
             mod_options: Vec::new(),
             mod_keybinds: Vec::new(),
+            lump_overlaps: Vec::new(),
+            lump_overlap_count: 0,
         };
         save_cached_report(&paths, &cached).unwrap();
         let loaded = load_cached_report(&paths, "profile1", 42).unwrap();
@@ -766,5 +840,75 @@ mod tests {
         assert!(load_cached_report(&paths, "other", 42).is_none());
         remove_cached_report(&paths, "profile1");
         assert!(load_cached_report(&paths, "profile1", 42).is_none());
+    }
+
+    #[test]
+    fn lump_overlaps_report_last_loaded_mod_as_winner() {
+        let checked = vec![
+            CheckedMod {
+                index: 0,
+                path: PathBuf::from("/tmp/a.pk3"),
+                name: "A".into(),
+                enabled: true,
+                missing: false,
+                info: Some(ModInfo {
+                    kind: ModKind::Archive,
+                    lumps: vec![
+                        "MAP01".into(),
+                        "scripts/thing.zs".into(),
+                        "lumps/a.txt".into(),
+                        "MAP01".into(),
+                    ],
+                    ..Default::default()
+                }),
+                sha256: None,
+            },
+            CheckedMod {
+                index: 1,
+                path: PathBuf::from("/tmp/disabled.pk3"),
+                name: "Disabled".into(),
+                enabled: false,
+                missing: false,
+                info: Some(ModInfo {
+                    kind: ModKind::Archive,
+                    lumps: vec!["lumps/a.txt".into(), "scripts/thing.zs".into()],
+                    ..Default::default()
+                }),
+                sha256: None,
+            },
+            CheckedMod {
+                index: 2,
+                path: PathBuf::from("/tmp/b.wad"),
+                name: "B".into(),
+                enabled: true,
+                missing: false,
+                info: Some(ModInfo {
+                    kind: ModKind::Wad,
+                    lumps: vec![
+                        "map01".into(),
+                        "LUMPA/LUMPA.LMP".into(),
+                        "Scripts/Thing.zs".into(),
+                    ],
+                    ..Default::default()
+                }),
+                sha256: None,
+            },
+        ];
+        let (overlaps, total) = loadout_lump_overlaps(&checked, 10);
+        assert_eq!(total, 2);
+        // Duplicate entries inside one mod are not conflicts; disabled mods ignored.
+        let map = overlaps
+            .iter()
+            .find(|o| o.lump.eq_ignore_ascii_case("MAP01"))
+            .unwrap();
+        assert_eq!(map.winner_index, 2);
+        assert_eq!(map.winner_name, "B");
+        assert_eq!(map.owners.len(), 2);
+        assert!(
+            overlaps
+                .iter()
+                .all(|o| !o.owners.iter().any(|(_, name)| name == "Disabled"))
+        );
+        assert_eq!(loadout_lump_overlaps(&checked, 1).0.len(), 1);
     }
 }

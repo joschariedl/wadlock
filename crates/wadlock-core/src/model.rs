@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::keymap::Keymap;
 use crate::util::now_unix;
 
-pub const STATE_VERSION: u32 = 1;
+pub const STATE_VERSION: u32 = 2;
 pub const FLATPAK_APP_ID: &str = "org.zdoom.UZDoom";
 pub const APP_NAME: &str = "WADlock";
 
@@ -39,6 +39,15 @@ pub struct AppState {
     /// single display. Can be turned off in Global settings.
     #[serde(default = "default_true")]
     pub wayland_window_fix: bool,
+    /// Automatically save a timestamped zip of a profile's saves before its
+    /// loadout (mods/IWAD) changes. Manual save backup/restore is always available.
+    #[serde(default = "default_true")]
+    pub auto_save_snapshots: bool,
+    /// Shared metadata library of known mod files. Profile mod entries reuse
+    /// this metadata/hash when the same file is added again and refresh it
+    /// together when an external edit is detected.
+    #[serde(default)]
+    pub mod_library: Vec<ModEntry>,
     #[serde(default)]
     pub ui: UiPrefs,
     pub created_at: u64,
@@ -58,6 +67,8 @@ impl Default for AppState {
             first_run_complete: false,
             layered_configs_migrated: false,
             wayland_window_fix: true,
+            auto_save_snapshots: true,
+            mod_library: Vec::new(),
             ui: UiPrefs::default(),
             created_at: now,
             updated_at: now,
@@ -304,8 +315,6 @@ pub struct Profile {
     /// Older profiles are refreshed once on startup.
     #[serde(default)]
     pub artwork_version: u32,
-    #[serde(default)]
-    pub config_mode: ConfigMode,
     /// When false, per-profile settings are used on their own instead of being
     /// layered on top of the global settings.
     #[serde(default = "default_true")]
@@ -373,25 +382,6 @@ pub enum ProfileSource {
     IwadOnly,
     Freedoom,
     Imported,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ConfigMode {
-    /// Use WADlock's shared UZDoom ini, and global cvar settings.
-    #[default]
-    Global,
-    /// Use a private ini copy under the profile folder.
-    Isolated,
-}
-
-impl ConfigMode {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Global => "Global config",
-            Self::Isolated => "Isolated config",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -477,7 +467,7 @@ impl ModKind {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct LaunchOptions {
     /// 1 (too young to die) .. 5 (nightmare). None = game default / menu.
     #[serde(default)]

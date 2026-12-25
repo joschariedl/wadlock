@@ -15,6 +15,8 @@ mod theme;
 mod views;
 mod widgets;
 
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -97,6 +99,19 @@ fn main() -> ExitCode {
         return ExitCode::from(headless_launch(&paths, &id));
     }
 
+    let _gui_lock = match GuiLock::acquire(&paths) {
+        Ok(lock) => lock,
+        Err(err) => {
+            eprintln!("WADlock: {err}");
+            let _ = rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Warning)
+                .set_title("WADlock is already open")
+                .set_description(err)
+                .show();
+            return ExitCode::SUCCESS;
+        }
+    };
+
     let loaded = match state::load_state(&paths) {
         Ok(loaded) => loaded,
         Err(err) => {
@@ -116,6 +131,78 @@ fn main() -> ExitCode {
             eprintln!("WADlock: {err:#}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Single-instance guard for the GUI (headless `--launch` is never blocked).
+/// The lock holds the GUI process id; a stale lock from a crashed process is
+/// detected via `/proc/<pid>` on Linux and replaced.
+struct GuiLock {
+    path: PathBuf,
+}
+
+impl GuiLock {
+    fn acquire(paths: &AppPaths) -> Result<Self, String> {
+        let path = paths.config_dir.join("gui.lock");
+        if let Err(err) = std::fs::create_dir_all(&paths.config_dir) {
+            return Err(format!(
+                "Cannot create the config folder {}: {err}",
+                paths.config_dir.display()
+            ));
+        }
+        for attempt in 0..2 {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    let _ = writeln!(file, "{}", std::process::id());
+                    return Ok(Self { path });
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let pid = std::fs::read_to_string(&path)
+                        .ok()
+                        .and_then(|text| text.trim().parse::<u32>().ok());
+                    if let Some(pid) = pid
+                        && process_is_alive(pid)
+                    {
+                        return Err(format!(
+                            "WADlock is already running (process {pid}). Switch to that window or close it first."
+                        ));
+                    }
+                    let _ = std::fs::remove_file(&path);
+                    if attempt == 1 {
+                        return Err("Could not lock the WADlock config folder.".to_string());
+                    }
+                }
+                Err(err) => {
+                    return Err(format!("Cannot create lock file {}: {err}", path.display()));
+                }
+            }
+        }
+        Err("Could not lock the WADlock config folder.".to_string())
+    }
+}
+
+impl Drop for GuiLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn process_is_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Path::new("/proc").join(pid.to_string()).exists()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // Conservatively treat an existing lock as live on non-Linux targets.
+        true
     }
 }
 
@@ -264,3 +351,22 @@ Usage:
 
 Desktop shortcuts created by WADlock use `wadlock --launch <profile-id>`.
 ";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gui_lock_blocks_second_instance_and_recovers_stale_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        let lock = GuiLock::acquire(&paths).unwrap();
+        assert!(GuiLock::acquire(&paths).is_err());
+        drop(lock);
+        let lock = GuiLock::acquire(&paths).unwrap();
+        drop(lock);
+        std::fs::write(paths.config_dir.join("gui.lock"), "4294967295").unwrap();
+        let recovered = GuiLock::acquire(&paths).unwrap();
+        drop(recovered);
+    }
+}

@@ -2,11 +2,12 @@
 //! and quick actions.
 
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use eframe::egui::{
-    self, Align, Align2, CornerRadius, CursorIcon, Label, Layout, RichText, Sense, Stroke,
-    StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2,
+    self, Align, Align2, ComboBox, CornerRadius, CursorIcon, Label, Layout, RichText, Sense,
+    Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 
 use wadlock_core::model::{AppState, LibrarySort, Profile};
@@ -127,11 +128,35 @@ impl WadlockApp {
                 })
                 .collect();
             views.sort_by(|a, b| a.cmp_for(b, sort));
-            let query = self.ui.search.trim().to_lowercase();
-            let filtering = !query.is_empty();
-            if filtering {
-                views.retain(|profile| profile.matches_search(&query));
+            let all_tags: Vec<String> = views
+                .iter()
+                .flat_map(|profile| profile.tags.iter().cloned())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            if self
+                .ui
+                .library_tag_filter
+                .as_ref()
+                .is_some_and(|tag| !all_tags.iter().any(|known| known.eq_ignore_ascii_case(tag)))
+            {
+                self.ui.library_tag_filter = None;
             }
+            let favorite_count = views.iter().filter(|profile| profile.favorite).count();
+            let favorites_only = self.ui.library_favorites_only;
+            let tag_filter = self.ui.library_tag_filter.clone();
+            let query = self.ui.search.trim().to_lowercase();
+            let filtering = !query.is_empty() || favorites_only || tag_filter.is_some();
+            views.retain(|profile| {
+                (!favorites_only || profile.favorite)
+                    && tag_filter.as_ref().is_none_or(|tag| {
+                        profile
+                            .tags
+                            .iter()
+                            .any(|candidate| candidate.eq_ignore_ascii_case(tag))
+                    })
+                    && profile.matches_search(&query)
+            });
 
             // Engine reminder when profiles exist but no engine resolves.
             if !filtering && !self.engine.ready() {
@@ -177,49 +202,61 @@ impl WadlockApp {
 
             // Grid header ──────────────────────────────────────────────────
             ui.horizontal(|ui| {
-                if filtering {
-                    ui.label(
-                        RichText::new("Search results".to_string())
-                            .font(theme::display(21.0))
-                            .color(TEXT),
-                    );
-                    ui.label(
-                        RichText::new(format!(
-                            "{} match{} for \u{201c}{}\u{201d}",
-                            views.len(),
-                            if views.len() == 1 { "" } else { "es" },
-                            self.ui.search.trim()
-                        ))
+                let title = if !query.is_empty() {
+                    "Search results"
+                } else if filtering {
+                    "Filtered profiles"
+                } else {
+                    "All profiles"
+                };
+                ui.label(RichText::new(title).font(theme::display(21.0)).color(TEXT));
+                ui.add_space(2.0);
+                let subtitle = if !query.is_empty() {
+                    format!(
+                        "{} match{} for \u{201c}{}\u{201d}",
+                        views.len(),
+                        if views.len() == 1 { "" } else { "es" },
+                        self.ui.search.trim()
+                    )
+                } else {
+                    format!(
+                        "{} profile{}",
+                        if filtering {
+                            views.len()
+                        } else {
+                            total_profiles
+                        },
+                        if (if filtering {
+                            views.len()
+                        } else {
+                            total_profiles
+                        }) == 1
+                        {
+                            ""
+                        } else {
+                            "s"
+                        }
+                    )
+                };
+                ui.label(
+                    RichText::new(subtitle)
                         .font(theme::body(13.0))
                         .color(TEXT_FAINT),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(Btn::ghost("Clear search").small()).clicked() {
+                );
+                self.library_filter_controls(ui, favorite_count, &all_tags);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if filtering {
+                        if ui.add(Btn::ghost("Clear filters").small()).clicked() {
                             self.ui.search.clear();
+                            self.ui.library_favorites_only = false;
+                            self.ui.library_tag_filter = None;
                         }
                         ui.add_space(6.0);
                         let (divider, _) = ui.allocate_exact_size(vec2(1.0, 18.0), Sense::hover());
                         ui.painter().rect_filled(divider, 0, alpha(BORDER, 180));
                         ui.add_space(2.0);
                         self.card_size_slider(ui);
-                    });
-                } else {
-                    ui.label(
-                        RichText::new("All profiles")
-                            .font(theme::display(21.0))
-                            .color(TEXT),
-                    );
-                    ui.add_space(2.0);
-                    ui.label(
-                        RichText::new(format!(
-                            "{} profile{}",
-                            total_profiles,
-                            if total_profiles == 1 { "" } else { "s" }
-                        ))
-                        .font(theme::body(13.0))
-                        .color(TEXT_FAINT),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    } else {
                         let current = self.state.ui.sort;
                         for (sort, label) in SORTS.iter().rev() {
                             let selected = current == *sort;
@@ -246,8 +283,8 @@ impl WadlockApp {
                         ui.painter().rect_filled(divider, 0, alpha(BORDER, 180));
                         ui.add_space(2.0);
                         self.card_size_slider(ui);
-                    });
-                }
+                    }
+                });
             });
             ui.add_space(12.0);
 
@@ -256,8 +293,8 @@ impl WadlockApp {
                     empty_hint(
                         ui,
                         Icon::Search,
-                        "No profiles match your search",
-                        "Try a shorter word, or clear the search to see every profile in your library.",
+                        "No profiles match these filters",
+                        "Try a different search or tag, or clear the filters to see every profile in your library.",
                     );
                     return;
                 }
@@ -282,6 +319,67 @@ impl WadlockApp {
             self.render_grid(ui, &items);
             ui.add_space(6.0);
         });
+    }
+
+    fn library_filter_controls(&mut self, ui: &mut Ui, favorite_count: usize, all_tags: &[String]) {
+        ui.add_space(8.0);
+        let favorites_selected = self.ui.library_favorites_only;
+        if ui
+            .add(
+                Btn::new(format!("Favourites ({favorite_count})"))
+                    .icon(if favorites_selected {
+                        Icon::StarFilled
+                    } else {
+                        Icon::Star
+                    })
+                    .small()
+                    .height(28.0)
+                    .kind(if favorites_selected {
+                        BtnKind::Primary
+                    } else {
+                        BtnKind::Secondary
+                    }),
+            )
+            .on_hover_text("Show favourites only")
+            .clicked()
+        {
+            self.ui.library_favorites_only = !favorites_selected;
+        }
+        let selected_tag = self.ui.library_tag_filter.clone();
+        ComboBox::from_id_salt("library-tag-filter")
+            .selected_text(
+                RichText::new(selected_tag.as_deref().unwrap_or("All tags"))
+                    .font(theme::medium(12.5))
+                    .color(if selected_tag.is_some() {
+                        HIGHLIGHT
+                    } else {
+                        TEXT_MUTED
+                    }),
+            )
+            .width(126.0)
+            .height(28.0)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(
+                        selected_tag.is_none(),
+                        RichText::new("All tags").font(theme::body(13.0)),
+                    )
+                    .clicked()
+                {
+                    self.ui.library_tag_filter = None;
+                }
+                for tag in all_tags {
+                    let selected = selected_tag
+                        .as_deref()
+                        .is_some_and(|current| current.eq_ignore_ascii_case(tag));
+                    if ui
+                        .selectable_label(selected, RichText::new(tag).font(theme::body(13.0)))
+                        .clicked()
+                    {
+                        self.ui.library_tag_filter = Some(tag.clone());
+                    }
+                }
+            });
     }
 
     /// Compact persisted slider in the grid header controlling the minimum

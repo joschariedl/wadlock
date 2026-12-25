@@ -10,7 +10,9 @@ use eframe::egui::{
 use wadlock_core::compat::{CheckedMod, CompatibilityReport, LaunchStatus, Severity};
 use wadlock_core::desktop;
 use wadlock_core::launch;
+use wadlock_core::library;
 use wadlock_core::model::{Iwad, LaunchOptions, Profile};
+use wadlock_core::saves;
 use wadlock_core::util;
 
 use crate::app::{
@@ -312,6 +314,7 @@ impl WadlockApp {
                 self.loadout_details_card(ui);
                 self.loadout_iwad_card(ui, &profile);
                 self.loadout_mods_card(ui, &profile, &report, pending);
+                self.loadout_lump_inspector_card(ui, &profile, pending);
             });
             ui.allocate_ui_with_layout(vec2(right_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(right_w);
@@ -402,6 +405,33 @@ impl WadlockApp {
                     draft.dirty = true;
                 }
             }
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("TAGS")
+                    .font(theme::semibold(11.0))
+                    .color(TEXT_FAINT),
+            );
+            ui.add_space(2.0);
+            if let Some(draft) = self.ui.draft.as_mut() {
+                let resp = ui.add(
+                    TextEdit::singleline(&mut draft.tags)
+                        .align(egui::Align2::LEFT_CENTER)
+                        .char_limit(600)
+                        .hint_text("Comma-separated tags, e.g. Doom 2, horror, favourite")
+                        .font(theme::body(14.0))
+                        .margin(egui::Margin::symmetric(10, 8))
+                        .desired_width(ui.available_width()),
+                );
+                if resp.changed() {
+                    draft.dirty = true;
+                }
+            }
+            ui.add_space(2.0);
+            ui.label(
+                RichText::new("Used by Library search and the tag filter; up to 16 tags.")
+                    .font(theme::body(11.5))
+                    .color(TEXT_FAINT),
+            );
         });
         if save_clicked {
             self.save_profile_draft(true);
@@ -554,6 +584,8 @@ impl WadlockApp {
     ) {
         let mut add_clicked = false;
         let mut suggest_clicked = false;
+        let mut add_library_path: Option<PathBuf> = None;
+        let library_candidates = library::library_candidates_for_profile(&self.state, profile);
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -590,11 +622,57 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.label(
                 RichText::new(
-                    "Files load from top to bottom. When two mods contain the same lump, the later one wins.",
+                    "Files load from top to bottom. Drag the grip to reorder, or use the arrows. When two mods contain the same lump, the later one wins. Drop mod files or folders here to add them.",
                 )
                 .font(theme::body(12.5))
                 .color(TEXT_FAINT),
             );
+            if !library_candidates.is_empty() {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    ui.label(
+                        RichText::new("Reuse from mod library:")
+                            .font(theme::semibold(12.0))
+                            .color(TEXT_FAINT),
+                    );
+                    ComboBox::from_id_salt(("loadout-add-library", profile.id.as_str()))
+                        .selected_text(
+                            RichText::new("Choose a known mod…")
+                                .font(theme::medium(12.5))
+                                .color(TEXT_MUTED),
+                        )
+                        .width(220.0)
+                        .show_ui(ui, |ui| {
+                            for entry in &library_candidates {
+                                let label = format!(
+                                    "{}  ·  {}",
+                                    entry.display_name(),
+                                    util::human_size(entry.size)
+                                );
+                                if ui
+                                    .selectable_label(
+                                        false,
+                                        RichText::new(label).font(theme::body(13.0)),
+                                    )
+                                    .on_hover_text(entry.path.display().to_string())
+                                    .clicked()
+                                {
+                                    add_library_path = Some(entry.path.clone());
+                                }
+                            }
+                        });
+                    ui.label(
+                        RichText::new(format!(
+                            "{} known mod{} can be added without copying or rehashing",
+                            library_candidates.len(),
+                            if library_candidates.len() == 1 { "" } else { "s" }
+                        ))
+                        .font(theme::body(11.5))
+                        .color(TEXT_FAINT),
+                    );
+                });
+            }
             ui.add_space(10.0);
 
             if report.checked.is_empty() {
@@ -640,23 +718,42 @@ impl WadlockApp {
 
             let total = report.checked.len();
             for m in &report.checked {
-                let Some(_entry) = profile.mods.get(m.index) else {
+                let Some(entry) = profile.mods.get(m.index) else {
                     continue;
                 };
+                let changed_on_disk = !m.missing && library::mod_changed_on_disk(entry);
                 let mut row_action: Option<LoadoutAction> = None;
-                egui::Frame::new()
+                let frame = egui::Frame::new()
                     .fill(INPUT)
                     .stroke(Stroke::new(1.0, BORDER))
                     .corner_radius(CornerRadius::same(12))
-                    .inner_margin(egui::Margin::symmetric(10, 10))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.allocate_ui_with_layout(
-                            vec2(ui.available_width(), 54.0),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
+                    .inner_margin(egui::Margin::symmetric(10, 10));
+                let (_zone, dropped) = ui.dnd_drop_zone::<usize, _>(frame, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 54.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            // Reorder controls.
+                            // Drag handle for reordering.
+                            let drag_id = ui.make_persistent_id((
+                                "loadout-mod-drag",
+                                profile.id.as_str(),
+                                m.index,
+                            ));
+                            ui.dnd_drag_source(drag_id, m.index, |ui| {
+                                let (rect, _) =
+                                    ui.allocate_exact_size(vec2(16.0, 32.0), Sense::hover());
+                                paint_icon(
+                                    ui.painter(),
+                                    egui::Rect::from_center_size(rect.center(), Vec2::splat(15.0)),
+                                    Icon::Grip,
+                                    TEXT_FAINT,
+                                );
+                            })
+                            .response
+                            .on_hover_text("Drag to reorder in the loadout");
+                            // Reorder controls (keyboard/click alternatives).
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 2.0;
                                 if ui
@@ -697,8 +794,7 @@ impl WadlockApp {
                                 row_action = Some(LoadoutAction::Toggle(m.index, !enabled));
                             }
                             // Text column: both lines are measured so the two-line
-                            // block is vertically centred in the 54 px row, just
-                            // like the enable toggle and action icons.
+                            // block is vertically centred.
                             let text_w = (ui.available_width() - 30.0 - 10.0).max(120.0);
                             let text_gap = 2.0;
                             let text_h = ui.ctx().fonts_mut(|fonts| {
@@ -743,7 +839,7 @@ impl WadlockApp {
                                         .as_ref()
                                         .and_then(|i| i.error.as_ref())
                                         .is_some();
-                                    let meta_color = if m.missing {
+                                    let mut meta_color = if m.missing {
                                         DANGER
                                     } else if has_error {
                                         WARNING
@@ -755,6 +851,10 @@ impl WadlockApp {
                                         meta.push_str("Disabled  ·  ");
                                     }
                                     meta.push_str(&summary);
+                                    if changed_on_disk {
+                                        meta.push_str("  ·  Changed on disk");
+                                        meta_color = WARNING;
+                                    }
                                     ui.add(
                                         Label::new(
                                             RichText::new(meta)
@@ -773,8 +873,13 @@ impl WadlockApp {
                                 row_action = Some(LoadoutAction::Remove(m.index));
                             }
                         },
-                        );
-                    });
+                    );
+                });
+                if let Some(dragged) = dropped
+                    && *dragged != m.index
+                {
+                    row_action = Some(LoadoutAction::MoveTo(*dragged, m.index));
+                }
                 if let Some(action) = row_action {
                     self.apply_loadout_action(&profile.id, action);
                 }
@@ -792,12 +897,214 @@ impl WadlockApp {
             }
         });
 
+        if let Some(path) = add_library_path {
+            self.apply_loadout_action(&profile.id, LoadoutAction::AddFromLibrary(path));
+        }
         if add_clicked {
             self.add_mods_dialog(&profile.id);
         }
         if suggest_clicked {
             self.apply_loadout_action(&profile.id, LoadoutAction::SuggestOrder);
         }
+    }
+
+    fn loadout_lump_inspector_card(&mut self, ui: &mut Ui, profile: &Profile, pending: bool) {
+        let (overlaps, total) = self.report_overlaps_for(profile);
+        let mut filter = self.ui.lump_filter.clone();
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Lump winners")
+                        .font(theme::display(21.0))
+                        .color(TEXT),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if !pending && total > 0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "{total} shared lump{}",
+                                if total == 1 { "" } else { "s" }
+                            ))
+                            .font(theme::medium(12.0))
+                            .color(WARNING),
+                        );
+                    } else if !pending {
+                        ui.label(
+                            RichText::new("No shared lumps")
+                                .font(theme::medium(12.0))
+                                .color(TEXT_FAINT),
+                        );
+                    }
+                });
+            });
+            ui.add_space(1.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "When two enabled mods contain the same lump name, the mod later in the load order wins. This inspector lists shared lump names and which mod overrides the others; the IWAD is always the base layer.",
+                    )
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+            if pending {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("Inspecting enabled archives in the background…")
+                        .font(theme::body(12.5))
+                        .color(INFO),
+                );
+                return;
+            }
+            if total == 0 {
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new(
+                        "No lump names are shared between enabled mods. Each mod only overrides the IWAD/game baseline where it defines a lump.",
+                    )
+                    .font(theme::body(12.5))
+                    .color(TEXT_MUTED),
+                );
+                return;
+            }
+            let query = filter.trim().to_lowercase();
+            ui.add_space(8.0);
+            ui.add(
+                TextEdit::singleline(&mut filter)
+                    .align(Align2::LEFT_CENTER)
+                    .hint_text("Filter lump or mod…")
+                    .font(theme::body(13.0))
+                    .margin(egui::Margin::symmetric(9, 7))
+                    .desired_width(ui.available_width()),
+            );
+            let filtered: Vec<&wadlock_core::compat::LumpOverlap> = overlaps
+                .iter()
+                .filter(|overlap| {
+                    query.is_empty()
+                        || overlap.lump.to_lowercase().contains(&query)
+                        || overlap.winner_name.to_lowercase().contains(&query)
+                        || overlap.owners.iter().any(|(_, name)| {
+                            name.to_lowercase().contains(&query)
+                        })
+                })
+                .collect();
+            ui.add_space(4.0);
+            let shown_note = if overlaps.len() < total {
+                format!(
+                    "Showing {} of {} shared lumps (filter: {})",
+                    filtered.len(),
+                    total,
+                    if query.is_empty() { "none" } else { query.as_str() }
+                )
+            } else {
+                format!(
+                    "{} match{}",
+                    filtered.len(),
+                    if filtered.len() == 1 { "" } else { "es" }
+                )
+            };
+            ui.label(
+                RichText::new(shown_note)
+                    .font(theme::body(11.8))
+                    .color(TEXT_FAINT),
+            );
+            ui.add_space(4.0);
+            if filtered.is_empty() {
+                ui.label(
+                    RichText::new("No shared lumps match this filter.")
+                        .font(theme::body(12.5))
+                        .color(TEXT_MUTED),
+                );
+                return;
+            }
+            theme::accent_scroll_area(
+                ui,
+                egui::ScrollArea::vertical()
+                    .id_salt(("lump-inspector-scroll", profile.id.as_str()))
+                    .max_height(280.0)
+                    .auto_shrink([false, true]),
+                |ui| {
+                    for overlap in &filtered {
+                        let mut owners = String::new();
+                        for (position, (_, name)) in overlap.owners.iter().enumerate() {
+                            if position > 0 {
+                                owners.push_str("  →  ");
+                            }
+                            owners.push_str(name);
+                        }
+                        egui::Frame::new()
+                            .fill(INPUT)
+                            .stroke(Stroke::new(1.0, BORDER))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(egui::Margin::symmetric(10, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal_top(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.add(
+                                            Label::new(
+                                                RichText::new(util::truncate_chars(
+                                                    &overlap.lump,
+                                                    64,
+                                                ))
+                                                .font(theme::mono(12.5))
+                                                .color(TEXT),
+                                            )
+                                            .truncate(),
+                                        );
+                                        ui.add(
+                                            Label::new(
+                                                RichText::new(util::truncate_chars(
+                                                    &owners, 84,
+                                                ))
+                                                .font(theme::body(11.8))
+                                                .color(TEXT_FAINT),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                RichText::new("WINNER")
+                                                    .font(theme::semibold(9.5))
+                                                    .color(TEXT_FAINT),
+                                            );
+                                            ui.add(
+                                                Label::new(
+                                                    RichText::new(util::truncate_chars(
+                                                        &overlap.winner_name,
+                                                        28,
+                                                    ))
+                                                    .font(theme::semibold(12.5))
+                                                    .color(HIGHLIGHT),
+                                                )
+                                                .truncate(),
+                                            );
+                                        });
+                                    });
+                                });
+                            });
+                        ui.add_space(5.0);
+                    }
+                },
+            );
+            if overlaps.len() < total {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Only the first {} shared lumps are kept in the report cache; narrow the loadout or use Recheck after editing.",
+                        overlaps.len()
+                    ))
+                    .font(theme::body(11.5))
+                    .color(TEXT_FAINT),
+                );
+            }
+        });
+        self.ui.lump_filter = filter;
+        ui.add_space(14.0);
     }
 
     fn readiness_card(&mut self, ui: &mut Ui, report: &CompatibilityReport, pending: bool) {
@@ -1053,7 +1360,8 @@ impl WadlockApp {
             ui.allocate_ui_with_layout(vec2(right_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(right_w);
                 self.desktop_card(ui, &profile);
-                self.launch_tips_card(ui);
+                self.profile_actions_card(ui, &profile);
+                self.launch_tips_card(ui, &profile);
                 ui.add_space(14.0);
                 self.delete_profile_card(ui, &profile);
             });
@@ -1225,6 +1533,7 @@ impl WadlockApp {
                 p.launch = launch;
                 p.touch();
             }
+            self.ui.launch_preview = None;
             self.dirty();
         }
     }
@@ -1234,6 +1543,13 @@ impl WadlockApp {
         let config_path = self.paths.profile_runtime_config(&profile.id);
         let saves_dir = self.paths.profile_saves(&profile.id);
         let profile_dir = self.paths.profile_dir(&profile.id);
+        let save_summary = saves::saves_summary(&self.paths, &profile.id);
+        let snapshots = saves::list_snapshots(&self.paths, &profile.id);
+        let latest_snapshot = snapshots.first().cloned();
+        let auto_snapshots = self.state.auto_save_snapshots;
+        let mut backup_clicked = false;
+        let mut restore_clicked = false;
+        let mut restore_latest: Option<PathBuf> = None;
 
         panel_card(
             ui,
@@ -1252,8 +1568,123 @@ impl WadlockApp {
                     .color(TEXT_FAINT),
                 );
                 ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
+                row_divider(ui);
+                ui.label(
+                    RichText::new("SAVE GAMES")
+                        .font(theme::semibold(10.5))
+                        .color(TEXT_FAINT),
+                );
+                ui.add_space(2.0);
+                if save_summary.file_count == 0 {
+                    ui.label(
+                        RichText::new("No save files in this profile yet.")
+                            .font(theme::body(12.5))
+                            .color(TEXT_FAINT),
+                    );
+                } else {
+                    let mut summary = format!(
+                        "{} save file{}  ·  {}",
+                        save_summary.file_count,
+                        if save_summary.file_count == 1 {
+                            ""
+                        } else {
+                            "s"
+                        },
+                        util::human_size(save_summary.total_bytes)
+                    );
+                    if let Some(latest) = save_summary.latest_modified {
+                        summary.push_str(&format!(
+                            "  ·  latest {}",
+                            util::relative_time(Some(latest))
+                        ));
+                    }
+                    if let Some(name) = &save_summary.latest_name {
+                        summary.push_str(&format!(" ({})", util::truncate_chars(name, 34)));
+                    }
+                    ui.label(
+                        RichText::new(summary)
+                            .font(theme::body(12.5))
+                            .color(TEXT_MUTED),
+                    );
+                }
+                ui.add_space(3.0);
+                let snapshot_line = match &latest_snapshot {
+                    Some(snapshot) => format!(
+                        "{} automatic snapshot{} · latest {} ({})",
+                        snapshots.len(),
+                        if snapshots.len() == 1 { "" } else { "s" },
+                        snapshot
+                            .modified
+                            .map(|modified| util::relative_time(Some(modified / 1_000_000_000)))
+                            .unwrap_or_else(|| "unknown time".to_string()),
+                        util::human_size(snapshot.size)
+                    ),
+                    None => "No automatic snapshots yet.".to_string(),
+                };
+                ui.label(
+                    RichText::new(snapshot_line)
+                        .font(theme::body(12.0))
+                        .color(TEXT_FAINT),
+                );
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(format!(
+                        "Auto-snapshot before loadout changes: {} (App settings · keeps up to 8).",
+                        if auto_snapshots { "On" } else { "Off" }
+                    ))
+                    .font(theme::body(11.8))
+                    .color(if auto_snapshots { SUCCESS } else { TEXT_FAINT }),
+                );
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                    if ui
+                        .add_enabled(
+                            save_summary.file_count > 0,
+                            Btn::new("Back up saves…")
+                                .icon(Icon::Backup)
+                                .small()
+                                .height(30.0),
+                        )
+                        .on_hover_text("Save this profile's saves folder as a portable ZIP archive")
+                        .clicked()
+                    {
+                        backup_clicked = true;
+                    }
+                    if ui
+                        .add(
+                            Btn::new("Restore saves…")
+                                .icon(Icon::Restore)
+                                .small()
+                                .height(30.0),
+                        )
+                        .on_hover_text(
+                            "Replace the saves from a WADlock save archive after confirmation",
+                        )
+                        .clicked()
+                    {
+                        restore_clicked = true;
+                    }
+                    if latest_snapshot.is_some()
+                        && ui
+                            .add(
+                                Btn::new("Restore latest snapshot")
+                                    .icon(Icon::Refresh)
+                                    .small()
+                                    .height(30.0),
+                            )
+                            .on_hover_text(
+                                "Restore the newest automatic save snapshot after confirmation",
+                            )
+                            .clicked()
+                        && let Some(snapshot) = &latest_snapshot
+                    {
+                        restore_latest = Some(snapshot.path.clone());
+                    }
+                });
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                     if ui
                         .add(
                             Btn::new("Open profile folder")
@@ -1283,6 +1714,15 @@ impl WadlockApp {
         );
         if let Some(folder) = open_folder {
             self.open_path_or_toast(&folder);
+        }
+        if backup_clicked {
+            self.start_backup_saves_dialog(&profile.id);
+        }
+        if restore_clicked {
+            self.start_restore_saves_dialog(&profile.id);
+        }
+        if let Some(snapshot) = restore_latest {
+            self.request_restore_snapshot(&profile.id, &snapshot);
         }
     }
 
@@ -1445,8 +1885,92 @@ impl WadlockApp {
         ui.add_space(14.0);
     }
 
-    fn launch_tips_card(&mut self, ui: &mut Ui) {
+    fn profile_actions_card(&mut self, ui: &mut Ui, profile: &Profile) {
+        let mut duplicate = false;
+        let mut export = false;
+        let mut import = false;
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Copy & profile bundle")
+                    .font(theme::display(21.0))
+                    .color(TEXT),
+            );
+            ui.add_space(1.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Duplicate this profile with fresh saves, or export/import its portable configuration — UZDoom settings, launch options, tags and desktop-shortcut preference. Bundles never contain WAD/mod files, saves or artwork.",
+                    )
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                if ui
+                    .add(
+                        Btn::primary("Duplicate profile")
+                            .icon(Icon::Plus)
+                            .small()
+                            .height(32.0),
+                    )
+                    .on_hover_text("Copy the IWAD, loadout, settings, launch options, tags and desktop preference with fresh saves")
+                    .clicked()
+                {
+                    duplicate = true;
+                }
+                if ui
+                    .add(
+                        Btn::new("Export bundle…")
+                            .icon(Icon::Backup)
+                            .small()
+                            .height(32.0),
+                    )
+                    .on_hover_text("Save this profile's portable configuration as JSON")
+                    .clicked()
+                {
+                    export = true;
+                }
+                if ui
+                    .add(
+                        Btn::new("Import bundle…")
+                            .icon(Icon::Restore)
+                            .small()
+                            .height(32.0),
+                    )
+                    .on_hover_text("Replace this profile's configuration from a bundle file")
+                    .clicked()
+                {
+                    import = true;
+                }
+            });
+        });
+        if duplicate {
+            self.duplicate_profile(&profile.id);
+        }
+        if export {
+            self.start_export_profile_bundle_dialog(&profile.id);
+        }
+        if import {
+            self.start_import_profile_bundle_dialog(&profile.id);
+        }
+        ui.add_space(14.0);
+    }
+
+    fn launch_tips_card(&mut self, ui: &mut Ui, profile: &Profile) {
+        let ctx = ui.ctx().clone();
         let logs_dir = self.paths.logs_dir.clone();
+        let preview = self
+            .ui
+            .launch_preview
+            .clone()
+            .filter(|(profile_id, _)| profile_id == &profile.id)
+            .map(|(_, result)| result);
+        let mut preview_clicked = false;
+        let mut copy_command: Option<String> = None;
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
@@ -1481,6 +2005,106 @@ impl WadlockApp {
                 "Each launch appends its command and UZDoom output to WADlock's log, which is handy when a desktop shortcut misbehaves.",
             );
             ui.add_space(6.0);
+            row_divider(ui);
+            ui.label(
+                RichText::new("LAUNCH COMMAND PREVIEW")
+                    .font(theme::semibold(10.5))
+                    .color(TEXT_FAINT),
+            );
+            ui.add_space(4.0);
+            match &preview {
+                Some(Ok(command)) => {
+                    egui::Frame::new()
+                        .fill(INPUT)
+                        .stroke(Stroke::new(1.0, BORDER))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(egui::Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(
+                                Label::new(
+                                    RichText::new(command)
+                                        .font(theme::mono(11.5))
+                                        .color(TEXT_MUTED),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                        if ui
+                            .add(
+                                Btn::primary("Copy command")
+                                    .icon(Icon::Check)
+                                    .small()
+                                    .height(30.0),
+                            )
+                            .clicked()
+                        {
+                            copy_command = Some(command.clone());
+                        }
+                        if ui
+                            .add(
+                                Btn::new("Refresh preview")
+                                    .icon(Icon::Refresh)
+                                    .small()
+                                    .height(30.0),
+                            )
+                            .clicked()
+                        {
+                            preview_clicked = true;
+                        }
+                    });
+                }
+                Some(Err(err)) => {
+                    ui.add(
+                        Label::new(
+                            RichText::new(format!("Couldn't build the launch command: {err}"))
+                                .font(theme::body(12.5))
+                                .color(WARNING),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(6.0);
+                    if ui
+                        .add(
+                            Btn::new("Try preview again")
+                                .icon(Icon::Refresh)
+                                .small()
+                                .height(30.0),
+                        )
+                        .clicked()
+                    {
+                        preview_clicked = true;
+                    }
+                }
+                None => {
+                    ui.add(
+                        Label::new(
+                            RichText::new(
+                                "Build the exact UZDoom argument vector WADlock would launch with this profile's current loadout and options.",
+                            )
+                            .font(theme::body(12.0))
+                            .color(TEXT_FAINT),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(6.0);
+                    if ui
+                        .add(
+                            Btn::new("Preview launch command")
+                                .icon(Icon::Options)
+                                .small()
+                                .height(30.0),
+                        )
+                        .clicked()
+                    {
+                        preview_clicked = true;
+                    }
+                }
+            }
+            ui.add_space(8.0);
             if ui
                 .add(Btn::new("Open logs folder").small().height(30.0).icon(Icon::Folder))
                 .clicked()
@@ -1489,6 +2113,13 @@ impl WadlockApp {
                 self.open_path_or_toast(&logs_dir);
             }
         });
+        if preview_clicked {
+            self.request_launch_preview(&profile.id, &ctx);
+        }
+        if let Some(command) = copy_command {
+            ctx.copy_text(command);
+            self.toast_success("Launch command copied to clipboard.");
+        }
     }
 
     // ── Settings tab ───────────────────────────────────────────────────────

@@ -542,7 +542,7 @@ pub fn probe_engine_version(resolved: &ResolvedEngine) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ConfigMode, GameSettings, Iwad, IwadSource, LaunchOptions, ModEntry};
+    use crate::model::{GameSettings, Iwad, IwadSource, LaunchOptions, ModEntry};
     use std::os::unix::fs::PermissionsExt;
 
     fn write_minimal_wad(path: &Path, header: &[u8; 4]) {
@@ -625,7 +625,6 @@ mod tests {
             selected_banner: None,
             banner_choices_scanned: false,
             artwork_version: 0,
-            config_mode: ConfigMode::Global,
             inherit_global_settings: true,
             settings: GameSettings {
                 vsync: Some(true),
@@ -918,10 +917,9 @@ mod tests {
     }
 
     #[test]
-    fn all_profiles_use_a_layered_runtime_config_regardless_of_config_mode() {
+    fn profiles_use_layered_runtime_config_without_global_inheritance() {
         let dir = tempfile::tempdir().unwrap();
         let (paths, state, mut profile) = state_with_profile(dir.path());
-        profile.config_mode = ConfigMode::Isolated;
         profile.inherit_global_settings = false;
 
         let plan = build_plan(&state, &profile, &paths).unwrap();

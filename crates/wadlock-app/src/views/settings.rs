@@ -11,7 +11,7 @@ use eframe::egui::{
 use wadlock_core::backup::{self, SettingsScope};
 
 use crate::app::{WadlockApp, page_scroll};
-use crate::options::setting_row;
+use crate::options::{row_divider, setting_row};
 use crate::theme::{self, *};
 use crate::widgets::{self, Btn, Icon, card_frame, h1, paint_icon, paint_logo, pretty_path};
 
@@ -159,6 +159,8 @@ impl WadlockApp {
         let paths = self.paths.clone();
         let log_file = paths.log_file.clone();
         let mut open_target: Option<PathBuf> = None;
+        let auto_saves = self.state.auto_save_snapshots;
+        let mut auto_saves_changed = false;
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
@@ -197,9 +199,24 @@ impl WadlockApp {
                 &paths.cache_dir,
                 &mut open_target,
             );
-            let (rect, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-            ui.painter().rect_filled(rect, 0, alpha(BORDER, 160));
+            let mut selected_auto = auto_saves;
+            setting_row(
+                ui,
+                "Save-game snapshots",
+                "Keep up to 8 automatic ZIP snapshots per profile before loadout changes, restore replacements and manual restores. Manual save backup/restore and safety snapshots always work.",
+                |ui| {
+                    if widgets::toggle(ui, auto_saves).clicked() {
+                        selected_auto = !auto_saves;
+                    }
+                    ui.label(
+                        RichText::new(if auto_saves { "On" } else { "Off" })
+                            .font(theme::medium(13.0))
+                            .color(if auto_saves { SUCCESS } else { TEXT_FAINT }),
+                    );
+                },
+            );
+            auto_saves_changed = selected_auto != auto_saves;
+            row_divider(ui);
             ui.add_space(8.0);
             ui.label(
                 RichText::new("WADLOCK LOG")
@@ -242,6 +259,15 @@ impl WadlockApp {
         if let Some(target) = open_target {
             let _ = std::fs::create_dir_all(&target);
             self.open_path_or_toast(&target);
+        }
+        if auto_saves_changed {
+            self.state.auto_save_snapshots = !auto_saves;
+            self.dirty();
+            self.toast_info(if self.state.auto_save_snapshots {
+                "Automatic save-game snapshots enabled."
+            } else {
+                "Automatic save-game snapshots disabled. Manual backups, restores and pre-restore safety snapshots still work."
+            });
         }
     }
 

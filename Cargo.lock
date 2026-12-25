@@ -3222,6 +3222,7 @@ dependencies = [
  "env_logger",
  "image",
  "rfd",
+ "serde_json",
  "tempfile",
  "wadlock-core",
  "xkbcommon-dl",
