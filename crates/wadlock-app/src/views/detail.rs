@@ -86,6 +86,7 @@ impl WadlockApp {
                         self.detail_loadout(ui, &profile, &report, report_pending)
                     }
                     DetailTab::Launch => self.detail_launch(ui, &profile, &report),
+                    DetailTab::Backups => self.detail_backups(ui, &profile),
                     DetailTab::Keymap => self.detail_keymap(ui, &profile),
                     DetailTab::Options => self.detail_options(ui, &profile),
                     DetailTab::Artwork => self.detail_artwork(ui, &profile),
@@ -1360,7 +1361,6 @@ impl WadlockApp {
             ui.allocate_ui_with_layout(vec2(right_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(right_w);
                 self.desktop_card(ui, &profile);
-                self.profile_actions_card(ui, &profile);
                 self.launch_tips_card(ui, &profile);
                 ui.add_space(14.0);
                 self.delete_profile_card(ui, &profile);
@@ -1539,38 +1539,124 @@ impl WadlockApp {
     }
 
     fn config_card(&mut self, ui: &mut Ui, profile: &Profile) {
-        let mut open_folder: Option<PathBuf> = None;
         let config_path = self.paths.profile_runtime_config(&profile.id);
+        let saves_dir = self.paths.profile_saves(&profile.id);
+        panel_card(
+            ui,
+            "Profile config & folders",
+            "Each launch writes a fresh layered UZDoom config for this profile from the vanilla baseline + Global defaults + profile settings, then syncs in-game changes back into the profile. Saves stay separate for every profile.",
+            |ui| {
+                path_line(ui, "Layered config", &config_path, None);
+                ui.add_space(4.0);
+                path_line(ui, "Saves folder", &saves_dir, None);
+                ui.add_space(4.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(
+                            "The vanilla baseline is bundled and never edited. Global defaults and profile values are applied on top; UZDoom only reads and saves this profile's runtime file. Save-game ZIP backups and profile bundles live in the Backup/Restore tab.",
+                        )
+                        .font(theme::body(12.0))
+                        .color(TEXT_FAINT),
+                    )
+                    .wrap(),
+                );
+            },
+        );
+    }
+
+    // ── Backup/Restore tab ─────────────────────────────────────────────────
+
+    fn detail_backups(&mut self, ui: &mut Ui, profile: &Profile) {
+        let profile = profile.clone();
+        self.backup_overview_card(ui);
+        ui.add_space(14.0);
+        let gap = 16.0;
+        let avail = ui.available_width();
+        if avail < 900.0 {
+            self.save_backup_card(ui, &profile);
+            ui.add_space(14.0);
+            self.profile_actions_card(ui, &profile);
+        } else {
+            let col_w = ((avail - gap) / 2.0).floor();
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(col_w);
+                    self.save_backup_card(ui, &profile);
+                });
+                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(col_w);
+                    self.profile_actions_card(ui, &profile);
+                });
+            });
+        }
+    }
+
+    fn backup_overview_card(&mut self, ui: &mut Ui) {
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Backup/Restore")
+                    .font(theme::display(21.0))
+                    .color(TEXT),
+            );
+            ui.add_space(1.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Three separate backup types cover different data. Use this tab for this profile's save games and portable configuration; Global defaults live in WADlock settings.",
+                    )
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+            ui.add_space(10.0);
+            backup_summary_row(
+                ui,
+                "Global defaults settings — JSON — WADlock settings → Backup & restore Global defaults",
+                "Handles only Global defaults: global UZDoom options, cvar/mod-option overrides and global keymaps inherited by profiles. Restore replaces only Global defaults after confirmation; profiles keep their own overrides, IWADs, mods, saves, launch options, tags and shortcuts.",
+            );
+            ui.add_space(8.0);
+            row_divider(ui);
+            ui.add_space(8.0);
+            backup_summary_row(
+                ui,
+                "Save-game backup — ZIP — this profile",
+                "Handles only this profile's saves folder. Restore validates the ZIP, snapshots the current saves first and replaces only the saves after confirmation; Restore latest snapshot uses the newest of up to 8 automatic safety copies. Settings, keymaps, IWADs, mods and artwork are not included.",
+            );
+            ui.add_space(8.0);
+            row_divider(ui);
+            ui.add_space(8.0);
+            backup_summary_row(
+                ui,
+                "Profile bundle — JSON — this profile",
+                "Handles this profile's configuration: UZDoom options, cvar/mod-option overrides, gameplay/automap/double-tap keymaps, launch options, tags and desktop-shortcut preference. Import applies it to an existing profile after confirmation; it does not create a profile or include saves, game IWADs, mods or artwork.",
+            );
+        });
+    }
+
+    fn save_backup_card(&mut self, ui: &mut Ui, profile: &Profile) {
         let saves_dir = self.paths.profile_saves(&profile.id);
         let profile_dir = self.paths.profile_dir(&profile.id);
         let save_summary = saves::saves_summary(&self.paths, &profile.id);
         let snapshots = saves::list_snapshots(&self.paths, &profile.id);
         let latest_snapshot = snapshots.first().cloned();
         let auto_snapshots = self.state.auto_save_snapshots;
+        let mut open_folder: Option<PathBuf> = None;
         let mut backup_clicked = false;
         let mut restore_clicked = false;
         let mut restore_latest: Option<PathBuf> = None;
 
         panel_card(
             ui,
-            "Config & saves",
-            "Saves stay separate for every profile. Each launch writes a fresh layered UZDoom config for this profile from the vanilla baseline + Global defaults + profile settings, then syncs in-game changes back into the profile.",
+            "Save-game backup",
+            "Portable ZIP of this profile's saves folder only. Restore validates the archive, snapshots current saves first and replaces the saves after confirmation; settings, keymaps, launch options, game IWADs, mods and artwork stay untouched.",
             |ui| {
-                path_line(ui, "Layered config", &config_path, None);
-                ui.add_space(4.0);
                 path_line(ui, "Saves folder", &saves_dir, None);
-                ui.add_space(4.0);
+                ui.add_space(8.0);
                 ui.label(
-                    RichText::new(
-                        "The vanilla baseline is bundled and never edited. Global defaults and profile values are applied on top; UZDoom only reads and saves this profile's runtime file.",
-                    )
-                    .font(theme::body(12.0))
-                    .color(TEXT_FAINT),
-                );
-                ui.add_space(10.0);
-                row_divider(ui);
-                ui.label(
-                    RichText::new("SAVE GAMES")
+                    RichText::new("SAVE GAMES IN THIS PROFILE")
                         .font(theme::semibold(10.5))
                         .color(TEXT_FAINT),
                 );
@@ -1629,24 +1715,24 @@ impl WadlockApp {
                 ui.add_space(2.0);
                 ui.label(
                     RichText::new(format!(
-                        "Auto-snapshot before loadout changes: {} (WADlock settings · keeps up to 8).",
+                        "Auto-snapshot before loadout changes and restores: {} (WADlock settings → Storage & logs · keeps up to 8).",
                         if auto_snapshots { "On" } else { "Off" }
                     ))
                     .font(theme::body(11.8))
                     .color(if auto_snapshots { SUCCESS } else { TEXT_FAINT }),
                 );
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "Save-game backup only: ZIP archives contain this profile's saves folder, not WADlock settings (see WADlock settings → Backup & restore), game IWADs, mods or artwork.",
+                            "Only this profile's saves folder is backed up. Archives reject path traversal, symlinks, encrypted entries and oversized payloads; restoring snapshots the current saves first as a safety copy. This is not a settings backup — use Profile bundle or WADlock settings → Backup & restore Global defaults.",
                         )
                         .font(theme::body(11.8))
                         .color(TEXT_FAINT),
                     )
                     .wrap(),
                 );
-                ui.add_space(8.0);
+                ui.add_space(10.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                     if ui
@@ -1905,7 +1991,7 @@ impl WadlockApp {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
-                RichText::new("Copy & profile bundle")
+                RichText::new("Profile bundle & duplicate")
                     .font(theme::display(21.0))
                     .color(TEXT),
             );
@@ -1913,7 +1999,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Duplicate this profile with fresh saves, or export/import its configuration as a portable profile bundle — UZDoom settings, launch options, tags and desktop-shortcut preference only. A bundle is not a save-game or WAD/mod backup: it never contains saves, game IWADs, mod files or artwork. Use Back up saves… in Config & saves above for save games.",
+                        "Export bundle… writes this profile's configuration as JSON: UZDoom options, cvar/mod-option overrides and keymaps (gameplay, automap and double-tap), launch options (skill, start map, extra arguments, mute toggles), tags and desktop-shortcut preference. Import bundle… applies that configuration to an existing profile after confirmation, replacing those fields. Bundles never contain saves, game IWADs, mod files or artwork, do not create a profile, and do not include Global defaults (back those up in WADlock settings). Duplicate profile copies this profile inside WADlock with fresh saves and copied artwork.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -2643,6 +2729,32 @@ impl WadlockApp {
 // ── Small helpers shared by the detail cards ───────────────────────────────
 
 /// A labelled, wrapped monospace path.
+fn backup_summary_row(ui: &mut Ui, title: &str, body: &str) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+        paint_icon(
+            ui.painter(),
+            egui::Rect::from_center_size(rect.center(), Vec2::splat(15.0)),
+            Icon::Info,
+            INFO,
+        );
+        let width = ui.available_width().max(120.0);
+        ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(width);
+            ui.label(RichText::new(title).font(theme::semibold(12.8)).color(TEXT));
+            ui.add(
+                Label::new(
+                    RichText::new(body)
+                        .font(theme::body(12.0))
+                        .color(TEXT_MUTED),
+                )
+                .wrap(),
+            );
+        });
+    });
+}
+
 fn path_line(ui: &mut Ui, label: &str, path: &Path, max_chars: Option<usize>) {
     ui.label(
         RichText::new(label.to_uppercase())

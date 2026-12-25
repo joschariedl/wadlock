@@ -1,15 +1,13 @@
 //! WADlock settings: application-level preferences (the Wayland window fix),
-//! storage locations, portable WADlock-settings backup & restore, pointers to
-//! the profile-level save-game and profile-bundle backups, and an about card.
-//! UZDoom engine options live in the UZDoom Options browser, not here.
+//! storage locations, portable Global-defaults backup & restore, pointers to
+//! the profile-level Backup/Restore tab (save games and profile bundles), and
+//! an about card. UZDoom engine options live in the UZDoom Options browser.
 
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    self, Align, ComboBox, CornerRadius, Label, Layout, RichText, Sense, Stroke, Ui, Vec2, vec2,
+    self, Align, CornerRadius, Label, Layout, RichText, Sense, Stroke, Ui, Vec2, vec2,
 };
-
-use wadlock_core::backup::{self, SettingsScope};
 
 use crate::app::{WadlockApp, page_scroll};
 use crate::options::{row_divider, setting_row};
@@ -337,35 +335,16 @@ impl WadlockApp {
         });
     }
 
-    /// WADlock settings → **Backup & restore settings** (Split Actions layout): one shared
-    /// scope dropdown (Global defaults or a profile) above side-by-side Backup
-    /// and Restore tiles. Both actions use the same selected scope.
+    /// WADlock settings → **Backup & restore Global defaults** (Split Actions
+    /// layout): backs up and restores only Global defaults. Per-profile save
+    /// games and configuration live on the profile's Backup/Restore tab.
     fn backup_restore_card(&mut self, ui: &mut Ui) {
-        let mut selected = self.ui.backup_scope.clone();
-        if let SettingsScope::Profile(id) = &selected
-            && self.state.profile(id).is_none()
-        {
-            selected = SettingsScope::Global;
-            self.ui.backup_scope = SettingsScope::Global;
-        }
-        let profiles: Vec<(String, String)> = self
-            .state
-            .profiles
-            .iter()
-            .map(|profile| (profile.id.clone(), profile.title.clone()))
-            .collect();
-        let selected_label = backup::scope_label(&self.state, &selected);
-        let caption = match &selected {
-            SettingsScope::Global => "Inherited by every profile.".to_string(),
-            SettingsScope::Profile(_) => "Applies to this profile only.".to_string(),
-        };
-        let mut chosen = selected.clone();
         let mut backup_clicked = false;
         let mut restore_clicked = false;
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
-                RichText::new("Backup & restore settings")
+                RichText::new("Backup & restore Global defaults")
                     .font(theme::display(21.0))
                     .color(TEXT),
             );
@@ -373,64 +352,13 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Saves or loads only the WADlock settings for Global defaults or one profile: UZDoom options, cvar/mod-option overrides and key bindings. It does not back up game IWADs, mods, saves, artwork, launch options, tags or desktop shortcuts.",
+                        "Saves or loads only the Global defaults: the UZDoom options, cvar/mod-option overrides and key bindings shared by profiles that inherit Global settings. It does not back up individual profiles, game IWADs, mods, saves, artwork, launch options, tags or desktop shortcuts.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
                 )
                 .wrap(),
             );
-            ui.add_space(10.0);
-            ui.label(
-                RichText::new("SCOPE")
-                    .font(theme::semibold(10.5))
-                    .color(TEXT_FAINT),
-            );
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ComboBox::from_id_salt("settings-backup-scope")
-                    .selected_text(
-                        RichText::new(&selected_label)
-                            .font(theme::medium(14.0))
-                            .color(TEXT),
-                    )
-                    .width(350.0)
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_label(
-                                matches!(selected, SettingsScope::Global),
-                                RichText::new("Global defaults — inherited by every profile")
-                                    .font(theme::body(14.0)),
-                            )
-                            .clicked()
-                        {
-                            chosen = SettingsScope::Global;
-                        }
-                        for (id, title) in &profiles {
-                            let is_selected =
-                                matches!(&selected, SettingsScope::Profile(s) if s == id);
-                            if ui
-                                .selectable_label(
-                                    is_selected,
-                                    RichText::new(format!("{title} — this profile only"))
-                                        .font(theme::body(14.0)),
-                                )
-                                .clicked()
-                            {
-                                chosen = SettingsScope::Profile(id.clone());
-                            }
-                        }
-                    });
-                ui.add_space(8.0);
-                ui.add(
-                    Label::new(
-                        RichText::new(&caption)
-                            .font(theme::body(12.0))
-                            .color(TEXT_FAINT),
-                    )
-                    .wrap(),
-                );
-            });
             ui.add_space(12.0);
             let gap = 14.0;
             let avail = ui.available_width();
@@ -444,7 +372,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Portable JSON · settings only · restore asks for confirmation · never touches game IWADs, mods, saves, artwork or shortcuts.",
+                        "Portable JSON · Global defaults only · restore asks for confirmation · never changes profiles, game IWADs, mods, saves, artwork or shortcuts.",
                     )
                     .font(theme::body(11.8))
                     .color(TEXT_FAINT),
@@ -455,7 +383,7 @@ impl WadlockApp {
             widgets::inset_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
-                    RichText::new("OTHER BACKUPS LIVE ON EACH PROFILE")
+                    RichText::new("OTHER BACKUPS LIVE IN EACH PROFILE'S BACKUP/RESTORE TAB")
                         .font(theme::semibold(10.5))
                         .color(TEXT_FAINT),
                 );
@@ -463,24 +391,21 @@ impl WadlockApp {
                 backup_annotation_row(
                     ui,
                     "Save-game backup (ZIP):",
-                    "Profile → Launch & desktop → Config & saves. Back up saves… writes only this profile's saves folder to a portable ZIP; Restore saves… or Restore latest snapshot restores it after confirmation, with automatic snapshots keeping up to 8 safety copies. Settings, game IWADs and mods are not included.",
+                    "Profile → Backup/Restore → Save-game backup. Back up saves… writes only this profile's saves folder to a portable ZIP; Restore saves… or Restore latest snapshot replaces the saves after confirmation and snapshots the current saves first. Automatic snapshots keep up to 8 safety copies before loadout changes and restores. Settings, game IWADs, mods and artwork are not included.",
                 );
                 ui.add_space(5.0);
                 backup_annotation_row(
                     ui,
                     "Profile bundle (JSON):",
-                    "Profile → Launch & desktop → Copy & profile bundle. Export bundle… saves this profile's UZDoom settings, launch options, tags and desktop-shortcut preference; Import bundle… applies them to another profile after confirmation. Saves, game IWADs, mod files and artwork are not included.",
+                    "Profile → Backup/Restore → Profile bundle. Export bundle… saves this profile's configuration — UZDoom options, cvar/mod-option overrides, keymaps, launch options, tags and desktop-shortcut preference; Import bundle… applies it to an existing profile after confirmation. Saves, game IWADs, mod files and artwork are not included.",
                 );
             });
         });
-        if chosen != selected {
-            self.ui.backup_scope = chosen.clone();
-        }
         if backup_clicked {
-            self.start_backup_settings_dialog(chosen.clone());
+            self.start_backup_settings_dialog();
         }
         if restore_clicked {
-            self.start_restore_settings_dialog(chosen);
+            self.start_restore_settings_dialog();
         }
     }
 }
@@ -488,9 +413,9 @@ impl WadlockApp {
 fn backup_action_tile(ui: &mut Ui, width: f32, backup: bool, clicked: &mut bool) {
     let (title, desc, button_label, icon, icon_color, fill, border) = if backup {
         (
-            "Save settings backup",
-            "Write this scope’s UZDoom options, cvar/mod-option overrides and key bindings to a JSON file.",
-            "Back up settings…",
+            "Save Global defaults backup",
+            "Write Global defaults to JSON: UZDoom options, cvar/mod-option overrides and key bindings shared by inheriting profiles.",
+            "Back up Global defaults…",
             Icon::Backup,
             ACCENT,
             CARD_HOVER,
@@ -498,9 +423,9 @@ fn backup_action_tile(ui: &mut Ui, width: f32, backup: bool, clicked: &mut bool)
         )
     } else {
         (
-            "Restore settings backup",
-            "Replace only this scope’s WADlock settings from a JSON backup after confirmation.",
-            "Restore settings…",
+            "Restore Global defaults backup",
+            "Replace only Global defaults from a JSON backup after confirmation. Profiles keep their own overrides and files.",
+            "Restore Global defaults…",
             Icon::Restore,
             TEXT,
             INPUT,

@@ -16,7 +16,7 @@ use eframe::egui::{
     Panel, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use wadlock_core::artwork::ProfileArtwork;
-use wadlock_core::backup::{self, SettingsBackup, SettingsScope};
+use wadlock_core::backup::{self, SettingsBackup};
 use wadlock_core::catalog::{IniValues, WadCvar};
 use wadlock_core::compat::{self, CompatibilityReport};
 use wadlock_core::desktop;
@@ -87,15 +87,17 @@ pub enum View {
 pub enum DetailTab {
     Loadout,
     Launch,
+    Backups,
     Keymap,
     Options,
     Artwork,
 }
 
 impl DetailTab {
-    pub const ALL: [DetailTab; 5] = [
+    pub const ALL: [DetailTab; 6] = [
         DetailTab::Loadout,
         DetailTab::Launch,
+        DetailTab::Backups,
         DetailTab::Keymap,
         DetailTab::Options,
         DetailTab::Artwork,
@@ -104,6 +106,7 @@ impl DetailTab {
         match self {
             Self::Loadout => "Loadout",
             Self::Launch => "Launch & desktop",
+            Self::Backups => "Backup/Restore",
             Self::Keymap => "Keymap",
             Self::Options => "All options",
             Self::Artwork => "Artwork",
@@ -113,6 +116,7 @@ impl DetailTab {
         match self {
             Self::Loadout => Icon::Library,
             Self::Launch => Icon::Desktop,
+            Self::Backups => Icon::Backup,
             Self::Keymap => Icon::Keyboard,
             Self::Options => Icon::Options,
             Self::Artwork => Icon::Picture,
@@ -154,7 +158,6 @@ pub enum ModalState {
         body: String,
     },
     RestoreSettings {
-        scope: SettingsScope,
         backup: Box<SettingsBackup>,
         path: PathBuf,
     },
@@ -289,8 +292,6 @@ pub struct UiState {
     pub create: CreateDraft,
     pub onboarding: OnboardingState,
     pub options: OptionsUiState,
-    /// Scope selected in WADlock settings → Backup & restore settings.
-    pub backup_scope: SettingsScope,
     /// Cached launch command preview for one profile (`Ok(command)` or error).
     pub launch_preview: Option<(String, Result<String, String>)>,
     /// Filter text in the profile Loadout's lump-winner inspector.
@@ -314,7 +315,6 @@ impl Default for UiState {
             create: CreateDraft::default(),
             onboarding: OnboardingState::default(),
             options: OptionsUiState::default(),
-            backup_scope: SettingsScope::Global,
             launch_preview: None,
             lump_filter: String::new(),
             mods_search: String::new(),
@@ -2531,23 +2531,20 @@ impl WadlockApp {
 
     // ── Settings backup & restore ─────────────────────────────────────────
 
-    pub(crate) fn start_backup_settings_dialog(&mut self, scope: SettingsScope) {
-        let backup = match backup::create_backup(&self.state, &scope) {
+    pub(crate) fn start_backup_settings_dialog(&mut self) {
+        let backup = match backup::create_backup(&self.state) {
             Ok(backup) => backup,
             Err(err) => {
-                self.alert("Couldn't back up settings", format!("{err:#}"));
+                self.alert("Couldn't back up Global defaults", format!("{err:#}"));
                 return;
             }
         };
-        let target = backup::scope_label(&self.state, &scope);
-        let file_name = backup::suggested_file_name(&self.state, &scope);
+        let file_name = backup::suggested_file_name();
         let summary = backup::settings_summary(&backup.settings);
-        let dialog_title = format!("Back up {target} settings");
-        let toast_target = target.clone();
         self.start_dialog(move || {
             let path = rfd::FileDialog::new()
-                .set_title(dialog_title)
-                .add_filter("WADlock settings backup", &["json"])
+                .set_title("Back up Global defaults")
+                .add_filter("WADlock Global defaults backup", &["json"])
                 .set_file_name(file_name)
                 .save_file();
             move |app: &mut WadlockApp| {
@@ -2555,11 +2552,11 @@ impl WadlockApp {
                     let path = backup::with_json_extension(&path);
                     match backup::write_backup(&path, &backup) {
                         Ok(()) => app.toast_success(format!(
-                            "Backed up {toast_target} settings ({summary}) to {}",
+                            "Backed up Global defaults ({summary}) to {}",
                             path.display()
                         )),
                         Err(err) => {
-                            app.alert("Couldn't save backup", format!("{err:#}"));
+                            app.alert("Couldn't save Global defaults backup", format!("{err:#}"));
                         }
                     }
                 }
@@ -2567,26 +2564,23 @@ impl WadlockApp {
         });
     }
 
-    pub(crate) fn start_restore_settings_dialog(&mut self, scope: SettingsScope) {
-        let target = backup::scope_label(&self.state, &scope);
-        let dialog_title = format!("Restore settings into {target}");
-        self.start_dialog(move || {
+    pub(crate) fn start_restore_settings_dialog(&mut self) {
+        self.start_dialog(|| {
             let path = rfd::FileDialog::new()
-                .set_title(dialog_title)
-                .add_filter("WADlock settings backup", &["json"])
+                .set_title("Restore Global defaults from a backup")
+                .add_filter("WADlock Global defaults backup", &["json"])
                 .pick_file();
             move |app: &mut WadlockApp| {
                 if let Some(path) = path {
                     match backup::read_backup(&path) {
                         Ok(backup) => {
                             app.ui.modal = Some(ModalState::RestoreSettings {
-                                scope,
                                 backup: Box::new(backup),
                                 path,
                             });
                         }
                         Err(err) => {
-                            app.alert("Couldn't restore settings", format!("{err:#}"));
+                            app.alert("Couldn't restore Global defaults", format!("{err:#}"));
                         }
                     }
                 }
@@ -2594,13 +2588,8 @@ impl WadlockApp {
         });
     }
 
-    fn restore_settings_execute(
-        &mut self,
-        scope: SettingsScope,
-        backup: SettingsBackup,
-        path: PathBuf,
-    ) {
-        match backup::restore_backup(&mut self.state, &self.paths, &scope, &backup) {
+    fn restore_settings_execute(&mut self, backup: SettingsBackup, path: PathBuf) {
+        match backup::restore_backup(&mut self.state, &self.paths, &backup) {
             Ok(label) => {
                 let file = path
                     .file_name()
@@ -2608,10 +2597,10 @@ impl WadlockApp {
                     .unwrap_or("backup");
                 self.dirty();
                 self.save_now();
-                self.toast_success(format!("Restored settings for {label} from {file}."));
+                self.toast_success(format!("Restored {label} from {file}."));
             }
             Err(err) => {
-                self.alert("Couldn't restore settings", format!("{err:#}"));
+                self.alert("Couldn't restore Global defaults", format!("{err:#}"));
             }
         }
     }
@@ -3810,12 +3799,6 @@ impl WadlockApp {
         let Some(modal) = self.ui.modal.clone() else {
             return;
         };
-        let restore_target_label = match &modal {
-            ModalState::RestoreSettings { scope, .. } => {
-                Some(backup::scope_label(&self.state, scope))
-            }
-            _ => None,
-        };
         let mut decision: Option<bool> = None;
         let response = egui::Modal::new(Id::unique("wadlock-modal"))
             .frame(
@@ -3841,8 +3824,7 @@ impl WadlockApp {
                             }
                         });
                     }
-                    ModalState::RestoreSettings { backup, path, .. } => {
-                        let target = restore_target_label.as_deref().unwrap_or("this scope");
+                    ModalState::RestoreSettings { backup, path } => {
                         let source = backup::source_label(backup.source.as_ref());
                         let created = if backup.created_at == 0 {
                             "unknown time".to_string()
@@ -3854,7 +3836,7 @@ impl WadlockApp {
                             .and_then(|name| name.to_str())
                             .unwrap_or("backup");
                         ui.label(
-                            RichText::new("Restore settings?")
+                            RichText::new("Restore Global defaults?")
                                 .font(theme::display(23.0))
                                 .color(TEXT),
                         );
@@ -3862,7 +3844,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(format!(
-                                    "Replace the settings for \u{201c}{target}\u{201d} with the backup from \u{201c}{source}\u{201d}?"
+                                    "Replace the Global defaults with the backup from \u{201c}{source}\u{201d}?"
                                 ))
                                 .font(theme::body(14.0))
                                 .color(TEXT_MUTED),
@@ -3887,7 +3869,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(
-                                    "Only WADlock settings for the selected scope are replaced. Mod and WAD files, profiles, artwork and desktop shortcuts stay untouched.",
+                                    "Only Global defaults (global UZDoom options, overrides and key bindings) are replaced. Profiles keep their own overrides, launch options, tags, saves and shortcuts; profiles that inherit Global settings will use the restored defaults. Game IWADs, mod files, artwork and saves stay untouched.",
                                 )
                                 .font(theme::body(13.0))
                                 .color(TEXT_MUTED),
@@ -3897,7 +3879,10 @@ impl WadlockApp {
                         ui.add_space(16.0);
                         ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
-                                .add(Btn::primary("Restore settings").icon(Icon::Restore))
+                                .add(
+                                    Btn::primary("Restore Global defaults")
+                                        .icon(Icon::Restore),
+                                )
                                 .clicked()
                             {
                                 decision = Some(true);
@@ -4238,11 +4223,9 @@ impl WadlockApp {
                         }
                     }
                     ModalState::Alert { .. } => {}
-                    ModalState::RestoreSettings {
-                        scope,
-                        backup,
-                        path,
-                    } => self.restore_settings_execute(scope, *backup, path),
+                    ModalState::RestoreSettings { backup, path } => {
+                        self.restore_settings_execute(*backup, path)
+                    }
                     ModalState::RestoreSaves {
                         profile_id, path, ..
                     } => self.restore_saves_execute(&profile_id, path),

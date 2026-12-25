@@ -1,10 +1,12 @@
-//! Portable backup and restore of WADlock settings.
+//! Portable backup and restore of WADlock Global defaults.
 //!
-//! A backup is a small JSON file containing the selected scope's
-//! [`GameSettings`]: curated fields, generic option overrides and layered key
-//! bindings. `Global defaults` and individual profiles are addressed by
-//! [`SettingsScope`]. Restoring replaces only that scope's settings; WADs, mods,
-//! artwork, launch options and desktop shortcuts are never touched.
+//! A settings backup is a small JSON file containing the Global defaults
+//! [`GameSettings`]: curated fields, generic option overrides and global key
+//! bindings. Profiles use separate profile bundles and save-game ZIPs (see the
+//! profile Backup/Restore tab). Restoring replaces only Global defaults; WADs,
+//! mods, profiles, saves, artwork, launch options and desktop shortcuts are
+//! never touched. Older profile-sourced backup files remain readable and are
+//! applied to Global defaults after confirmation.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -30,14 +32,6 @@ pub const PROFILE_BUNDLE_VERSION: u32 = 1;
 const MAX_PROFILE_BUNDLE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_BUNDLE_TAGS: usize = 16;
 const MAX_BUNDLE_TAG_CHARS: usize = 32;
-
-/// Which settings scope is currently selected in WADlock settings.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum SettingsScope {
-    #[default]
-    Global,
-    Profile(String),
-}
 
 /// The scope a backup was originally created from (informational metadata for
 /// the restore confirmation; restoring into another scope is allowed).
@@ -85,18 +79,6 @@ pub struct ProfileBundle {
     pub desktop_enabled: bool,
 }
 
-/// Display label for a target or selected scope. Falls back gracefully if a
-/// previously selected profile has been removed.
-pub fn scope_label(state: &AppState, scope: &SettingsScope) -> String {
-    match scope {
-        SettingsScope::Global => "Global defaults".to_string(),
-        SettingsScope::Profile(id) => state
-            .profile(id)
-            .map(|profile| profile.title.clone())
-            .unwrap_or_else(|| "Missing profile".to_string()),
-    }
-}
-
 /// Display label for the scope recorded in a backup file.
 pub fn source_label(source: Option<&BackupSource>) -> String {
     match source {
@@ -130,16 +112,9 @@ pub fn settings_summary(settings: &GameSettings) -> String {
     }
 }
 
-/// Default filename offered in the save dialog for a scope.
-pub fn suggested_file_name(state: &AppState, scope: &SettingsScope) -> String {
-    let slug = match scope {
-        SettingsScope::Global => "global-defaults".to_string(),
-        SettingsScope::Profile(id) => state
-            .profile(id)
-            .map(|profile| slugify(&profile.title))
-            .unwrap_or_else(|| "profile".to_string()),
-    };
-    format!("wadlock-{slug}-settings-backup.json")
+/// Default filename offered in the Global defaults save dialog.
+pub fn suggested_file_name() -> String {
+    "wadlock-global-defaults-settings-backup.json".to_string()
 }
 
 /// Append `.json` if the chosen path has no extension.
@@ -170,26 +145,9 @@ fn normalize_settings(mut settings: GameSettings) -> GameSettings {
     settings
 }
 
-/// Build a validated backup of the selected scope.
-pub fn create_backup(state: &AppState, scope: &SettingsScope) -> Result<SettingsBackup> {
-    let (settings, source) = match scope {
-        SettingsScope::Global => (
-            normalize_settings(state.global_settings.clone()),
-            BackupSource::Global,
-        ),
-        SettingsScope::Profile(id) => {
-            let profile = state
-                .profile(id)
-                .with_context(|| "The selected profile no longer exists.")?;
-            (
-                normalize_settings(profile.settings.clone()),
-                BackupSource::Profile {
-                    id: profile.id.clone(),
-                    title: profile.title.clone(),
-                },
-            )
-        }
-    };
+/// Build a validated backup of the Global defaults.
+pub fn create_backup(state: &AppState) -> Result<SettingsBackup> {
+    let settings = normalize_settings(state.global_settings.clone());
     let errors = settings::validate_settings(&settings);
     if let Some(first) = errors.first() {
         bail!("Cannot back up these settings: {first}");
@@ -199,7 +157,7 @@ pub fn create_backup(state: &AppState, scope: &SettingsScope) -> Result<Settings
         format_version: BACKUP_VERSION,
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         created_at: now_unix(),
-        source: Some(source),
+        source: Some(BackupSource::Global),
         settings,
     })
 }
@@ -529,13 +487,13 @@ fn explicit_set(settings: &GameSettings) -> BTreeSet<String> {
     sync::explicit_cvars(settings).into_iter().collect()
 }
 
-/// Replace the selected scope with the backup's settings. Returns the target's
-/// display label. Runtime configs of affected profiles have stale custom cvars
-/// removed so a restored setting can fall back to the Global/vanilla baseline.
+/// Replace Global defaults with the backup's settings. Older profile-sourced
+/// backups are accepted and applied to Global defaults too. Runtime configs of
+/// affected profiles have stale custom cvars removed so restored settings can
+/// fall back to the new Global/vanilla baseline. Returns the target label.
 pub fn restore_backup(
     state: &mut AppState,
     paths: &AppPaths,
-    scope: &SettingsScope,
     backup: &SettingsBackup,
 ) -> Result<String> {
     let new_settings = normalize_settings(backup.settings.clone());
@@ -545,45 +503,34 @@ pub fn restore_backup(
     };
     validate_backup(&normalized)?;
 
-    match scope {
-        SettingsScope::Global => {
-            let old_cvars = explicit_set(&state.global_settings);
-            let new_cvars = explicit_set(&new_settings);
-            let removed: Vec<String> = old_cvars.difference(&new_cvars).cloned().collect();
-            if !removed.is_empty() {
-                let mut clears = Vec::new();
-                for profile in &state.profiles {
-                    if !profile.inherit_global_settings {
-                        continue;
-                    }
-                    let profile_cvars = explicit_set(&profile.settings);
-                    let prefix = profile_prefix(state, profile);
-                    for cvar in &removed {
-                        if !profile_cvars.contains(cvar) {
-                            clears.push((profile.id.clone(), prefix.clone(), cvar.clone()));
-                        }
-                    }
-                }
-                for (id, prefix, cvar) in clears {
-                    sync::clear_runtime_cvar(
-                        &paths.profile_runtime_config(&id),
-                        &paths.profile_snapshot(&id),
-                        &prefix,
-                        &cvar,
-                    );
+    let old_cvars = explicit_set(&state.global_settings);
+    let new_cvars = explicit_set(&new_settings);
+    let removed: Vec<String> = old_cvars.difference(&new_cvars).cloned().collect();
+    if !removed.is_empty() {
+        let mut clears = Vec::new();
+        for profile in &state.profiles {
+            if !profile.inherit_global_settings {
+                continue;
+            }
+            let profile_cvars = explicit_set(&profile.settings);
+            let prefix = profile_prefix(state, profile);
+            for cvar in &removed {
+                if !profile_cvars.contains(cvar) {
+                    clears.push((profile.id.clone(), prefix.clone(), cvar.clone()));
                 }
             }
-            state.global_settings = new_settings;
-            Ok("Global defaults".to_string())
         }
-        SettingsScope::Profile(profile_id) => {
-            apply_profile_settings(state, paths, profile_id, new_settings)?;
-            Ok(state
-                .profile(profile_id)
-                .map(|profile| profile.title.clone())
-                .unwrap_or_else(|| "Profile".to_string()))
+        for (id, prefix, cvar) in clears {
+            sync::clear_runtime_cvar(
+                &paths.profile_runtime_config(&id),
+                &paths.profile_snapshot(&id),
+                &prefix,
+                &cvar,
+            );
         }
     }
+    state.global_settings = new_settings;
+    Ok("Global defaults".to_string())
 }
 
 #[cfg(test)]
@@ -646,7 +593,7 @@ mod tests {
             global_settings: sample_settings(),
             ..Default::default()
         };
-        let backup = create_backup(&state, &SettingsScope::Global).unwrap();
+        let backup = create_backup(&state).unwrap();
         let path = dir.path().join("global.json");
         write_backup(&path, &backup).unwrap();
         let read = read_backup(&path).unwrap();
@@ -670,7 +617,7 @@ mod tests {
         let overridden_runtime = paths.profile_runtime_config("o");
         std::fs::create_dir_all(overridden_runtime.parent().unwrap()).unwrap();
         std::fs::write(&overridden_runtime, "[Doom.Player]\nmy_global_old=9\n").unwrap();
-        let label = restore_backup(&mut state, &paths, &SettingsScope::Global, &read).unwrap();
+        let label = restore_backup(&mut state, &paths, &read).unwrap();
         assert_eq!(label, "Global defaults");
         assert_eq!(state.global_settings, backup.settings);
         assert!(
@@ -691,7 +638,7 @@ mod tests {
     }
 
     #[test]
-    fn profile_restore_is_isolated_and_clears_markers_and_stale_runtime_cvar() {
+    fn legacy_profile_source_backup_restores_into_global_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::with_root(dir.path());
         paths.ensure().unwrap();
@@ -702,55 +649,46 @@ mod tests {
             },
             ..Default::default()
         };
-        let mut source = test_profile("src", "Source Profile");
-        source.settings = sample_settings();
-        let mut target = test_profile("dst", "Target Profile");
+        let mut target = test_profile("dst", "Existing Profile");
         target
             .settings
             .overrides
             .insert("my_custom".to_string(), "1".to_string());
-        target.ingame_cvars.insert("my_custom".to_string());
-        target.ingame_bindings.insert("bindings:f".to_string());
-        state.profiles = vec![source, target];
+        state.profiles = vec![target];
 
-        let backup = create_backup(&state, &SettingsScope::Profile("src".into())).unwrap();
+        // A backup created by an older WADlock from a profile that does not
+        // exist here is still readable and applies to Global defaults.
+        let backup = SettingsBackup {
+            format: BACKUP_FORMAT.to_string(),
+            format_version: BACKUP_VERSION,
+            app_version: String::new(),
+            created_at: 1,
+            source: Some(BackupSource::Profile {
+                id: "missing-source".into(),
+                title: "Source Profile".into(),
+            }),
+            settings: sample_settings(),
+        };
+        validate_backup(&backup).unwrap();
+        assert_eq!(source_label(backup.source.as_ref()), "Source Profile");
         assert_eq!(
-            backup.source,
-            Some(BackupSource::Profile {
-                id: "src".into(),
-                title: "Source Profile".into()
-            })
+            suggested_file_name(),
+            "wadlock-global-defaults-settings-backup.json"
         );
 
-        // Simulate a stale runtime config holding the removed custom cvar.
-        let runtime = paths.profile_runtime_config("dst");
-        std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
-        std::fs::write(&runtime, "[Doom.Player]\nmy_custom=1\n").unwrap();
-
-        let label = restore_backup(
-            &mut state,
-            &paths,
-            &SettingsScope::Profile("dst".into()),
-            &backup,
-        )
-        .unwrap();
-        assert_eq!(label, "Target Profile");
-        let dst = state.profile("dst").unwrap();
-        assert_eq!(dst.settings, backup.settings);
-        assert!(dst.ingame_cvars.is_empty());
-        assert!(dst.ingame_bindings.is_empty());
-        assert_eq!(state.profiles[0].settings, sample_settings());
-        assert_eq!(state.global_settings.fullscreen, Some(true));
-        let runtime_text = std::fs::read_to_string(&runtime).unwrap();
-        assert!(!runtime_text.contains("my_custom"));
-        assert!(
-            restore_backup(
-                &mut state,
-                &paths,
-                &SettingsScope::Profile("missing".into()),
-                &backup
-            )
-            .is_err()
+        let label = restore_backup(&mut state, &paths, &backup).unwrap();
+        assert_eq!(label, "Global defaults");
+        assert_eq!(state.global_settings, sample_settings());
+        // Existing profiles keep their own settings and files untouched.
+        assert_eq!(
+            state
+                .profile("dst")
+                .unwrap()
+                .settings
+                .overrides
+                .get("my_custom")
+                .map(String::as_str),
+            Some("1")
         );
     }
 
@@ -772,13 +710,10 @@ mod tests {
             name: " GL_Tonemap ".to_string(),
             value: " 2 ".to_string(),
         });
-        let backup = create_backup(
-            &AppState {
-                global_settings: settings,
-                ..Default::default()
-            },
-            &SettingsScope::Global,
-        )
+        let backup = create_backup(&AppState {
+            global_settings: settings,
+            ..Default::default()
+        })
         .unwrap();
         let mut value = serde_json::to_value(&backup).unwrap();
         value["settings"]["extra_cvars"] = serde_json::json!([
