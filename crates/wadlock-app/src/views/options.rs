@@ -1601,13 +1601,7 @@ fn option_control(
                     Some(v) => truncate(&choice_label(def, v), 38),
                     None => baseline
                         .as_deref()
-                        .map(|b| {
-                            format!(
-                                "{}  ·  {}",
-                                baseline_word,
-                                truncate(&choice_label(def, b), 28)
-                            )
-                        })
+                        .map(|b| baseline_combo_text(baseline_word, &choice_label(def, b)))
                         .unwrap_or_else(|| baseline_word.to_string()),
                 };
                 ComboBox::from_id_salt(("opt-enum", def.cvar.as_str()))
@@ -1619,11 +1613,7 @@ fn option_control(
                     .width(combo_w)
                     .show_ui(ui, |ui| {
                         let reset_label = match baseline.as_deref() {
-                            Some(b) => format!(
-                                "{}  ·  {}",
-                                baseline_word,
-                                truncate(&choice_label(def, b), 34)
-                            ),
+                            Some(b) => baseline_combo_text(baseline_word, &choice_label(def, b)),
                             None => baseline_word.to_string(),
                         };
                         if ui
@@ -1640,10 +1630,12 @@ fn option_control(
                             let selected = current
                                 .as_deref()
                                 .is_some_and(|v| catalog::values_equivalent(v, choice_value));
+                            let display_label = choice_option_label(choice_value, label);
                             if ui
                                 .selectable_label(
                                     selected,
-                                    RichText::new(truncate(label, 46)).font(theme::body(13.0)),
+                                    RichText::new(truncate(&display_label, 46))
+                                        .font(theme::body(13.0)),
                                 )
                                 .clicked()
                                 && !selected
@@ -1707,13 +1699,14 @@ fn option_control(
         OptionKind::Text => {
             let desired = (width - 42.0).clamp(150.0, 246.0);
             let baseline_text = baseline.as_deref().unwrap_or("");
+            let baseline_shown = display_value(baseline_text, Some(def));
             let text_id = ui.make_persistent_id(("text-option", def.cvar.as_str()));
             let (text, resp) = option_text_edit(
                 ui,
                 text_id,
                 current.as_deref(),
                 baseline_word,
-                baseline_text,
+                &baseline_shown,
                 desired,
             );
             if resp.changed() {
@@ -1819,19 +1812,49 @@ fn number_range(def: &OptionDef, managed: Option<ManagedField>) -> (f64, f64, f6
     (min, max, step, decimals)
 }
 
+/// Choice labels that collide with WADlock's own baseline/layer words become
+/// ambiguous when paired with a baseline (`Default: Default`, `Global: Global`).
+/// Keep the UZDoom label but include the real cvar value in parentheses.
+fn is_reserved_choice_label(label: &str) -> bool {
+    matches!(
+        label.trim().to_ascii_lowercase().as_str(),
+        "default" | "global" | "config" | "uzdoom default" | "mod default" | "engine default"
+    )
+}
+
+fn choice_option_label(value: &str, label: &str) -> String {
+    let label = label.trim();
+    let value = value.trim();
+    if is_reserved_choice_label(label) {
+        let shown = if value.is_empty() { "(empty)" } else { value };
+        format!("{label} ({shown})")
+    } else {
+        label.to_string()
+    }
+}
+
 fn choice_label(def: &OptionDef, raw: &str) -> String {
     let raw = raw.trim();
-    if let Some((_, label)) = def.choices.iter().find(|(value, _)| value == raw) {
-        return label.clone();
+    if let Some((value, label)) = def.choices.iter().find(|(value, _)| value == raw) {
+        return choice_option_label(value, label);
     }
-    if let Some((_, label)) = def
+    if let Some((value, label)) = def
         .choices
         .iter()
         .find(|(value, _)| catalog::values_equivalent(value, raw))
     {
-        return label.clone();
+        return choice_option_label(value, label);
     }
     raw.to_string()
+}
+
+/// Fit a baseline prefix and a choice label into the combo column. A longer
+/// baseline word (`UZDoom default`) leaves fewer characters for the label so
+/// the selected value stays inside the control instead of clipping.
+fn baseline_combo_text(baseline_word: &str, choice: &str) -> String {
+    let prefix = format!("{baseline_word}  ·  ");
+    let room = 40usize.saturating_sub(prefix.chars().count()).max(10);
+    format!("{prefix}{}", truncate(choice, room))
 }
 
 fn capitalize_first(text: &str) -> String {
@@ -1937,29 +1960,27 @@ fn mod_option_modified(scope: &OptionsScope, def: &ModOptionDef) -> bool {
 
 fn mod_choice_label(def: &ModOptionDef, raw: &str) -> String {
     let raw = raw.trim();
-    if let Some((_, label)) = def.choices.iter().find(|(value, _)| value == raw) {
-        return label.clone();
+    if let Some((value, label)) = def.choices.iter().find(|(value, _)| value == raw) {
+        return choice_option_label(value, label);
     }
-    if let Some((_, label)) = def
+    if let Some((value, label)) = def
         .choices
         .iter()
         .find(|(value, _)| catalog::values_equivalent(value, raw))
     {
-        return label.clone();
+        return choice_option_label(value, label);
     }
     raw.to_string()
 }
 
 fn mod_display_value(def: &ModOptionDef, raw: &str) -> String {
+    if raw.is_empty() {
+        return "(empty)".to_string();
+    }
     match def.kind {
         OptionKind::Enum => mod_choice_label(def, raw),
-        _ => {
-            if raw.is_empty() {
-                "(empty)".to_string()
-            } else {
-                raw.to_string()
-            }
-        }
+        OptionKind::Text => format!("\"{raw}\""),
+        _ => raw.to_string(),
     }
 }
 
@@ -2514,11 +2535,7 @@ fn mod_value_control(
                 let combo_w = (width - 42.0).clamp(170.0, 250.0);
                 let selected_text = match current {
                     Some(v) => truncate(&mod_choice_label(def, v), 38),
-                    None => format!(
-                        "{}  ·  {}",
-                        baseline_word,
-                        truncate(&mod_choice_label(def, baseline), 28)
-                    ),
+                    None => baseline_combo_text(baseline_word, &mod_choice_label(def, baseline)),
                 };
                 ComboBox::from_id_salt(("mod-enum", def.cvar.as_str(), def.flag_bit))
                     .selected_text(
@@ -2528,11 +2545,8 @@ fn mod_value_control(
                     )
                     .width(combo_w)
                     .show_ui(ui, |ui| {
-                        let reset_label = format!(
-                            "{}  ·  {}",
-                            baseline_word,
-                            truncate(&mod_choice_label(def, baseline), 34)
-                        );
+                        let reset_label =
+                            baseline_combo_text(baseline_word, &mod_choice_label(def, baseline));
                         if ui
                             .selectable_label(
                                 current.is_none(),
@@ -2546,10 +2560,12 @@ fn mod_value_control(
                         for (choice_value, label) in &def.choices {
                             let selected = current
                                 .is_some_and(|v| catalog::values_equivalent(v, choice_value));
+                            let display_label = choice_option_label(choice_value, label);
                             if ui
                                 .selectable_label(
                                     selected,
-                                    RichText::new(truncate(label, 46)).font(theme::body(13.0)),
+                                    RichText::new(truncate(&display_label, 46))
+                                        .font(theme::body(13.0)),
                                 )
                                 .clicked()
                                 && !selected
@@ -2615,8 +2631,15 @@ fn mod_value_control(
             let desired = (width - 42.0).clamp(150.0, 246.0);
             let text_id =
                 ui.make_persistent_id(("mod-text-option", def.cvar.as_str(), def.flag_bit));
-            let (text, resp) =
-                option_text_edit(ui, text_id, current, baseline_word, baseline, desired);
+            let baseline_shown = mod_display_value(def, baseline);
+            let (text, resp) = option_text_edit(
+                ui,
+                text_id,
+                current,
+                baseline_word,
+                &baseline_shown,
+                desired,
+            );
             if resp.changed() {
                 let trimmed = text.trim();
                 if trimmed.is_empty() {
@@ -3396,7 +3419,8 @@ fn baseline_label(_scope: &OptionsScope, source: BaselineSource) -> &'static str
     match source {
         BaselineSource::InheritedGlobal => "Global",
         BaselineSource::SavedConfig => "Config",
-        BaselineSource::EngineDefault | BaselineSource::ModDefault => "Default",
+        BaselineSource::EngineDefault => "UZDoom default",
+        BaselineSource::ModDefault => "Mod default",
     }
 }
 
@@ -3410,13 +3434,7 @@ struct ProfileValue {
 }
 
 fn engine_default(def: Option<&OptionDef>) -> Option<String> {
-    def.and_then(|d| {
-        if d.default.is_empty() {
-            None
-        } else {
-            Some(d.default.clone())
-        }
-    })
+    def.map(|d| d.default.clone())
 }
 
 /// The profile's own explicit value (WADlock managed option, including
@@ -3485,10 +3503,12 @@ fn display_value(raw: &str, def: Option<&OptionDef>) -> String {
     if raw.is_empty() {
         return "(empty)".to_string();
     }
-    if let Some(def) = def
-        && def.kind == OptionKind::Enum
-    {
-        return choice_label(def, raw);
+    if let Some(def) = def {
+        match def.kind {
+            OptionKind::Enum => return choice_label(def, raw),
+            OptionKind::Text => return format!("\"{raw}\""),
+            _ => {}
+        }
     }
     raw.to_string()
 }
@@ -3499,7 +3519,7 @@ fn format_reset_note(label: &str, def: Option<&OptionDef>, baseline: &Option<Str
             let displayed = display_value(raw, def);
             format!("{label}: {}", truncate(&displayed, 34))
         }
-        None => format!("{label}: engine value"),
+        None => format!("{label}: value not recorded"),
     }
 }
 
@@ -5063,7 +5083,7 @@ mod tests {
         profile.ini = Arc::new(IniValues::parse("[Doom.Player]\nfov=105\n"));
         let (value, source) = baseline_info(&profile, "fov", Some(fov), None);
         assert_eq!(value.as_deref(), Some("90"));
-        assert_eq!(baseline_label(&profile, source), "Default");
+        assert_eq!(baseline_label(&profile, source), "UZDoom default");
         assert!(profile_value_info(&profile, "fov", Some(fov), None).is_none());
 
         // Global defaults provide the baseline when inherited.
@@ -5204,9 +5224,10 @@ mod tests {
                 def.default,
                 def.choices
             );
+            let (matched_value, matched_label) = matched.unwrap();
             assert_eq!(
                 display_value(&def.default, Some(def)),
-                matched.unwrap().1,
+                choice_option_label(matched_value, matched_label),
                 "{} default display",
                 def.cvar
             );
@@ -5223,6 +5244,124 @@ mod tests {
         assert_eq!(display_value("true", Some(rocket)), "Additive");
         let crop = cat.option("vid_cropaspect").unwrap();
         assert_eq!(display_value("false", Some(crop)), "Stretch");
+    }
+
+    #[test]
+    fn every_catalog_default_and_choice_label_is_unambiguous() {
+        let cat = catalog::catalog();
+        for def in &cat.options {
+            let shown = display_value(&def.default, Some(def));
+            assert!(
+                !matches!(
+                    shown.trim().to_ascii_lowercase().as_str(),
+                    "default" | "global" | "config" | "uzdoom default" | "mod default"
+                ),
+                "{} default displays ambiguously as {shown:?}",
+                def.cvar
+            );
+            let note = format_reset_note("UZDoom default", Some(def), &Some(def.default.clone()));
+            assert!(
+                !matches!(
+                    note.to_ascii_lowercase().as_str(),
+                    "uzdoom default: default" | "uzdoom default: global"
+                ),
+                "{} note is ambiguous: {note}",
+                def.cvar
+            );
+            if def.kind == OptionKind::Enum {
+                let mut seen = std::collections::BTreeSet::new();
+                for (value, label) in &def.choices {
+                    let display = choice_label(def, value);
+                    let lower = display.trim().to_ascii_lowercase();
+                    assert!(
+                        !matches!(
+                            lower.as_str(),
+                            "default" | "global" | "config" | "uzdoom default" | "mod default"
+                        ),
+                        "{} choice {value:?} displays ambiguously as {display:?}",
+                        def.cvar
+                    );
+                    assert!(
+                        seen.insert(lower.clone()),
+                        "{} has duplicate display choice {display:?}",
+                        def.cvar
+                    );
+                    if is_reserved_choice_label(label) {
+                        assert!(
+                            display.contains(value),
+                            "{} reserved choice {label:?} must include raw value {value:?}, got {display:?}",
+                            def.cvar
+                        );
+                    }
+                }
+            }
+        }
+
+        // Literal text defaults are quoted so `Default` reads as a value.
+        let device = cat.option("snd_aldevice").unwrap();
+        assert_eq!(display_value("Default", Some(device)), "\"Default\"");
+        assert_eq!(
+            format_reset_note("UZDoom default", Some(device), &Some("Default".into())),
+            "UZDoom default: \"Default\""
+        );
+        // Empty text defaults are explicit in Global and profile rows.
+        let midi = cat.option("midi_config").unwrap();
+        assert_eq!(
+            format_reset_note("UZDoom default", Some(midi), &Some(String::new())),
+            "UZDoom default: (empty)"
+        );
+
+        // Choices named after WADlock's own layers carry their real cvar value.
+        let jump = cat.option("sv_jump").unwrap();
+        assert_eq!(choice_label(jump, "0"), "Default (0)");
+        assert_eq!(display_value("0", Some(jump)), "Default (0)");
+        assert_eq!(
+            format_reset_note("UZDoom default", Some(jump), &Some("0".into())),
+            "UZDoom default: Default (0)"
+        );
+        let chat = cat.option("cl_showchat").unwrap();
+        assert_eq!(choice_label(chat, "2"), "Global (2)");
+        assert_eq!(
+            format_reset_note("UZDoom default", Some(chat), &Some("2".into())),
+            "UZDoom default: Global (2)"
+        );
+        let color = cat.option("msg0color").unwrap();
+        assert_eq!(choice_label(color, "11"), "Default (11)");
+        let reverb = cat.option("timidity_reverb").unwrap();
+        assert_eq!(choice_label(reverb, "2"), "Global (2)");
+
+        // Profile rows keep the disambiguated value with the inherited layer.
+        let mut global = GameSettings::default();
+        global
+            .overrides
+            .insert("timidity_reverb".into(), "2".into());
+        let profile = scope(Some(global));
+        let (raw, source) = baseline_info(&profile, "timidity_reverb", Some(reverb), None);
+        assert_eq!(raw.as_deref(), Some("2"));
+        assert_eq!(baseline_label(&profile, source), "Global");
+        assert_eq!(choice_label(reverb, raw.as_deref().unwrap()), "Global (2)");
+        let profile_default = scope(None);
+        let (raw, source) = baseline_info(&profile_default, "sv_jump", Some(jump), None);
+        assert_eq!(raw.as_deref(), Some("0"));
+        assert_eq!(baseline_label(&profile_default, source), "UZDoom default");
+        assert_eq!(choice_label(jump, raw.as_deref().unwrap()), "Default (0)");
+
+        assert_eq!(
+            baseline_label(&profile_default, BaselineSource::InheritedGlobal),
+            "Global"
+        );
+        assert_eq!(
+            baseline_label(&profile_default, BaselineSource::EngineDefault),
+            "UZDoom default"
+        );
+        assert_eq!(
+            baseline_label(&profile_default, BaselineSource::ModDefault),
+            "Mod default"
+        );
+        assert_eq!(
+            baseline_label(&profile_default, BaselineSource::SavedConfig),
+            "Config"
+        );
     }
 
     #[test]
@@ -5607,7 +5746,7 @@ mod mod_option_tests {
         def.default = "7".to_string();
         let (raw, source) = mod_baseline_info(&s, &def);
         assert_eq!(raw, "7");
-        assert_eq!(baseline_label(&s, source), "Default");
+        assert_eq!(baseline_label(&s, source), "Mod default");
         let mut global = GameSettings::default();
         global.overrides.insert("pb_cool".into(), "5".into());
         s.inherit_global = true;
@@ -5620,6 +5759,21 @@ mod mod_option_tests {
         let info = mod_profile_value_info(&s, &def).unwrap();
         assert_eq!(info.value, "9");
         assert!(info.in_game);
+
+        // Mod choices with reserved labels are disambiguated too.
+        let mut enum_def = mod_def("pb_mode", None);
+        enum_def.choices = vec![
+            ("0".into(), "Default".into()),
+            ("1".into(), "Off".into()),
+            ("2".into(), "Global".into()),
+        ];
+        enum_def.default = "0".into();
+        assert_eq!(mod_choice_label(&enum_def, "0"), "Default (0)");
+        assert_eq!(mod_choice_label(&enum_def, "2"), "Global (2)");
+        assert_eq!(
+            mod_baseline_note(&s, &enum_def, "0", BaselineSource::ModDefault),
+            "Mod default: Default (0)"
+        );
     }
 
     #[test]
