@@ -103,6 +103,7 @@ pub fn prepare_iwad(
         sha256,
         banner,
         icon,
+        artwork_version: ARTWORK_VERSION,
         added_at: now_unix(),
     })
 }
@@ -1488,6 +1489,7 @@ pub fn regenerate_iwad_art(state: &mut AppState, paths: &AppPaths, iwad_id: &str
     if let Some(iwad) = state.iwad_mut(iwad_id) {
         iwad.banner = Some(art.banner);
         iwad.icon = Some(art.icon);
+        iwad.artwork_version = ARTWORK_VERSION;
     }
     Ok(())
 }

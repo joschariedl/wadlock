@@ -30,6 +30,7 @@ fn add_iwad_create_profile_and_add_mod() {
     .unwrap();
     assert_eq!(iwad.name, "Freedoom: Phase 2");
     assert_eq!(iwad.game, GameFamily::Doom2);
+    assert_eq!(iwad.artwork_version, ARTWORK_VERSION);
 
     let profile = create_profile(
         &mut state,
@@ -54,6 +55,38 @@ fn add_iwad_create_profile_and_add_mod() {
     move_mod(&mut state, &paths, &id, 1, -1).unwrap();
     set_mod_enabled(&mut state, &paths, &id, 0, false).unwrap();
     assert!(!state.profile(&id).unwrap().mods[0].enabled);
+}
+
+#[test]
+fn stale_iwad_artwork_regenerates_at_current_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let iwad_path = dir.path().join("doom2.wad");
+    write_minimal_wad(&iwad_path, b"IWAD");
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &iwad_path,
+        IwadSource::Imported,
+        Some("Doom II"),
+        None,
+    )
+    .unwrap();
+    let banner = iwad.banner.clone().unwrap();
+    // Simulate artwork from the earlier 16:9 blurred-border renderer.
+    let stale = image::RgbaImage::from_pixel(1280, 720, image::Rgba([10, 20, 30, 255]));
+    stale.save(&banner).unwrap();
+    state.iwad_mut(&iwad.id).unwrap().artwork_version = 0;
+
+    regenerate_iwad_art(&mut state, &paths, &iwad.id).unwrap();
+    let updated = state.iwad(&iwad.id).unwrap();
+    assert_eq!(updated.artwork_version, ARTWORK_VERSION);
+    let regenerated = image::open(updated.banner.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        (regenerated.width(), regenerated.height()),
+        (crate::artwork::BANNER_W, crate::artwork::BANNER_H)
+    );
 }
 
 #[test]

@@ -3564,24 +3564,40 @@ impl WadlockApp {
     /// the first view paints so library cards immediately use clean 8:5
     /// title pictures.
     pub(crate) fn ensure_current_artwork(&mut self) {
-        let stale: Vec<String> = self
+        let version = wadlock_core::artwork::ARTWORK_VERSION;
+        let stale_profiles: Vec<String> = self
             .state
             .profiles
             .iter()
-            .filter(|profile| profile.artwork_version < wadlock_core::artwork::ARTWORK_VERSION)
+            .filter(|profile| profile.artwork_version < version)
             .map(|profile| profile.id.clone())
             .collect();
-        if stale.is_empty() {
+        let stale_iwads: Vec<(String, String)> = self
+            .state
+            .iwads
+            .iter()
+            .filter(|iwad| iwad.artwork_version < version)
+            .map(|iwad| (iwad.id.clone(), iwad.name.clone()))
+            .collect();
+        if stale_profiles.is_empty() && stale_iwads.is_empty() {
             return;
         }
-        for id in stale {
+        for id in stale_profiles {
             if let Err(err) =
                 library::ensure_profile_banner_choices(&mut self.state, &self.paths, &id)
             {
                 if let Some(profile) = self.state.profile_mut(&id) {
-                    profile.artwork_version = wadlock_core::artwork::ARTWORK_VERSION;
+                    profile.artwork_version = version;
                 }
                 self.toast_error(format!("Couldn't refresh profile artwork: {err:#}"));
+            }
+        }
+        for (id, name) in stale_iwads {
+            if let Err(err) = library::regenerate_iwad_art(&mut self.state, &self.paths, &id) {
+                if let Some(iwad) = self.state.iwad_mut(&id) {
+                    iwad.artwork_version = version;
+                }
+                self.toast_error(format!("Couldn't refresh artwork for {name}: {err:#}"));
             }
         }
         self.dirty();

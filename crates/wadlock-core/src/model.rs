@@ -184,6 +184,11 @@ pub struct Iwad {
     pub banner: Option<PathBuf>,
     #[serde(default)]
     pub icon: Option<PathBuf>,
+    /// Version of the rendered IWAD banner/icon output (see
+    /// `artwork::ARTWORK_VERSION`). Older IWAD artwork is regenerated once on
+    /// startup so stale letterboxed renders are replaced.
+    #[serde(default)]
+    pub artwork_version: u32,
     #[serde(default)]
     pub added_at: u64,
 }

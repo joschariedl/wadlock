@@ -1516,6 +1516,7 @@ mod tests {
             sha256: None,
             banner: None,
             icon: None,
+            artwork_version: 0,
             added_at: 0,
         });
         state
