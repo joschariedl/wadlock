@@ -9,8 +9,8 @@ use log::warn;
 use uuid::Uuid;
 
 use crate::artwork::{
-    ARTWORK_VERSION, ArtSource, auto_art_for_iwad, auto_art_for_profile, save_custom_banner,
-    save_custom_icon,
+    ARTWORK_VERSION, ArtSource, ProfileArtwork, auto_art_for_iwad, auto_art_for_profile,
+    save_custom_banner, save_custom_icon,
 };
 use crate::model::{
     AppState, GameFamily, Iwad, IwadSource, ModEntry, ModKind, Profile, ProfileSource,
@@ -52,10 +52,10 @@ pub fn friendly_iwad_name(path: &Path) -> String {
     }
 }
 
-/// Register an IWAD. `name`/`version` let catalog installs (Freedoom) provide
-/// exact labels; imports fall back to a filename-derived title.
-pub fn add_iwad(
-    state: &mut AppState,
+/// Inspect an IWAD, hash it and generate its automatic artwork without
+/// touching `AppState`. Safe to run on a background worker; install the result
+/// with [`add_prepared_iwad`].
+pub fn prepare_iwad(
     paths: &AppPaths,
     path: &Path,
     source: IwadSource,
@@ -65,12 +65,6 @@ pub fn add_iwad(
     paths.ensure()?;
     let canonical =
         fs::canonicalize(path).with_context(|| format!("Cannot access IWAD {}", path.display()))?;
-    if let Some(existing) = state.iwads.iter().find(|w| w.path == canonical) {
-        bail!(
-            "This IWAD is already in the library as '{}'.",
-            existing.name
-        );
-    }
     let info = inspect_iwad(&canonical)?;
     let size = fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
     let sha256 = hash_file(&canonical).ok();
@@ -98,7 +92,7 @@ pub fn add_iwad(
         }
     };
 
-    let iwad = Iwad {
+    Ok(Iwad {
         id,
         name: label,
         path: canonical,
@@ -110,12 +104,48 @@ pub fn add_iwad(
         banner,
         icon,
         added_at: now_unix(),
-    };
+    })
+}
+
+/// Register a prepared IWAD after rejecting duplicate canonical paths.
+pub fn add_prepared_iwad(state: &mut AppState, iwad: Iwad) -> Result<()> {
+    if let Some(existing) = state.iwads.iter().find(|w| w.path == iwad.path) {
+        bail!(
+            "This IWAD is already in the library as '{}'.",
+            existing.name
+        );
+    }
+    state.iwads.push(iwad);
+    Ok(())
+}
+
+/// Register an IWAD. `name`/`version` let catalog installs (Freedoom) provide
+/// exact labels; imports fall back to a filename-derived title.
+pub fn add_iwad(
+    state: &mut AppState,
+    paths: &AppPaths,
+    path: &Path,
+    source: IwadSource,
+    name: Option<&str>,
+    version: Option<&str>,
+) -> Result<Iwad> {
+    paths.ensure()?;
+    let canonical =
+        fs::canonicalize(path).with_context(|| format!("Cannot access IWAD {}", path.display()))?;
+    if let Some(existing) = state.iwads.iter().find(|w| w.path == canonical) {
+        bail!(
+            "This IWAD is already in the library as '{}'.",
+            existing.name
+        );
+    }
+    let iwad = prepare_iwad(paths, &canonical, source, name, version)?;
     state.iwads.push(iwad.clone());
     Ok(iwad)
 }
 
-fn build_mod_entry(path: &Path) -> Result<ModEntry> {
+/// Validate and hash one mod file. Safe to run on a background thread; the
+/// resulting entry can be installed with [`add_prepared_mod_without_art`].
+pub fn prepare_mod_entry(path: &Path) -> Result<ModEntry> {
     let canonical = fs::canonicalize(path)
         .with_context(|| format!("Cannot access mod file {}", path.display()))?;
     let kind = ModKind::from_path(&canonical);
@@ -170,7 +200,7 @@ pub fn create_profile(
     let mut mods = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for path in mod_paths {
-        let entry = build_mod_entry(path)?;
+        let entry = prepare_mod_entry(path)?;
         if seen.insert(entry.path.clone()) {
             mods.push(entry);
         }
@@ -269,19 +299,32 @@ pub fn refresh_auto_art(profile: &mut Profile, iwad: &Iwad, paths: &AppPaths) {
     refresh_auto_art_with_iwad(profile, Some(iwad), paths);
 }
 
-fn refresh_auto_art_with_iwad(profile: &mut Profile, iwad: Option<&Iwad>, paths: &AppPaths) {
+/// Compute automatic artwork without mutating the profile. Safe to run on a
+/// background worker; apply the result on the UI thread with
+/// [`apply_profile_art`] once the loadout is still current.
+pub fn prepare_profile_art(
+    profile: &Profile,
+    iwad: Option<&Iwad>,
+    paths: &AppPaths,
+) -> Result<ProfileArtwork> {
     let mods = enabled_art_sources(profile);
     let iwad_source = iwad.map(|iwad| ArtSource {
         name: iwad.name.clone(),
         path: iwad.path.clone(),
     });
-    match auto_art_for_profile(
+    auto_art_for_profile(
         paths,
         &profile.id,
         iwad_source.as_ref(),
         &mods,
         profile.selected_banner.as_deref(),
-    ) {
+    )
+}
+
+/// Apply artwork produced by [`prepare_profile_art`]. On failure the previous
+/// banner/icon are kept, but the profile is marked scanned so it does not loop.
+pub fn apply_profile_art(profile: &mut Profile, result: Result<ProfileArtwork>) -> Result<()> {
+    match result {
         Ok(art) => {
             profile.banner = Some(art.banner);
             profile.icon = Some(art.icon);
@@ -289,6 +332,7 @@ fn refresh_auto_art_with_iwad(profile: &mut Profile, iwad: Option<&Iwad>, paths:
             profile.selected_banner = art.selected_banner;
             profile.banner_choices_scanned = true;
             profile.artwork_version = ARTWORK_VERSION;
+            Ok(())
         }
         Err(err) => {
             profile.banner_choices_scanned = true;
@@ -297,8 +341,14 @@ fn refresh_auto_art_with_iwad(profile: &mut Profile, iwad: Option<&Iwad>, paths:
                 "Could not generate artwork for profile '{}': {err:#}",
                 profile.title
             );
+            Err(err)
         }
     }
+}
+
+fn refresh_auto_art_with_iwad(profile: &mut Profile, iwad: Option<&Iwad>, paths: &AppPaths) {
+    let result = prepare_profile_art(profile, iwad, paths);
+    let _ = apply_profile_art(profile, result);
 }
 
 /// Lazily scan banner choices for profiles created before banner-choice
@@ -323,19 +373,12 @@ pub fn ensure_profile_banner_choices(
         profile.touch();
         return Ok(());
     }
-    let profile = state.profile_mut(profile_id).context("Profile not found")?;
-    let mods = enabled_art_sources(profile);
-    let iwad_source = iwad.as_ref().map(|w| ArtSource {
-        name: w.name.clone(),
-        path: w.path.clone(),
-    });
-    let art = auto_art_for_profile(
+    let art = prepare_profile_art(
+        state.profile(profile_id).context("Profile not found")?,
+        iwad.as_ref(),
         paths,
-        &profile.id,
-        iwad_source.as_ref(),
-        &mods,
-        profile.selected_banner.as_deref(),
     )?;
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
     profile.banner_choices = art.choices;
     profile.selected_banner = art.selected_banner;
     if profile.banner.as_ref().is_none_or(|path| !path.is_file()) {
@@ -391,6 +434,22 @@ pub fn select_profile_banner(
     Ok(())
 }
 
+/// Record that a profile was launched at `at` (never moves it backwards).
+pub fn record_play_start(profile: &mut Profile, at: u64) {
+    let previous = profile.last_played.unwrap_or(0);
+    profile.last_played = Some(previous.max(at));
+}
+
+/// Add a completed session's duration to the profile total. Returns true when
+/// the stored total changed.
+pub fn record_playtime(profile: &mut Profile, secs: u64) -> bool {
+    if secs == 0 {
+        return false;
+    }
+    profile.playtime_secs = profile.playtime_secs.saturating_add(secs);
+    true
+}
+
 fn refresh_if_auto(profile: &mut Profile, iwad: Option<&Iwad>, paths: &AppPaths) {
     if !profile.artwork_auto {
         return;
@@ -409,13 +468,31 @@ fn iwad_for<'a>(state: &'a AppState, profile: &Profile) -> Option<&'a Iwad> {
 }
 
 /// Add a mod to an existing profile at the end of the load order.
-pub fn add_mod(
+/// Install a mod entry prepared by [`prepare_mod_entry`] without regenerating
+/// artwork. Still rejects entries whose canonical path is already in the
+/// profile.
+pub fn add_prepared_mod_without_art(
+    state: &mut AppState,
+    profile_id: &str,
+    entry: ModEntry,
+) -> Result<()> {
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
+    if profile.mods.iter().any(|m| m.path == entry.path) {
+        bail!("That file is already in this profile.");
+    }
+    profile.mods.push(entry);
+    profile.touch();
+    Ok(())
+}
+
+fn add_mod_inner(
     state: &mut AppState,
     paths: &AppPaths,
     profile_id: &str,
     path: &Path,
+    refresh_art: bool,
 ) -> Result<()> {
-    let entry = build_mod_entry(path)?;
+    let entry = prepare_mod_entry(path)?;
     let iwad = state
         .profile(profile_id)
         .context("Profile not found")?
@@ -429,15 +506,38 @@ pub fn add_mod(
     }
     profile.mods.push(entry);
     profile.touch();
-    refresh_if_auto(profile, iwad.as_ref(), paths);
+    if refresh_art {
+        refresh_if_auto(profile, iwad.as_ref(), paths);
+    }
     Ok(())
 }
 
-pub fn remove_mod(
+pub fn add_mod(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    path: &Path,
+) -> Result<()> {
+    add_mod_inner(state, paths, profile_id, path, true)
+}
+
+/// Add a mod without regenerating artwork synchronously; the UI schedules a
+/// background refresh afterwards.
+pub fn add_mod_without_art(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    path: &Path,
+) -> Result<()> {
+    add_mod_inner(state, paths, profile_id, path, false)
+}
+
+fn remove_mod_inner(
     state: &mut AppState,
     paths: &AppPaths,
     profile_id: &str,
     index: usize,
+    refresh_art: bool,
 ) -> Result<()> {
     let iwad = iwad_for(
         state,
@@ -450,16 +550,37 @@ pub fn remove_mod(
     }
     profile.mods.remove(index);
     profile.touch();
-    refresh_if_auto(profile, iwad.as_ref(), paths);
+    if refresh_art {
+        refresh_if_auto(profile, iwad.as_ref(), paths);
+    }
     Ok(())
 }
 
-pub fn set_mod_enabled(
+pub fn remove_mod(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    index: usize,
+) -> Result<()> {
+    remove_mod_inner(state, paths, profile_id, index, true)
+}
+
+pub fn remove_mod_without_art(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    index: usize,
+) -> Result<()> {
+    remove_mod_inner(state, paths, profile_id, index, false)
+}
+
+fn set_mod_enabled_inner(
     state: &mut AppState,
     paths: &AppPaths,
     profile_id: &str,
     index: usize,
     enabled: bool,
+    refresh_art: bool,
 ) -> Result<()> {
     let iwad = iwad_for(
         state,
@@ -473,17 +594,40 @@ pub fn set_mod_enabled(
         .context("Mod index out of range")?;
     entry.enabled = enabled;
     profile.touch();
-    refresh_if_auto(profile, iwad.as_ref(), paths);
+    if refresh_art {
+        refresh_if_auto(profile, iwad.as_ref(), paths);
+    }
     Ok(())
 }
 
+pub fn set_mod_enabled(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    index: usize,
+    enabled: bool,
+) -> Result<()> {
+    set_mod_enabled_inner(state, paths, profile_id, index, enabled, true)
+}
+
+pub fn set_mod_enabled_without_art(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    index: usize,
+    enabled: bool,
+) -> Result<()> {
+    set_mod_enabled_inner(state, paths, profile_id, index, enabled, false)
+}
+
 /// Move a mod by `delta` positions (-1 = earlier, +1 = later).
-pub fn move_mod(
+fn move_mod_inner(
     state: &mut AppState,
     paths: &AppPaths,
     profile_id: &str,
     index: usize,
     delta: isize,
+    refresh_art: bool,
 ) -> Result<()> {
     let iwad = iwad_for(
         state,
@@ -501,15 +645,37 @@ pub fn move_mod(
     }
     profile.mods.swap(index, target as usize);
     profile.touch();
-    refresh_if_auto(profile, iwad.as_ref(), paths);
+    if refresh_art {
+        refresh_if_auto(profile, iwad.as_ref(), paths);
+    }
     Ok(())
 }
 
-/// Apply the compatibility engine's heuristic order to the profile.
-pub fn apply_suggested_order(
+pub fn move_mod(
     state: &mut AppState,
     paths: &AppPaths,
     profile_id: &str,
+    index: usize,
+    delta: isize,
+) -> Result<()> {
+    move_mod_inner(state, paths, profile_id, index, delta, true)
+}
+
+pub fn move_mod_without_art(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    index: usize,
+    delta: isize,
+) -> Result<()> {
+    move_mod_inner(state, paths, profile_id, index, delta, false)
+}
+
+fn apply_suggested_order_inner(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    refresh_art: bool,
 ) -> Result<()> {
     let iwad = iwad_for(
         state,
@@ -525,12 +691,35 @@ pub fn apply_suggested_order(
         .filter_map(|i| old.get(i).cloned())
         .collect();
     profile.touch();
-    refresh_if_auto(profile, iwad.as_ref(), paths);
+    if refresh_art {
+        refresh_if_auto(profile, iwad.as_ref(), paths);
+    }
     Ok(())
 }
 
-/// Explicit "Regenerate artwork" action. Always re-enables auto art.
-pub fn regenerate_art(state: &mut AppState, paths: &AppPaths, profile_id: &str) -> Result<()> {
+/// Apply the compatibility engine's heuristic order to the profile.
+pub fn apply_suggested_order(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+) -> Result<()> {
+    apply_suggested_order_inner(state, paths, profile_id, true)
+}
+
+pub fn apply_suggested_order_without_art(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+) -> Result<()> {
+    apply_suggested_order_inner(state, paths, profile_id, false)
+}
+
+fn regenerate_art_inner(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    refresh_art: bool,
+) -> Result<()> {
     let iwad = iwad_for(
         state,
         state.profile(profile_id).context("Profile not found")?,
@@ -539,7 +728,66 @@ pub fn regenerate_art(state: &mut AppState, paths: &AppPaths, profile_id: &str) 
     let profile = state.profile_mut(profile_id).context("Profile not found")?;
     profile.artwork_auto = true;
     profile.selected_banner = None;
-    refresh_if_auto(profile, iwad.as_ref(), paths);
+    if refresh_art {
+        refresh_if_auto(profile, iwad.as_ref(), paths);
+    }
+    profile.touch();
+    Ok(())
+}
+
+/// Explicit "Regenerate artwork" action. Always re-enables auto art.
+pub fn regenerate_art(state: &mut AppState, paths: &AppPaths, profile_id: &str) -> Result<()> {
+    regenerate_art_inner(state, paths, profile_id, true)
+}
+
+pub fn regenerate_art_without_art(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+) -> Result<()> {
+    regenerate_art_inner(state, paths, profile_id, false)
+}
+
+/// Decode/center-crop custom artwork to 1280×800 / 512×512 PNGs without
+/// mutating state. Safe to run on a background thread; apply the returned
+/// paths with [`apply_prepared_custom_art`].
+pub fn prepare_custom_art(
+    paths: &AppPaths,
+    profile_id: &str,
+    banner_src: Option<&Path>,
+    icon_src: Option<&Path>,
+) -> Result<(Option<PathBuf>, Option<PathBuf>)> {
+    if banner_src.is_none() && icon_src.is_none() {
+        bail!("No image selected.");
+    }
+    let banner = match banner_src {
+        Some(src) => Some(save_custom_banner(paths, profile_id, src)?),
+        None => None,
+    };
+    let icon = match icon_src {
+        Some(src) => Some(save_custom_icon(paths, profile_id, src)?),
+        None => None,
+    };
+    Ok((banner, icon))
+}
+
+/// Apply files already written by [`prepare_custom_art`].
+pub fn apply_prepared_custom_art(
+    state: &mut AppState,
+    profile_id: &str,
+    banner: Option<PathBuf>,
+    icon: Option<PathBuf>,
+) -> Result<()> {
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
+    if let Some(dest) = banner {
+        profile.banner = Some(dest);
+        profile.selected_banner = None;
+    }
+    if let Some(dest) = icon {
+        profile.icon = Some(dest);
+    }
+    profile.artwork_auto = false;
+    profile.artwork_version = ARTWORK_VERSION;
     profile.touch();
     Ok(())
 }
@@ -553,23 +801,8 @@ pub fn apply_custom_art(
     banner_src: Option<&Path>,
     icon_src: Option<&Path>,
 ) -> Result<()> {
-    let profile = state.profile_mut(profile_id).context("Profile not found")?;
-    if banner_src.is_none() && icon_src.is_none() {
-        bail!("No image selected.");
-    }
-    if let Some(src) = banner_src {
-        let dest = save_custom_banner(paths, &profile.id, src)?;
-        profile.banner = Some(dest);
-        profile.selected_banner = None;
-    }
-    if let Some(src) = icon_src {
-        let dest = save_custom_icon(paths, &profile.id, src)?;
-        profile.icon = Some(dest);
-    }
-    profile.artwork_auto = false;
-    profile.artwork_version = ARTWORK_VERSION;
-    profile.touch();
-    Ok(())
+    let (banner, icon) = prepare_custom_art(paths, profile_id, banner_src, icon_src)?;
+    apply_prepared_custom_art(state, profile_id, banner, icon)
 }
 
 pub fn update_profile_text(profile: &mut Profile, title: &str, description: &str) -> Result<()> {
@@ -583,11 +816,12 @@ pub fn update_profile_text(profile: &mut Profile, title: &str, description: &str
     Ok(())
 }
 
-pub fn set_profile_iwad(
+fn set_profile_iwad_inner(
     state: &mut AppState,
     paths: &AppPaths,
     profile_id: &str,
     iwad_id: &str,
+    refresh_art: bool,
 ) -> Result<()> {
     let iwad = state
         .iwad(iwad_id)
@@ -595,9 +829,35 @@ pub fn set_profile_iwad(
         .with_context(|| format!("Unknown IWAD id '{iwad_id}'"))?;
     let profile = state.profile_mut(profile_id).context("Profile not found")?;
     profile.iwad_id = Some(iwad.id.clone());
+    // Keep the auto game-family tag consistent when the IWAD changes.
+    profile.tags = if iwad.game == GameFamily::Unknown {
+        Vec::new()
+    } else {
+        vec![iwad.game.short().to_string()]
+    };
     profile.touch();
-    refresh_if_auto(profile, Some(&iwad), paths);
+    if refresh_art {
+        refresh_if_auto(profile, Some(&iwad), paths);
+    }
     Ok(())
+}
+
+pub fn set_profile_iwad(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    iwad_id: &str,
+) -> Result<()> {
+    set_profile_iwad_inner(state, paths, profile_id, iwad_id, true)
+}
+
+pub fn set_profile_iwad_without_art(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    iwad_id: &str,
+) -> Result<()> {
+    set_profile_iwad_inner(state, paths, profile_id, iwad_id, false)
 }
 
 pub fn regenerate_iwad_art(state: &mut AppState, paths: &AppPaths, iwad_id: &str) -> Result<()> {
@@ -873,5 +1133,75 @@ mod tests {
             ProfileSource::Custom,
         );
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn playtime_tags_and_deferred_art_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        let mut state = AppState::default();
+        let iwad_path = dir.path().join("doom2.wad");
+        let heretic_path = dir.path().join("heretic.wad");
+        write_minimal_wad(&iwad_path, b"IWAD");
+        write_minimal_wad(&heretic_path, b"IWAD");
+        let iwad = add_iwad(
+            &mut state,
+            &paths,
+            &iwad_path,
+            IwadSource::Imported,
+            None,
+            None,
+        )
+        .unwrap();
+        let heretic = add_iwad(
+            &mut state,
+            &paths,
+            &heretic_path,
+            IwadSource::Imported,
+            None,
+            None,
+        )
+        .unwrap();
+        let profile = create_profile(
+            &mut state,
+            &paths,
+            Some("Playtest"),
+            None,
+            &iwad.id,
+            &[],
+            ProfileSource::Custom,
+        )
+        .unwrap();
+        let id = profile.id.clone();
+        assert_eq!(state.profile(&id).unwrap().tags, vec!["Doom 2"]);
+
+        {
+            let profile = state.profile_mut(&id).unwrap();
+            record_play_start(profile, 100);
+            record_play_start(profile, 50);
+            assert_eq!(profile.last_played, Some(100));
+            assert!(!record_playtime(profile, 0));
+            assert!(record_playtime(profile, 3661));
+            assert!(record_playtime(profile, 5));
+            assert_eq!(profile.playtime_secs, 3666);
+            // Simulate stale artwork so we can verify deferred mutations do
+            // not refresh synchronously.
+            profile.banner_choices_scanned = false;
+            profile.artwork_version = 0;
+        }
+        let extra_path = dir.path().join("extra.wad");
+        write_minimal_wad(&extra_path, b"PWAD");
+        add_mod_without_art(&mut state, &paths, &id, &extra_path).unwrap();
+        assert!(!state.profile(&id).unwrap().banner_choices_scanned);
+        assert_eq!(state.profile(&id).unwrap().artwork_version, 0);
+
+        let prepared =
+            prepare_profile_art(state.profile(&id).unwrap(), state.iwad(&iwad.id), &paths).unwrap();
+        apply_profile_art(state.profile_mut(&id).unwrap(), Ok(prepared)).unwrap();
+        assert!(state.profile(&id).unwrap().banner_choices_scanned);
+        assert_eq!(state.profile(&id).unwrap().artwork_version, ARTWORK_VERSION);
+
+        set_profile_iwad_without_art(&mut state, &paths, &id, &heretic.id).unwrap();
+        assert_eq!(state.profile(&id).unwrap().tags, vec!["Heretic"]);
     }
 }

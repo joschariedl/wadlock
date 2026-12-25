@@ -6,7 +6,7 @@ WADlock is a local application, not a sandbox for the mods you choose to run: **
 
 ## Principles
 
-1. **Local-first, no ambient authority.** No accounts, telemetry, analytics, auto-updaters or background network calls. Network requests happen only for explicit user actions or the one-time release/catalogue check when opening Engine & WADs (and the engine step of setup).
+1. **Local-first, no ambient authority.** No accounts, telemetry, analytics, auto-updaters or background network calls. Network requests happen only for explicit user actions or the metadata checks when opening Engine & WADs: the GitHub release check is reused for six hours and can be disabled in App settings (`auto_update_check`), while the Freedoom catalogue refresh runs once per app session until it succeeds; Check now/Retry remains explicit.
 2. **No shell, ever.** Processes are spawned with `std::process::Command` and an explicit argument vector. WADlock never uses `sh -c`, `eval`, `system`, batch scripts, or string interpolation into a command line for launching the engine or invoking `flatpak`.
 3. **Verify before you trust.** Downloaded executables and WADs must match a SHA-256 digest from a trusted source before they are moved into their final location or executed. Missing digests mean refusal, not a warning.
 4. **Least privilege for the Flatpak sandbox.** When the Flatpak engine is used, only the paths needed for the current launch are exposed, WAD files read-only and profile config/saves read-write. Existing unrelated overrides are left alone, and WADlock never grants broad host access.
@@ -52,7 +52,7 @@ WADlock is a local application, not a sandbox for the mods you choose to run: **
 
 Details and residual risks:
 
-- Downloads only happen on explicit user actions (Install from Flathub, Download AppImage, Install Freedoom, Reinstall/update AppImage) or after clicking Update on the Flatpak card. The GitHub release check and Freedoom catalogue refresh are GET-only metadata requests, triggered once when opening Engine & WADs (or during onboarding's Engine step only via the manual download buttons; the release check itself is not auto-run in onboarding). No telemetry is sent; the User-Agent identifies WADlock and its version.
+- Downloads only happen on explicit user actions (Install from Flathub, Download AppImage, Install Freedoom, Reinstall/update AppImage) or after clicking Update on the Flatpak card. The GitHub release check and Freedoom catalogue refresh are GET-only metadata requests triggered when opening Engine & WADs (the release check reuses `last_update_check`/`latest_uzdoom_version` for six hours, is skippable with the App settings auto-update toggle, and manual Check now/Retry always runs; onboarding's Engine step only runs the manual download actions). No telemetry is sent; the User-Agent identifies WADlock and its version.
 - A `GITHUB_TOKEN` environment variable, if present, is attached as a Bearer token **only** to requests whose URL starts with `https://api.github.com/`; it is never sent to GitHub asset downloads or any other host.
 - HTTPS is provided by rustls through `ureq`; there is no option to disable certificate verification. Redirects are handled by `ureq`'s default policy (HTTPS enforced for the original URL). The final asset URL is checked against the `https://github.com/UZDoom/` prefix before starting the stream.
 - Metadata requests use a 30 s global timeout / 12 s connect timeout. Downloads use a 30 min global timeout / 20 s connect timeout. There is no resume logic; cancelling or failing deletes the `.part` file.
@@ -86,7 +86,7 @@ When the resolved engine is the Flatpak, `launch::build_plan` calls `flatpak_app
 - **read-only:** the IWAD path and every enabled mod path (paths are passed as-is; if a path does not exist at override time it is skipped — launch-time file existence is checked separately and the plan fails if a WAD is missing);
 - **read-write:** the parent directory of the chosen config file (only the global config folder or that profile's folder, never the library state folder) and the profile's saves directory (created if missing; errors are propagated, not silently ignored).
 
-If a path contains `:` or a newline, the override helper returns an error and the launch is aborted, because Flatpak's `--filesystem` syntax cannot represent it safely. The override command is `flatpak override --user --filesystem=<path>:ro|rw <id>`; it appends to the per-user override list for that app, leaving existing unrelated permissions intact. **Residual risk:** overrides persist after the launch and accumulate across profiles/WAD folders over time; they are only the specific files/folders involved in launches, never `host` or `home`. Users can inspect or reset them with `flatpak override --user --show org.zdoom.UZDoom` / `--reset`.
+If a path contains `:` or a newline, the override helper returns an error and the launch is aborted, because Flatpak's `--filesystem` syntax cannot represent it safely. The override command is `flatpak override --user --filesystem=<path>:ro|rw <id>`; it appends to the per-user override list for that app, leaving existing unrelated permissions intact. **Reset action:** the Flatpak card's **Reset sandbox access** button shows a confirmation modal (`ModalState::ResetFlatpakOverrides`) explaining that every user override for the app is cleared, then runs `engine::flatpak_reset_overrides(id)` (`flatpak override --user --reset <id>`) on a background job after validating the app id. **Residual risk:** overrides persist after the launch and accumulate across profiles/WAD folders over time until reset; they are only the specific files/folders involved in launches, never `host` or `home`. Users can inspect or reset them manually with `flatpak override --user --show org.zdoom.UZDoom` / `--reset`.
 
 ### Settings backups (`.json`)
 
@@ -97,7 +97,7 @@ If a path contains `:` or a newline, the override helper returns an error and th
 
 ### Local data and privacy
 
-- No analytics, crash reporting, usage counters or network sync. The launch log (`logs/wadlock.log`) contains local file paths, the engine argument vector and the game's stdout/stderr; it stays on your computer and is opened only when you choose "Open logs folder".
+- No analytics, crash reporting, usage counters or network sync. Launch timestamps and playtime totals are stored only in local `state.json`. The launch log (`logs/wadlock.log`) contains local file paths, the engine argument vector and the game's stdout/stderr; it stays on your computer and is opened only when you choose "Open logs folder".
 - Downloaded and generated artwork is stored under `artwork_dir` as PNGs. Extracted WAD art is not sent anywhere. Live network metadata requests only reveal your IP and User-Agent to GitHub/Freedoom as any download would.
 - `library_roots` exists in the model for future folder scanning but no automatic scanning of your drives is performed.
 - For the Wayland window fix (`launch::detect_single_display_size`), the global **Wayland / fractional-scaling window fix** toggle (default on) decides whether window-size/position cvars are emitted at all. When enabled, fullscreen launches that do not pin a resolution — and the App settings Compatibility card — may run local `hyprctl monitors -j` and/or `xrandr --current` with no arguments to read the single display's dimensions. These are local, read-only queries, cached for the process lifetime; the parsed result is only used as `+win_w`/`+win_h` integers after a 320..32768 sanity range check, and the commands are skipped on non-Linux targets. Disabling the toggle removes all window-size and position cvars from launch plans.
@@ -126,7 +126,7 @@ If this project is published on GitHub, please report security issues privately 
 
 ## Hardening ideas for the future
 
-- Reset or reconcile stale Flatpak filesystem overrides when profiles/loadouts are removed, or provide a one-click "Reset sandbox overrides" action with a preview.
+- Reconcile stale Flatpak filesystem overrides automatically when profiles/loadouts are removed (the manual confirmed reset action is implemented).
 - Optional signature verification in addition to SHA-256 if upstream projects publish signed release metadata (e.g. minisign/Sigstore).
 - Expose a way to run the AppImage under a sandbox (bubblewrap/Flatpak) for users who want isolation without Flathub.
 - Fuzz the WAD/PK3/picture/zip parsers and add property tests for offset arithmetic.

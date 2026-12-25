@@ -28,7 +28,7 @@ pub fn panel_card(ui: &mut Ui, title: &str, subtitle: &str, add: impl FnOnce(&mu
 /// The `control` closure runs in a right-to-left layout, so add widgets in
 /// visual right-to-left order (rightmost first).
 pub fn setting_row(ui: &mut Ui, title: &str, help: &str, control: impl FnOnce(&mut Ui)) {
-    if ui.available_width() < 520.0 {
+    if ui.available_width() < 720.0 {
         // Narrow layout: stack the control underneath.
         ui.label(RichText::new(title).font(theme::semibold(14.5)).color(TEXT));
         if !help.is_empty() {

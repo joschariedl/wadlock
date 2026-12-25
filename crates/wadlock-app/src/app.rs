@@ -2,17 +2,22 @@
 //! top-level eframe wiring. Individual screens live in `crate::views`.
 
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, TryRecvError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{
     self, Align2, Area, Color32, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin, Order,
     Panel, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
+use wadlock_core::artwork::ProfileArtwork;
 use wadlock_core::backup::{self, SettingsBackup, SettingsScope};
+use wadlock_core::catalog::{IniValues, WadCvar};
 use wadlock_core::compat::{self, CompatibilityReport};
 use wadlock_core::desktop;
 use wadlock_core::download::{self, FreedoomWad, UzdoomRelease};
@@ -21,7 +26,9 @@ use wadlock_core::keymap::{BindingKind, ModKeybindSource};
 use wadlock_core::launch;
 use wadlock_core::library;
 use wadlock_core::mod_options::{self, ModOptionSource};
-use wadlock_core::model::{AppState, EngineKind, IwadSource, LibrarySort, Profile, ProfileSource};
+use wadlock_core::model::{
+    AppState, EngineKind, Iwad, IwadSource, LibrarySort, ModEntry, Profile, ProfileSource,
+};
 use wadlock_core::paths::AppPaths;
 use wadlock_core::state::{self, LoadedState};
 use wadlock_core::util;
@@ -36,6 +43,8 @@ use crate::widgets::{
 };
 
 const REPO_URL: &str = "https://github.com/joschariedl/wadlock";
+/// Automatic GitHub release metadata checks are reused for six hours.
+const RELEASE_CHECK_TTL_SECS: u64 = 6 * 60 * 60;
 
 // Sidebar Quick Launch layout constants (logical px).
 const QUICK_LAUNCH_ROW_H: f32 = 36.0;
@@ -146,6 +155,9 @@ pub enum ModalState {
         scope: SettingsScope,
         backup: Box<SettingsBackup>,
         path: PathBuf,
+    },
+    ResetFlatpakOverrides {
+        id: String,
     },
 }
 
@@ -288,7 +300,6 @@ impl EngineStatus {
 
 pub fn probe_engine(state: &AppState) -> EngineStatus {
     let cfg = &state.engine;
-    let resolved = engine::resolve_engine(cfg).map_err(|err| format!("{err:#}"));
     let flatpak_bin = engine::flatpak_binary_available();
     let flatpak_version = if flatpak_bin {
         engine::flatpak_version(&cfg.flatpak_id)
@@ -296,6 +307,8 @@ pub fn probe_engine(state: &AppState) -> EngineStatus {
         None
     };
     let system_engine = engine::find_system_engine(cfg.system_path.as_deref());
+    let resolved = engine::resolve_engine_with(cfg, flatpak_version.clone(), system_engine.clone())
+        .map_err(|err| format!("{err:#}"));
     let appimage_ok = cfg.appimage_path.as_ref().is_some_and(|p| p.is_file());
 
     let summary = match &resolved {
@@ -331,12 +344,12 @@ pub fn probe_engine(state: &AppState) -> EngineStatus {
 struct ReportCache {
     profile_id: String,
     key: u64,
-    report: CompatibilityReport,
+    report: Arc<CompatibilityReport>,
     /// Mod-defined options discovered from the enabled mods in the same
     /// background scan (CVARINFO/MENUDEF/LANGUAGE).
-    mod_options: Vec<ModOptionSource>,
+    mod_options: Arc<Vec<ModOptionSource>>,
     /// Mod-defined key actions discovered from enabled mods' KEYCONF lumps.
-    mod_keybinds: Vec<ModKeybindSource>,
+    mod_keybinds: Arc<Vec<ModKeybindSource>>,
 }
 
 /// A background profile scan (compatibility + mod options). Reading large mod
@@ -354,8 +367,43 @@ struct PendingReport {
 
 /// Result of asking for a profile's compatibility report.
 pub(crate) enum ReportState {
-    Ready(CompatibilityReport),
+    Ready(Arc<CompatibilityReport>),
     Pending,
+}
+
+/// Known compatibility fingerprint and when its filesystem metadata was last
+/// sampled. Reused across frames/views; explicit mutations clear it early.
+struct CachedReportKey {
+    key: u64,
+    checked_at: Instant,
+}
+
+/// Last parsed options INI and its WAD-section cvars. Revalidated by path,
+/// size and mtime (a single stat) instead of reparsing/dumping every frame.
+struct CachedIni {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    len: u64,
+    prefix: Option<String>,
+    ini: Arc<IniValues>,
+    wad_cvars: Arc<Vec<WadCvar>>,
+}
+
+/// A game process launched from WADlock, tracked until exit so it is reaped
+/// and its play duration is folded back into the profile.
+struct ActiveGame {
+    profile_id: String,
+    child: Child,
+    started_at: Instant,
+}
+
+/// A background artwork regeneration. `key` captures the artwork inputs so a
+/// stale render is discarded if the loadout changed while it was running.
+struct ArtworkJob {
+    profile_id: String,
+    key: u64,
+    announce: bool,
+    receiver: mpsc::Receiver<Result<ProfileArtwork, String>>,
 }
 
 // ── The app ────────────────────────────────────────────────────────────────
@@ -380,9 +428,18 @@ pub struct WadlockApp {
     pub job: Option<JobHandle>,
     pub dialog: Option<DialogHandle>,
     pub toasts: Vec<Toast>,
+    active_games: Vec<ActiveGame>,
+    artwork_job: Option<ArtworkJob>,
+    /// Profiles waiting for a debounced background artwork refresh; the bool
+    /// says whether completion should announce success with a toast.
+    pending_artwork: BTreeMap<String, bool>,
+    artwork_ready_at: Option<Instant>,
+    report_key_cache: HashMap<String, CachedReportKey>,
+    ini_cache: Option<CachedIni>,
+    runtime_seen: HashMap<String, Option<u64>>,
+    window_focused: bool,
     dirty: bool,
     dirty_at: Instant,
-    runtime_sync_at: Instant,
 }
 
 impl WadlockApp {
@@ -415,9 +472,16 @@ impl WadlockApp {
             job: None,
             dialog: None,
             toasts: Vec::new(),
+            active_games: Vec::new(),
+            artwork_job: None,
+            pending_artwork: BTreeMap::new(),
+            artwork_ready_at: None,
+            report_key_cache: HashMap::new(),
+            ini_cache: None,
+            runtime_seen: HashMap::new(),
+            window_focused: cc.egui_ctx.input(|i| i.focused),
             dirty: false,
             dirty_at: Instant::now(),
-            runtime_sync_at: Instant::now() - Duration::from_secs(2),
         };
 
         for warning in loaded.warnings {
@@ -438,11 +502,19 @@ impl WadlockApp {
     // ── Saving & small utilities ───────────────────────────────────────────
 
     /// Fold runtime-config changes written by UZDoom back into profile settings.
-    /// Called on startup, periodically, and before launching/opening a profile.
+    /// Called on startup, when a launched game exits, on window focus return,
+    /// and before launching/opening a profile. Unchanged runtime configs are
+    /// skipped with one stat, so this is cheap enough for those events.
     pub(crate) fn sync_runtime_changes(&mut self) {
         let paths = self.paths.clone();
         let mut changed_titles = Vec::new();
+        let mut seen_updates: Vec<(String, Option<u64>)> = Vec::new();
         for profile in &mut self.state.profiles {
+            let runtime_path = paths.profile_runtime_config(&profile.id);
+            let mtime = util::file_mtime_nanos(&runtime_path);
+            if self.runtime_seen.get(&profile.id) == Some(&mtime) {
+                continue;
+            }
             match wadlock_core::sync::extract_profile_changes(profile, &paths) {
                 Ok(true) => {
                     profile.touch();
@@ -456,6 +528,10 @@ impl WadlockApp {
                     );
                 }
             }
+            seen_updates.push((profile.id.clone(), mtime));
+        }
+        for (id, mtime) in seen_updates {
+            self.runtime_seen.insert(id, mtime);
         }
         if !changed_titles.is_empty() {
             self.dirty();
@@ -463,6 +539,42 @@ impl WadlockApp {
                 self.toast_info(format!("Synced in-game changes for {title}"));
             }
         }
+    }
+
+    /// Parsed options INI + WAD-section cvars for `path`, revalidated with a
+    /// cheap stat and reused across frames until the file changes.
+    pub(crate) fn cached_ini(
+        &mut self,
+        path: &Path,
+        prefix: Option<&str>,
+    ) -> (Arc<IniValues>, Arc<Vec<WadCvar>>) {
+        let meta = std::fs::metadata(path).ok();
+        let modified = meta.as_ref().and_then(|m| m.modified().ok());
+        let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        let prefix_owned = prefix.map(str::to_string);
+        if let Some(cache) = &self.ini_cache
+            && cache.path == path
+            && cache.modified == modified
+            && cache.len == len
+            && cache.prefix == prefix_owned
+        {
+            return (cache.ini.clone(), cache.wad_cvars.clone());
+        }
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let ini = Arc::new(IniValues::parse(&text));
+        let wad_cvars = Arc::new(match prefix {
+            Some(prefix) => wadlock_core::catalog::wad_section_cvars(&ini, prefix),
+            None => wadlock_core::catalog::all_wad_section_cvars(&ini),
+        });
+        self.ini_cache = Some(CachedIni {
+            path: path.to_path_buf(),
+            modified,
+            len,
+            prefix: prefix_owned,
+            ini: ini.clone(),
+            wad_cvars: wad_cvars.clone(),
+        });
+        (ini, wad_cvars)
     }
 
     pub(crate) fn dirty(&mut self) {
@@ -676,7 +788,14 @@ impl WadlockApp {
 
     // ── Compatibility report cache ─────────────────────────────────────────
 
-    fn report_key(&self, profile: &Profile) -> u64 {
+    fn report_key(&mut self, profile: &Profile) -> u64 {
+        const KEY_TTL: Duration = Duration::from_millis(2000);
+        let now = Instant::now();
+        if let Some(cached) = self.report_key_cache.get(&profile.id)
+            && now.duration_since(cached.checked_at) < KEY_TTL
+        {
+            return cached.key;
+        }
         let mut hasher = DefaultHasher::new();
         profile.iwad_id.hash(&mut hasher);
         if let Some(iwad) = profile
@@ -702,12 +821,21 @@ impl WadlockApp {
                 .map(|md| (md.len(), md.modified().ok()));
             meta.hash(&mut hasher);
         }
-        hasher.finish()
+        let key = hasher.finish();
+        self.report_key_cache.insert(
+            profile.id.clone(),
+            CachedReportKey {
+                key,
+                checked_at: now,
+            },
+        );
+        key
     }
 
     /// Force the next compatibility check to re-read every file, including
     /// removing the persisted on-disk cache for the affected profile.
     pub(crate) fn invalidate_report(&mut self) {
+        self.report_key_cache.clear();
         if let Some(cache) = self.report_cache.take() {
             compat::remove_cached_report(&self.paths, &cache.profile_id);
         }
@@ -739,9 +867,9 @@ impl WadlockApp {
                     self.report_cache = Some(ReportCache {
                         profile_id: pending.profile_id,
                         key: pending.key,
-                        report,
-                        mod_options,
-                        mod_keybinds,
+                        report: Arc::new(report),
+                        mod_options: Arc::new(mod_options),
+                        mod_keybinds: Arc::new(mod_keybinds),
                     });
                 }
             }
@@ -769,13 +897,13 @@ impl WadlockApp {
         // profile is only rescanned when its IWAD/mods/files change or the
         // user presses Recheck.
         if let Some(cached) = compat::load_cached_report(&self.paths, &profile.id, key) {
-            let report = cached.report.clone();
+            let report = Arc::new(cached.report);
             self.report_cache = Some(ReportCache {
                 profile_id: profile.id.clone(),
                 key,
-                report: cached.report,
-                mod_options: cached.mod_options,
-                mod_keybinds: cached.mod_keybinds,
+                report: report.clone(),
+                mod_options: Arc::new(cached.mod_options),
+                mod_keybinds: Arc::new(cached.mod_keybinds),
             });
             return ReportState::Ready(report);
         }
@@ -840,12 +968,13 @@ impl WadlockApp {
                     mod_keybinds: mod_keybinds.clone(),
                 };
                 let _ = compat::save_cached_report(&self.paths, &cached);
+                let report = Arc::new(report);
                 self.report_cache = Some(ReportCache {
                     profile_id: profile.id.clone(),
                     key,
                     report: report.clone(),
-                    mod_options,
-                    mod_keybinds,
+                    mod_options: Arc::new(mod_options),
+                    mod_keybinds: Arc::new(mod_keybinds),
                 });
                 ReportState::Ready(report)
             }
@@ -854,7 +983,10 @@ impl WadlockApp {
 
     /// Mod-defined options from the profile's background scan, plus whether
     /// that scan is still running.
-    pub(crate) fn mod_options_for(&self, profile: &Profile) -> (Vec<ModOptionSource>, bool) {
+    pub(crate) fn mod_options_for(
+        &mut self,
+        profile: &Profile,
+    ) -> (Arc<Vec<ModOptionSource>>, bool) {
         let key = self.report_key(profile);
         if let Some(cache) = &self.report_cache
             && cache.profile_id == profile.id
@@ -866,12 +998,15 @@ impl WadlockApp {
             .pending_report
             .as_ref()
             .is_some_and(|pending| pending.profile_id == profile.id && pending.key == key);
-        (Vec::new(), loading)
+        (Arc::new(Vec::new()), loading)
     }
 
     /// Mod-defined key actions from the profile's background scan, plus
     /// whether that scan is still running.
-    pub(crate) fn mod_keybinds_for(&self, profile: &Profile) -> (Vec<ModKeybindSource>, bool) {
+    pub(crate) fn mod_keybinds_for(
+        &mut self,
+        profile: &Profile,
+    ) -> (Arc<Vec<ModKeybindSource>>, bool) {
         let key = self.report_key(profile);
         if let Some(cache) = &self.report_cache
             && cache.profile_id == profile.id
@@ -883,42 +1018,294 @@ impl WadlockApp {
             .pending_report
             .as_ref()
             .is_some_and(|pending| pending.profile_id == profile.id && pending.key == key);
-        (Vec::new(), loading)
+        (Arc::new(Vec::new()), loading)
     }
 
     // ── Launching & desktop shortcuts ──────────────────────────────────────
+
+    pub(crate) fn is_profile_running(&self, profile_id: &str) -> bool {
+        self.active_games
+            .iter()
+            .any(|game| game.profile_id == profile_id)
+    }
+
+    fn poll_games(&mut self) {
+        if self.active_games.is_empty() {
+            return;
+        }
+        let mut finished = false;
+        let mut index = 0;
+        while index < self.active_games.len() {
+            match self.active_games[index].child.try_wait() {
+                Ok(None) => index += 1,
+                Ok(Some(_)) | Err(_) => {
+                    let game = self.active_games.remove(index);
+                    let secs = game.started_at.elapsed().as_secs();
+                    if let Some(profile) = self.state.profile_mut(&game.profile_id) {
+                        library::record_playtime(profile, secs);
+                    }
+                    finished = true;
+                }
+            }
+        }
+        if finished {
+            self.dirty();
+            self.sync_runtime_changes();
+        }
+    }
 
     pub(crate) fn play_profile(&mut self, profile_id: &str) {
         self.sync_runtime_changes();
         let Some(profile) = self.state.profile(profile_id).cloned() else {
             return;
         };
-        let plan = match launch::build_plan(&self.state, &profile, &self.paths) {
+        if self
+            .job
+            .as_ref()
+            .is_some_and(|job| job.label == "Preparing launch")
+        {
+            self.toast_info("A launch is already being prepared.");
+            return;
+        }
+        if self.job.is_some() {
+            let result = launch::build_plan(&self.state, &profile, &self.paths)
+                .map_err(|err| format!("{err:#}"));
+            self.finish_launch_prepared(profile_id, profile.title, result);
+            return;
+        }
+        let id = profile_id.to_owned();
+        let title = profile.title.clone();
+        // Only the fields build_plan reads; keeping this small avoids cloning
+        // every profile just to prepare a launch off the UI thread.
+        let launch_state = AppState {
+            engine: self.state.engine.clone(),
+            iwads: self.state.iwads.clone(),
+            global_settings: self.state.global_settings.clone(),
+            wayland_window_fix: self.state.wayland_window_fix,
+            ..Default::default()
+        };
+        let paths = self.paths.clone();
+        let ctx = self.ctx.clone();
+        let handle = jobs::spawn_job(&ctx, "Preparing launch", false, move |progress, _cancel| {
+            progress.set_stage(format!("Preparing config and engine for {}", profile.title));
+            let result = launch::build_plan(&launch_state, &profile, &paths)
+                .map_err(|err| format!("{err:#}"));
+            move |app: &mut WadlockApp| app.finish_launch_prepared(&id, title, result)
+        });
+        self.job = Some(handle);
+    }
+
+    fn finish_launch_prepared(
+        &mut self,
+        profile_id: &str,
+        title: String,
+        result: Result<wadlock_core::launch::LaunchPlan, String>,
+    ) {
+        let plan = match result {
             Ok(plan) => plan,
             Err(err) => {
                 self.alert(
-                    format!("Couldn't launch \u{201c}{}\u{201d}", profile.title),
+                    format!("Couldn't launch \u{201c}{title}\u{201d}"),
                     format!(
-                        "{err:#}\n\nCheck the loadout and the engine in Settings, then try again."
+                        "{err}\n\nCheck the loadout and the engine in Settings, then try again."
                     ),
                 );
                 return;
             }
         };
         match launch::spawn_plan(&plan) {
-            Ok(_child) => {
+            Ok(child) => {
+                let now = util::now_unix();
                 if let Some(p) = self.state.profile_mut(profile_id) {
-                    p.last_played = Some(util::now_unix());
+                    library::record_play_start(p, now);
                 }
+                self.active_games.push(ActiveGame {
+                    profile_id: profile_id.to_string(),
+                    child,
+                    started_at: Instant::now(),
+                });
                 self.dirty();
                 self.save_now();
-                self.toast_success(format!("Launched {}", profile.title));
+                self.toast_success(format!("Launched {title}"));
             }
             Err(err) => {
                 self.alert(
-                    format!("Couldn't launch \u{201c}{}\u{201d}", profile.title),
+                    format!("Couldn't launch \u{201c}{title}\u{201d}"),
                     format!("{err:#}"),
                 );
+            }
+        }
+    }
+
+    /// Fingerprint of the inputs that determine a profile's automatic
+    /// artwork. A background result is applied only if this still matches.
+    fn artwork_key(&self, profile: &Profile) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        profile.id.hash(&mut hasher);
+        profile.selected_banner.hash(&mut hasher);
+        profile.iwad_id.hash(&mut hasher);
+        if let Some(iwad) = profile
+            .iwad_id
+            .as_deref()
+            .and_then(|id| self.state.iwad(id))
+            .filter(|iwad| iwad.path.is_file())
+        {
+            iwad.path.hash(&mut hasher);
+            iwad.name.hash(&mut hasher);
+        }
+        for entry in profile.mods.iter().filter(|entry| entry.enabled) {
+            entry.path.hash(&mut hasher);
+            entry.display_name().hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    pub(crate) fn schedule_artwork_refresh(&mut self, profile_id: &str, announce: bool) {
+        if self
+            .state
+            .profile(profile_id)
+            .is_none_or(|profile| !profile.artwork_auto)
+        {
+            return;
+        }
+        let entry = self
+            .pending_artwork
+            .entry(profile_id.to_string())
+            .or_insert(false);
+        *entry |= announce;
+        self.artwork_ready_at = Some(Instant::now() + Duration::from_millis(180));
+        self.ctx.request_repaint_after(Duration::from_millis(200));
+    }
+
+    fn maybe_start_artwork_job(&mut self) {
+        if self.artwork_job.is_some() || self.pending_artwork.is_empty() {
+            return;
+        }
+        if self
+            .artwork_ready_at
+            .is_some_and(|ready| Instant::now() < ready)
+        {
+            return;
+        }
+        let id = self
+            .pending_artwork
+            .keys()
+            .next()
+            .cloned()
+            .unwrap_or_default();
+        let announce = self.pending_artwork.remove(&id).unwrap_or(false);
+        let Some(profile) = self.state.profile(&id).cloned() else {
+            return;
+        };
+        if !profile.artwork_auto {
+            return;
+        }
+        let iwad = profile
+            .iwad_id
+            .as_deref()
+            .and_then(|iwad_id| self.state.iwad(iwad_id))
+            .filter(|iwad| iwad.path.is_file())
+            .cloned();
+        let key = self.artwork_key(&profile);
+        let paths = self.paths.clone();
+        let ctx = self.ctx.clone();
+        let (sender, receiver) = mpsc::channel();
+        let (worker_profile, worker_iwad, worker_paths) =
+            (profile.clone(), iwad.clone(), paths.clone());
+        let spawned = std::thread::Builder::new()
+            .name("wadlock-artwork".into())
+            .spawn(move || {
+                let result = library::prepare_profile_art(
+                    &worker_profile,
+                    worker_iwad.as_ref(),
+                    &worker_paths,
+                )
+                .map_err(|err| format!("{err:#}"));
+                let _ = sender.send(result);
+                ctx.request_repaint();
+            });
+        if spawned.is_ok() {
+            self.artwork_job = Some(ArtworkJob {
+                profile_id: id,
+                key,
+                announce,
+                receiver,
+            });
+        } else {
+            let result = library::prepare_profile_art(&profile, iwad.as_ref(), &paths)
+                .map_err(|err| format!("{err:#}"));
+            self.finish_artwork_result(id, key, announce, result);
+        }
+        if self.pending_artwork.is_empty() {
+            self.artwork_ready_at = None;
+        }
+    }
+
+    fn poll_artwork_job(&mut self) {
+        let Some(job) = self.artwork_job.as_ref() else {
+            return;
+        };
+        let received = match job.receiver.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                Err("The artwork worker stopped unexpectedly.".to_string())
+            }
+        };
+        let job = self.artwork_job.take().expect("checked above");
+        let current_key = self
+            .state
+            .profile(&job.profile_id)
+            .map(|p| self.artwork_key(p));
+        if current_key != Some(job.key) {
+            return;
+        }
+        let Some(profile) = self.state.profile(&job.profile_id) else {
+            return;
+        };
+        if !profile.artwork_auto {
+            return;
+        }
+        self.finish_artwork_result(job.profile_id, job.key, job.announce, received);
+    }
+
+    fn finish_artwork_result(
+        &mut self,
+        profile_id: String,
+        key: u64,
+        announce: bool,
+        result: Result<ProfileArtwork, String>,
+    ) {
+        let Some(profile) = self.state.profile(&profile_id) else {
+            return;
+        };
+        if self.artwork_key(profile) != key || !profile.artwork_auto {
+            return;
+        }
+        let outcome = match result {
+            Ok(art) => library::apply_profile_art(
+                self.state.profile_mut(&profile_id).expect("checked above"),
+                Ok(art),
+            ),
+            Err(err) => library::apply_profile_art(
+                self.state.profile_mut(&profile_id).expect("checked above"),
+                Err(anyhow::anyhow!(err)),
+            ),
+        };
+        self.images.invalidate_profile(&profile_id);
+        self.dirty();
+        match outcome {
+            Ok(()) => {
+                if announce {
+                    self.toast_success("Artwork regenerated from the game and mod files.");
+                }
+            }
+            Err(err) => {
+                if announce {
+                    self.toast_error(format!("Couldn't regenerate artwork: {err:#}"));
+                } else {
+                    eprintln!("Could not refresh artwork for {profile_id}: {err:#}");
+                }
             }
         }
     }
@@ -1019,24 +1406,75 @@ impl WadlockApp {
     }
 
     fn apply_added_mods(&mut self, profile_id: &str, files: Vec<PathBuf>) {
+        if files.is_empty() {
+            return;
+        }
+        if self.job.is_some() {
+            let results = files
+                .into_iter()
+                .map(|file| {
+                    let result =
+                        library::prepare_mod_entry(&file).map_err(|err| format!("{err:#}"));
+                    (file, result)
+                })
+                .collect();
+            self.finish_added_mods(profile_id, results);
+            return;
+        }
+        let id = profile_id.to_owned();
+        let ctx = self.ctx.clone();
+        let handle = jobs::spawn_job(&ctx, "Preparing mods", false, move |progress, _cancel| {
+            let total = files.len();
+            let results: Vec<(PathBuf, Result<ModEntry, String>)> = files
+                .into_iter()
+                .enumerate()
+                .map(|(index, file)| {
+                    let name = file
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("mod");
+                    progress.set_stage(format!("Inspecting {} of {}: {}", index + 1, total, name));
+                    let result =
+                        library::prepare_mod_entry(&file).map_err(|err| format!("{err:#}"));
+                    (file, result)
+                })
+                .collect();
+            move |app: &mut WadlockApp| app.finish_added_mods(&id, results)
+        });
+        self.job = Some(handle);
+    }
+
+    fn finish_added_mods(
+        &mut self,
+        profile_id: &str,
+        results: Vec<(PathBuf, Result<ModEntry, String>)>,
+    ) {
         let mut added = 0usize;
         let mut errors: Vec<String> = Vec::new();
         let mut last_added: Option<String> = None;
-        for file in files {
-            match library::add_mod(&mut self.state, &self.paths, profile_id, &file) {
-                Ok(()) => {
-                    added += 1;
-                    last_added = Some(
-                        file.file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("mod")
-                            .to_string(),
-                    );
+        for (file, result) in results {
+            match result {
+                Ok(entry) => {
+                    match library::add_prepared_mod_without_art(&mut self.state, profile_id, entry)
+                    {
+                        Ok(()) => {
+                            added += 1;
+                            last_added = Some(
+                                file.file_name()
+                                    .and_then(|name| name.to_str())
+                                    .unwrap_or("mod")
+                                    .to_string(),
+                            );
+                        }
+                        Err(err) => errors.push(format!("{}: {err}", file.display())),
+                    }
                 }
                 Err(err) => errors.push(format!("{}: {err}", file.display())),
             }
         }
         if added > 0 {
+            self.report_key_cache.remove(profile_id);
+            self.schedule_artwork_refresh(profile_id, false);
             self.dirty();
             self.save_now();
             self.toast_success(format!(
@@ -1056,27 +1494,40 @@ impl WadlockApp {
         let was_suggest = matches!(action, LoadoutAction::SuggestOrder);
         let was_regen = matches!(action, LoadoutAction::RegenerateArt);
         let result = match action {
-            LoadoutAction::Move(index, delta) => {
-                library::move_mod(&mut self.state, &self.paths, profile_id, index, delta)
-            }
-            LoadoutAction::Toggle(index, enabled) => {
-                library::set_mod_enabled(&mut self.state, &self.paths, profile_id, index, enabled)
-            }
+            LoadoutAction::Move(index, delta) => library::move_mod_without_art(
+                &mut self.state,
+                &self.paths,
+                profile_id,
+                index,
+                delta,
+            ),
+            LoadoutAction::Toggle(index, enabled) => library::set_mod_enabled_without_art(
+                &mut self.state,
+                &self.paths,
+                profile_id,
+                index,
+                enabled,
+            ),
             LoadoutAction::Remove(index) => {
-                library::remove_mod(&mut self.state, &self.paths, profile_id, index)
+                library::remove_mod_without_art(&mut self.state, &self.paths, profile_id, index)
             }
             LoadoutAction::SuggestOrder => {
-                library::apply_suggested_order(&mut self.state, &self.paths, profile_id)
+                library::apply_suggested_order_without_art(&mut self.state, &self.paths, profile_id)
             }
-            LoadoutAction::SetIwad(iwad_id) => {
-                library::set_profile_iwad(&mut self.state, &self.paths, profile_id, &iwad_id)
-            }
+            LoadoutAction::SetIwad(iwad_id) => library::set_profile_iwad_without_art(
+                &mut self.state,
+                &self.paths,
+                profile_id,
+                &iwad_id,
+            ),
             LoadoutAction::RegenerateArt => {
-                library::regenerate_art(&mut self.state, &self.paths, profile_id)
+                library::regenerate_art_without_art(&mut self.state, &self.paths, profile_id)
             }
         };
         match result {
             Ok(()) => {
+                self.report_key_cache.remove(profile_id);
+                self.schedule_artwork_refresh(profile_id, was_regen);
                 self.dirty();
                 if was_suggest {
                     self.save_now();
@@ -1084,7 +1535,7 @@ impl WadlockApp {
                 }
                 if was_regen {
                     self.save_now();
-                    self.toast_success("Artwork regenerated from the game and mod files.");
+                    self.toast_info("Regenerating artwork from the game and mod files…");
                 }
             }
             Err(err) => self.toast_error(format!("{err:#}")),
@@ -1145,6 +1596,74 @@ impl WadlockApp {
     }
 
     fn apply_custom_art_file(&mut self, profile_id: &str, banner: bool, src: PathBuf) {
+        if self.job.is_some() {
+            self.apply_custom_art_inline(profile_id, banner, src);
+            return;
+        }
+        let id = profile_id.to_owned();
+        let paths = self.paths.clone();
+        let ctx = self.ctx.clone();
+        let handle = jobs::spawn_job(
+            &ctx,
+            if banner {
+                "Saving custom banner"
+            } else {
+                "Saving custom icon"
+            },
+            false,
+            move |progress, _cancel| {
+                progress.set_stage(if banner {
+                    "Decoding and cropping to 1280×800 (8:5)"
+                } else {
+                    "Decoding and cropping to 512×512"
+                });
+                let result = library::prepare_custom_art(
+                    &paths,
+                    &id,
+                    if banner { Some(src.as_path()) } else { None },
+                    if banner { None } else { Some(src.as_path()) },
+                )
+                .map_err(|err| format!("{err:#}"));
+                move |app: &mut WadlockApp| app.finish_custom_art(&id, banner, result)
+            },
+        );
+        self.job = Some(handle);
+    }
+
+    fn finish_custom_art(
+        &mut self,
+        profile_id: &str,
+        banner: bool,
+        result: Result<(Option<PathBuf>, Option<PathBuf>), String>,
+    ) {
+        let (banner_path, icon_path) = match result {
+            Ok(paths) => paths,
+            Err(err) => {
+                self.toast_error(format!("Couldn't save custom artwork: {err}"));
+                return;
+            }
+        };
+        match library::apply_prepared_custom_art(
+            &mut self.state,
+            profile_id,
+            banner_path,
+            icon_path,
+        ) {
+            Ok(()) => {
+                self.images.invalidate_profile(profile_id);
+                self.dirty();
+                self.save_now();
+                self.toast_success(if banner {
+                    "Custom banner saved and cropped to 1280×800 (8:5)."
+                } else {
+                    "Custom icon saved and cropped to 512×512."
+                });
+            }
+            Err(err) => self.toast_error(format!("{err:#}")),
+        }
+    }
+
+    fn apply_custom_art_inline(&mut self, profile_id: &str, banner: bool, src: PathBuf) {
         let result = library::apply_custom_art(
             &mut self.state,
             &self.paths,
@@ -1154,6 +1673,7 @@ impl WadlockApp {
         );
         match result {
             Ok(()) => {
+                self.images.invalidate_profile(profile_id);
                 self.dirty();
                 self.save_now();
                 self.toast_success(if banner {
@@ -1283,6 +1803,8 @@ impl WadlockApp {
                     self.ui.draft = None;
                 }
                 self.invalidate_report();
+                self.pending_artwork.remove(profile_id);
+                self.images.invalidate_profile(profile_id);
                 compat::remove_cached_report(&self.paths, profile_id);
                 self.dirty();
                 self.save_now();
@@ -1313,23 +1835,79 @@ impl WadlockApp {
     }
 
     pub(crate) fn import_iwad_paths(&mut self, files: Vec<PathBuf>, from_onboarding: bool) {
+        if files.is_empty() {
+            return;
+        }
+        if self.job.is_some() {
+            let paths = self.paths.clone();
+            let results = files
+                .into_iter()
+                .map(|file| {
+                    let result =
+                        library::prepare_iwad(&paths, &file, IwadSource::Imported, None, None)
+                            .map_err(|err| format!("{err:#}"));
+                    (file, result)
+                })
+                .collect();
+            self.finish_imported_iwads(results, from_onboarding);
+            return;
+        }
+        let paths = self.paths.clone();
+        let ctx = self.ctx.clone();
+        let handle = jobs::spawn_job(
+            &ctx,
+            "Inspecting game WADs",
+            false,
+            move |progress, _cancel| {
+                let total = files.len();
+                let results: Vec<(PathBuf, Result<Iwad, String>)> = files
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, file)| {
+                        let name = file
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("file");
+                        progress.set_stage(format!(
+                            "Inspecting {} of {}: {}",
+                            index + 1,
+                            total,
+                            name
+                        ));
+                        let result =
+                            library::prepare_iwad(&paths, &file, IwadSource::Imported, None, None)
+                                .map_err(|err| format!("{err:#}"));
+                        (file, result)
+                    })
+                    .collect();
+                move |app: &mut WadlockApp| app.finish_imported_iwads(results, from_onboarding)
+            },
+        );
+        self.job = Some(handle);
+    }
+
+    fn finish_imported_iwads(
+        &mut self,
+        results: Vec<(PathBuf, Result<Iwad, String>)>,
+        from_onboarding: bool,
+    ) {
         let mut added: Vec<String> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
         let mut first_id: Option<String> = None;
-        for file in files {
-            match library::add_iwad(
-                &mut self.state,
-                &self.paths,
-                &file,
-                IwadSource::Imported,
-                None,
-                None,
-            ) {
+        for (file, result) in results {
+            match result {
                 Ok(iwad) => {
-                    if first_id.is_none() {
-                        first_id = Some(iwad.id.clone());
+                    let name = iwad.name.clone();
+                    let id = iwad.id.clone();
+                    match library::add_prepared_iwad(&mut self.state, iwad) {
+                        Ok(()) => {
+                            if first_id.is_none() {
+                                first_id = Some(id);
+                            }
+                            added.push(name);
+                        }
+                        Err(err) => errors.push(format!("{}: {err}", file.display())),
                     }
-                    added.push(iwad.name);
                 }
                 Err(err) => errors.push(format!("{}: {err}", file.display())),
             }
@@ -1543,17 +2121,32 @@ impl WadlockApp {
         }
     }
 
-    /// Kick off the one-time GitHub release check if it has not run yet.
+    /// Kick off the GitHub release check when the user allows automatic
+    /// checks and no fresh cached version exists.
     pub(crate) fn maybe_check_release(&mut self, ctx: &egui::Context) {
-        if !self.release_checked && self.job.is_none() {
-            self.start_release_check(ctx);
+        if self.release_checked || self.job.is_some() {
+            return;
         }
+        if !self.state.engine.auto_update_check {
+            self.release_checked = true;
+            return;
+        }
+        let now = util::now_unix();
+        if let Some(last) = self.state.engine.last_update_check
+            && now.saturating_sub(last) < RELEASE_CHECK_TTL_SECS
+            && self.state.engine.latest_uzdoom_version.is_some()
+        {
+            self.release_checked = true;
+            return;
+        }
+        self.start_release_check(ctx);
     }
 
     pub(crate) fn start_release_check(&mut self, ctx: &egui::Context) {
         if !self.can_start_job() {
             return;
         }
+        self.release_checked = false;
         self.release_error = None;
         let handle = jobs::spawn_job(
             ctx,
@@ -1572,6 +2165,7 @@ impl WadlockApp {
         self.release_checked = true;
         match result {
             Ok(release) => {
+                self.state.engine.latest_uzdoom_version = Some(release.version());
                 self.release = Some(release);
                 self.release_error = None;
                 self.state.engine.last_update_check = Some(util::now_unix());
@@ -1752,6 +2346,33 @@ impl WadlockApp {
     }
 
     /// When onboarding is on its engine step, a successful install moves on.
+    pub(crate) fn start_flatpak_reset(&mut self, id: &str) {
+        if !self.can_start_job() {
+            return;
+        }
+        let id = id.to_owned();
+        let handle = jobs::spawn_job(
+            &self.ctx,
+            "Resetting UZDoom Flatpak access",
+            false,
+            move |progress, _cancel| {
+                progress.set_stage(format!("Resetting Flatpak overrides for {id}"));
+                let result = engine::flatpak_reset_overrides(&id).map_err(|err| format!("{err:#}"));
+                move |app: &mut WadlockApp| app.finish_flatpak_reset(result)
+            },
+        );
+        self.job = Some(handle);
+    }
+
+    fn finish_flatpak_reset(&mut self, result: Result<String, String>) {
+        match result {
+            Ok(_) => self.toast_success(
+                "Flatpak sandbox overrides reset. The next launch will grant only the paths it needs.",
+            ),
+            Err(err) => self.toast_error(format!("Couldn't reset Flatpak access: {err}")),
+        }
+    }
+
     fn after_engine_job(&mut self, success: bool) {
         if success
             && !self.state.first_run_complete
@@ -1854,17 +2475,22 @@ impl WadlockApp {
         }
     }
 
-    /// Profile shown as the Library hero: the selected profile, or the first
-    /// one in the active sort order.
-    pub(crate) fn library_hero_profile(&self) -> Option<Profile> {
-        let mut profiles = self.state.profiles.clone();
-        sort_profiles(&mut profiles, self.state.ui.sort);
-        self.state
+    /// Banner path + seed for the Library hero profile (selected profile, or
+    /// the first one in the active sort order) without cloning all profiles.
+    pub(crate) fn hero_banner(&self) -> Option<(Option<PathBuf>, String)> {
+        let selected = self
+            .state
             .ui
             .selected_profile
             .as_deref()
-            .and_then(|id| profiles.iter().find(|p| p.id == id).cloned())
-            .or_else(|| profiles.first().cloned())
+            .and_then(|id| self.state.profile(id));
+        let profile = selected.or_else(|| {
+            self.state
+                .profiles
+                .iter()
+                .min_by(|a, b| compare_profiles(a, b, self.state.ui.sort))
+        })?;
+        Some((profile.banner.clone(), profile.id.clone()))
     }
 
     /// Refresh artwork rendered by an older WADlock layout (for example the
@@ -1909,9 +2535,7 @@ impl WadlockApp {
                 .state
                 .profile(id)
                 .map(|profile| (profile.banner.clone(), profile.id.clone())),
-            _ => self
-                .library_hero_profile()
-                .map(|profile| (profile.banner.clone(), profile.id)),
+            _ => self.hero_banner(),
         };
         let Some((path, seed)) = banner else {
             return;
@@ -2091,20 +2715,35 @@ impl WadlockApp {
                 ui.available_height(),
                 ui.spacing().item_spacing.y,
             );
-            let mut profiles: Vec<Profile> = self.state.profiles.clone();
-            profiles.sort_by(|a, b| {
-                b.favorite
-                    .cmp(&a.favorite)
-                    .then_with(|| b.last_played.unwrap_or(0).cmp(&a.last_played.unwrap_or(0)))
-                    .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-            });
-            profiles.truncate(visible);
-            for profile in profiles {
-                let selected = self.view == View::Profile(profile.id.clone());
+            let mut order: Vec<usize> = (0..self.state.profiles.len()).collect();
+            {
+                let profiles = &self.state.profiles;
+                order.sort_by(|&a, &b| {
+                    let (a, b) = (&profiles[a], &profiles[b]);
+                    b.favorite
+                        .cmp(&a.favorite)
+                        .then_with(|| b.last_played.unwrap_or(0).cmp(&a.last_played.unwrap_or(0)))
+                        .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+                });
+            }
+            order.truncate(visible);
+            let rows: Vec<(String, String, Option<PathBuf>)> = order
+                .into_iter()
+                .map(|index| {
+                    let profile = &self.state.profiles[index];
+                    (
+                        profile.id.clone(),
+                        profile.title.clone(),
+                        profile.icon.clone(),
+                    )
+                })
+                .collect();
+            for (id, title, icon) in rows {
+                let selected = self.view == View::Profile(id.clone());
                 let ctx = ui.ctx().clone();
-                let texture = self.images.icon(&ctx, profile.icon.as_deref(), &profile.id);
-                if sidebar_profile_row(ui, &profile, selected, Some(&texture)).clicked() {
-                    self.go_profile(&profile.id);
+                let texture = self.images.icon(&ctx, icon.as_deref(), &id);
+                if sidebar_profile_row(ui, &title, selected, Some(&texture)).clicked() {
+                    self.go_profile(&id);
                 }
                 ui.add_space(QUICK_LAUNCH_ROW_GAP);
             }
@@ -2393,6 +3032,29 @@ impl WadlockApp {
                             }
                         });
                     }
+                    ModalState::ResetFlatpakOverrides { id } => {
+                        ui.label(RichText::new("Reset Flatpak sandbox access?").font(theme::display(23.0)).color(TEXT));
+                        ui.add_space(8.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!(
+                                    "This clears every user filesystem override for the UZDoom Flatpak ({id}), including any you added by hand. Your files, saves and configs are not touched, and the next launch will grant only the paths that profile needs."
+                                ))
+                                .font(theme::body(14.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(18.0);
+                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add(Btn::danger_solid("Reset access").icon(Icon::Refresh)).clicked() {
+                                decision = Some(true);
+                            }
+                            if ui.add(Btn::new("Cancel")).clicked() {
+                                decision = Some(false);
+                            }
+                        });
+                    }
                 }
             });
         if response.should_close() && decision.is_none() {
@@ -2420,6 +3082,7 @@ impl WadlockApp {
                         backup,
                         path,
                     } => self.restore_settings_execute(scope, *backup, path),
+                    ModalState::ResetFlatpakOverrides { id } => self.start_flatpak_reset(&id),
                 }
             }
         }
@@ -2604,19 +3267,27 @@ impl eframe::App for WadlockApp {
         self.poll_dialog();
         self.poll_report();
         self.poll_job();
+        self.poll_games();
+        self.poll_artwork_job();
+        self.maybe_start_artwork_job();
         self.expire_toasts();
-        if self.runtime_sync_at.elapsed() >= Duration::from_millis(800) {
-            self.runtime_sync_at = Instant::now();
+        let focused = ctx.input(|i| i.focused);
+        if focused && !self.window_focused {
+            self.window_focused = true;
             self.sync_runtime_changes();
+        } else {
+            self.window_focused = focused;
         }
         self.flush_save();
-        if self
-            .state
-            .profiles
-            .iter()
-            .any(|p| self.paths.profile_snapshot(&p.id).exists())
-        {
-            ctx.request_repaint_after(Duration::from_millis(800));
+        if !self.active_games.is_empty() {
+            // Poll game exits so child processes are reaped and playtime is
+            // recorded promptly; no idle polling once every game has exited.
+            ctx.request_repaint_after(Duration::from_millis(350));
+        }
+        if self.artwork_job.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        } else if !self.pending_artwork.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(120));
         }
         if self.job.is_some() {
             ctx.request_repaint_after(Duration::from_millis(80));
@@ -2629,6 +3300,9 @@ impl eframe::App for WadlockApp {
         if self.dialog.is_some() {
             // Safety net for a worker that dies before send()ing its result;
             // normally the worker wakes us with request_repaint().
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+        if !self.toasts.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
     }
@@ -2738,7 +3412,7 @@ fn nav_item(
 /// otherwise a small generated glyph fills the slot.
 fn sidebar_profile_row(
     ui: &mut Ui,
-    profile: &Profile,
+    title: &str,
     selected: bool,
     texture: Option<&eframe::egui::TextureHandle>,
 ) -> Response {
@@ -2769,7 +3443,7 @@ fn sidebar_profile_row(
             );
         }
     }
-    let title = util::truncate_chars(&profile.title, 23);
+    let title = util::truncate_chars(title, 23);
     painter.text(
         pos2(rect.min.x + 34.0, rect.center().y),
         Align2::LEFT_CENTER,
@@ -2826,26 +3500,24 @@ pub fn page_scroll_opts<R>(
     })
 }
 
-pub(crate) fn sort_profiles(profiles: &mut [Profile], sort: LibrarySort) {
+/// Stable comparator for all library sorts (shared by sorting and hero lookup).
+pub(crate) fn compare_profiles(a: &Profile, b: &Profile, sort: LibrarySort) -> std::cmp::Ordering {
     match sort {
-        LibrarySort::Title => profiles.sort_by(|a, b| {
-            a.title
-                .to_lowercase()
-                .cmp(&b.title.to_lowercase())
-                .then_with(|| a.id.cmp(&b.id))
-        }),
-        LibrarySort::RecentlyAdded => profiles.sort_by(|a, b| {
-            b.created_at
-                .cmp(&a.created_at)
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-        }),
-        LibrarySort::RecentlyPlayed => profiles.sort_by(|a, b| {
-            b.last_played
-                .unwrap_or(0)
-                .cmp(&a.last_played.unwrap_or(0))
-                .then_with(|| b.favorite.cmp(&a.favorite))
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-        }),
+        LibrarySort::Title => a
+            .title
+            .to_lowercase()
+            .cmp(&b.title.to_lowercase())
+            .then_with(|| a.id.cmp(&b.id)),
+        LibrarySort::RecentlyAdded => b
+            .created_at
+            .cmp(&a.created_at)
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
+        LibrarySort::RecentlyPlayed => b
+            .last_played
+            .unwrap_or(0)
+            .cmp(&a.last_played.unwrap_or(0))
+            .then_with(|| b.favorite.cmp(&a.favorite))
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())),
     }
 }
 

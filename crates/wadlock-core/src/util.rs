@@ -211,6 +211,33 @@ pub fn relative_time(unix: Option<u64>) -> String {
     }
 }
 
+/// Compact human-readable play time, e.g. "42s", "5m", "1h 23m", "2d 4h".
+pub fn format_playtime(secs: u64) -> String {
+    if secs < 60 {
+        return format!("{secs}s");
+    }
+    let minutes = secs / 60;
+    if minutes < 60 {
+        return format!("{minutes}m");
+    }
+    let hours = minutes / 60;
+    let mins = minutes % 60;
+    if hours < 24 {
+        return if mins == 0 {
+            format!("{hours}h")
+        } else {
+            format!("{hours}h {mins}m")
+        };
+    }
+    let days = hours / 24;
+    let rem_h = hours % 24;
+    if rem_h == 0 {
+        format!("{days}d")
+    } else {
+        format!("{days}d {rem_h}h")
+    }
+}
+
 pub fn truncate_chars(input: &str, max_chars: usize) -> String {
     if input.chars().count() <= max_chars {
         return input.to_string();
@@ -374,5 +401,17 @@ mod tests {
         assert_eq!(human_size(512), "512 B");
         assert_eq!(human_size(1024), "1.00 KB");
         assert_eq!(human_size(40_454_648), "38.6 MB");
+    }
+
+    #[test]
+    fn playtime_formatting() {
+        assert_eq!(format_playtime(0), "0s");
+        assert_eq!(format_playtime(59), "59s");
+        assert_eq!(format_playtime(60), "1m");
+        assert_eq!(format_playtime(3599), "59m");
+        assert_eq!(format_playtime(3600), "1h");
+        assert_eq!(format_playtime(5000), "1h 23m");
+        assert_eq!(format_playtime(86_400), "1d");
+        assert_eq!(format_playtime(90_000), "1d 1h");
     }
 }

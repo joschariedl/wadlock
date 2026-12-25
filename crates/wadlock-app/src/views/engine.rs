@@ -259,6 +259,7 @@ impl WadlockApp {
         let mut install = false;
         let mut update = false;
         let mut select = false;
+        let mut reset_access = false;
 
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -343,6 +344,20 @@ impl WadlockApp {
                     {
                         select = true;
                     }
+                    if ui
+                        .add_enabled(
+                            !busy,
+                            Btn::new("Reset sandbox access")
+                                .icon(Icon::Refresh)
+                                .height(34.0),
+                        )
+                        .on_hover_text(
+                            "Remove all user Flatpak filesystem overrides for UZDoom; the next launch grants only what it needs",
+                        )
+                        .clicked()
+                    {
+                        reset_access = true;
+                    }
                 } else if ui
                     .add_enabled(
                         available && !busy,
@@ -370,6 +385,11 @@ impl WadlockApp {
             self.save_now();
             self.toast_success("Flatpak is now the selected engine.");
         }
+        if reset_access {
+            self.ui.modal = Some(ModalState::ResetFlatpakOverrides {
+                id: self.state.engine.flatpak_id.clone(),
+            });
+        }
     }
 
     fn appimage_card(&mut self, ui: &mut Ui, ctx: &egui::Context) {
@@ -377,7 +397,11 @@ impl WadlockApp {
         let appimage_ok = self.engine.appimage_ok;
         let selected = self.state.engine.kind == EngineKind::AppImage;
         let busy = self.job_active();
-        let latest = self.release.as_ref().map(|r| r.version());
+        let latest = self
+            .release
+            .as_ref()
+            .map(|r| r.version())
+            .or_else(|| self.state.engine.latest_uzdoom_version.clone());
         let release_error = self.release_error.clone();
         let checking = !self.release_checked && busy;
         let mut download = false;
@@ -453,6 +477,9 @@ impl WadlockApp {
                                 .color(HIGHLIGHT),
                         );
                     }
+                    if !busy && ui.add(Btn::ghost("Check now").small().height(24.0)).clicked() {
+                        retry = true;
+                    }
                 } else if let Some(err) = &release_error {
                     ui.label(
                         RichText::new(format!(
@@ -477,6 +504,9 @@ impl WadlockApp {
                             .font(theme::body(12.5))
                             .color(TEXT_FAINT),
                     );
+                    if !busy && ui.add(Btn::ghost("Check now").small().height(24.0)).clicked() {
+                        retry = true;
+                    }
                 }
             });
             ui.add_space(6.0);

@@ -1,15 +1,18 @@
 //! The library home screen: a "continue playing" spotlight, the profile grid
 //! and quick actions.
 
+use std::cmp::Ordering;
+use std::path::PathBuf;
+
 use eframe::egui::{
     self, Align, Align2, CornerRadius, CursorIcon, Label, Layout, RichText, Sense, Stroke,
     StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 
-use wadlock_core::model::{LibrarySort, Profile};
+use wadlock_core::model::{AppState, LibrarySort, Profile};
 use wadlock_core::util;
 
-use crate::app::{OnboardingStep, View, WadlockApp, page_scroll, sort_profiles};
+use crate::app::{OnboardingStep, View, WadlockApp, page_scroll};
 use crate::theme::{self, *};
 use crate::widgets::{
     Btn, BtnKind, Icon, IconBtn, R_LG, callout, card_frame, h1, paint_bottom_scrim, paint_cover,
@@ -26,34 +29,108 @@ const SORTS: [(LibrarySort, &str); 3] = [
 const CARD_WIDTH_MIN: f32 = 190.0;
 const CARD_WIDTH_MAX: f32 = 460.0;
 
+/// Small owned view model for library/sidebar rows. Avoids deep-cloning full
+/// profiles (mods, banner choices, keymaps, overrides) on every frame.
+struct ProfileViewData {
+    id: String,
+    title: String,
+    description: String,
+    tags: Vec<String>,
+    banner: Option<PathBuf>,
+    icon: Option<PathBuf>,
+    favorite: bool,
+    last_played: Option<u64>,
+    created_at: u64,
+    enabled_mods: usize,
+    iwad_name: String,
+    playtime_secs: u64,
+    running: bool,
+}
+
+impl ProfileViewData {
+    fn new(profile: &Profile, state: &AppState, running: bool) -> Self {
+        let iwad_name = profile
+            .iwad_id
+            .as_deref()
+            .and_then(|id| state.iwad(id))
+            .map(|w| w.name.clone())
+            .unwrap_or_else(|| "No IWAD selected".to_owned());
+        Self {
+            id: profile.id.clone(),
+            title: profile.title.clone(),
+            description: profile.description.clone(),
+            tags: profile.tags.clone(),
+            banner: profile.banner.clone(),
+            icon: profile.icon.clone(),
+            favorite: profile.favorite,
+            last_played: profile.last_played,
+            created_at: profile.created_at,
+            enabled_mods: profile.mods.iter().filter(|m| m.enabled).count(),
+            iwad_name,
+            playtime_secs: profile.playtime_secs,
+            running,
+        }
+    }
+
+    fn matches_search(&self, query: &str) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        self.title.to_lowercase().contains(query)
+            || self.description.to_lowercase().contains(query)
+            || self
+                .tags
+                .iter()
+                .any(|tag| tag.to_lowercase().contains(query))
+    }
+
+    fn cmp_for(&self, other: &Self, sort: LibrarySort) -> Ordering {
+        match sort {
+            LibrarySort::Title => self
+                .title
+                .to_lowercase()
+                .cmp(&other.title.to_lowercase())
+                .then_with(|| self.id.cmp(&other.id)),
+            LibrarySort::RecentlyAdded => other
+                .created_at
+                .cmp(&self.created_at)
+                .then_with(|| self.title.to_lowercase().cmp(&other.title.to_lowercase())),
+            LibrarySort::RecentlyPlayed => other
+                .last_played
+                .unwrap_or(0)
+                .cmp(&self.last_played.unwrap_or(0))
+                .then_with(|| other.favorite.cmp(&self.favorite))
+                .then_with(|| self.title.to_lowercase().cmp(&other.title.to_lowercase())),
+        }
+    }
+}
+
 impl WadlockApp {
     pub(crate) fn library_view(&mut self, ui: &mut Ui) {
         page_scroll(ui, "library-scroll", |ui| {
             self.library_header(ui);
             ui.add_space(16.0);
 
-            let mut profiles = self.state.profiles.clone();
-            sort_profiles(&mut profiles, self.state.ui.sort);
-            let query = self.ui.search.trim().to_lowercase();
-            let filtering = !query.is_empty();
-
-            let filtered: Vec<Profile> = if filtering {
-                profiles
-                    .iter()
-                    .filter(|p| {
-                        let hay = format!("{} {} {}", p.title, p.description, p.tags.join(" "))
-                            .to_lowercase();
-                        hay.contains(&query)
-                    })
-                    .cloned()
-                    .collect()
-            } else {
-                profiles.clone()
-            };
-
-            if profiles.is_empty() {
+            let total_profiles = self.state.profiles.len();
+            if total_profiles == 0 {
                 self.library_empty(ui);
                 return;
+            }
+            let sort = self.state.ui.sort;
+            let selected_id = self.state.ui.selected_profile.clone();
+            let mut views: Vec<ProfileViewData> = self
+                .state
+                .profiles
+                .iter()
+                .map(|profile| {
+                    ProfileViewData::new(profile, &self.state, self.is_profile_running(&profile.id))
+                })
+                .collect();
+            views.sort_by(|a, b| a.cmp_for(b, sort));
+            let query = self.ui.search.trim().to_lowercase();
+            let filtering = !query.is_empty();
+            if filtering {
+                views.retain(|profile| profile.matches_search(&query));
             }
 
             // Engine reminder when profiles exist but no engine resolves.
@@ -83,15 +160,14 @@ impl WadlockApp {
                 ui.add_space(14.0);
             }
 
-            let hero: Option<Profile> = if filtering {
+            let hero: Option<ProfileViewData> = if filtering || views.is_empty() {
                 None
             } else {
-                self.state
-                    .ui
-                    .selected_profile
+                let index = selected_id
                     .as_deref()
-                    .and_then(|id| profiles.iter().find(|p| p.id == id).cloned())
-                    .or_else(|| profiles.first().cloned())
+                    .and_then(|id| views.iter().position(|profile| profile.id == id))
+                    .unwrap_or(0);
+                Some(views.remove(index))
             };
 
             if let Some(hero) = &hero {
@@ -110,8 +186,8 @@ impl WadlockApp {
                     ui.label(
                         RichText::new(format!(
                             "{} match{} for \u{201c}{}\u{201d}",
-                            filtered.len(),
-                            if filtered.len() == 1 { "" } else { "es" },
+                            views.len(),
+                            if views.len() == 1 { "" } else { "es" },
                             self.ui.search.trim()
                         ))
                         .font(theme::body(13.0))
@@ -137,8 +213,8 @@ impl WadlockApp {
                     ui.label(
                         RichText::new(format!(
                             "{} profile{}",
-                            profiles.len(),
-                            if profiles.len() == 1 { "" } else { "s" }
+                            total_profiles,
+                            if total_profiles == 1 { "" } else { "s" }
                         ))
                         .font(theme::body(13.0))
                         .color(TEXT_FAINT),
@@ -176,7 +252,7 @@ impl WadlockApp {
             ui.add_space(12.0);
 
             if filtering {
-                if filtered.is_empty() {
+                if views.is_empty() {
                     empty_hint(
                         ui,
                         Icon::Search,
@@ -185,23 +261,22 @@ impl WadlockApp {
                     );
                     return;
                 }
-                self.profile_grid(ui, &filtered, None);
+                let items: Vec<GridItem> = views
+                    .into_iter()
+                    .map(|view| GridItem::Profile(Box::new(view)))
+                    .collect();
+                self.render_grid(ui, &items);
                 return;
             }
 
             // All profiles except the spotlight one, plus quick-action tiles.
-            let rest: Vec<Profile> = filtered
-                .iter()
-                .filter(|p| hero.as_ref().map(|h| h.id != p.id).unwrap_or(true))
-                .cloned()
-                .collect();
-            let mut items: Vec<GridItem> = rest
-                .iter()
-                .cloned()
-                .map(|p| GridItem::Profile(Box::new(p)))
+            let rest_empty = views.is_empty();
+            let mut items: Vec<GridItem> = views
+                .into_iter()
+                .map(|view| GridItem::Profile(Box::new(view)))
                 .collect();
             items.push(GridItem::NewProfile);
-            if rest.is_empty() {
+            if rest_empty {
                 items.push(GridItem::EngineSetup);
             }
             self.render_grid(ui, &items);
@@ -420,7 +495,7 @@ impl WadlockApp {
     /// profile info + actions on the right. Play/Details use the normal
     /// `.large()` buttons (12 px radius) and the favourite uses the standard
     /// 42 px `IconBtn` (also 12 px radius).
-    fn library_hero(&mut self, ui: &mut Ui, profile: &Profile) {
+    fn library_hero(&mut self, ui: &mut Ui, profile: &ProfileViewData) {
         let ctx = ui.ctx().clone();
         let banner_tex = self
             .images
@@ -428,13 +503,8 @@ impl WadlockApp {
         let backdrop_tex = self
             .images
             .album_backdrop(&ctx, profile.banner.as_deref(), &profile.id);
-        let iwad_name = profile
-            .iwad_id
-            .as_deref()
-            .and_then(|id| self.state.iwad(id))
-            .map(|w| w.name.clone())
-            .unwrap_or_else(|| "No IWAD selected".to_owned());
-        let enabled_mods = profile.mods.iter().filter(|m| m.enabled).count();
+        let iwad_name = profile.iwad_name.clone();
+        let enabled_mods = profile.enabled_mods;
 
         let tex_size = banner_tex.resolution_vec2();
         let aspect = if tex_size.x > 0.0 && tex_size.y > 0.0 {
@@ -502,7 +572,9 @@ impl WadlockApp {
         );
 
         // Bottom-left frosted status chip on the artwork.
-        let pill_text = if profile.last_played.is_some() {
+        let pill_text = if profile.running {
+            "NOW PLAYING"
+        } else if profile.last_played.is_some() {
             "CONTINUE PLAYING"
         } else {
             "READY TO PLAY"
@@ -633,9 +705,17 @@ impl WadlockApp {
                 )
                 .wrap(),
             );
-            info_ui.add(
-                Label::new(RichText::new(&iwad_name).font(meta_font).color(TEXT_FAINT)).wrap(),
-            );
+            let iwad_line = if profile.playtime_secs > 0 {
+                format!(
+                    "{}  ·  Played {}",
+                    iwad_name,
+                    util::format_playtime(profile.playtime_secs)
+                )
+            } else {
+                iwad_name
+            };
+            info_ui
+                .add(Label::new(RichText::new(iwad_line).font(meta_font).color(TEXT_FAINT)).wrap());
             info_ui.add_space(10.0);
             info_ui.add(
                 Label::new(RichText::new(description).font(desc_font).color(TEXT_MUTED)).wrap(),
@@ -672,18 +752,6 @@ impl WadlockApp {
         if fav_clicked {
             self.toggle_favorite(&profile.id);
         }
-    }
-
-    fn profile_grid(&mut self, ui: &mut Ui, profiles: &[Profile], extra: Option<GridItem>) {
-        let mut items: Vec<GridItem> = profiles
-            .iter()
-            .cloned()
-            .map(|p| GridItem::Profile(Box::new(p)))
-            .collect();
-        if let Some(extra) = extra {
-            items.push(extra);
-        }
-        self.render_grid(ui, &items);
     }
 
     fn render_grid(&mut self, ui: &mut Ui, items: &[GridItem]) {
@@ -738,7 +806,7 @@ impl WadlockApp {
         }
     }
 
-    fn profile_card(&mut self, ui: &mut Ui, profile: &Profile, width: f32) {
+    fn profile_card(&mut self, ui: &mut Ui, profile: &ProfileViewData, width: f32) {
         let ctx = ui.ctx().clone();
         let banner_tex = self
             .images
@@ -839,7 +907,9 @@ impl WadlockApp {
         );
 
         // Top-left status chip.
-        let chip_text = if profile.last_played.is_some() {
+        let chip_text = if profile.running {
+            "NOW PLAYING"
+        } else if profile.last_played.is_some() {
             "CONTINUE"
         } else {
             "READY"
@@ -931,20 +1001,13 @@ impl WadlockApp {
             theme::semibold(title_size),
             TEXT,
         );
-        let iwad_name = profile
-            .iwad_id
-            .as_deref()
-            .and_then(|id| self.state.iwad(id))
-            .map(|w| w.name.clone())
-            .unwrap_or_else(|| "No IWAD".to_owned());
-        let enabled = profile.mods.iter().filter(|m| m.enabled).count();
         let meta_max = ((text_w / (meta_size * 0.48)).floor() as usize).max(6);
         let meta = util::truncate_chars(
             &format!(
                 "{}  ·  {} mod{}",
-                iwad_name,
-                enabled,
-                if enabled == 1 { "" } else { "s" }
+                profile.iwad_name,
+                profile.enabled_mods,
+                if profile.enabled_mods == 1 { "" } else { "s" }
             ),
             meta_max,
         );
@@ -978,7 +1041,7 @@ impl WadlockApp {
 }
 
 enum GridItem {
-    Profile(Box<Profile>),
+    Profile(Box<ProfileViewData>),
     NewProfile,
     EngineSetup,
 }

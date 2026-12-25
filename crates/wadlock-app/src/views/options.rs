@@ -8,6 +8,7 @@
 //! screens always show the same value.
 
 use std::collections::{BTreeSet, HashSet};
+use std::sync::Arc;
 
 use eframe::egui::{
     self, Align, Align2, ComboBox, CornerRadius, DragValue, Frame, Label, Layout, Margin, RichText,
@@ -50,7 +51,7 @@ struct OptionsScope {
     config_name: String,
     /// Parsed runtime UZDoom ini for this scope (used for the WAD & custom
     /// section listing; catalog/profile values come from state layers).
-    ini: IniValues,
+    ini: Arc<IniValues>,
     /// Game section prefix (`doom`, `heretic`, ...) for a profile scope;
     /// `None` for global defaults (GlobalSettings only).
     game_prefix: Option<String>,
@@ -62,12 +63,12 @@ struct OptionsScope {
     /// Game family prefix for config sections / vanilla keymap defaults.
     keymap_prefix: String,
     /// Mod-defined key actions discovered from enabled mods' KEYCONF lumps.
-    mod_keybinds: Vec<ModKeybindSource>,
+    mod_keybinds: Arc<Vec<ModKeybindSource>>,
     mod_keybinds_loading: bool,
-    wad_cvars: Vec<WadCvar>,
+    wad_cvars: Arc<Vec<WadCvar>>,
     /// Custom options declared by the enabled mods (CVARINFO/MENUDEF/
     /// LANGUAGE), discovered by the profile's background scan.
-    mod_options: Vec<ModOptionSource>,
+    mod_options: Arc<Vec<ModOptionSource>>,
     mod_options_loading: bool,
 }
 
@@ -418,7 +419,7 @@ impl WadlockApp {
 
     // ── Scope construction & persistence ──────────────────────────────────
 
-    fn build_options_scope(&self, profile_id: Option<String>) -> OptionsScope {
+    fn build_options_scope(&mut self, profile_id: Option<String>) -> OptionsScope {
         let profile = profile_id
             .as_deref()
             .and_then(|id| self.state.profile(id))
@@ -434,8 +435,7 @@ impl WadlockApp {
                 .map(|iwad| iwad.game)
                 .unwrap_or(GameFamily::Unknown);
             let prefix = catalog::config_section_prefix(family);
-            let ini = read_ini(&config_path);
-            let wad_cvars = catalog::wad_section_cvars(&ini, prefix);
+            let (ini, wad_cvars) = self.cached_ini(&config_path, Some(prefix));
             let (mod_options, mod_options_loading) = self.mod_options_for(&profile);
             let (mod_keybinds, mod_keybinds_loading) = self.mod_keybinds_for(&profile);
             OptionsScope {
@@ -461,8 +461,7 @@ impl WadlockApp {
             }
         } else {
             let config_path = self.paths.global_config.clone();
-            let ini = read_ini(&config_path);
-            let wad_cvars = catalog::all_wad_section_cvars(&ini);
+            let (ini, wad_cvars) = self.cached_ini(&config_path, None);
             OptionsScope {
                 profile_id: None,
                 title: "Global defaults".to_string(),
@@ -479,9 +478,9 @@ impl WadlockApp {
                 ingame_cvars: BTreeSet::new(),
                 ingame_bindings: BTreeSet::new(),
                 wad_cvars,
-                mod_keybinds: Vec::new(),
+                mod_keybinds: Arc::new(Vec::new()),
                 mod_keybinds_loading: false,
-                mod_options: Vec::new(),
+                mod_options: Arc::new(Vec::new()),
                 mod_options_loading: false,
             }
         }
@@ -534,10 +533,8 @@ fn clear_saved_profile_cvar(scope: &mut OptionsScope, cvar: &str) -> bool {
         cvar,
     );
     if changed {
-        scope.ini = read_ini(&scope.config_path);
-        scope
-            .wad_cvars
-            .retain(|w| !w.cvar.eq_ignore_ascii_case(cvar));
+        scope.ini = Arc::new(read_ini(&scope.config_path));
+        Arc::make_mut(&mut scope.wad_cvars).retain(|w| !w.cvar.eq_ignore_ascii_case(cvar));
     }
     let key = cvar.to_ascii_lowercase();
     changed |= scope.ingame_cvars.remove(&key);
@@ -2176,7 +2173,7 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
 
     let sources = scope.mod_options.clone();
     let mut any_visible = false;
-    for source in &sources {
+    for source in sources.iter() {
         let visible: Vec<&ModOptionDef> = source
             .options
             .iter()
@@ -3836,7 +3833,7 @@ fn keymap_actions(scope: &OptionsScope) -> Vec<KeymapActionRow> {
             from_mod: false,
         });
     }
-    for source in &scope.mod_keybinds {
+    for source in scope.mod_keybinds.iter() {
         for action in &source.actions {
             let group = if action.group.trim().is_empty()
                 || action.group.eq_ignore_ascii_case(&source.mod_name)
@@ -4913,16 +4910,16 @@ mod tests {
             global,
             config_path: std::path::PathBuf::new(),
             config_name: String::new(),
-            ini: IniValues::default(),
+            ini: Arc::new(IniValues::default()),
             game_prefix: None,
             keymap_prefix: "doom".into(),
             snapshot_path: std::path::PathBuf::new(),
             ingame_cvars: BTreeSet::new(),
             ingame_bindings: BTreeSet::new(),
-            wad_cvars: Vec::new(),
-            mod_keybinds: Vec::new(),
+            wad_cvars: Arc::new(Vec::new()),
+            mod_keybinds: Arc::new(Vec::new()),
             mod_keybinds_loading: false,
-            mod_options: Vec::new(),
+            mod_options: Arc::new(Vec::new()),
             mod_options_loading: false,
         }
     }
@@ -4937,16 +4934,16 @@ mod tests {
             global: None,
             config_path: std::path::PathBuf::new(),
             config_name: String::new(),
-            ini: IniValues::default(),
+            ini: Arc::new(IniValues::default()),
             game_prefix: None,
             keymap_prefix: "doom".into(),
             snapshot_path: std::path::PathBuf::new(),
             ingame_cvars: BTreeSet::new(),
             ingame_bindings: BTreeSet::new(),
-            wad_cvars: Vec::new(),
-            mod_keybinds: Vec::new(),
+            wad_cvars: Arc::new(Vec::new()),
+            mod_keybinds: Arc::new(Vec::new()),
             mod_keybinds_loading: false,
-            mod_options: Vec::new(),
+            mod_options: Arc::new(Vec::new()),
             mod_options_loading: false,
         }
     }
@@ -4981,7 +4978,7 @@ mod tests {
         let mut profile = scope(None);
         profile.game_prefix = Some("doom".into());
         // Runtime ini contents are not consulted for profile values/baselines.
-        profile.ini = IniValues::parse("[Doom.Player]\nfov=105\n");
+        profile.ini = Arc::new(IniValues::parse("[Doom.Player]\nfov=105\n"));
         let (value, source) = baseline_info(&profile, "fov", Some(fov), None);
         assert_eq!(value.as_deref(), Some("90"));
         assert_eq!(baseline_label(&profile, source), "Default");
@@ -5072,8 +5069,8 @@ mod tests {
         s.game_prefix = Some("doom".into());
         s.config_path = runtime.clone();
         s.snapshot_path = snapshot;
-        s.ini = IniValues::parse("[Doom.Player]\nfov=105\nautoaim=0\n");
-        s.wad_cvars = catalog::wad_section_cvars(&s.ini, "doom");
+        s.ini = Arc::new(IniValues::parse("[Doom.Player]\nfov=105\nautoaim=0\n"));
+        s.wad_cvars = Arc::new(catalog::wad_section_cvars(&s.ini, "doom"));
         s.edit.overrides.insert("fov".into(), "105".into());
         s.ingame_cvars.insert("fov".into());
         let fov = catalog::catalog().option("fov").unwrap();
@@ -5301,7 +5298,7 @@ mod tests {
     #[test]
     fn wad_config_value_is_used_as_reset_baseline() {
         let mut s = global_scope();
-        s.wad_cvars.push(WadCvar {
+        Arc::make_mut(&mut s.wad_cvars).push(WadCvar {
             cvar: "pb_setting".into(),
             value: "5".into(),
             section: "doom.player.mod".into(),
@@ -5369,16 +5366,16 @@ mod mod_option_tests {
             global,
             config_path: std::path::PathBuf::new(),
             config_name: String::new(),
-            ini: IniValues::default(),
+            ini: Arc::new(IniValues::default()),
             game_prefix: None,
             keymap_prefix: "doom".into(),
             snapshot_path: std::path::PathBuf::new(),
             ingame_cvars: BTreeSet::new(),
             ingame_bindings: BTreeSet::new(),
-            wad_cvars: Vec::new(),
-            mod_keybinds: Vec::new(),
+            wad_cvars: Arc::new(Vec::new()),
+            mod_keybinds: Arc::new(Vec::new()),
             mod_keybinds_loading: false,
-            mod_options: Vec::new(),
+            mod_options: Arc::new(Vec::new()),
             mod_options_loading: false,
         }
     }
@@ -5467,8 +5464,8 @@ mod mod_option_tests {
         s.game_prefix = Some("doom".into());
         s.config_path = runtime.clone();
         s.snapshot_path = dir.path().join("snapshot.json");
-        s.ini = IniValues::parse("[Doom.Player.Mod]\npb_cool=5\nother=1\n");
-        s.wad_cvars = catalog::wad_section_cvars(&s.ini, "doom");
+        s.ini = Arc::new(IniValues::parse("[Doom.Player.Mod]\npb_cool=5\nother=1\n"));
+        s.wad_cvars = Arc::new(catalog::wad_section_cvars(&s.ini, "doom"));
         let def = ModOptionDef {
             kind: OptionKind::Number,
             default: "1".to_string(),
@@ -5582,16 +5579,16 @@ mod keymap_ui_tests {
             global,
             config_path: std::path::PathBuf::new(),
             config_name: String::new(),
-            ini: IniValues::default(),
+            ini: Arc::new(IniValues::default()),
             game_prefix: None,
             keymap_prefix: "doom".into(),
             snapshot_path: std::path::PathBuf::new(),
             ingame_cvars: BTreeSet::new(),
             ingame_bindings: BTreeSet::new(),
-            wad_cvars: Vec::new(),
-            mod_keybinds: Vec::new(),
+            wad_cvars: Arc::new(Vec::new()),
+            mod_keybinds: Arc::new(Vec::new()),
             mod_keybinds_loading: false,
-            mod_options: Vec::new(),
+            mod_options: Arc::new(Vec::new()),
             mod_options_loading: false,
         }
     }
@@ -5803,7 +5800,7 @@ mod keymap_ui_tests {
     #[test]
     fn keymap_actions_include_mod_keyconf_actions() {
         let mut s = keymap_scope(None);
-        s.mod_keybinds.push(ModKeybindSource {
+        Arc::make_mut(&mut s.mod_keybinds).push(ModKeybindSource {
             mod_name: "Cool Mod".into(),
             mod_path: std::path::PathBuf::from("/tmp/cool.pk3"),
             actions: vec![wadlock_core::keymap::ModKeybindAction {

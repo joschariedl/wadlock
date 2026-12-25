@@ -5,10 +5,14 @@
 //! their modification time changes, which is what happens after "Regenerate
 //! artwork". Anything missing gets a deterministic generated placeholder so
 //! the library always looks complete, even offline.
+//!
+//! Textures are bounded by both count and estimated GPU bytes with an LRU
+//! policy; explicit profile invalidation handles in-app artwork changes while a
+//! short revalidation interval avoids a metadata syscall on every frame.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{
     self, ColorImage, TextureFilter, TextureHandle, TextureOptions, TextureWrapMode,
@@ -18,9 +22,17 @@ use image::{DynamicImage, RgbaImage};
 use wadlock_core::artwork::{placeholder_banner, placeholder_icon};
 
 const BANNER_MAX_W: u32 = 1440;
+const BANNER_THUMB_MAX_W: u32 = 420;
 const ICON_MAX: u32 = 320;
 /// Soft blur applied to the faint monochrome content backdrop.
 const BACKGROUND_BLUR_SIGMA: f32 = 5.0;
+/// Soft blur applied to the Library spotlight album backdrop.
+const ALBUM_BLUR_SIGMA: f32 = 13.0;
+/// Caps for the texture cache. Banner choices are shown as thumbnails, while
+/// full banners/backdrops still fit comfortably within this budget.
+const MAX_TEXTURE_BYTES: u64 = 112 * 1024 * 1024;
+const MAX_TEXTURE_SLOTS: usize = 96;
+const REVALIDATE_AFTER: Duration = Duration::from_secs(1);
 
 /// Trilinear filtering with mipmaps keeps artwork and downscaled icons smooth
 /// in the sidebar, quick launch and profile cards (no harsh downscale edges).
@@ -35,6 +47,8 @@ const SMOOTH_TEXTURE: TextureOptions = TextureOptions {
 enum CacheKey {
     /// Banner with a baked-in readability scrim (0 = none).
     Banner(PathBuf, u8),
+    /// Small preview texture for the banner-choice grid.
+    BannerThumb(PathBuf),
     /// Monochrome banner for the faint full-content page background.
     BackgroundBanner(PathBuf),
     /// Blurred, darkened colour banner for the Library hero album backdrop.
@@ -42,15 +56,32 @@ enum CacheKey {
     Icon(PathBuf),
 }
 
+impl CacheKey {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Banner(path, _)
+            | Self::BannerThumb(path)
+            | Self::BackgroundBanner(path)
+            | Self::AlbumBackdrop(path)
+            | Self::Icon(path) => path,
+        }
+    }
+}
+
 struct Slot {
     modified: Option<SystemTime>,
     len: u64,
+    checked_at: Instant,
+    last_used: u64,
+    bytes: u64,
     texture: TextureHandle,
 }
 
 #[derive(Default)]
 pub struct ImageCache {
     slots: HashMap<CacheKey, Slot>,
+    total_bytes: u64,
+    tick: u64,
     banner_placeholders: HashMap<String, TextureHandle>,
     background_placeholders: HashMap<String, TextureHandle>,
     icon_placeholders: HashMap<String, TextureHandle>,
@@ -80,6 +111,29 @@ impl ImageCache {
         self.placeholder(ctx, seed, true)
     }
 
+    /// Small thumbnail for banner-option grids, decoded at display-appropriate
+    /// resolution instead of holding one full-size texture per choice.
+    pub fn banner_thumb(
+        &mut self,
+        ctx: &egui::Context,
+        path: Option<&Path>,
+        seed: &str,
+    ) -> TextureHandle {
+        if let Some(path) = path
+            && let Some(handle) = self.load_texture(
+                ctx,
+                CacheKey::BannerThumb(path.to_path_buf()),
+                path,
+                BANNER_THUMB_MAX_W,
+                "banner-thumb",
+                |rgba| rgba,
+            )
+        {
+            return handle;
+        }
+        self.placeholder(ctx, seed, true)
+    }
+
     /// Blurred, darkened colour banner used behind the Library spotlight's
     /// Album Spotlight layout. Missing files fall back to the normal banner
     /// placeholder.
@@ -90,47 +144,27 @@ impl ImageCache {
         seed: &str,
     ) -> TextureHandle {
         if let Some(path) = path
-            && let Some(handle) = self.load_album_file(ctx, path)
+            && let Some(handle) = self.load_texture(
+                ctx,
+                CacheKey::AlbumBackdrop(path.to_path_buf()),
+                path,
+                BANNER_MAX_W,
+                "album-backdrop",
+                |mut rgba| {
+                    let mut blurred = imageops::blur(&rgba, ALBUM_BLUR_SIGMA);
+                    for pixel in blurred.pixels_mut() {
+                        pixel.0[0] = (pixel.0[0] as f32 * 0.42) as u8;
+                        pixel.0[1] = (pixel.0[1] as f32 * 0.42) as u8;
+                        pixel.0[2] = (pixel.0[2] as f32 * 0.42) as u8;
+                    }
+                    rgba = blurred;
+                    rgba
+                },
+            )
         {
             return handle;
         }
         self.placeholder(ctx, seed, true)
-    }
-
-    fn load_album_file(&mut self, ctx: &egui::Context, path: &Path) -> Option<TextureHandle> {
-        let meta = std::fs::metadata(path).ok()?;
-        if !meta.is_file() || meta.len() == 0 || meta.len() > 96 * 1024 * 1024 {
-            return None;
-        }
-        let key = CacheKey::AlbumBackdrop(path.to_path_buf());
-        let modified = meta.modified().ok();
-        if let Some(slot) = self.slots.get(&key)
-            && slot.modified == modified
-            && slot.len == meta.len()
-        {
-            return Some(slot.texture.clone());
-        }
-        let rgba = decode(path, true)?;
-        let mut blurred = imageops::blur(&rgba, 13.0);
-        for pixel in blurred.pixels_mut() {
-            pixel.0[0] = (pixel.0[0] as f32 * 0.42) as u8;
-            pixel.0[1] = (pixel.0[1] as f32 * 0.42) as u8;
-            pixel.0[2] = (pixel.0[2] as f32 * 0.42) as u8;
-        }
-        let mut name = String::from("album-backdrop:");
-        name.push_str(&path.display().to_string());
-        name.push(':');
-        name.push_str(&self.slots.len().to_string());
-        let texture = ctx.load_texture(name, color_image(blurred), SMOOTH_TEXTURE);
-        self.slots.insert(
-            key,
-            Slot {
-                modified,
-                len: meta.len(),
-                texture: texture.clone(),
-            },
-        );
-        Some(texture)
     }
 
     /// Desaturated banner texture for the very faint full-page background.
@@ -142,7 +176,17 @@ impl ImageCache {
         seed: &str,
     ) -> TextureHandle {
         if let Some(path) = path
-            && let Some(handle) = self.load_background_file(ctx, path)
+            && let Some(handle) = self.load_texture(
+                ctx,
+                CacheKey::BackgroundBanner(path.to_path_buf()),
+                path,
+                BANNER_MAX_W,
+                "background",
+                |mut rgba| {
+                    to_monochrome(&mut rgba);
+                    blur_background(rgba)
+                },
+            )
         {
             return handle;
         }
@@ -162,38 +206,6 @@ impl ImageCache {
         handle
     }
 
-    fn load_background_file(&mut self, ctx: &egui::Context, path: &Path) -> Option<TextureHandle> {
-        let meta = std::fs::metadata(path).ok()?;
-        if !meta.is_file() || meta.len() == 0 || meta.len() > 96 * 1024 * 1024 {
-            return None;
-        }
-        let key = CacheKey::BackgroundBanner(path.to_path_buf());
-        let modified = meta.modified().ok();
-        if let Some(slot) = self.slots.get(&key)
-            && slot.modified == modified
-            && slot.len == meta.len()
-        {
-            return Some(slot.texture.clone());
-        }
-        let mut rgba = decode(path, true)?;
-        to_monochrome(&mut rgba);
-        rgba = blur_background(rgba);
-        let mut name = String::from("background:");
-        name.push_str(&path.display().to_string());
-        name.push(':');
-        name.push_str(&self.slots.len().to_string());
-        let texture = ctx.load_texture(name, color_image(rgba), SMOOTH_TEXTURE);
-        self.slots.insert(
-            key,
-            Slot {
-                modified,
-                len: meta.len(),
-                texture: texture.clone(),
-            },
-        );
-        Some(texture)
-    }
-
     pub fn icon(&mut self, ctx: &egui::Context, path: Option<&Path>, seed: &str) -> TextureHandle {
         if let Some(path) = path
             && let Some(handle) = self.load_file(ctx, path, false, 0)
@@ -201,6 +213,27 @@ impl ImageCache {
             return handle;
         }
         self.placeholder(ctx, seed, false)
+    }
+
+    /// Drop cached textures and placeholders belonging to a profile whose
+    /// artwork files were just replaced/selected by WADlock.
+    pub fn invalidate_profile(&mut self, profile_id: &str) {
+        let prefix = format!("profile-{profile_id}-");
+        let choice_dir = format!("profile-{profile_id}-banners");
+        let keys: Vec<CacheKey> = self
+            .slots
+            .iter()
+            .filter(|(key, _)| path_matches_profile(key.path(), &prefix, &choice_dir))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in keys {
+            if let Some(slot) = self.slots.remove(&key) {
+                self.total_bytes = self.total_bytes.saturating_sub(slot.bytes);
+            }
+        }
+        self.banner_placeholders.remove(profile_id);
+        self.background_placeholders.remove(profile_id);
+        self.icon_placeholders.remove(profile_id);
     }
 
     fn placeholder(&mut self, ctx: &egui::Context, seed: &str, banner: bool) -> TextureHandle {
@@ -235,53 +268,124 @@ impl ImageCache {
         banner: bool,
         scrim_q: u8,
     ) -> Option<TextureHandle> {
-        let meta = std::fs::metadata(path).ok()?;
-        if !meta.is_file() || meta.len() == 0 || meta.len() > 96 * 1024 * 1024 {
-            return None;
-        }
         let key = if banner {
             CacheKey::Banner(path.to_path_buf(), scrim_q)
         } else {
             CacheKey::Icon(path.to_path_buf())
         };
-        let modified = meta.modified().ok();
+        let (max_width, name_prefix) = if banner {
+            (BANNER_MAX_W, "banner")
+        } else {
+            (ICON_MAX, "icon")
+        };
+        self.load_texture(ctx, key, path, max_width, name_prefix, |mut rgba| {
+            if banner && scrim_q > 0 {
+                apply_scrim(&mut rgba, scrim_q as f32 / 255.0);
+            }
+            rgba
+        })
+    }
+
+    fn load_texture(
+        &mut self,
+        ctx: &egui::Context,
+        key: CacheKey,
+        path: &Path,
+        max_width: u32,
+        name_prefix: &str,
+        transform: impl FnOnce(RgbaImage) -> RgbaImage,
+    ) -> Option<TextureHandle> {
+        let now = Instant::now();
         if let Some(slot) = self.slots.get(&key)
-            && slot.modified == modified
-            && slot.len == meta.len()
+            && now.duration_since(slot.checked_at) < REVALIDATE_AFTER
         {
+            let tick = self.tick + 1;
+            self.tick = tick;
+            let slot = self.slots.get_mut(&key)?;
+            slot.last_used = tick;
+            return Some(slot.texture.clone());
+        }
+        let meta = match std::fs::metadata(path) {
+            Ok(meta) if meta.is_file() && meta.len() > 0 && meta.len() <= 96 * 1024 * 1024 => meta,
+            _ => {
+                if let Some(slot) = self.slots.remove(&key) {
+                    self.total_bytes = self.total_bytes.saturating_sub(slot.bytes);
+                }
+                return None;
+            }
+        };
+        let modified = meta.modified().ok();
+        let len = meta.len();
+        if let Some(slot) = self.slots.get_mut(&key)
+            && slot.modified == modified
+            && slot.len == len
+        {
+            slot.checked_at = now;
+            let tick = self.tick + 1;
+            self.tick = tick;
+            slot.last_used = tick;
             return Some(slot.texture.clone());
         }
 
-        let decoded = decode(path, banner)?;
-        let mut rgba = decoded;
-        if banner && scrim_q > 0 {
-            apply_scrim(&mut rgba, scrim_q as f32 / 255.0);
-        }
-        let color = color_image(rgba);
-        let name = match &key {
-            CacheKey::Banner(p, s) => format!("banner:{}:{}:{s}", p.display(), self.slots.len()),
-            CacheKey::BackgroundBanner(p) => {
-                format!("background:{}:{}", p.display(), self.slots.len())
-            }
-            CacheKey::AlbumBackdrop(p) => {
-                format!("album-backdrop:{}:{}", p.display(), self.slots.len())
-            }
-            CacheKey::Icon(p) => format!("icon:{}:{}", p.display(), self.slots.len()),
-        };
-        let texture = ctx.load_texture(name, color, SMOOTH_TEXTURE);
-        self.slots.insert(
+        let decoded = decode(path, max_width)?;
+        let transformed = transform(decoded);
+        let bytes = u64::from(transformed.width())
+            .saturating_mul(u64::from(transformed.height()))
+            .saturating_mul(4);
+        let tick = self.tick + 1;
+        self.tick = tick;
+        let name = format!("{name_prefix}:{}:{tick}", path.display());
+        let texture = ctx.load_texture(name, color_image(transformed), SMOOTH_TEXTURE);
+        self.insert_slot(
             key,
             Slot {
                 modified,
-                len: meta.len(),
+                len,
+                checked_at: now,
+                last_used: tick,
+                bytes,
                 texture: texture.clone(),
             },
         );
         Some(texture)
     }
+
+    fn insert_slot(&mut self, key: CacheKey, slot: Slot) {
+        if let Some(previous) = self.slots.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(previous.bytes);
+        }
+        self.total_bytes = self.total_bytes.saturating_add(slot.bytes);
+        self.slots.insert(key, slot);
+        self.evict_lru();
+    }
+
+    fn evict_lru(&mut self) {
+        while self.slots.len() > MAX_TEXTURE_SLOTS || self.total_bytes > MAX_TEXTURE_BYTES {
+            let Some(oldest) = self
+                .slots
+                .iter()
+                .min_by_key(|(_, slot)| slot.last_used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            if let Some(slot) = self.slots.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(slot.bytes);
+            }
+        }
+    }
 }
 
-fn decode(path: &Path, banner: bool) -> Option<RgbaImage> {
+fn path_matches_profile(path: &Path, prefix: &str, choice_dir: &str) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(prefix))
+        || path
+            .components()
+            .any(|part| part.as_os_str().to_str() == Some(choice_dir))
+}
+
+fn decode(path: &Path, max_width: u32) -> Option<RgbaImage> {
     let reader = image::ImageReader::open(path)
         .ok()?
         .with_guessed_format()
@@ -294,10 +398,9 @@ fn decode(path: &Path, banner: bool) -> Option<RgbaImage> {
     {
         return None;
     }
-    let max = if banner { BANNER_MAX_W } else { ICON_MAX };
     let (w, h) = (image.width(), image.height());
-    let resized = if w > max || h > max * 2 {
-        let scale = (max as f32 / w as f32).min((max * 2) as f32 / h as f32);
+    let resized = if w > max_width || h > max_width * 2 {
+        let scale = (max_width as f32 / w as f32).min((max_width * 2) as f32 / h as f32);
         let nw = ((w as f32 * scale).round() as u32).max(1);
         let nh = ((h as f32 * scale).round() as u32).max(1);
         image.resize_exact(nw, nh, FilterType::Lanczos3)
@@ -373,5 +476,31 @@ mod tests {
         assert!(blurred.pixels().all(|pixel| pixel.0[3] == 255));
         // The sharp checkerboard must actually be softened.
         assert!(blurred.get_pixel(80, 45).0[0] > 40 && blurred.get_pixel(80, 45).0[0] < 230);
+    }
+
+    #[test]
+    fn profile_artwork_paths_are_matched_for_invalidation() {
+        let prefix = "profile-abc-";
+        let choice_dir = "profile-abc-banners";
+        assert!(path_matches_profile(
+            Path::new("/data/artwork/profile-abc-banner-auto.png"),
+            prefix,
+            choice_dir
+        ));
+        assert!(path_matches_profile(
+            Path::new("/data/artwork/profile-abc-banners/deadbeef.png"),
+            prefix,
+            choice_dir
+        ));
+        assert!(!path_matches_profile(
+            Path::new("/data/artwork/profile-abc2-banner-auto.png"),
+            prefix,
+            choice_dir
+        ));
+        assert!(!path_matches_profile(
+            Path::new("/data/artwork/profile-other-icon-custom.png"),
+            prefix,
+            choice_dir
+        ));
     }
 }

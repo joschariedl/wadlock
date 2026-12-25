@@ -108,6 +108,8 @@ pub struct EngineConfig {
     #[serde(default)]
     pub last_update_check: Option<u64>,
     #[serde(default)]
+    pub latest_uzdoom_version: Option<String>,
+    #[serde(default)]
     pub auto_update_check: bool,
 }
 
@@ -124,6 +126,7 @@ impl Default for EngineConfig {
             appimage_version: None,
             system_path: None,
             last_update_check: None,
+            latest_uzdoom_version: None,
             auto_update_check: true,
         }
     }

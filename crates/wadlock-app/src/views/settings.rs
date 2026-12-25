@@ -124,6 +124,33 @@ impl WadlockApp {
                     "Wayland window fix disabled. UZDoom will choose its own window size and position."
                 });
             }
+            let auto_check = self.state.engine.auto_update_check;
+            let mut new_auto_check = auto_check;
+            ui.add_space(4.0);
+            setting_row(
+                ui,
+                "Check GitHub for UZDoom updates",
+                "When on, opening Engine & WADs checks the latest UZDoom release, reusing the result for six hours. Turn off to stay offline; the Check now / Retry buttons still work manually.",
+                |ui| {
+                    if widgets::toggle(ui, auto_check).clicked() {
+                        new_auto_check = !auto_check;
+                    }
+                    ui.label(
+                        RichText::new(if auto_check { "On" } else { "Off" })
+                            .font(theme::medium(13.0))
+                            .color(if auto_check { SUCCESS } else { TEXT_FAINT }),
+                    );
+                },
+            );
+            if new_auto_check != auto_check {
+                self.state.engine.auto_update_check = new_auto_check;
+                self.dirty();
+                self.toast_info(if new_auto_check {
+                    "Automatic UZDoom update checks enabled."
+                } else {
+                    "Automatic UZDoom update checks disabled. You can still check manually from Engine & WADs."
+                });
+            }
         });
     }
 

@@ -2,15 +2,16 @@
 
 **WADlock** is a native Linux **Doom library, mod manager and launcher for [UZDoom](https://github.com/UZDoom/UZDoom)**. It groups an engine, game WAD (IWAD), load-ordered mods, configuration, saves, settings and artwork into reusable **profiles**, then launches each profile with one click from a Steam-like library window or a desktop shortcut.
 
-![WADlock library showing Project Brutality with artwork generated from the mod, profile cards, quick launch and sidebar](docs/images/wadlock-library.png)
+![WADlock library showing Project Brutality with artwork generated from the mod, play time, profile cards, quick launch and sidebar](docs/images/wadlock-library.png)
 
 WADlock is written in Rust with `egui`/`eframe` as a single native binary — no Electron, web view, account or telemetry. The repository, Cargo packages, CLI command and support folders stay lowercase `wadlock`; **WADlock** is the application name.
 
 ## Features
 
-- **UZDoom engine management** — install UZDoom per-user from Flathub or download the official AppImage after SHA-256 verification; also detects and uses an existing `uzdoom` binary.
+- **UZDoom engine management** — install UZDoom per-user from Flathub or download the official AppImage after SHA-256 verification; also detects and uses an existing `uzdoom` binary. The AppImage card shows the latest GitHub release (automatic checks are cached for six hours and can be turned off in App settings; Check now/Retry still work manually), and the Flatpak card can reset accumulated sandbox filesystem overrides in one confirmed action.
 - **Game WADs and mods** — install Freedoom (Phase 2, Phase 1, FreeDM) with hash verification, import IWADs you own, and manage WAD, PK3/ZIP, PK7 and DeHackEd mods per profile.
 - **Profiles and load order** — enable, disable, reorder and suggest a load order (maps → resources → gameplay/conversions → DeHackEd), with layered per-profile UZDoom configs and per-profile saves.
+- **Launch tracking, playtime and Now Playing** — launches from the Library, profile page and desktop shortcuts update Last played; running games are tracked and reaped, show **NOW PLAYING** badges, and their duration is added to each profile’s total playtime when they exit. Headless `--launch` waits for the game process so desktop-shortcut sessions are recorded too. Heavy work such as mod/IWAD inspection, artwork regeneration, custom-image cropping and launch preparation runs on background workers.
 - **Compatibility checks** — background checks for missing or invalid files, mixed map families, IWAD/GAMEINFO mismatches, overlapping actors/resources and detected maps. Results (plus discovered mod options and mod key actions) are cached per profile on disk and only rescanned when the loadout or files change, so reopening large mod packs stays instant.
 - **Layered UZDoom configs** — WADlock keeps an immutable vanilla UZDoom 5.0.4 baseline and layers **Global defaults** then **profile settings** on top, writing a fresh per-profile runtime config before each launch. In-game changes saved by UZDoom are diffed against what was launched and synced back into that profile as **In-game** values, so edit → play → edit works in both directions and profiles never pollute each other's config. **Reset to Global** removes the profile layer again.
 - **Full options browser** — edit all 538 bundled UZDoom 5.0.4 options, saved game/mod config entries, unlimited custom cvars and auto-discovered **mod options** such as Project Brutality's settings. Every row has a clear baseline: **Global** (your UZDoom Options default) or **Default** (stock vanilla engine/mod value).

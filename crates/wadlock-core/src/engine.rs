@@ -127,7 +127,13 @@ pub fn flatpak_is_user_installed(id: &str) -> bool {
             .unwrap_or(false)
 }
 
-pub fn resolve_engine(cfg: &EngineConfig) -> Result<ResolvedEngine> {
+/// Resolve the engine using already-probed Flatpak/system candidates. Keeps
+/// startup/UI probes from spawning duplicate subprocesses.
+pub fn resolve_engine_with(
+    cfg: &EngineConfig,
+    flatpak: Option<String>,
+    system: Option<PathBuf>,
+) -> Result<ResolvedEngine> {
     let id = if valid_flatpak_id(&cfg.flatpak_id) {
         cfg.flatpak_id.clone()
     } else if cfg.flatpak_id.trim().is_empty() {
@@ -137,8 +143,6 @@ pub fn resolve_engine(cfg: &EngineConfig) -> Result<ResolvedEngine> {
     };
 
     let appimage = cfg.appimage_path.as_ref().filter(|p| p.is_file());
-    let system = find_system_engine(cfg.system_path.as_deref());
-    let flatpak = flatpak_version(&id);
 
     let chosen = match cfg.kind {
         EngineKind::Flatpak => {
@@ -217,6 +221,23 @@ pub fn resolve_engine(cfg: &EngineConfig) -> Result<ResolvedEngine> {
         }
         EngineKind::Auto => unreachable!("auto is resolved above"),
     }
+}
+
+pub fn resolve_engine(cfg: &EngineConfig) -> Result<ResolvedEngine> {
+    let system = find_system_engine(cfg.system_path.as_deref());
+    let appimage_ready = cfg.appimage_path.as_ref().is_some_and(|p| p.is_file());
+    let needs_flatpak = match cfg.kind {
+        EngineKind::Flatpak => true,
+        EngineKind::System => system.is_none(),
+        EngineKind::AppImage => false,
+        EngineKind::Auto => system.is_none() && !appimage_ready,
+    };
+    let flatpak = if needs_flatpak && flatpak_binary_available() {
+        flatpak_version(&cfg.flatpak_id)
+    } else {
+        None
+    };
+    resolve_engine_with(cfg, flatpak, system)
 }
 
 fn run_flatpak(args: &[&str]) -> Result<String> {
@@ -331,6 +352,18 @@ fn validate_override_path(path: &Path) -> Result<String> {
     Ok(text.to_string())
 }
 
+/// Remove every user-level filesystem override for this Flatpak app. The next
+/// launch grants the exact paths needed for the selected profile again.
+pub fn flatpak_reset_overrides(id: &str) -> Result<String> {
+    if !valid_flatpak_id(id) {
+        bail!("Invalid Flatpak application id");
+    }
+    if !flatpak_binary_available() {
+        bail!("Flatpak is not installed on this system.");
+    }
+    run_flatpak(&["override", "--user", "--reset", id])
+}
+
 /// Grant the Flatpak app access to the exact files it needs for this launch:
 /// read-only to the WAD/mod folders, read-write to just the config/saves
 /// folders. Existing overrides are kept by `flatpak override` (it adds to the
@@ -402,5 +435,11 @@ mod tests {
         assert!(validate_override_path(Path::new("/home/user/My WADs")).is_ok());
         assert!(validate_override_path(Path::new("/home/user/a:b")).is_err());
         assert!(validate_override_path(Path::new("relative/path")).is_err());
+    }
+
+    #[test]
+    fn flatpak_reset_rejects_option_like_ids() {
+        assert!(flatpak_reset_overrides("--reset").is_err());
+        assert!(flatpak_reset_overrides("org.zdoom.UZDoom --filesystem=host").is_err());
     }
 }

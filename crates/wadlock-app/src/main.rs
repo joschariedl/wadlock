@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use wadlock_core::launch;
+use wadlock_core::library;
 use wadlock_core::paths::AppPaths;
 use wadlock_core::state;
 use wadlock_core::util;
@@ -169,14 +170,38 @@ fn headless_launch(paths: &AppPaths, id: &str) -> u8 {
         1
     };
 
-    let loaded = match state::load_state(paths) {
+    let mut loaded = match state::load_state(paths) {
         Ok(loaded) => loaded,
         Err(err) => return fail("WADlock couldn't launch the game", format!("{err:#}")),
     };
-    let Some(profile) = loaded.state.profile(id).cloned() else {
+    if loaded.state.profile(id).is_none() {
         return fail(
             "WADlock couldn't launch the game",
             "This shortcut points to a profile that is no longer in your library. Open WADlock and recreate the shortcut from the profile's Launch & desktop tab.".to_string(),
+        );
+    }
+    // Same in-game sync the GUI performs before opening/launching a profile.
+    let mut synced = false;
+    for profile in &mut loaded.state.profiles {
+        match wadlock_core::sync::extract_profile_changes(profile, paths) {
+            Ok(true) => {
+                profile.touch();
+                synced = true;
+            }
+            Ok(false) => {}
+            Err(err) => eprintln!(
+                "WADlock: could not sync runtime config for {}: {err:#}",
+                profile.title
+            ),
+        }
+    }
+    if synced && let Err(err) = state::save_state(paths, &mut loaded.state) {
+        eprintln!("WADlock: could not save synced in-game changes: {err:#}");
+    }
+    let Some(profile) = loaded.state.profile(id).cloned() else {
+        return fail(
+            "WADlock couldn't launch the game",
+            "The selected profile disappeared while preparing the launch.".to_string(),
         );
     };
     let plan = match launch::build_plan(&loaded.state, &profile, paths) {
@@ -189,7 +214,37 @@ fn headless_launch(paths: &AppPaths, id: &str) -> u8 {
         }
     };
     match launch::spawn_plan(&plan) {
-        Ok(_child) => 0,
+        Ok(mut child) => {
+            let started = std::time::Instant::now();
+            if let Some(profile) = loaded.state.profile_mut(id) {
+                library::record_play_start(profile, util::now_unix());
+            }
+            if let Err(err) = state::save_state(paths, &mut loaded.state) {
+                eprintln!("WADlock: could not save launch state: {err:#}");
+            }
+            let wait_result = child.wait();
+            let secs = started.elapsed().as_secs();
+            if secs > 0 {
+                match state::load_state(paths) {
+                    Ok(mut latest) => {
+                        if let Some(profile) = latest.state.profile_mut(id) {
+                            library::record_playtime(profile, secs);
+                        }
+                        if let Err(err) = state::save_state(paths, &mut latest.state) {
+                            eprintln!("WADlock: could not save playtime: {err:#}");
+                        }
+                    }
+                    Err(err) => eprintln!("WADlock: could not record playtime: {err:#}"),
+                }
+            }
+            match wait_result {
+                Ok(_) => 0,
+                Err(err) => fail(
+                    &format!("{} ended unexpectedly", profile.title),
+                    format!("Could not wait for the game process: {err:#}"),
+                ),
+            }
+        }
         Err(err) => fail(
             &format!("Couldn't launch {}", profile.title),
             format!("{err:#}"),

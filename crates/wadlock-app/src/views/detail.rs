@@ -67,7 +67,7 @@ impl WadlockApp {
         }
         let (report, report_pending) = match self.report_for(&profile) {
             ReportState::Ready(report) => (report, false),
-            ReportState::Pending => (instant_report(&profile), true),
+            ReportState::Pending => (std::sync::Arc::new(instant_report(&profile)), true),
         };
         let reset_scroll = std::mem::take(&mut self.ui.reset_scroll);
         page_scroll_opts(
@@ -95,6 +95,7 @@ impl WadlockApp {
     // ── Hero ───────────────────────────────────────────────────────────────
 
     fn detail_hero(&mut self, ui: &mut Ui, profile: &Profile) {
+        let running = self.is_profile_running(&profile.id);
         let ctx = ui.ctx().clone();
         let banner_tex = self
             .images
@@ -186,12 +187,21 @@ impl WadlockApp {
             .map(|w| w.name.clone())
             .unwrap_or_else(|| "No IWAD selected".to_owned());
         let enabled_mods = profile.mods.iter().filter(|m| m.enabled).count();
+        let played = if profile.playtime_secs > 0 {
+            format!(
+                "  ·  Played {}",
+                util::format_playtime(profile.playtime_secs)
+            )
+        } else {
+            String::new()
+        };
         let meta = format!(
-            "{}  ·  {} mod{} enabled  ·  Last played: {}",
+            "{}  ·  {} mod{} enabled  ·  Last played: {}{}",
             iwad_name,
             enabled_mods,
             if enabled_mods == 1 { "" } else { "s" },
-            util::relative_time(profile.last_played)
+            util::relative_time(profile.last_played),
+            played
         );
         ui.painter().text(
             pos2(text_x, banner_rect.max.y - 40.0),
@@ -210,8 +220,13 @@ impl WadlockApp {
                     .layout(Layout::left_to_right(Align::Center)),
             );
             play_ui.set_clip_rect(banner_rect);
+            let label = if running { "Running" } else { "Play" };
+            let icon = if running { Icon::Check } else { Icon::Play };
             if play_ui
-                .add(Btn::primary("Play").icon(Icon::Play).large().width(play_w))
+                .add_enabled(
+                    !running,
+                    Btn::primary(label).icon(icon).large().width(play_w),
+                )
                 .clicked()
             {
                 play_clicked = true;
@@ -1824,11 +1839,10 @@ impl WadlockApp {
                     for choice in row {
                         let active =
                             profile.banner.as_deref() == Some(choice.path.as_path());
-                        let texture = self.images.banner(
+                        let texture = self.images.banner_thumb(
                             &ctx,
                             Some(choice.path.as_path()),
                             &choice.id,
-                            0.0,
                         );
                         ui.push_id(("banner-choice", choice.id.as_str()), |ui| {
                             ui.allocate_ui_with_layout(
