@@ -31,7 +31,7 @@ const MAX_PROFILE_BUNDLE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_BUNDLE_TAGS: usize = 16;
 const MAX_BUNDLE_TAG_CHARS: usize = 32;
 
-/// Which settings scope is currently selected in App settings.
+/// Which settings scope is currently selected in WADlock settings.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum SettingsScope {
     #[default]

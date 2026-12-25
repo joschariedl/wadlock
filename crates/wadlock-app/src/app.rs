@@ -289,7 +289,7 @@ pub struct UiState {
     pub create: CreateDraft,
     pub onboarding: OnboardingState,
     pub options: OptionsUiState,
-    /// Scope selected in App settings → Backup & restore.
+    /// Scope selected in WADlock settings → Backup & restore settings.
     pub backup_scope: SettingsScope,
     /// Cached launch command preview for one profile (`Ok(command)` or error).
     pub launch_preview: Option<(String, Result<String, String>)>,
@@ -3619,7 +3619,7 @@ impl WadlockApp {
         if nav_item(
             ui,
             Icon::Settings,
-            "App settings",
+            "WADlock settings",
             self.view == View::Settings,
             None,
         )

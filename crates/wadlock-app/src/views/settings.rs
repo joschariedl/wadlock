@@ -1,5 +1,6 @@
-//! App settings: application-level preferences (the Wayland window fix),
-//! storage locations, portable settings backup & restore and an about card.
+//! WADlock settings: application-level preferences (the Wayland window fix),
+//! storage locations, portable WADlock-settings backup & restore, pointers to
+//! the profile-level save-game and profile-bundle backups, and an about card.
 //! UZDoom engine options live in the UZDoom Options browser, not here.
 
 use std::path::{Path, PathBuf};
@@ -20,11 +21,11 @@ impl WadlockApp {
         page_scroll(ui, "settings-scroll", |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    h1(ui, "App settings");
+                    h1(ui, "WADlock settings");
                     ui.add_space(-2.0);
                     ui.label(
                         RichText::new(
-                            "Application preferences, where WADlock keeps your library on disk, settings backups, and information about the app. UZDoom engine and profile options live in UZDoom Options.",
+                            "Preferences for WADlock itself, where it keeps your library on disk, settings backups, and information about the app. UZDoom engine and profile options live in UZDoom Options.",
                         )
                         .font(theme::body(13.5))
                         .color(TEXT_FAINT),
@@ -336,7 +337,7 @@ impl WadlockApp {
         });
     }
 
-    /// App settings → **Backup & restore** (Split Actions layout): one shared
+    /// WADlock settings → **Backup & restore settings** (Split Actions layout): one shared
     /// scope dropdown (Global defaults or a profile) above side-by-side Backup
     /// and Restore tiles. Both actions use the same selected scope.
     fn backup_restore_card(&mut self, ui: &mut Ui) {
@@ -364,17 +365,20 @@ impl WadlockApp {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
-                RichText::new("Backup & restore")
+                RichText::new("Backup & restore settings")
                     .font(theme::display(21.0))
                     .color(TEXT),
             );
             ui.add_space(1.0);
-            ui.label(
-                RichText::new(
-                    "Save or load settings for Global defaults or a profile as a portable backup.",
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Saves or loads only the WADlock settings for Global defaults or one profile: UZDoom options, cvar/mod-option overrides and key bindings. It does not back up game IWADs, mods, saves, artwork, launch options, tags or desktop shortcuts.",
+                    )
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
                 )
-                .font(theme::body(12.5))
-                .color(TEXT_FAINT),
+                .wrap(),
             );
             ui.add_space(10.0);
             ui.label(
@@ -440,13 +444,34 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Portable JSON backup · restore asks for confirmation and never touches mod or WAD files.",
+                        "Portable JSON · settings only · restore asks for confirmation · never touches game IWADs, mods, saves, artwork or shortcuts.",
                     )
                     .font(theme::body(11.8))
                     .color(TEXT_FAINT),
                 )
                 .wrap(),
             );
+            ui.add_space(10.0);
+            widgets::inset_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new("OTHER BACKUPS LIVE ON EACH PROFILE")
+                        .font(theme::semibold(10.5))
+                        .color(TEXT_FAINT),
+                );
+                ui.add_space(6.0);
+                backup_annotation_row(
+                    ui,
+                    "Save-game backup (ZIP):",
+                    "Profile → Launch & desktop → Config & saves. Back up saves… writes only this profile's saves folder to a portable ZIP; Restore saves… or Restore latest snapshot restores it after confirmation, with automatic snapshots keeping up to 8 safety copies. Settings, game IWADs and mods are not included.",
+                );
+                ui.add_space(5.0);
+                backup_annotation_row(
+                    ui,
+                    "Profile bundle (JSON):",
+                    "Profile → Launch & desktop → Copy & profile bundle. Export bundle… saves this profile's UZDoom settings, launch options, tags and desktop-shortcut preference; Import bundle… applies them to another profile after confirmation. Saves, game IWADs, mod files and artwork are not included.",
+                );
+            });
         });
         if chosen != selected {
             self.ui.backup_scope = chosen.clone();
@@ -463,8 +488,8 @@ impl WadlockApp {
 fn backup_action_tile(ui: &mut Ui, width: f32, backup: bool, clicked: &mut bool) {
     let (title, desc, button_label, icon, icon_color, fill, border) = if backup {
         (
-            "Save a backup",
-            "Save this scope’s settings as a portable JSON file.",
+            "Save settings backup",
+            "Write this scope’s UZDoom options, cvar/mod-option overrides and key bindings to a JSON file.",
             "Back up settings…",
             Icon::Backup,
             ACCENT,
@@ -473,8 +498,8 @@ fn backup_action_tile(ui: &mut Ui, width: f32, backup: bool, clicked: &mut bool)
         )
     } else {
         (
-            "Restore from backup",
-            "Replace this scope’s settings from a saved backup file.",
+            "Restore settings backup",
+            "Replace only this scope’s WADlock settings from a JSON backup after confirmation.",
             "Restore settings…",
             Icon::Restore,
             TEXT,
@@ -529,6 +554,26 @@ fn backup_action_tile(ui: &mut Ui, width: f32, backup: bool, clicked: &mut bool)
                     *clicked = true;
                 }
             });
+    });
+}
+
+fn backup_annotation_row(ui: &mut Ui, title: &str, body: &str) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+        paint_icon(ui.painter(), rect, Icon::Info, INFO);
+        let width = ui.available_width().max(120.0);
+        ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(width);
+            ui.add(
+                Label::new(
+                    RichText::new(format!("{title} {body}"))
+                        .font(theme::body(11.8))
+                        .color(TEXT_MUTED),
+                )
+                .wrap(),
+            );
+        });
     });
 }
 

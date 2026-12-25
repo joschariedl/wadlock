@@ -1629,11 +1629,22 @@ impl WadlockApp {
                 ui.add_space(2.0);
                 ui.label(
                     RichText::new(format!(
-                        "Auto-snapshot before loadout changes: {} (App settings · keeps up to 8).",
+                        "Auto-snapshot before loadout changes: {} (WADlock settings · keeps up to 8).",
                         if auto_snapshots { "On" } else { "Off" }
                     ))
                     .font(theme::body(11.8))
                     .color(if auto_snapshots { SUCCESS } else { TEXT_FAINT }),
+                );
+                ui.add_space(4.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(
+                            "Save-game backup only: ZIP archives contain this profile's saves folder, not WADlock settings (see WADlock settings → Backup & restore), game IWADs, mods or artwork.",
+                        )
+                        .font(theme::body(11.8))
+                        .color(TEXT_FAINT),
+                    )
+                    .wrap(),
                 );
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
@@ -1646,7 +1657,9 @@ impl WadlockApp {
                                 .small()
                                 .height(30.0),
                         )
-                        .on_hover_text("Save this profile's saves folder as a portable ZIP archive")
+                        .on_hover_text(
+                            "Save only this profile's saves folder as a portable ZIP archive",
+                        )
                         .clicked()
                     {
                         backup_clicked = true;
@@ -1659,7 +1672,7 @@ impl WadlockApp {
                                 .height(30.0),
                         )
                         .on_hover_text(
-                            "Replace the saves from a WADlock save archive after confirmation",
+                            "Replace this profile's saves from a ZIP archive after confirmation; settings, WADs and mods stay untouched",
                         )
                         .clicked()
                     {
@@ -1900,7 +1913,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Duplicate this profile with fresh saves, or export/import its portable configuration — UZDoom settings, launch options, tags and desktop-shortcut preference. Bundles never contain WAD/mod files, saves or artwork.",
+                        "Duplicate this profile with fresh saves, or export/import its configuration as a portable profile bundle — UZDoom settings, launch options, tags and desktop-shortcut preference only. A bundle is not a save-game or WAD/mod backup: it never contains saves, game IWADs, mod files or artwork. Use Back up saves… in Config & saves above for save games.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -1929,7 +1942,9 @@ impl WadlockApp {
                             .small()
                             .height(32.0),
                     )
-                    .on_hover_text("Save this profile's portable configuration as JSON")
+                    .on_hover_text(
+                        "Save this profile's configuration (settings, launch options, tags, desktop preference) as JSON — no saves, WADs or artwork",
+                    )
                     .clicked()
                 {
                     export = true;
@@ -1941,7 +1956,9 @@ impl WadlockApp {
                             .small()
                             .height(32.0),
                     )
-                    .on_hover_text("Replace this profile's configuration from a bundle file")
+                    .on_hover_text(
+                        "Apply a bundle's settings, launch options, tags and desktop preference after confirmation; WADs, mods, saves and artwork stay untouched",
+                    )
                     .clicked()
                 {
                     import = true;
