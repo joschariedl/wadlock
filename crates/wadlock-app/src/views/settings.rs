@@ -36,7 +36,7 @@ impl WadlockApp {
         });
     }
 
-    /// Two-column masonry matching the Engine & WADs upper section: the left
+    /// Two-column masonry matching the Engine & IWADs upper section: the left
     /// column stacks Compatibility and Storage & logs; the right column holds
     /// Backup & restore and About. Below 980 px it falls back to one column.
     fn settings_cards(&mut self, ui: &mut Ui) {
@@ -130,7 +130,7 @@ impl WadlockApp {
             setting_row(
                 ui,
                 "Check GitHub for UZDoom updates",
-                "When on, opening Engine & WADs checks the latest UZDoom release, reusing the result for six hours. Turn off to stay offline; the Check now / Retry buttons still work manually.",
+                "When on, opening Engine & IWADs checks the latest UZDoom release, reusing the result for six hours. Turn off to stay offline; the Check now / Retry buttons still work manually.",
                 |ui| {
                     if widgets::toggle(ui, auto_check).clicked() {
                         new_auto_check = !auto_check;
@@ -148,7 +148,7 @@ impl WadlockApp {
                 self.toast_info(if new_auto_check {
                     "Automatic UZDoom update checks enabled."
                 } else {
-                    "Automatic UZDoom update checks disabled. You can still check manually from Engine & WADs."
+                    "Automatic UZDoom update checks disabled. You can still check manually from Engine & IWADs."
                 });
             }
         });

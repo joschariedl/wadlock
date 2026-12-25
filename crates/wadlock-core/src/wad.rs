@@ -155,7 +155,7 @@ pub fn inspect_iwad(path: &Path) -> Result<ModInfo> {
     let wad = read_wad_info(path)?;
     if wad.header != WadKind::Iwad {
         bail!(
-            "{} is a PWAD, not an IWAD. Choose a core game WAD (doom.wad, doom2.wad, freedoom1.wad, ...).",
+            "{} is a PWAD, not an IWAD. Choose a core game IWAD (doom.wad, doom2.wad, freedoom1.wad, ...).",
             path.display()
         );
     }

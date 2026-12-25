@@ -23,6 +23,7 @@ pub const R_MD: u8 = 12;
 pub enum Icon {
     Library,
     Engine,
+    Mods,
     Settings,
     Plus,
     Play,
@@ -169,6 +170,21 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 CornerRadius::same((s * 0.03) as u8),
                 color,
             );
+        }
+        Icon::Mods => {
+            // Reusable mod package: outlined archive case with a lid seam and latch.
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.12, 0.18), p(0.88, 0.86)),
+                CornerRadius::same((s * 0.10) as u8),
+                stroke,
+                StrokeKind::Middle,
+            );
+            seg(0.12, 0.40, 0.88, 0.40);
+            path(
+                &[(0.42, 0.40), (0.42, 0.55), (0.58, 0.55), (0.58, 0.40)],
+                false,
+            );
+            seg(0.5, 0.64, 0.5, 0.74);
         }
         Icon::Settings => {
             // App settings uses the WADlock logo's pixel-W braille dots.

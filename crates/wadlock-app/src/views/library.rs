@@ -440,7 +440,7 @@ impl WadlockApp {
                 let mods: usize = self.state.profiles.iter().map(|p| p.mods.len()).sum();
                 ui.label(
                     RichText::new(format!(
-                        "{} profile{}  ·  {} game WAD{}  ·  {} mod file{} in profiles",
+                        "{} profile{}  ·  {} game IWAD{}  ·  {} mod file{} in profiles",
                         self.state.profiles.len(),
                         if self.state.profiles.len() == 1 {
                             ""
@@ -538,7 +538,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "A profile is one way to play: a game WAD (IWAD), an ordered list of mods, its own settings, saves and optional desktop shortcut.",
+                            "A profile is one way to play: a game IWAD, an ordered list of mods, its own settings, saves and optional desktop shortcut.",
                         )
                         .font(theme::body(14.5))
                         .color(TEXT_MUTED),
@@ -579,7 +579,7 @@ impl WadlockApp {
                 });
                 ui.add_space(12.0);
                 ui.label(
-                    RichText::new("No engine or game WADs yet? Setup can download Freedoom and UZDoom for you.")
+                    RichText::new("No engine or game IWADs yet? Setup can download Freedoom and UZDoom for you.")
                         .font(theme::body(12.5))
                         .color(TEXT_FAINT),
                 );
@@ -886,8 +886,8 @@ impl WadlockApp {
                         GridItem::EngineSetup => {
                             if action_tile(
                                 ui,
-                                "Engine & WADs",
-                                "Install UZDoom, Freedoom and import mods",
+                                "Engine & IWADs",
+                                "Install UZDoom, Freedoom and import game IWADs",
                                 Icon::Download,
                                 card_w,
                                 "engine-setup",

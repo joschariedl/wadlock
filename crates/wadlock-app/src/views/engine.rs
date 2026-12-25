@@ -1,4 +1,4 @@
-//! Engine & game WAD management: UZDoom engine sources (Flatpak, official
+//! Engine & game IWAD management: UZDoom engine sources (Flatpak, official
 //! AppImage, system binary), Freedoom downloads and IWAD imports.
 
 use std::path::PathBuf;
@@ -38,11 +38,11 @@ impl WadlockApp {
     fn engine_header(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
-                h1(ui, "Engine & WADs");
+                h1(ui, "Engine & IWADs");
                 ui.add_space(-2.0);
                 ui.label(
                     RichText::new(
-                        "UZDoom is the engine that runs your games. Game WADs (IWADs) are the core games your profiles load.",
+                        "UZDoom is the engine that runs your games. Game IWADs are the core game files your profiles load.",
                     )
                     .font(theme::body(13.5))
                     .color(TEXT_FAINT),
@@ -740,13 +740,13 @@ impl WadlockApp {
         self.toast_success("System UZDoom selected.");
     }
 
-    // ── Game WADs ──────────────────────────────────────────────────────────
+    // ── Game IWADs ──────────────────────────────────────────────────────────
 
     fn game_wads_section(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(
-                    RichText::new("Game WADs (IWADs)")
+                    RichText::new("Game IWADs")
                         .font(theme::display(28.0))
                         .color(TEXT),
                 );
@@ -766,7 +766,7 @@ impl WadlockApp {
                             .icon(Icon::Folder)
                             .height(36.0),
                     )
-                    .on_hover_text("Register game WADs from anywhere on this computer")
+                    .on_hover_text("Register game IWADs from anywhere on this computer")
                     .clicked()
                 {
                     self.import_iwads_dialog(false);
@@ -794,7 +794,7 @@ impl WadlockApp {
         // Freedoom catalogue ──────────────────────────────────────────────
         ui.horizontal(|ui| {
             ui.label(
-                RichText::new("Freedoom — free game WADs")
+                RichText::new("Freedoom — free game IWADs")
                     .font(theme::display(21.0))
                     .color(TEXT),
             );
@@ -808,7 +808,7 @@ impl WadlockApp {
         ui.add_space(2.0);
         ui.label(
             RichText::new(
-                "Freedoom is a complete, free Doom-compatible game. Phase 2 is the right pick for most Doom 2 mods; Phase 1 matches Doom 1 / Ultimate Doom episode mods; FreeDM is a deathmatch-only game. Each download is unzipped in memory and only the verified WAD is written to WADlock's WAD folder.",
+                "Freedoom is a complete, free Doom-compatible game. Phase 2 is the right pick for most Doom 2 mods; Phase 1 matches Doom 1 / Ultimate Doom episode mods; FreeDM is a deathmatch-only game. Each download is unpacked in memory and only the verified IWAD is written to WADlock's game IWAD folder.",
             )
             .font(theme::body(12.5))
             .color(TEXT_FAINT),
@@ -846,7 +846,7 @@ impl WadlockApp {
                     ui.add(
                         Label::new(
                             RichText::new(
-                                "No game WADs registered yet. Install Freedoom below, or import your own doom2.wad / doom.wad / heretic.wad / hexen.wad.",
+                                "No game IWADs registered yet. Install Freedoom below, or import your own doom2.wad / doom.wad / heretic.wad / hexen.wad.",
                             )
                             .font(theme::body(13.5))
                             .color(TEXT_MUTED),
@@ -860,7 +860,7 @@ impl WadlockApp {
 
         if iwads.len() > 1 {
             ui.label(
-                RichText::new(format!("{} game WADs in your library", iwads.len()))
+                RichText::new(format!("{} game IWADs in your library", iwads.len()))
                     .font(theme::semibold(13.0))
                     .color(TEXT_FAINT),
             );
@@ -1133,7 +1133,7 @@ impl WadlockApp {
                                             .height(34.0)
                                             .width(150.0),
                                     )
-                                    .on_hover_text("Create a profile using this game WAD")
+                                    .on_hover_text("Create a profile using this game IWAD")
                                     .clicked()
                                 {
                                     create_profile = true;
@@ -1146,7 +1146,7 @@ impl WadlockApp {
                                         .height(34.0)
                                         .width(150.0),
                                 )
-                                .on_hover_text("Download, verify and add this game WAD")
+                                .on_hover_text("Download, verify and add this game IWAD")
                                 .clicked()
                             {
                                 install = true;
@@ -1210,7 +1210,7 @@ impl WadlockApp {
             bullet(
                 ui,
                 Icon::Info,
-                "Blasphemer is a free, Heretic-compatible IWAD developed by its own community on GitHub. Download it from that project, then import it here like any other game WAD.",
+                "Blasphemer is a free, Heretic-compatible IWAD developed by its own community on GitHub. Download it from that project, then import it here like any other game IWAD.",
             );
             bullet(
                 ui,

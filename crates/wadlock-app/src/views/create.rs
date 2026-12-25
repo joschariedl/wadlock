@@ -41,7 +41,7 @@ impl WadlockApp {
                     ui.add(
                         Label::new(
                             RichText::new(
-                                "Combine a game WAD with the mods you want, then give it its own name, settings and saves.",
+                                "Combine a game IWAD with the mods you want, then give it its own name, settings and saves.",
                             )
                             .font(theme::body(14.0))
                             .color(TEXT_FAINT),
@@ -74,7 +74,7 @@ impl WadlockApp {
                 widgets::paint_icon(ui.painter(), rect, Icon::Download, ACCENT);
                 ui.add_space(10.0);
                 ui.label(
-                    RichText::new("A profile needs a game WAD first")
+                    RichText::new("A profile needs a game IWAD first")
                         .font(theme::display(25.0))
                         .color(TEXT),
                 );
@@ -82,7 +82,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "Install Freedoom (free and open source) or import a game WAD you already own — doom.wad, doom2.wad, heretic.wad, hexen.wad, and so on. Freedoom lives in Engine & WADs, right next to the engine download.",
+                            "Install Freedoom (free and open source) or import a game IWAD you already own — doom.wad, doom2.wad, heretic.wad, hexen.wad, and so on. Freedoom lives in Engine & IWADs, right next to the engine download.",
                         )
                         .font(theme::body(13.5))
                         .color(TEXT_MUTED),
@@ -92,7 +92,7 @@ impl WadlockApp {
                 ui.add_space(16.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add(Btn::primary("Open Engine & WADs").icon(Icon::Download))
+                        .add(Btn::primary("Open Engine & IWADs").icon(Icon::Download))
                         .clicked()
                     {
                         open_engine = true;
@@ -190,8 +190,8 @@ impl WadlockApp {
             ui.painter().rect_filled(line, 0, alpha(BORDER, 170));
             ui.add_space(12.0);
 
-            // ── Game WAD ────────────────────────────────────────────────
-            ui.label(RichText::new("Game WAD").font(theme::display(21.0)).color(TEXT));
+            // ── Game IWAD ────────────────────────────────────────────────
+            ui.label(RichText::new("Game IWAD").font(theme::display(21.0)).color(TEXT));
             ui.add_space(1.0);
             ui.label(
                 RichText::new("The core game (IWAD) this profile starts from.")
@@ -208,7 +208,7 @@ impl WadlockApp {
                 .and_then(|id| iwads.iter().find(|w| w.id == id));
             let selected_text = match current {
                 Some(w) => format!("{}  ·  {}", w.name, w.game.short()),
-                None => "Select a game WAD".to_owned(),
+                None => "Select a game IWAD".to_owned(),
             };
             let previous_id = self.ui.create.iwad_id.clone();
             ComboBox::from_id_salt("create-iwad")
@@ -298,7 +298,7 @@ impl WadlockApp {
             ui.add_space(8.0);
             if self.ui.create.mod_paths.is_empty() {
                 ui.label(
-                    RichText::new("None yet — the game WAD on its own is a complete profile.")
+                    RichText::new("None yet — the game IWAD on its own is a complete profile.")
                         .font(theme::body(13.0))
                         .color(TEXT_FAINT),
                 );

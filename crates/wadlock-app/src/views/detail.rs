@@ -448,7 +448,7 @@ impl WadlockApp {
 
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("Game WAD").font(theme::display(21.0)).color(TEXT));
+            ui.label(RichText::new("Game IWAD").font(theme::display(21.0)).color(TEXT));
             ui.add_space(1.0);
             ui.label(
                 RichText::new(
@@ -460,7 +460,7 @@ impl WadlockApp {
             ui.add_space(10.0);
             if iwads.is_empty() {
                 ui.label(
-                    RichText::new("No game WADs are registered yet.")
+                    RichText::new("No game IWADs are registered yet.")
                         .font(theme::medium(14.0))
                         .color(WARNING),
                 );
@@ -484,7 +484,7 @@ impl WadlockApp {
                 .and_then(|id| iwads.iter().find(|w| w.id == id));
             let selected_text = match current {
                 Some(w) => format!("{}  ·  {}", w.name, w.game.short()),
-                None => "Select a game WAD".to_owned(),
+                None => "Select a game IWAD".to_owned(),
             };
             ComboBox::from_id_salt("loadout-iwad")
                 .selected_text(
@@ -556,7 +556,7 @@ impl WadlockApp {
                 );
             } else {
                 ui.label(
-                    RichText::new("Pick a game WAD from the list to make this profile launchable.")
+                    RichText::new("Pick a game IWAD from the list to make this profile launchable.")
                         .font(theme::body(12.5))
                         .color(WARNING),
                 );
@@ -1310,7 +1310,7 @@ impl WadlockApp {
                     ui.add_space(8.0);
                     if ui
                         .add(
-                            Btn::new("Engine & WADs")
+                            Btn::new("Engine & IWADs")
                                 .icon(Icon::ArrowRight)
                                 .small()
                                 .height(30.0),
@@ -1982,7 +1982,7 @@ impl WadlockApp {
             bullet(
                 ui,
                 Icon::Info,
-                "Auto strategy resolves the engine in this order: System, AppImage, then Flatpak. You can pin one in Engine & WADs.",
+                "Auto strategy resolves the engine in this order: System, AppImage, then Flatpak. You can pin one in Engine & IWADs.",
             );
             bullet(
                 ui,
@@ -2177,7 +2177,7 @@ impl WadlockApp {
                                 ui.add_space(1.0);
                                 ui.label(
                                     RichText::new(
-                                        "1280 × 800 (8:5) PNG, shown on the library card and at the top of this page. WADlock extracts title screens, logos, intermission/credit/help backdrops and more from your enabled mods and game WAD — pick any option below, or choose your own image.",
+                                        "1280 × 800 (8:5) PNG, shown on the library card and at the top of this page. WADlock extracts title screens, logos, intermission/credit/help backdrops and more from your enabled mods and game IWAD — pick any option below, or choose your own image.",
                                     )
                                     .font(theme::body(12.5))
                                     .color(TEXT_FAINT),
@@ -2266,7 +2266,7 @@ impl WadlockApp {
                                             ui.add(
                                                 Label::new(
                                                     RichText::new(
-                                                        "Automatic default: the latest mod's title screen (TITLEPIC/TITLE/INTERPIC) or logo, then the game WAD's. Icon sources: M_DOOM* (including variants such as Project Brutality's HIRES/M_DOOMPB.png), M_HTIC, M_HEXEN, M_STRIFE, M_CHEX. WADlock reads them from enabled mods in reverse load order, then the IWAD, using the game palette.",
+                                                        "Automatic default: the latest mod's title screen (TITLEPIC/TITLE/INTERPIC) or logo, then the game IWAD's. Icon sources: M_DOOM* (including variants such as Project Brutality's HIRES/M_DOOMPB.png), M_HTIC, M_HEXEN, M_STRIFE, M_CHEX. WADlock reads them from enabled mods in reverse load order, then the IWAD, using the game palette.",
                                                     )
                                                     .font(theme::body(13.0))
                                                     .color(TEXT_MUTED),
@@ -2310,13 +2310,13 @@ impl WadlockApp {
                                 }
                                 if ui
                                     .add(
-                                        Btn::primary("Regenerate from mods & WADs")
+                                        Btn::primary("Regenerate from mods & IWADs")
                                             .icon(Icon::Refresh)
                                             .height(34.0)
                                             .fill_width(),
                                     )
                                     .on_hover_text(
-                                        "Rebuild the banner and icon from enabled mods and game WADs, and re-enable automatic artwork",
+                                        "Rebuild the banner and icon from enabled mods and game IWADs, and re-enable automatic artwork",
                                     )
                                     .clicked()
                                 {
@@ -2380,7 +2380,7 @@ impl WadlockApp {
         }
     }
 
-    /// Grid of banner options extracted from enabled mods and the game WAD.
+    /// Grid of banner options extracted from enabled mods and the game IWAD.
     fn banner_choices_card(&mut self, ui: &mut Ui, profile: &Profile) -> Option<String> {
         let ctx = ui.ctx().clone();
         let mut chosen = None;
@@ -2402,7 +2402,7 @@ impl WadlockApp {
                     if !choices.is_empty() {
                         ui.label(
                             RichText::new(format!(
-                                "{} extracted from your WADs",
+                                "{} extracted from your mods & IWADs",
                                 choices.len()
                             ))
                             .font(theme::medium(12.5))
@@ -2415,7 +2415,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "More banner-like artwork found inside your enabled mods (last loaded first) and game WAD. Click any preview to make it this profile's banner; extracted banners are rendered clean at 1280 × 800 (8:5).",
+                        "More banner-like artwork found inside your enabled mods (last loaded first) and game IWAD. Click any preview to make it this profile's banner; extracted banners are rendered clean at 1280 × 800 (8:5).",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -2441,7 +2441,7 @@ impl WadlockApp {
             if choices.is_empty() {
                 ui.label(
                     RichText::new(
-                        "No banner-like artwork was found in the enabled mods or game WAD yet. Use \"Regenerate from mods & WADs\" to scan again.",
+                        "No banner-like artwork was found in the enabled mods or game IWAD yet. Use \"Regenerate from mods & IWADs\" to scan again.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),

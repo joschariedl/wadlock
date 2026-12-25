@@ -1,15 +1,16 @@
 # WADlock
 
-**WADlock** is a native Linux **Doom library, mod manager and launcher for [UZDoom](https://github.com/UZDoom/UZDoom)**. It groups an engine, game WAD (IWAD), load-ordered mods, configuration, saves, settings and artwork into reusable **profiles**, then launches each profile with one click from a Steam-like library window or a desktop shortcut.
+**WADlock** is a native Linux **Doom library, mod manager and launcher for [UZDoom](https://github.com/UZDoom/UZDoom)**. It groups an engine, a game IWAD, load-ordered mods, configuration, saves, settings and artwork into reusable **profiles**, then launches each profile with one click from a Steam-like library window or a desktop shortcut.
 
-![WADlock library showing Project Brutality with artwork generated from the mod, play time, favourite/tag filters, profile cards, quick launch and sidebar](docs/images/wadlock-library.png)
+![WADlock library showing profile cards, favourite/tag filters, quick launch and the sidebar with Engine & IWADs and Mods library](docs/images/wadlock-library.png)
 
 WADlock is written in Rust with `egui`/`eframe` as a single native binary — no Electron, web view, account or telemetry. The repository, Cargo packages, CLI command and support folders stay lowercase `wadlock`; **WADlock** is the application name.
 
 ## Features
 
 - **UZDoom engine management** — install UZDoom per-user from Flathub or download the official AppImage after SHA-256 verification; also detects and uses an existing `uzdoom` binary. The AppImage card shows the latest GitHub release (automatic checks are cached for six hours and can be turned off in App settings; Check now/Retry still work manually), and the Flatpak card can reset accumulated sandbox filesystem overrides in one confirmed action.
-- **Game WADs and mods** — install Freedoom (Phase 2, Phase 1, FreeDM) with hash verification, import IWADs you own, and manage WAD, PK3/ZIP, PK7 and DeHackEd mods per profile.
+- **Game IWADs and mods** — install Freedoom (Phase 2, Phase 1, FreeDM) with hash verification, import game IWADs you own, and manage WAD, PK3/ZIP, PK7 and DeHackEd mods per profile.
+- **Mods library** — the sidebar **Mods library** lists reusable metadata and SHA-256 hashes for known mod files, how large each one is and which profiles use it. Add or drop mod files/folders there to register them without a profile, rehash changed files in the background (updating every profile that shares the path and queueing artwork refresh when content changed), open a mod's folder, or forget unused entries after confirmation — forgetting never deletes the file.
 - **Profiles and load order** — enable, disable, reorder and suggest a load order (maps → resources → gameplay/conversions → DeHackEd), with layered per-profile UZDoom configs and per-profile saves.
 - **Launch tracking, playtime and Now Playing** — launches from the Library, profile page and desktop shortcuts update Last played; running games are tracked and reaped, show **NOW PLAYING** badges, and their duration is added to each profile’s total playtime when they exit. Headless `--launch` waits for the game process so desktop-shortcut sessions are recorded too. Heavy work such as mod/IWAD inspection, artwork regeneration, custom-image cropping and launch preparation runs on background workers.
 - **Compatibility checks** — background checks for missing or invalid files, mixed map families, IWAD/GAMEINFO mismatches, overlapping actors/resources and detected maps. Results (plus discovered mod options and mod key actions) are cached per profile on disk and only rescanned when the loadout or files change, so reopening large mod packs stays instant. If you modify a registered mod file outside WADlock (size or mtime/ctime changes), the background rescan rehashes that file, updates the stored SHA-256/size in `state.json`, refreshes duplicate-content checks and background artwork, and reports the refresh with a toast.
@@ -83,7 +84,7 @@ wadlock --version          Print version
 wadlock --help             Show help
 ```
 
-On first run, the setup wizard can install an engine, install Freedoom and create a first profile. After that, manage engines/WADs in **Engine & WADs**, build profiles from **Library → New profile**, and edit options in **UZDoom Options** or a profile's **All options** tab, and edit controls in a profile's **Keymap** tab or **UZDoom Options → Key bindings**.
+On first run, the setup wizard can install an engine, install Freedoom and create a first profile. After that, manage engines and game IWADs in **Engine & IWADs**, register reusable mods in **Mods library**, build profiles from **Library → New profile**, and edit options in **UZDoom Options** or a profile's **All options** tab, and edit controls in a profile's **Keymap** tab or **UZDoom Options → Key bindings**.
 
 ### Where WADlock keeps files
 
@@ -96,7 +97,7 @@ On first run, the setup wizard can install an engine, install Freedoom and creat
 
 `state.json` is written atomically with mode `0600`. A corrupt file is backed up beside it; a library from a newer WADlock version is refused instead of overwritten.
 
-### Freedoom and game WADs
+### Freedoom and game IWADs
 
 WADlock recommends **Freedoom 0.13.0** as its free IWAD collection: **Phase 2** for Doom II mods, **Phase 1** for Doom 1/Ultimate Doom episode mods and **FreeDM** for free deathmatch. You can also import `doom.wad`, `doom2.wad`, `TNT.WAD`, `PLUTONIA.WAD`, `heretic.wad`, `hexen.wad`, `strife1.wad`, `chex.wad` and similar files you own. WADlock never downloads commercial games; [Blasphemer](https://github.com/Blasphemer/blasphemer) and other free IWADs can be imported after downloading them from their projects.
 

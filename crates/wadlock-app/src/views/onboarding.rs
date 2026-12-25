@@ -1,5 +1,5 @@
 //! First-run onboarding: a focused, four-step setup wizard that installs an
-//! engine, adds a game WAD and creates the first profile.
+//! engine, adds a game IWAD and creates the first profile.
 
 use eframe::egui::{
     self, Align, Align2, CentralPanel, CornerRadius, Frame, Label, Layout, Margin, Panel, RichText,
@@ -42,7 +42,7 @@ impl WadlockApp {
                         if ui
                             .add(Btn::ghost("Skip setup").small().height(30.0))
                             .on_hover_text(
-                                "Go straight to the library. Engine and game WADs can be added later.",
+                                "Go straight to the library. Engine and game IWADs can be added later.",
                             )
                             .clicked()
                         {
@@ -96,7 +96,7 @@ impl WadlockApp {
         let steps = [
             (OnboardingStep::Welcome, "Welcome"),
             (OnboardingStep::Engine, "Engine"),
-            (OnboardingStep::GameWad, "Game WAD"),
+            (OnboardingStep::GameWad, "Game IWAD"),
             (OnboardingStep::Profile, "Profile"),
         ];
         let current_idx = match self.ui.onboarding.step {
@@ -308,7 +308,7 @@ impl WadlockApp {
         ui.add_space(2.0);
         ui.label(
             RichText::new(
-                "Pick how you want to run UZDoom. You can switch engines or install another at any time in Engine & WADs.",
+                "Pick how you want to run UZDoom. You can switch engines or install another at any time in Engine & IWADs.",
             )
             .font(theme::body(14.0))
             .color(TEXT_FAINT),
@@ -495,7 +495,7 @@ impl WadlockApp {
                     if appimage_ok {
                         ui.label(
                             RichText::new(
-                                "The verified AppImage is already stored in WADlock's data folder. Reinstall or update it later from Engine & WADs.",
+                                "The verified AppImage is already stored in WADlock's data folder. Reinstall or update it later from Engine & IWADs.",
                             )
                             .font(theme::body(13.0))
                             .color(TEXT_MUTED),
@@ -657,7 +657,7 @@ impl WadlockApp {
                     } else if busy {
                         "A task is running — watch the progress card in the corner. You can also skip ahead; setup will finish in the background."
                     } else {
-                        "You can skip ahead and set up an engine later from Engine & WADs."
+                        "You can skip ahead and set up an engine later from Engine & IWADs."
                     })
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -680,7 +680,7 @@ impl WadlockApp {
         });
     }
 
-    // ── Step 3: Game WAD ───────────────────────────────────────────────────
+    // ── Step 3: Game IWAD ───────────────────────────────────────────────────
 
     fn onboarding_game_wad(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         ui.label(
@@ -691,7 +691,7 @@ impl WadlockApp {
         ui.add_space(2.0);
         ui.label(
             RichText::new(
-                "A game WAD (IWAD) is the core of every profile. Freedoom is free, open source and works with most Doom mods — download it below, or bring a game you already own.",
+                "A game IWAD is the core game file of every profile. Freedoom is free, open source and works with most Doom mods — download it below, or bring a game you already own.",
             )
             .font(theme::body(14.0))
             .color(TEXT_FAINT),
@@ -713,7 +713,7 @@ impl WadlockApp {
                         ui.vertical(|ui| {
                             ui.label(
                                 RichText::new(format!(
-                                    "{} game WAD{} already in your library",
+                                    "{} game IWAD{} already in your library",
                                     self.state.iwads.len(),
                                     if self.state.iwads.len() == 1 { "" } else { "s" }
                                 ))
@@ -859,7 +859,7 @@ impl WadlockApp {
                                             .width(150.0),
                                     )
                                     .on_hover_text(
-                                        "Download, verify and add this game WAD, then continue",
+                                        "Download, verify and add this game IWAD, then continue",
                                     )
                                     .clicked()
                                 {
@@ -896,7 +896,7 @@ impl WadlockApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add(Btn::ghost("I'll add a game later").height(38.0))
-                    .on_hover_text("Skip to an empty library; Engine & WADs stays available")
+                    .on_hover_text("Skip to an empty library; Engine & IWADs stays available")
                     .clicked()
                 {
                     self.skip_onboarding();
@@ -947,14 +947,14 @@ impl WadlockApp {
             card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
-                    RichText::new("There's no game WAD to build a profile from yet.")
+                    RichText::new("There's no game IWAD to build a profile from yet.")
                         .font(theme::semibold(16.0))
                         .color(TEXT),
                 );
                 ui.add_space(8.0);
                 if ui
                     .add(
-                        Btn::primary("Back to game WADs")
+                        Btn::primary("Back to game IWADs")
                             .icon(Icon::ArrowLeft)
                             .height(36.0),
                     )

@@ -160,7 +160,7 @@ pub fn prepare_mod_entry(path: &Path) -> Result<ModEntry> {
             .with_context(|| format!("{} is not a readable WAD", canonical.display()))?;
         if info.header == WadKind::Iwad {
             bail!(
-                "{} is an IWAD, not a mod. Add core game WADs in Settings → Game WADs.",
+                "{} is an IWAD, not a mod. Add core game IWADs in Engine & IWADs.",
                 canonical.display()
             );
         }
@@ -437,6 +437,70 @@ pub fn mod_changed_on_disk(entry: &ModEntry) -> bool {
         || entry
             .file_ctime
             .is_some_and(|ctime| Some(ctime) != stamp.changed)
+}
+
+/// Install a prepared mod entry into the shared mods library without adding
+/// it to a profile. Rejects missing files and updates existing entries in place.
+pub fn add_prepared_library_mod(state: &mut AppState, entry: ModEntry) -> Result<()> {
+    if !entry.path.is_file() {
+        bail!("The mod file is missing: {}", entry.path.display());
+    }
+    upsert_library_entry(state, &entry);
+    Ok(())
+}
+
+/// How many profiles currently contain this canonical mod path.
+pub fn library_mod_usage(state: &AppState, path: &Path) -> usize {
+    state
+        .profiles
+        .iter()
+        .filter(|profile| profile.mods.iter().any(|entry| entry.path == path))
+        .count()
+}
+
+/// Remove one entry from the shared mods library metadata cache. Refuses
+/// while any profile still uses that path (remove it from their loadouts
+/// first) and never deletes the mod file itself.
+pub fn remove_library_mod(state: &mut AppState, path: &Path) -> Result<()> {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let users = library_mod_usage(state, &canonical);
+    if users > 0 {
+        bail!(
+            "This mod is still used by {} profile{}. Remove it from {} loadout{} first; the file itself is never deleted.",
+            users,
+            if users == 1 { "" } else { "s" },
+            if users == 1 { "that" } else { "those" },
+            if users == 1 { "" } else { "s" }
+        );
+    }
+    let before = state.mod_library.len();
+    state.mod_library.retain(|entry| entry.path != canonical);
+    if state.mod_library.len() == before {
+        bail!("That mod is no longer in the Mods library.");
+    }
+    Ok(())
+}
+
+/// True when the library entry has no hash yet or the file's size/timestamps
+/// differ from the stored metadata (a background refresh will rehash it).
+pub fn library_entry_needs_refresh(entry: &ModEntry) -> bool {
+    entry.sha256.is_none() || mod_changed_on_disk(entry)
+}
+
+/// Hash one library entry from disk and return the updated metadata. Safe to
+/// run on a background job; apply the result with [`apply_mod_metadata_updates`].
+pub fn refresh_library_mod_metadata(entry: &ModEntry) -> Result<ModMetadataUpdate> {
+    let stamp = file_stamp(&entry.path)
+        .with_context(|| format!("Cannot access mod file {}", entry.path.display()))?;
+    let sha256 = Some(hash_file(&entry.path)?);
+    Ok(ModMetadataUpdate {
+        path: entry.path.clone(),
+        size: stamp.len,
+        sha256: sha256.clone(),
+        file_mtime: stamp.modified,
+        file_ctime: stamp.changed,
+        content_changed: entry.sha256 != sha256,
+    })
 }
 
 /// Expand dropped files and folders into supported mod files (bounded depth
@@ -1998,5 +2062,73 @@ mod tests {
             .map(|m| m.path.clone())
             .collect();
         assert_eq!(after, vec![before[1].clone(), before[0].clone()]);
+    }
+
+    #[test]
+    fn mod_library_standalone_entries_refresh_and_forget_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        let mut state = AppState::default();
+        let iwad_path = dir.path().join("doom2.wad");
+        let mod_path = dir.path().join("standalone.pk3");
+        write_minimal_wad(&iwad_path, b"IWAD");
+        fs::write(&mod_path, b"standalone archive bytes").unwrap();
+        let entry = prepare_mod_entry(&mod_path).unwrap();
+        assert!(!library_entry_needs_refresh(&entry));
+        add_prepared_library_mod(&mut state, entry.clone()).unwrap();
+        add_prepared_library_mod(&mut state, entry.clone()).unwrap();
+        assert_eq!(state.mod_library.len(), 1);
+        // Standalone entries survive state normalization / re-population.
+        populate_mod_library(&mut state);
+        assert_eq!(state.mod_library.len(), 1);
+        assert_eq!(library_mod_usage(&state, &entry.path), 0);
+
+        let iwad = add_iwad(
+            &mut state,
+            &paths,
+            &iwad_path,
+            IwadSource::Imported,
+            None,
+            None,
+        )
+        .unwrap();
+        let profile = create_profile(
+            &mut state,
+            &paths,
+            Some("Reuse"),
+            None,
+            &iwad.id,
+            &[],
+            ProfileSource::Custom,
+        )
+        .unwrap();
+        let canonical = state.mod_library[0].path.clone();
+        add_library_mod_without_art(&mut state, &profile.id, &canonical).unwrap();
+        assert_eq!(library_mod_usage(&state, &canonical), 1);
+        let err = remove_library_mod(&mut state, &canonical).unwrap_err();
+        assert!(err.to_string().contains("still used by 1 profile"));
+        assert_eq!(state.mod_library.len(), 1);
+
+        // External edit: metadata refresh updates the library and every profile
+        // sharing the path, and clears the changed-on-disk flag.
+        fs::write(&mod_path, b"edited standalone archive with more bytes").unwrap();
+        let stale = state.mod_library[0].clone();
+        assert!(library_entry_needs_refresh(&stale));
+        let update = refresh_library_mod_metadata(&stale).unwrap();
+        assert!(update.content_changed);
+        let touched = apply_mod_metadata_updates(&mut state, &[update]);
+        assert_eq!(touched, vec![profile.id.clone()]);
+        assert!(!library_entry_needs_refresh(&state.mod_library[0]));
+        let hash = state.mod_library[0].sha256.clone();
+        assert_eq!(state.profile(&profile.id).unwrap().mods[0].sha256, hash);
+
+        // Removing from the profile keeps the reusable library entry; it can
+        // then be forgotten explicitly without deleting the file on disk.
+        remove_mod_without_art(&mut state, &paths, &profile.id, 0).unwrap();
+        assert_eq!(state.mod_library.len(), 1);
+        remove_library_mod(&mut state, &canonical).unwrap();
+        assert!(state.mod_library.is_empty());
+        assert!(mod_path.is_file());
+        assert!(remove_library_mod(&mut state, &canonical).is_err());
     }
 }

@@ -2,7 +2,7 @@
 //! top-level eframe wiring. Individual screens live in `crate::views`.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -77,6 +77,7 @@ pub enum View {
     Library,
     Profile(String),
     Engine,
+    Mods,
     Options,
     Settings,
     Create,
@@ -173,6 +174,10 @@ pub enum ModalState {
     },
     ResetFlatpakOverrides {
         id: String,
+    },
+    ForgetLibraryMod {
+        path: PathBuf,
+        name: String,
     },
 }
 
@@ -283,6 +288,8 @@ pub struct UiState {
     pub launch_preview: Option<(String, Result<String, String>)>,
     /// Filter text in the profile Loadout's lump-winner inspector.
     pub lump_filter: String,
+    /// Search text for the Mods library view.
+    pub mods_search: String,
     /// Library filters (transient per session).
     pub library_favorites_only: bool,
     pub library_tag_filter: Option<String>,
@@ -303,6 +310,7 @@ impl Default for UiState {
             backup_scope: SettingsScope::Global,
             launch_preview: None,
             lump_filter: String::new(),
+            mods_search: String::new(),
             library_favorites_only: false,
             library_tag_filter: None,
             reset_scroll: true,
@@ -1567,6 +1575,289 @@ impl WadlockApp {
         });
     }
 
+    pub(crate) fn add_library_mods_dialog(&mut self) {
+        self.start_dialog(|| {
+            let files = rfd::FileDialog::new()
+                .set_title("Add mods to the Mods library")
+                .add_filter(
+                    "Doom mods (WAD, PK3, PK7, DEH, BEX)",
+                    &["wad", "pk3", "ipk3", "pke", "zip", "pk7", "deh", "bex"],
+                )
+                .pick_files();
+            move |app: &mut WadlockApp| {
+                if let Some(files) = files {
+                    app.apply_added_library_mods(files);
+                }
+            }
+        });
+    }
+
+    fn apply_added_library_mods(&mut self, files: Vec<PathBuf>) {
+        if files.is_empty() {
+            return;
+        }
+        let mut results: Vec<(PathBuf, Result<ModEntry, String>)> = Vec::new();
+        let mut to_prepare: Vec<PathBuf> = Vec::new();
+        let mut seen: HashSet<PathBuf> = HashSet::new();
+        for file in files {
+            let canonical = std::fs::canonicalize(&file).unwrap_or_else(|_| file.clone());
+            if !seen.insert(canonical) {
+                continue;
+            }
+            if let Some(entry) = library::reusable_library_entry(&self.state, &file) {
+                results.push((file, Ok(entry)));
+            } else {
+                to_prepare.push(file);
+            }
+        }
+        if to_prepare.is_empty() {
+            self.finish_library_added_mods(results);
+            return;
+        }
+        if self.job.is_some() {
+            results.extend(to_prepare.into_iter().map(|file| {
+                let prepared = library::prepare_mod_entry(&file).map_err(|err| format!("{err:#}"));
+                (file, prepared)
+            }));
+            self.finish_library_added_mods(results);
+            return;
+        }
+        let ctx = self.ctx.clone();
+        let handle = jobs::spawn_job(
+            &ctx,
+            "Adding mods to library",
+            false,
+            move |progress, _cancel| {
+                let total = to_prepare.len();
+                let prepared: Vec<(PathBuf, Result<ModEntry, String>)> = to_prepare
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, file)| {
+                        let name = file
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("mod");
+                        progress.set_stage(format!(
+                            "Inspecting {} of {}: {}",
+                            index + 1,
+                            total,
+                            name
+                        ));
+                        let result =
+                            library::prepare_mod_entry(&file).map_err(|err| format!("{err:#}"));
+                        (file, result)
+                    })
+                    .collect();
+                move |app: &mut WadlockApp| {
+                    let mut combined = results;
+                    combined.extend(prepared);
+                    app.finish_library_added_mods(combined);
+                }
+            },
+        );
+        self.job = Some(handle);
+    }
+
+    fn finish_library_added_mods(&mut self, results: Vec<(PathBuf, Result<ModEntry, String>)>) {
+        let mut added = 0usize;
+        let mut refreshed = 0usize;
+        let mut errors: Vec<String> = Vec::new();
+        for (file, result) in results {
+            match result {
+                Ok(entry) => {
+                    let existed = self
+                        .state
+                        .mod_library
+                        .iter()
+                        .any(|known| known.path == entry.path);
+                    match library::add_prepared_library_mod(&mut self.state, entry) {
+                        Ok(()) => {
+                            if existed {
+                                refreshed += 1;
+                            } else {
+                                added += 1;
+                            }
+                        }
+                        Err(err) => errors.push(format!("{}: {err}", file.display())),
+                    }
+                }
+                Err(err) => errors.push(format!("{}: {err}", file.display())),
+            }
+        }
+        if added > 0 || refreshed > 0 {
+            self.dirty();
+            self.save_now();
+            let mut parts = Vec::new();
+            if added > 0 {
+                parts.push(format!(
+                    "added {added} new mod{}",
+                    if added == 1 { "" } else { "s" }
+                ));
+            }
+            if refreshed > 0 {
+                parts.push(format!(
+                    "refreshed {refreshed} existing entr{}",
+                    if refreshed == 1 { "y" } else { "ies" }
+                ));
+            }
+            self.toast_success(format!("Mods library: {}.", parts.join(", ")));
+        }
+        if !errors.is_empty() {
+            self.alert(
+                "Some mods could not be added to the Mods library",
+                errors.join("\n"),
+            );
+        }
+    }
+
+    /// Rehash changed library entries (or one specific entry) on a background
+    /// job and sync the refreshed metadata into profiles that use the same file.
+    pub(crate) fn start_library_refresh(&mut self, only: Option<PathBuf>) {
+        let targets: Vec<ModEntry> = self
+            .state
+            .mod_library
+            .iter()
+            .filter(|entry| {
+                entry.path.is_file()
+                    && if let Some(path) = &only {
+                        &entry.path == path
+                    } else {
+                        library::library_entry_needs_refresh(entry)
+                    }
+            })
+            .cloned()
+            .collect();
+        if targets.is_empty() {
+            self.toast_info(if only.is_some() {
+                "That mod's metadata is already up to date."
+            } else {
+                "No changed mods need rehashing; the Mods library is up to date."
+            });
+            return;
+        }
+        if self.job.is_some() {
+            let (mut updates, mut errors) = (Vec::new(), Vec::new());
+            for entry in &targets {
+                match library::refresh_library_mod_metadata(entry) {
+                    Ok(update) => updates.push(update),
+                    Err(err) => errors.push(format!("{}: {err:#}", entry.path.display())),
+                }
+            }
+            self.finish_library_refresh(updates, errors);
+            return;
+        }
+        let ctx = self.ctx.clone();
+        let handle = jobs::spawn_job(
+            &ctx,
+            "Refreshing mod metadata",
+            false,
+            move |progress, _cancel| {
+                let total = targets.len();
+                let mut updates = Vec::new();
+                let mut errors = Vec::new();
+                for (index, entry) in targets.iter().enumerate() {
+                    let name = entry
+                        .path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("mod");
+                    progress.set_stage(format!("Hashing {} of {}: {}", index + 1, total, name));
+                    match library::refresh_library_mod_metadata(entry) {
+                        Ok(update) => updates.push(update),
+                        Err(err) => errors.push(format!("{}: {err:#}", entry.path.display())),
+                    }
+                }
+                move |app: &mut WadlockApp| app.finish_library_refresh(updates, errors)
+            },
+        );
+        self.job = Some(handle);
+    }
+
+    fn finish_library_refresh(
+        &mut self,
+        updates: Vec<library::ModMetadataUpdate>,
+        errors: Vec<String>,
+    ) {
+        if updates.is_empty() && errors.is_empty() {
+            self.toast_info("The Mods library is already up to date.");
+            return;
+        }
+        let changed_paths: Vec<PathBuf> = updates
+            .iter()
+            .filter(|update| update.content_changed)
+            .map(|update| update.path.clone())
+            .collect();
+        let touched_profiles = library::apply_mod_metadata_updates(&mut self.state, &updates);
+        let mut art_profiles = 0usize;
+        for id in &touched_profiles {
+            self.report_key_cache.remove(id);
+            let content_changed = self.state.profile(id).is_some_and(|profile| {
+                profile
+                    .mods
+                    .iter()
+                    .any(|entry| changed_paths.contains(&entry.path))
+            });
+            if content_changed {
+                self.schedule_artwork_refresh(id, false);
+                art_profiles += 1;
+            }
+        }
+        if !touched_profiles.is_empty() {
+            self.ui.launch_preview = None;
+        }
+        if !updates.is_empty() {
+            self.dirty();
+            self.save_now();
+            let refreshed = updates.len();
+            self.toast_success(format!(
+                "Refreshed {} mod{} in the library{}{}",
+                refreshed,
+                if refreshed == 1 { "" } else { "s" },
+                if touched_profiles.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "; updated {} profile{}",
+                        touched_profiles.len(),
+                        if touched_profiles.len() == 1 { "" } else { "s" }
+                    )
+                },
+                if art_profiles > 0 {
+                    format!(
+                        " and queued artwork refresh for {} profile{}",
+                        art_profiles,
+                        if art_profiles == 1 { "" } else { "s" }
+                    )
+                } else {
+                    String::new()
+                }
+            ));
+        }
+        if !errors.is_empty() {
+            self.alert("Some mods couldn't be refreshed", errors.join("\n"));
+        }
+    }
+
+    fn forget_library_mod(&mut self, path: &Path) {
+        let name = self
+            .state
+            .mod_library
+            .iter()
+            .find(|entry| entry.path == path)
+            .map(|entry| entry.display_name())
+            .unwrap_or_else(|| "mod".into());
+        match library::remove_library_mod(&mut self.state, path) {
+            Ok(()) => {
+                self.dirty();
+                self.save_now();
+                self.toast_info(format!(
+                    "Forgot {name} from the Mods library. The file stays on disk."
+                ));
+            }
+            Err(err) => self.toast_error(format!("Couldn't forget mod: {err:#}")),
+        }
+    }
+
     fn apply_added_mods(&mut self, profile_id: &str, files: Vec<PathBuf>) {
         if files.is_empty() {
             return;
@@ -2361,7 +2652,7 @@ impl WadlockApp {
     pub(crate) fn import_iwads_dialog(&mut self, from_onboarding: bool) {
         self.start_dialog(move || {
             let files = rfd::FileDialog::new()
-                .set_title("Import game WADs (IWADs)")
+                .set_title("Import game IWADs")
                 .add_filter("Doom engine IWADs", &["wad"])
                 .pick_files();
             move |app: &mut WadlockApp| {
@@ -2394,7 +2685,7 @@ impl WadlockApp {
         let ctx = self.ctx.clone();
         let handle = jobs::spawn_job(
             &ctx,
-            "Inspecting game WADs",
+            "Inspecting game IWADs",
             false,
             move |progress, _cancel| {
                 let total = files.len();
@@ -2454,7 +2745,7 @@ impl WadlockApp {
             self.dirty();
             self.save_now();
             self.toast_success(format!(
-                "Added {} game WAD{}: {}",
+                "Added {} game IWAD{}: {}",
                 added.len(),
                 if added.len() == 1 { "" } else { "s" },
                 added.join(", ")
@@ -2482,7 +2773,7 @@ impl WadlockApp {
             Ok(()) => {
                 self.dirty();
                 self.save_now();
-                self.toast_info("Game WAD removed from the library.");
+                self.toast_info("Game IWAD removed from the library.");
             }
             Err(err) => self.toast_error(format!("{err:#}")),
         }
@@ -2542,8 +2833,7 @@ impl WadlockApp {
         let draft = self.ui.create.clone();
         let Some(iwad_id) = draft.iwad_id.clone() else {
             self.ui.create.error = Some(
-                "Choose a game WAD (IWAD) first, or install Freedoom from Engine & WADs."
-                    .to_string(),
+                "Choose a game IWAD first, or install Freedoom from Engine & IWADs.".to_string(),
             );
             return false;
         };
@@ -3115,6 +3405,7 @@ impl WadlockApp {
                     View::Library => self.library_view(ui),
                     View::Profile(id) => self.detail_view(ui, &id),
                     View::Engine => self.engine_view(ui),
+                    View::Mods => self.mods_view(ui),
                     View::Options => self.options_view(ui),
                     View::Settings => self.settings_view(ui),
                     View::Create => self.create_view(ui),
@@ -3197,13 +3488,25 @@ impl WadlockApp {
         if nav_item(
             ui,
             Icon::Engine,
-            "Engine & WADs",
+            "Engine & IWADs",
             self.view == View::Engine,
             None,
         )
         .clicked()
         {
             self.go(View::Engine);
+        }
+        ui.add_space(2.0);
+        if nav_item(
+            ui,
+            Icon::Mods,
+            "Mods library",
+            self.view == View::Mods,
+            None,
+        )
+        .clicked()
+        {
+            self.go(View::Mods);
         }
         ui.add_space(2.0);
         if nav_item(
@@ -3530,7 +3833,7 @@ impl WadlockApp {
                         });
                     }
                     ModalState::RemoveIwad { name, .. } => {
-                        ui.label(RichText::new("Remove game WAD?").font(theme::display(23.0)).color(TEXT));
+                        ui.label(RichText::new("Remove game IWAD?").font(theme::display(23.0)).color(TEXT));
                         ui.add_space(8.0);
                         ui.label(
                             RichText::new(format!(
@@ -3693,6 +3996,36 @@ impl WadlockApp {
                             }
                         });
                     }
+                    ModalState::ForgetLibraryMod { name, .. } => {
+                        ui.label(
+                            RichText::new("Forget mod from library?")
+                                .font(theme::display(23.0))
+                                .color(TEXT),
+                        );
+                        ui.add_space(8.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!(
+                                    "\u{201c}{name}\u{201d} will be removed from WADlock's shared mod metadata and hash cache. The mod file stays exactly where it is on disk, no profile is using it, and you can add it again later."
+                                ))
+                                .font(theme::body(14.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(18.0);
+                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(Btn::danger_solid("Forget mod").icon(Icon::Trash))
+                                .clicked()
+                            {
+                                decision = Some(true);
+                            }
+                            if ui.add(Btn::new("Cancel")).clicked() {
+                                decision = Some(false);
+                            }
+                        });
+                    }
                     ModalState::ResetFlatpakOverrides { id } => {
                         ui.label(RichText::new("Reset Flatpak sandbox access?").font(theme::display(23.0)).color(TEXT));
                         ui.add_space(8.0);
@@ -3753,6 +4086,7 @@ impl WadlockApp {
                         ..
                     } => self.import_profile_bundle_execute(&profile_id, *bundle, path),
                     ModalState::ResetFlatpakOverrides { id } => self.start_flatpak_reset(&id),
+                    ModalState::ForgetLibraryMod { path, .. } => self.forget_library_mod(&path),
                 }
             }
         }
@@ -3775,7 +4109,7 @@ impl WadlockApp {
             .any(|p| p.iwad_id.as_deref() == Some(iwad_id));
         if used {
             anyhow::bail!(
-                "A profile still uses this game WAD. Change or delete that profile first."
+                "A profile still uses this game IWAD. Change or delete that profile first."
             );
         }
         if path.exists() {
@@ -3943,22 +4277,42 @@ impl WadlockApp {
         if paths.is_empty() {
             return;
         }
-        if let View::Profile(profile_id) = self.view.clone() {
-            let mods = library::collect_mod_drop_paths(&paths);
-            if mods.is_empty() {
-                self.toast_info(
-                    "No supported mod files (WAD, PK3, PK7, DEH) were found in the dropped items.",
-                );
-            } else {
-                self.toast_info(format!(
-                    "Adding {} dropped mod file{}…",
-                    mods.len(),
-                    if mods.len() == 1 { "" } else { "s" }
-                ));
-                self.apply_added_mods(&profile_id, mods);
+        match self.view.clone() {
+            View::Profile(profile_id) => {
+                let mods = library::collect_mod_drop_paths(&paths);
+                if mods.is_empty() {
+                    self.toast_info(
+                        "No supported mod files (WAD, PK3, PK7, DEH) were found in the dropped items.",
+                    );
+                } else {
+                    self.toast_info(format!(
+                        "Adding {} dropped mod file{}…",
+                        mods.len(),
+                        if mods.len() == 1 { "" } else { "s" }
+                    ));
+                    self.apply_added_mods(&profile_id, mods);
+                }
             }
-        } else {
-            self.toast_info("Open a profile to drop mod files or folders onto it.");
+            View::Mods => {
+                let mods = library::collect_mod_drop_paths(&paths);
+                if mods.is_empty() {
+                    self.toast_info(
+                        "No supported mod files (WAD, PK3, PK7, DEH) were found in the dropped items.",
+                    );
+                } else {
+                    self.toast_info(format!(
+                        "Adding {} dropped mod file{} to the Mods library…",
+                        mods.len(),
+                        if mods.len() == 1 { "" } else { "s" }
+                    ));
+                    self.apply_added_library_mods(mods);
+                }
+            }
+            _ => {
+                self.toast_info(
+                    "Open a profile to add mods to a loadout, or open Mods library to register them.",
+                );
+            }
         }
     }
 }

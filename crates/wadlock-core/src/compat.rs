@@ -332,7 +332,7 @@ pub fn check_profile(
             Severity::Error,
             "missing-iwad",
             "No IWAD selected",
-            "Choose the core game WAD (Freedoom, Doom, Heretic, ...) before launching.",
+            "Choose the core game IWAD (Freedoom, Doom, Heretic, ...) before launching.",
         ));
         return report;
     };
