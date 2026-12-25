@@ -4,7 +4,8 @@
 use std::path::PathBuf;
 
 use eframe::egui::{
-    self, Align, CornerRadius, Label, Layout, Margin, RichText, Sense, Stroke, Ui, Vec2, vec2,
+    self, Align, CornerRadius, Label, Layout, Margin, RichText, Sense, Stroke, StrokeKind, Ui,
+    Vec2, vec2,
 };
 use wadlock_core::download::FreedoomWad;
 use wadlock_core::library;
@@ -14,8 +15,8 @@ use wadlock_core::util;
 use crate::app::{ModalState, View, WadlockApp, page_scroll};
 use crate::theme::{self, *};
 use crate::widgets::{
-    self, Btn, BtnKind, Icon, IconBtn, card_frame, h1, paint_cover, paint_icon, pill, pretty_path,
-    status_badge, status_dot,
+    self, Btn, BtnKind, Icon, IconBtn, R_LG, card_frame, h1, paint_bottom_scrim, paint_cover,
+    paint_icon, pill, pretty_path, status_badge, status_dot,
 };
 
 impl WadlockApp {
@@ -917,7 +918,7 @@ impl WadlockApp {
             let ctx = ui.ctx().clone();
             let banner_tex = self
                 .images
-                .banner(&ctx, iwad.banner.as_deref(), &iwad.id, 0.0);
+                .banner(&ctx, iwad.banner.as_deref(), &iwad.id, 1.0);
             let downloaded = iwad.source == IwadSource::Freedoom
                 && iwad
                     .path
@@ -941,9 +942,10 @@ impl WadlockApp {
                     ui.set_width(ui.available_width());
                     // Fixed 110 px inner height keeps the bubble height
                     // unchanged (132 px with the 10 px frame padding) while
-                    // the 8:5 artwork cover-fills its 8:5 thumbnail edge to
-                    // edge, matching profile cards, and the text column is
-                    // vertically centred like the action buttons.
+                    // the 8:5 artwork uses the exact profile-card treatment:
+                    // cover-filled edge to edge, 16 px corners, baked scrim +
+                    // bottom gradient and a subtle 1 px outline. The text
+                    // column is vertically centred like the action buttons.
                     const ROW_H: f32 = 110.0;
                     ui.allocate_ui_with_layout(
                         vec2(ui.available_width(), ROW_H),
@@ -953,7 +955,20 @@ impl WadlockApp {
                             let thumb_w = ROW_H * 8.0 / 5.0;
                             let (thumb, _) =
                                 ui.allocate_exact_size(vec2(thumb_w, ROW_H), Sense::hover());
-                            paint_cover(ui, thumb, &banner_tex, 10);
+                            paint_cover(ui, thumb, &banner_tex, R_LG);
+                            paint_bottom_scrim(
+                                &ui.painter_at(thumb.expand(1.0)),
+                                thumb,
+                                R_LG,
+                                0.38,
+                                130,
+                            );
+                            ui.painter().rect_stroke(
+                                thumb,
+                                CornerRadius::same(R_LG),
+                                Stroke::new(1.0, alpha(TEXT, 38)),
+                                StrokeKind::Inside,
+                            );
                             ui.add_space(4.0);
                             let text_w = (ui.available_width() - 32.0 * 3.0 - 8.0 * 4.0).max(150.0);
                             let name_font = theme::semibold(16.0);
