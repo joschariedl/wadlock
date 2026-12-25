@@ -373,7 +373,7 @@ impl WadlockApp {
                     }),
             )
             .width(126.0)
-            .height(28.0)
+            .height(280.0)
             .show_ui(ui, |ui| {
                 if ui
                     .selectable_label(
