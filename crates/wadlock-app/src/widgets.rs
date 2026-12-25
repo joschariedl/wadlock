@@ -49,6 +49,42 @@ pub enum Icon {
     Keyboard,
 }
 
+/// Row bitmasks for the WADlock pixel-W logo: 9 rows of 11 columns, each bit
+/// marking a rounded cyan dot (60 dots total).
+const PIXEL_W_ROWS: [u16; 9] = [1571, 1651, 1911, 886, 990, 990, 990, 396, 396];
+
+/// Paint the WADlock logo's pixel-W braille dots fitted inside `rect` in a
+/// single colour, for use as a UI glyph (the App settings nav icon). A 7×5
+/// dot-matrix reduction of the 11×9 logo W keeps the dots legible at 17 px.
+fn paint_pixel_w_dots(painter: &Painter, rect: Rect, color: Color32) {
+    const ROWS: [u16; 5] = [
+        0b1001001, // top corners + centre peak
+        0b1001001, 0b1011101, 0b1101011, 0b0100010, // two feet
+    ];
+    const COLS: usize = 7;
+    let s = rect.width().min(rect.height());
+    let extent = s * 0.90;
+    let step_x = extent / COLS as f32;
+    let step_y = step_x * 1.28;
+    let dot = step_x * 0.72;
+    let grid_w = step_x * COLS as f32;
+    let grid_h = step_y * (ROWS.len() - 1) as f32 + dot;
+    let x0 = rect.center().x - grid_w / 2.0 + step_x / 2.0;
+    let y0 = rect.center().y - grid_h / 2.0 + dot / 2.0;
+    for (row, &mask) in ROWS.iter().enumerate() {
+        for col in 0..COLS {
+            if mask & (1 << (COLS - 1 - col)) == 0 {
+                continue;
+            }
+            painter.circle_filled(
+                pos2(x0 + col as f32 * step_x, y0 + row as f32 * step_y),
+                dot / 2.0,
+                color,
+            );
+        }
+    }
+}
+
 fn arc_points(center: Pos2, radius: f32, start_deg: f32, end_deg: f32, steps: usize) -> Vec<Pos2> {
     (0..=steps)
         .map(|i| {
@@ -132,10 +168,8 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             );
         }
         Icon::Settings => {
-            for (y, kx) in [(0.24, 0.36), (0.50, 0.64), (0.76, 0.44)] {
-                seg(0.12, y, 0.88, y);
-                dot(kx, y, 0.105);
-            }
+            // App settings uses the WADlock logo's pixel-W braille dots.
+            paint_pixel_w_dots(painter, rect, color);
         }
         Icon::Plus => {
             seg(0.5, 0.16, 0.5, 0.84);
@@ -370,7 +404,6 @@ pub fn paint_logo(painter: &Painter, rect: Rect) {
     // 9 × 11 grid of rounded cyan pixel blocks forming the W. Each row's set
     // bits are the occupied columns (71 + col*34, 105 + row*34, 30 px cells,
     // 6 px corner radius in the 512 px artwork).
-    const PIXEL_W_ROWS: [u16; 9] = [1571, 1651, 1911, 886, 990, 990, 990, 396, 396];
     let cell = s * (30.0 / 512.0);
     let step = s * (34.0 / 512.0);
     let radius = CornerRadius::same((s * (6.0 / 512.0)).round().max(1.0) as u8);
