@@ -253,6 +253,7 @@ impl WadlockApp {
     fn flatpak_card(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let available = self.engine.flatpak_bin;
         let installed = self.engine.flatpak_version.clone();
+        let user_installed = self.engine.flatpak_user_installed;
         let selected = self.state.engine.kind == EngineKind::Flatpak;
         let id = self.state.engine.flatpak_id.clone();
         let busy = self.job_active();
@@ -260,6 +261,7 @@ impl WadlockApp {
         let mut update = false;
         let mut select = false;
         let mut reset_access = false;
+        let mut uninstall = false;
 
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -358,6 +360,23 @@ impl WadlockApp {
                     {
                         reset_access = true;
                     }
+                    if ui
+                        .add_enabled(
+                            user_installed && !busy,
+                            Btn::danger("Uninstall").icon(Icon::Trash).height(34.0),
+                        )
+                        .on_hover_text(
+                            "Uninstall the per-user UZDoom Flatpak and free its disk space",
+                        )
+                        .on_disabled_hover_text(if !user_installed {
+                            "This Flatpak is installed system-wide. Remove it with your system package manager (for example: flatpak uninstall org.zdoom.UZDoom)."
+                        } else {
+                            "A task is running. Wait for it to finish first."
+                        })
+                        .clicked()
+                    {
+                        uninstall = true;
+                    }
                 } else if ui
                     .add_enabled(
                         available && !busy,
@@ -390,10 +409,14 @@ impl WadlockApp {
                 id: self.state.engine.flatpak_id.clone(),
             });
         }
+        if uninstall {
+            self.ui.modal = Some(ModalState::UninstallFlatpak { id });
+        }
     }
 
     fn appimage_card(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let installed = self.state.engine.appimage_version.clone();
+        let appimage_path = self.state.engine.appimage_path.clone();
         let appimage_ok = self.engine.appimage_ok;
         let selected = self.state.engine.kind == EngineKind::AppImage;
         let busy = self.job_active();
@@ -407,6 +430,7 @@ impl WadlockApp {
         let mut download = false;
         let mut select = false;
         let mut retry = false;
+        let mut uninstall = false;
 
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -545,6 +569,19 @@ impl WadlockApp {
                     {
                         select = true;
                     }
+                    if ui
+                        .add_enabled(
+                            !busy,
+                            Btn::danger("Uninstall").icon(Icon::Trash).height(34.0),
+                        )
+                        .on_hover_text(
+                            "Delete WADlock's downloaded UZDoom AppImage from its engines folder",
+                        )
+                        .on_disabled_hover_text("A task is running. Wait for it to finish first.")
+                        .clicked()
+                    {
+                        uninstall = true;
+                    }
                 } else if ui
                     .add_enabled(
                         !busy,
@@ -571,6 +608,12 @@ impl WadlockApp {
         }
         if retry {
             self.start_release_check(ctx);
+        }
+        if uninstall && let Some(path) = appimage_path {
+            self.ui.modal = Some(ModalState::UninstallAppImage {
+                path,
+                version: installed,
+            });
         }
     }
 

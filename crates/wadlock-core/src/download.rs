@@ -487,6 +487,41 @@ pub fn install_uzdoom_appimage(
     Ok(dest)
 }
 
+/// Remove an AppImage WADlock downloaded into its own engines folder.
+/// Refuses directories, symlinks, files outside `paths.engines_dir`, and names
+/// that do not follow WADlock's `UZDoom-*.AppImage` pattern. Profiles, saves,
+/// configs and unrelated files are never touched.
+pub fn uninstall_uzdoom_appimage(paths: &AppPaths, path: &Path) -> Result<()> {
+    let meta =
+        fs::symlink_metadata(path).with_context(|| format!("Cannot access {}", path.display()))?;
+    if !meta.file_type().is_file() {
+        bail!(
+            "Refusing to uninstall {}: not a regular file.",
+            path.display()
+        );
+    }
+    let engines = fs::canonicalize(&paths.engines_dir)
+        .with_context(|| format!("Cannot access {}", paths.engines_dir.display()))?;
+    let canonical =
+        fs::canonicalize(path).with_context(|| format!("Cannot access {}", path.display()))?;
+    if canonical.parent() != Some(engines.as_path()) {
+        bail!("Refusing to delete a file outside WADlock's engines folder.");
+    }
+    let name = canonical
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    if !name.starts_with("UZDoom-") || !name.ends_with(".AppImage") {
+        bail!(
+            "Refusing to delete {} because it isn't a WADlock-managed UZDoom AppImage.",
+            canonical.display()
+        );
+    }
+    fs::remove_file(&canonical)
+        .with_context(|| format!("Cannot delete {}", canonical.display()))?;
+    Ok(())
+}
+
 /// Download Freedoom, extract only the requested IWAD from the zip, verify the
 /// IWAD's SHA-256, and store it in WADlock's WAD folder.
 pub fn install_freedoom(
@@ -637,5 +672,43 @@ mod tests {
         let err = verify_sha256("aa", "bb", "thing").unwrap_err().to_string();
         assert!(err.contains("Checksum mismatch"));
         assert!(err.contains("discarded"));
+    }
+
+    #[test]
+    fn appimage_uninstall_only_removes_managed_engines_folder_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        let appimage = paths.engines_dir.join("UZDoom-5.0.4-x86_64.AppImage");
+        fs::write(&appimage, b"appimage bytes").unwrap();
+        uninstall_uzdoom_appimage(&paths, &appimage).unwrap();
+        assert!(!appimage.exists());
+
+        // Outside files, wrong names, directories and symlinks are refused
+        // and stay on disk.
+        let outside = dir.path().join("UZDoom-9.9-x86_64.AppImage");
+        fs::write(&outside, b"outside bytes").unwrap();
+        assert!(uninstall_uzdoom_appimage(&paths, &outside).is_err());
+        assert!(outside.is_file());
+
+        let wrong = paths.engines_dir.join("notes.txt");
+        fs::write(&wrong, b"keep").unwrap();
+        assert!(uninstall_uzdoom_appimage(&paths, &wrong).is_err());
+        assert!(wrong.is_file());
+
+        let folder = paths.engines_dir.join("UZDoom-dir-x86_64.AppImage");
+        fs::create_dir(&folder).unwrap();
+        assert!(uninstall_uzdoom_appimage(&paths, &folder).is_err());
+        assert!(folder.is_dir());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = paths.engines_dir.join("UZDoom-link-x86_64.AppImage");
+            symlink(&outside, &link).unwrap();
+            assert!(uninstall_uzdoom_appimage(&paths, &link).is_err());
+            assert!(outside.is_file());
+            let _ = fs::remove_file(&link);
+        }
     }
 }

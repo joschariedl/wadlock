@@ -175,6 +175,13 @@ pub enum ModalState {
     ResetFlatpakOverrides {
         id: String,
     },
+    UninstallFlatpak {
+        id: String,
+    },
+    UninstallAppImage {
+        path: PathBuf,
+        version: Option<String>,
+    },
     ForgetLibraryMod {
         path: PathBuf,
         name: String,
@@ -325,6 +332,9 @@ pub struct EngineStatus {
     pub resolved: Result<ResolvedEngine, String>,
     pub flatpak_version: Option<String>,
     pub flatpak_bin: bool,
+    /// True when the Flatpak is installed in the user's own installation
+    /// (WADlock only uninstalls per-user Flatpaks, never system-wide ones).
+    pub flatpak_user_installed: bool,
     pub system_engine: Option<PathBuf>,
     pub appimage_ok: bool,
     pub summary: String,
@@ -344,6 +354,9 @@ pub fn probe_engine(state: &AppState) -> EngineStatus {
     } else {
         None
     };
+    let flatpak_user_installed = flatpak_bin
+        && flatpak_version.is_some()
+        && engine::flatpak_is_user_installed(&cfg.flatpak_id);
     let system_engine = engine::find_system_engine(cfg.system_path.as_deref());
     let resolved = engine::resolve_engine_with(cfg, flatpak_version.clone(), system_engine.clone())
         .map_err(|err| format!("{err:#}"));
@@ -373,6 +386,7 @@ pub fn probe_engine(state: &AppState) -> EngineStatus {
         resolved,
         flatpak_version,
         flatpak_bin,
+        flatpak_user_installed,
         system_engine,
         appimage_ok,
         summary,
@@ -3201,6 +3215,87 @@ impl WadlockApp {
         }
     }
 
+    pub(crate) fn start_flatpak_uninstall(&mut self, id: &str) {
+        if !self.can_start_job() {
+            return;
+        }
+        let id = id.to_owned();
+        let handle = jobs::spawn_job(
+            &self.ctx,
+            "Uninstalling UZDoom Flatpak",
+            false,
+            move |progress, _cancel| {
+                progress.set_stage(format!("Uninstalling the per-user Flatpak {id}"));
+                let result = engine::uninstall_flatpak(&id).map_err(|err| format!("{err:#}"));
+                move |app: &mut WadlockApp| app.finish_flatpak_uninstall(result)
+            },
+        );
+        self.job = Some(handle);
+    }
+
+    fn finish_flatpak_uninstall(&mut self, result: Result<String, String>) {
+        match result {
+            Ok(log) => {
+                self.last_engine_log = Some(log);
+                let was_selected = self.state.engine.kind == EngineKind::Flatpak;
+                if was_selected {
+                    self.state.engine.kind = EngineKind::Auto;
+                }
+                self.refresh_engine();
+                self.dirty();
+                self.save_now();
+                self.toast_success(if was_selected {
+                    "UZDoom Flatpak uninstalled and engine strategy switched to Auto. Profiles, saves and WADlock data are untouched."
+                } else {
+                    "UZDoom Flatpak uninstalled. Profiles, saves and WADlock data are untouched."
+                });
+            }
+            Err(err) => self.toast_error(format!("Couldn't uninstall the UZDoom Flatpak: {err}")),
+        }
+    }
+
+    pub(crate) fn start_appimage_uninstall(&mut self, path: &Path) {
+        if !self.can_start_job() {
+            return;
+        }
+        let paths = self.paths.clone();
+        let path = path.to_path_buf();
+        let handle = jobs::spawn_job(
+            &self.ctx,
+            "Uninstalling UZDoom AppImage",
+            false,
+            move |progress, _cancel| {
+                progress.set_stage("Removing the downloaded UZDoom AppImage");
+                let result = download::uninstall_uzdoom_appimage(&paths, &path)
+                    .map_err(|err| format!("{err:#}"));
+                move |app: &mut WadlockApp| app.finish_appimage_uninstall(result)
+            },
+        );
+        self.job = Some(handle);
+    }
+
+    fn finish_appimage_uninstall(&mut self, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                let was_selected = self.state.engine.kind == EngineKind::AppImage;
+                self.state.engine.appimage_path = None;
+                self.state.engine.appimage_version = None;
+                if was_selected {
+                    self.state.engine.kind = EngineKind::Auto;
+                }
+                self.refresh_engine();
+                self.dirty();
+                self.save_now();
+                self.toast_success(if was_selected {
+                    "UZDoom AppImage uninstalled and engine strategy switched to Auto. Profiles, saves and WADlock data are untouched."
+                } else {
+                    "UZDoom AppImage uninstalled. Profiles, saves and WADlock data are untouched."
+                });
+            }
+            Err(err) => self.toast_error(format!("Couldn't uninstall the UZDoom AppImage: {err}")),
+        }
+    }
+
     fn after_engine_job(&mut self, success: bool) {
         if success
             && !self.state.first_run_complete
@@ -4026,6 +4121,78 @@ impl WadlockApp {
                             }
                         });
                     }
+                    ModalState::UninstallFlatpak { id } => {
+                        ui.label(
+                            RichText::new("Uninstall UZDoom Flatpak?")
+                                .font(theme::display(23.0))
+                                .color(TEXT),
+                        );
+                        ui.add_space(8.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!(
+                                    "This removes the per-user Flathub application \u{201c}{id}\u{201d} from your account and frees its disk space. Your WADlock library, profiles, game IWADs, mods, saves, settings and configs stay untouched. If this was your selected engine, the engine strategy switches to Auto."
+                                ))
+                                .font(theme::body(14.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(18.0);
+                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(Btn::danger_solid("Uninstall Flatpak").icon(Icon::Trash))
+                                .clicked()
+                            {
+                                decision = Some(true);
+                            }
+                            if ui.add(Btn::new("Cancel")).clicked() {
+                                decision = Some(false);
+                            }
+                        });
+                    }
+                    ModalState::UninstallAppImage { path, version } => {
+                        let file = path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("UZDoom.AppImage");
+                        ui.label(
+                            RichText::new("Uninstall UZDoom AppImage?")
+                                .font(theme::display(23.0))
+                                .color(TEXT),
+                        );
+                        ui.add_space(8.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(if let Some(version) = version {
+                                    format!(
+                                        "This deletes WADlock's downloaded UZDoom {version} AppImage from its engines folder ({}). Your WADlock library, profiles, game IWADs, mods, saves, settings and configs stay untouched. If this was your selected engine, the engine strategy switches to Auto.",
+                                        path.display()
+                                    )
+                                } else {
+                                    format!(
+                                        "This deletes WADlock's downloaded {file} from its engines folder ({}). Your WADlock library, profiles, game IWADs, mods, saves, settings and configs stay untouched. If this was your selected engine, the engine strategy switches to Auto.",
+                                        path.display()
+                                    )
+                                })
+                                .font(theme::body(14.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(18.0);
+                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(Btn::danger_solid("Uninstall AppImage").icon(Icon::Trash))
+                                .clicked()
+                            {
+                                decision = Some(true);
+                            }
+                            if ui.add(Btn::new("Cancel")).clicked() {
+                                decision = Some(false);
+                            }
+                        });
+                    }
                     ModalState::ResetFlatpakOverrides { id } => {
                         ui.label(RichText::new("Reset Flatpak sandbox access?").font(theme::display(23.0)).color(TEXT));
                         ui.add_space(8.0);
@@ -4086,6 +4253,10 @@ impl WadlockApp {
                         ..
                     } => self.import_profile_bundle_execute(&profile_id, *bundle, path),
                     ModalState::ResetFlatpakOverrides { id } => self.start_flatpak_reset(&id),
+                    ModalState::UninstallFlatpak { id } => self.start_flatpak_uninstall(&id),
+                    ModalState::UninstallAppImage { path, .. } => {
+                        self.start_appimage_uninstall(&path)
+                    }
                     ModalState::ForgetLibraryMod { path, .. } => self.forget_library_mod(&path),
                 }
             }

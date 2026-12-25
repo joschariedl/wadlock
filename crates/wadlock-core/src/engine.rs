@@ -333,6 +333,31 @@ pub fn update_flatpak(id: &str) -> Result<String> {
     run_flatpak(&args)
 }
 
+/// Uninstall the per-user UZDoom Flatpak installed through WADlock. Refuses
+/// to touch system-wide installations (WADlock never elevates privileges) and
+/// keeps user data: only the app itself is removed.
+pub fn uninstall_flatpak(id: &str) -> Result<String> {
+    if !valid_flatpak_id(id) {
+        bail!("Invalid Flatpak application id");
+    }
+    if !flatpak_binary_available() {
+        bail!("Flatpak is not installed on this system.");
+    }
+    if flatpak_is_user_installed(id) {
+        let text = run_flatpak(&["uninstall", "--user", "--noninteractive", "-y", id])?;
+        if flatpak_is_user_installed(id) {
+            bail!("Flatpak finished but {id} is still installed for your user.");
+        }
+        Ok(text)
+    } else if flatpak_version(id).is_some() {
+        bail!(
+            "UZDoom is installed system-wide as {id}. WADlock only uninstalls per-user Flatpaks; remove the system installation with your system package manager."
+        )
+    } else {
+        bail!("UZDoom is not installed as a per-user Flatpak.")
+    }
+}
+
 fn validate_override_path(path: &Path) -> Result<String> {
     let text = path
         .to_str()
@@ -438,8 +463,11 @@ mod tests {
     }
 
     #[test]
-    fn flatpak_reset_rejects_option_like_ids() {
+    fn flatpak_reset_and_uninstall_reject_option_like_ids() {
         assert!(flatpak_reset_overrides("--reset").is_err());
         assert!(flatpak_reset_overrides("org.zdoom.UZDoom --filesystem=host").is_err());
+        assert!(uninstall_flatpak("--uninstall").is_err());
+        assert!(uninstall_flatpak("org.zdoom.UZDoom --system").is_err());
+        assert!(uninstall_flatpak("").is_err());
     }
 }
