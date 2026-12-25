@@ -373,15 +373,13 @@ fn parse_keyconf_actions(
                 continue;
             }
             match tokens[0].to_ascii_lowercase().as_str() {
-                "addkeysection" => {
-                    if tokens.len() >= 2 {
-                        let title = resolve_text(&tokens[1], &language);
-                        current_group = Some(if title.is_empty() {
-                            mod_name.to_string()
-                        } else {
-                            title
-                        });
-                    }
+                "addkeysection" if tokens.len() >= 2 => {
+                    let title = resolve_text(&tokens[1], &language);
+                    current_group = Some(if title.is_empty() {
+                        mod_name.to_string()
+                    } else {
+                        title
+                    });
                 }
                 "addmenukey" => {
                     if tokens.len() < 3 {

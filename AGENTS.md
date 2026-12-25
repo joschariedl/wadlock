@@ -8,7 +8,7 @@ This file is the quick-start guide for future coding agents (and humans) working
 
 - Application name: **WADlock** (WAD + lock). The GitHub repository, Cargo packages, CLI binary, `.desktop`/XDG filenames and source paths stay lowercase `wadlock`; the sidebar/onboarding wordmark is written in brand case `WADlock`.
 - Version: `0.1.0-beta.1` (workspace-wide in the root `Cargo.toml`, SemVer prerelease until the first stable release).
-- Stack: Rust 2024 edition, MSRV 1.92; `egui`/`eframe 0.38.1` with the `glow` backend; `wadlock-core` is GUI-free.
+- Stack: Rust 2024 edition, MSRV 1.95; `egui`/`eframe 0.38.1` with the `glow` backend; `wadlock-core` is GUI-free.
 - Binary name: `wadlock` (`crates/wadlock-app`, package `wadlock-app`).
 - Repository root is the Cargo workspace; it is a git repo whose `origin` is the private GitHub repository `joschariedl/wadlock`. Do not create tags or publish releases until the owner explicitly gives the go (first planned stable release: `0.1.0`, promoted from `0.1.0-beta.1`).
 - Default UI language is English. Copy tone is friendly, concise, and technically honest — show limits rather than hide them.
@@ -231,7 +231,7 @@ crates/wadlock-app/                eframe/egui binary (`wadlock`)
 
 ## Verification playbook
 
-- CI workflow (`.github/workflows/ci.yml`) runs on pushes and pull requests: installs Linux build dependencies, Rust 1.92 with rustfmt/clippy, then `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --locked` and `cargo build --release --locked`.
+- CI workflow (`.github/workflows/ci.yml`) runs on pushes and pull requests: installs Linux build dependencies, Rust 1.95 with rustfmt/clippy, then `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --locked` and `cargo build --release --locked`.
 
 - Always run `cargo fmt --all -- --check` (or `cargo fmt --all`) and `cargo test --workspace` before finishing.
 - Always finish with a real local reinstall (`./install.sh --no-build`, or `./install.sh` if the release binary needs rebuilding) and verify `wadlock --version` plus `desktop-file-validate ~/.local/share/applications/wadlock.desktop`; for UI/icon changes, launch the installed app and inspect it.
@@ -270,7 +270,7 @@ crates/wadlock-app/                eframe/egui binary (`wadlock`)
 - The bundled UZDoom options catalog mirrors 5.0.4 (15 categories, 538 options). New engine cvars require re-running `tools/gen_uzdoom_options.py` with fresh menudef/language/cvarsearch inputs and checking in the regenerated JSON. WAD/game/mod sections only appear after UZDoom has saved something in the config (or when added as custom overrides); their edits are launch overrides, not ini writes. `detect_single_display_size` is cached per process, so hot-plugging displays needs a WADlock restart.
 - Keep the repo clean of local test state, screenshots and dev helper examples; they live outside the repo in `/tmp` during verification.
 - The UI uses a UZDoom-inspired cyan/deep-teal palette across the whole app and the original Pixel W logo instead of the earlier ember/gold accent or adapted emblem. The WADlock icon itself is MIT-licensed original artwork; UZDoom's name is used only to identify the engine WADlock launches, with the not-affiliated/endorsed disclaimer kept in README, About and `assets/BRANDING-NOTICE.md`. UZDoom code (GPLv3+) is not linked into WADlock (it launches an installed engine as a separate process).
-- **Linux distribution is source-only by owner decision:** no precompiled WADlock binaries, tarballs, AppImage builds or release assets ever, and no binary install mode. Users need Rust 1.92+/Cargo and build locally from a clone. There is no auto-update; re-run `./install.sh` after pulling source changes. The installer does not edit `PATH` for you (prints a hint). Desktop/integration cache refresh is best-effort (`desktop-file-validate`, `update-desktop-database`, `gtk-update-icon-cache` are optional). The repo is private for now; GitHub releases/tags need the owner's explicit go-ahead and must not include prebuilt Linux binaries.
+- **Linux distribution is source-only by owner decision:** no precompiled WADlock binaries, tarballs, AppImage builds or release assets ever, and no binary install mode. Users need Rust 1.95+/Cargo and build locally from a clone. There is no auto-update; re-run `./install.sh` after pulling source changes. The installer does not edit `PATH` for you (prints a hint). Desktop/integration cache refresh is best-effort (`desktop-file-validate`, `update-desktop-database`, `gtk-update-icon-cache` are optional). The repo is private for now; GitHub releases/tags need the owner's explicit go-ahead and must not include prebuilt Linux binaries.
 
 ## Working agreements for agents
 

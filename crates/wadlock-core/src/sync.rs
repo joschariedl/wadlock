@@ -1331,7 +1331,6 @@ pub fn migrate_legacy_layered(state: &mut AppState, paths: &AppPaths) -> bool {
     if state.layered_configs_migrated {
         return false;
     }
-    let mut changed = false;
     if let Ok(text) = fs::read_to_string(&paths.global_config)
         && !text.trim().is_empty()
     {
@@ -1363,14 +1362,10 @@ pub fn migrate_legacy_layered(state: &mut AppState, paths: &AppPaths) -> bool {
                 if explicit_cvar_value(&state.global_settings, &key).is_some() {
                     continue;
                 }
-                let before = explicit_cvar_value(&state.global_settings, &key);
                 apply_cvar_to_settings(&mut state.global_settings, &key, &value);
-                if explicit_cvar_value(&state.global_settings, &key) != before {
-                    changed = true;
-                }
             }
         }
-        changed |= collapse_equal_mouse_axes(&mut state.global_settings);
+        collapse_equal_mouse_axes(&mut state.global_settings);
         // Assign non-baseline game-section values to the last-played profile
         // per game family.
         let mut families: BTreeMap<String, String> = BTreeMap::new();
@@ -1420,21 +1415,17 @@ pub fn migrate_legacy_layered(state: &mut AppState, paths: &AppPaths) -> bool {
                     if explicit_cvar_value(&profile.settings, &key).is_some() {
                         continue;
                     }
-                    let before = explicit_cvar_value(&profile.settings, &key);
                     apply_cvar_to_settings(&mut profile.settings, &key, value);
-                    if explicit_cvar_value(&profile.settings, &key) != before {
-                        changed = true;
-                    }
                     profile.ingame_cvars.insert(key);
                 }
             }
             if let Some(profile) = state.profile_mut(&owner_id) {
-                changed |= collapse_equal_mouse_axes(&mut profile.settings);
+                collapse_equal_mouse_axes(&mut profile.settings);
             }
         }
     }
     state.layered_configs_migrated = true;
-    changed || true
+    true
 }
 
 /// Parse `+cvar value` pairs from arbitrary launch args for snapshot tracking.

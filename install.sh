@@ -265,7 +265,7 @@ BINARY_SRC="$SCRIPT_DIR/target/release/wadlock"
 if [ "$NO_BUILD" -eq 1 ]; then
     [ -x "$BINARY_SRC" ] || die "--no-build was given but $BINARY_SRC does not exist. Run ./install.sh without --no-build first."
 else
-    command -v cargo >/dev/null 2>&1 || die "cargo was not found. Install Rust 1.92 or newer from https://rustup.rs, then run ./install.sh again."
+    command -v cargo >/dev/null 2>&1 || die "cargo was not found. Install Rust 1.95 or newer from https://rustup.rs, then run ./install.sh again."
     info "Building WADlock in release mode from $SCRIPT_DIR ..."
     (cd "$SCRIPT_DIR" && cargo build --release --locked)
     [ -x "$BINARY_SRC" ] || die "The build finished but $BINARY_SRC was not produced."

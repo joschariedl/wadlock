@@ -47,7 +47,7 @@ WADlock does not distribute precompiled Linux binaries. Linux users build it loc
 Requirements:
 
 - Linux with Wayland or X11 and working OpenGL.
-- Rust 1.92 or newer with Cargo.
+- Rust 1.95 or newer with Cargo.
 - Optional: Flatpak (for the Flathub engine option), `desktop-file-validate` and `update-desktop-database` for desktop-entry validation/refresh.
 
 ```bash
