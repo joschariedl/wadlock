@@ -4,8 +4,7 @@
 use std::path::PathBuf;
 
 use eframe::egui::{
-    self, Align, CornerRadius, Label, Layout, Margin, RichText, Sense, Stroke, StrokeKind, Ui,
-    Vec2, vec2,
+    self, Align, CornerRadius, Label, Layout, Margin, RichText, Sense, Stroke, Ui, Vec2, vec2,
 };
 use wadlock_core::download::FreedoomWad;
 use wadlock_core::library;
@@ -942,10 +941,11 @@ impl WadlockApp {
                     ui.set_width(ui.available_width());
                     // Fixed 110 px inner height keeps the bubble height
                     // unchanged (132 px with the 10 px frame padding) while
-                    // the 8:5 artwork uses the exact profile-card treatment:
-                    // cover-filled edge to edge, 16 px corners, baked scrim +
-                    // bottom gradient and a subtle 1 px outline. The text
-                    // column is vertically centred like the action buttons.
+                    // the 8:5 artwork uses the profile-card treatment:
+                    // cover-filled edge to edge with 16 px corners, the baked
+                    // scrim and bottom gradient, and no extra outline/frame
+                    // around the thumbnail. The text column is vertically
+                    // centred like the action buttons.
                     const ROW_H: f32 = 110.0;
                     ui.allocate_ui_with_layout(
                         vec2(ui.available_width(), ROW_H),
@@ -962,12 +962,6 @@ impl WadlockApp {
                                 R_LG,
                                 0.38,
                                 130,
-                            );
-                            ui.painter().rect_stroke(
-                                thumb,
-                                CornerRadius::same(R_LG),
-                                Stroke::new(1.0, alpha(TEXT, 38)),
-                                StrokeKind::Inside,
                             );
                             ui.add_space(4.0);
                             let text_w = (ui.available_width() - 32.0 * 3.0 - 8.0 * 4.0).max(150.0);
