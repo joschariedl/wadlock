@@ -1732,6 +1732,7 @@ mod tests {
         let runtime_path = paths.profile_runtime_config("p1");
         fs::create_dir_all(runtime_path.parent().unwrap()).unwrap();
         let old = VANILLA_CONFIG
+            .replace("\r\n", "\n")
             .replace("W=+forward", "W=+back")
             .replace("E=+use\n", "");
         fs::write(&runtime_path, old).unwrap();

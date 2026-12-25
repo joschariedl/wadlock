@@ -42,6 +42,8 @@ CLI modes (see `crates/wadlock-app/src/main.rs`): `wadlock`, `--profile <id>`, `
 
 ```text
 Cargo.toml                         workspace members, shared deps, release profile
+.gitattributes                     text files LF on all platforms (embedded ini assets
+                                   stay identical between Linux and Windows builds)
 README.md                          user-facing overview, features, install/usage, Freedoom note
 AGENTS.md                          this file
 LICENSE                            MIT

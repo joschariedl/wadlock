@@ -1,0 +1,6 @@
+# Keep text files LF on every platform so embedded assets such as
+# crates/wadlock-core/assets/vanilla-uzdoom.ini are identical in all builds.
+* text=auto eol=lf
+
+*.png binary
+*.ttf binary
