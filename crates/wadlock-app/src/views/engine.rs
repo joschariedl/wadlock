@@ -941,15 +941,16 @@ impl WadlockApp {
                     ui.set_width(ui.available_width());
                     // Fixed 110 px inner height keeps the bubble height
                     // unchanged (132 px with the 10 px frame padding) while
-                    // the artwork cover-fills it edge to edge and the text
-                    // column is vertically centred like the action buttons.
+                    // the 8:5 artwork cover-fills its 8:5 thumbnail edge to
+                    // edge, matching profile cards, and the text column is
+                    // vertically centred like the action buttons.
                     const ROW_H: f32 = 110.0;
                     ui.allocate_ui_with_layout(
                         vec2(ui.available_width(), ROW_H),
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            let thumb_w = ROW_H * 16.0 / 9.0;
+                            let thumb_w = ROW_H * 8.0 / 5.0;
                             let (thumb, _) =
                                 ui.allocate_exact_size(vec2(thumb_w, ROW_H), Sense::hover());
                             paint_cover(ui, thumb, &banner_tex, 10);
