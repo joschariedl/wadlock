@@ -98,8 +98,9 @@ impl Catalog {
 pub fn catalog() -> &'static Catalog {
     static CELL: OnceLock<Catalog> = OnceLock::new();
     CELL.get_or_init(|| {
-        let raw: CatalogRaw = serde_json::from_str(CATALOG_JSON)
+        let mut raw: CatalogRaw = serde_json::from_str(CATALOG_JSON)
             .expect("bundled UZDoom options catalog is valid JSON");
+        clarify_options(&mut raw.options);
         let mut by_cvar = HashMap::with_capacity(raw.options.len());
         let mut by_cat: HashMap<String, Vec<usize>> = HashMap::new();
         for (index, option) in raw.options.iter().enumerate() {
@@ -114,6 +115,103 @@ pub fn catalog() -> &'static Catalog {
             by_cat,
         }
     })
+}
+
+fn set_choice_label(option: &mut OptionDef, value: &str, label: &str) {
+    if let Some((_, current)) = option
+        .choices
+        .iter_mut()
+        .find(|(choice_value, _)| choice_value == value)
+    {
+        *current = label.to_string();
+    }
+}
+
+/// WADlock presentation clarifications layered over UZDoom's own menu data.
+/// The bundled JSON stays a faithful dump of UZDoom's labels/descriptions;
+/// here we expand vague names that collide with WADlock's baseline words or
+/// hide what the choice really does (`Default` for Allow jump means MAPINFO
+/// with jumping on unless the map turns it off, `Global` for Chat Type means
+/// everyone, color `Default` is untranslated/original colors, and so on).
+fn clarify_options(options: &mut [OptionDef]) {
+    for option in options.iter_mut() {
+        // UZDoom uses color 11 (`Default`) for untranslated/original text
+        // colors. Name what it actually does instead of leaving a bare Default.
+        if option.kind == OptionKind::Enum
+            && option
+                .choices
+                .iter()
+                .any(|(value, label)| value == "11" && label.eq_ignore_ascii_case("Default"))
+        {
+            set_choice_label(option, "11", "Original colors");
+            if option.desc.trim().is_empty() {
+                option.desc = "Original colors (untranslated) keeps the original palette/font colors; the other choices pick a named color.".to_string();
+            }
+        }
+        match option.cvar.as_str() {
+            "sv_jump" => {
+                option.desc = "Follows the map or mod's MAPINFO setting: jumping is allowed by default unless the map turns it off. Force Off and Force On override MAPINFO.".to_string();
+                set_choice_label(option, "0", "Map default (On)");
+                set_choice_label(option, "1", "Force Off");
+                set_choice_label(option, "2", "Force On");
+            }
+            "sv_crouch" => {
+                option.desc = "Follows the map or mod's MAPINFO setting: crouching is allowed by default unless the map turns it off. Force Off and Force On override MAPINFO.".to_string();
+                set_choice_label(option, "0", "Map default (On)");
+                set_choice_label(option, "1", "Force Off");
+                set_choice_label(option, "2", "Force On");
+            }
+            "sv_freelook" => {
+                option.desc = "Follows the map or mod's MAPINFO setting: looking up and down is allowed by default unless the map turns it off. Force Off and Force On override MAPINFO.".to_string();
+                set_choice_label(option, "0", "Map default (On)");
+                set_choice_label(option, "1", "Force Off");
+                set_choice_label(option, "2", "Force On");
+            }
+            "r_actorspriteshadow" => {
+                option.desc = "Off draws no sprite shadows. Actor flag only draws shadows only for actors with the CASTSPRITESHADOW flag. Monsters and players draws them for all monsters and players.".to_string();
+                set_choice_label(option, "1", "Actor flag only");
+            }
+            "cl_showchat" => {
+                option.desc = "Who can see your chat messages: Disabled, Teammates Only, or Everyone in the game.".to_string();
+                set_choice_label(option, "2", "Everyone");
+            }
+            "timidity_reverb" => {
+                option.desc = "TiMidity++ MIDI reverb mode: Off, Standard MIDI reverb, Global reverb, Freeverb, or Global Freeverb.".to_string();
+                set_choice_label(option, "2", "Global reverb");
+            }
+            "am_colorset" => {
+                option.desc = "Game default chooses the traditional automap color set for the active game (Doom, Strife, or Heretic/Hexen). Custom uses your own automap colors below.".to_string();
+                set_choice_label(option, "-1", "Game default");
+            }
+            "am_markfont" => {
+                option.desc = "AMMNUM graphics uses the original AMMNUM(0-9) number graphics. Small, Large and Console use the named menu fonts.".to_string();
+                set_choice_label(option, "AMMNUMx", "AMMNUM graphics");
+            }
+            "snd_samplerate" => {
+                option.desc = "Audio mixing rate. System default uses the output device's default sample rate; fixed rates may improve compatibility or quality.".to_string();
+                set_choice_label(option, "0", "System default");
+            }
+            "mod_samplerate" => {
+                option.desc = "Sample rate for module (MOD) music. Match sound system uses the same rate as the rest of the sound system.".to_string();
+                set_choice_label(option, "0", "Match sound system");
+            }
+            "vid_cursor" => {
+                option.desc = "Game default cursor uses the cursor defined by the game/mod (MAPINFO CursorPic). The other choices override it; System cursor uses your desktop pointer.".to_string();
+                set_choice_label(option, "None", "Game default cursor");
+            }
+            "compatmode" => {
+                option.desc = "Off (no flags) disables every compatibility option. The other modes enable compatibility flag groups that emulate Doom, Boom, MBF, MBF21 or ZDoom 2.0.63 behavior.".to_string();
+                set_choice_label(option, "0", "Off (no flags)");
+            }
+            "snd_aldevice" => {
+                option.desc = "OpenAL playback device. The value Default uses the system's default output device; enter a device name to override it.".to_string();
+            }
+            "snd_alresampler" => {
+                option.desc = "OpenAL resampler. The value Default uses OpenAL's default resampler; enter a resampler name to override it.".to_string();
+            }
+            _ => {}
+        }
+    }
 }
 
 // ── Curated settings mapping ───────────────────────────────────────────────
@@ -492,6 +590,121 @@ mod tests {
         assert!(cat.has_cvar("vid_defwidth"));
         assert!(cat.has_cvar("vid_defheight"));
         assert!(cat.option("vid_defwidth").unwrap().kind == OptionKind::Number);
+    }
+
+    #[test]
+    fn vague_uzdoom_choice_labels_are_explained() {
+        let cat = catalog();
+        let jump = cat.option("sv_jump").unwrap();
+        assert_eq!(jump.default, "0");
+        let labels: Vec<&str> = jump
+            .choices
+            .iter()
+            .map(|(_, label)| label.as_str())
+            .collect();
+        assert_eq!(labels, vec!["Map default (On)", "Force Off", "Force On"]);
+        assert!(jump.desc.contains("allowed by default"));
+        assert!(cat.option("sv_crouch").unwrap().choices[0].1 == "Map default (On)");
+        assert!(cat.option("sv_freelook").unwrap().choices[0].1 == "Map default (On)");
+
+        let shadow = cat.option("r_actorspriteshadow").unwrap();
+        assert_eq!(shadow.choices[1].1, "Actor flag only");
+        assert!(shadow.desc.contains("CASTSPRITESHADOW"));
+
+        let color = cat.option("msg0color").unwrap();
+        assert_eq!(color.default, "11");
+        assert_eq!(
+            color.choices.iter().find(|(v, _)| v == "11").unwrap().1,
+            "Original colors"
+        );
+        assert!(color.desc.contains("untranslated"));
+        assert_eq!(
+            cat.option("hud_timecolor")
+                .unwrap()
+                .choices
+                .iter()
+                .find(|(v, _)| v == "11")
+                .unwrap()
+                .1,
+            "Original colors"
+        );
+
+        assert_eq!(
+            cat.option("cl_showchat")
+                .unwrap()
+                .choices
+                .iter()
+                .find(|(v, _)| v == "2")
+                .unwrap()
+                .1,
+            "Everyone"
+        );
+        assert_eq!(
+            cat.option("timidity_reverb")
+                .unwrap()
+                .choices
+                .iter()
+                .find(|(v, _)| v == "2")
+                .unwrap()
+                .1,
+            "Global reverb"
+        );
+        assert_eq!(
+            cat.option("am_colorset")
+                .unwrap()
+                .choices
+                .iter()
+                .find(|(v, _)| v == "-1")
+                .unwrap()
+                .1,
+            "Game default"
+        );
+        assert_eq!(
+            cat.option("am_markfont").unwrap().choices[0].1,
+            "AMMNUM graphics"
+        );
+        assert_eq!(
+            cat.option("snd_samplerate").unwrap().choices[0].1,
+            "System default"
+        );
+        assert_eq!(
+            cat.option("mod_samplerate").unwrap().choices[0].1,
+            "Match sound system"
+        );
+        assert_eq!(
+            cat.option("vid_cursor").unwrap().choices[0].1,
+            "Game default cursor"
+        );
+        assert_eq!(
+            cat.option("compatmode").unwrap().choices[0].1,
+            "Off (no flags)"
+        );
+        assert!(
+            cat.option("snd_aldevice")
+                .unwrap()
+                .desc
+                .contains("default output device")
+        );
+        assert!(
+            cat.option("snd_alresampler")
+                .unwrap()
+                .desc
+                .contains("default resampler")
+        );
+
+        // No catalog choice is left with a bare baseline word.
+        for option in &cat.options {
+            for (value, label) in &option.choices {
+                assert!(
+                    !matches!(
+                        label.to_ascii_lowercase().as_str(),
+                        "default" | "global" | "config"
+                    ),
+                    "{} choice {value} still has vague label {label:?}",
+                    option.cvar
+                );
+            }
+        }
     }
 
     #[test]

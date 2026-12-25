@@ -5311,26 +5311,43 @@ mod tests {
             "UZDoom default: (empty)"
         );
 
-        // Choices named after WADlock's own layers carry their real cvar value.
+        // Vague UZDoom choices are explained by the catalog clarification
+        // layer instead of showing bare "Default"/"Global".
         let jump = cat.option("sv_jump").unwrap();
-        assert_eq!(choice_label(jump, "0"), "Default (0)");
-        assert_eq!(display_value("0", Some(jump)), "Default (0)");
+        assert_eq!(choice_label(jump, "0"), "Map default (On)");
+        assert_eq!(choice_label(jump, "1"), "Force Off");
+        assert_eq!(choice_label(jump, "2"), "Force On");
+        assert_eq!(display_value("0", Some(jump)), "Map default (On)");
         assert_eq!(
             format_reset_note("UZDoom default", Some(jump), &Some("0".into())),
-            "UZDoom default: Default (0)"
+            "UZDoom default: Map default (On)"
         );
+        assert!(jump.desc.contains("allowed by default"));
         let chat = cat.option("cl_showchat").unwrap();
-        assert_eq!(choice_label(chat, "2"), "Global (2)");
+        assert_eq!(choice_label(chat, "2"), "Everyone");
         assert_eq!(
             format_reset_note("UZDoom default", Some(chat), &Some("2".into())),
-            "UZDoom default: Global (2)"
+            "UZDoom default: Everyone"
         );
         let color = cat.option("msg0color").unwrap();
-        assert_eq!(choice_label(color, "11"), "Default (11)");
+        assert_eq!(choice_label(color, "11"), "Original colors");
         let reverb = cat.option("timidity_reverb").unwrap();
-        assert_eq!(choice_label(reverb, "2"), "Global (2)");
+        assert_eq!(choice_label(reverb, "2"), "Global reverb");
+        assert_eq!(
+            choice_label(cat.option("r_actorspriteshadow").unwrap(), "1"),
+            "Actor flag only"
+        );
+        assert_eq!(
+            choice_label(cat.option("compatmode").unwrap(), "0"),
+            "Off (no flags)"
+        );
 
-        // Profile rows keep the disambiguated value with the inherited layer.
+        // Generic reserved words on mod-declared choices still carry the raw
+        // cvar value so they never read as WADlock's own baseline words.
+        assert_eq!(choice_option_label("2", "Global"), "Global (2)");
+        assert_eq!(choice_option_label("0", "Default"), "Default (0)");
+
+        // Profile rows keep the explained value with the inherited layer.
         let mut global = GameSettings::default();
         global
             .overrides
@@ -5339,12 +5356,22 @@ mod tests {
         let (raw, source) = baseline_info(&profile, "timidity_reverb", Some(reverb), None);
         assert_eq!(raw.as_deref(), Some("2"));
         assert_eq!(baseline_label(&profile, source), "Global");
-        assert_eq!(choice_label(reverb, raw.as_deref().unwrap()), "Global (2)");
+        assert_eq!(
+            choice_label(reverb, raw.as_deref().unwrap()),
+            "Global reverb"
+        );
+        assert_eq!(
+            format_reset_note("Global", Some(reverb), &raw),
+            "Global: Global reverb"
+        );
         let profile_default = scope(None);
         let (raw, source) = baseline_info(&profile_default, "sv_jump", Some(jump), None);
         assert_eq!(raw.as_deref(), Some("0"));
         assert_eq!(baseline_label(&profile_default, source), "UZDoom default");
-        assert_eq!(choice_label(jump, raw.as_deref().unwrap()), "Default (0)");
+        assert_eq!(
+            choice_label(jump, raw.as_deref().unwrap()),
+            "Map default (On)"
+        );
 
         assert_eq!(
             baseline_label(&profile_default, BaselineSource::InheritedGlobal),
