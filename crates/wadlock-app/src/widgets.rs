@@ -51,6 +51,7 @@ pub enum Icon {
     Link,
     Keyboard,
     Grip,
+    Edit,
 }
 
 /// Row bitmasks for the WADlock pixel-W logo: 9 rows of 11 columns, each bit
@@ -333,6 +334,21 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 painter.circle_filled(p(0.37, y), 0.06 * s, color);
                 painter.circle_filled(p(0.63, y), 0.06 * s, color);
             }
+        }
+        Icon::Edit => {
+            // Pencil at 45 degrees.
+            path(
+                &[
+                    (0.18, 0.82),
+                    (0.25, 0.61),
+                    (0.67, 0.19),
+                    (0.81, 0.33),
+                    (0.39, 0.75),
+                ],
+                true,
+            );
+            seg(0.60, 0.26, 0.74, 0.40);
+            seg(0.25, 0.61, 0.39, 0.75);
         }
         Icon::Link => {
             // Two interlocking chain links angled diagonally.

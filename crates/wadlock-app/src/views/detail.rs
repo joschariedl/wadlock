@@ -21,7 +21,7 @@ use crate::app::{
 use crate::options::{panel_card, row_divider, setting_row};
 use crate::theme::{self, *};
 use crate::widgets::{
-    self, Btn, BtnKind, Icon, IconBtn, R_LG, R_MD, callout, card_frame, paint_cover, paint_icon,
+    self, Btn, BtnKind, Icon, IconBtn, R_MD, callout, card_frame, paint_cover, paint_icon,
     pretty_path, status_badge, status_dot,
 };
 
@@ -118,6 +118,10 @@ impl WadlockApp {
         );
         let mut back_clicked = false;
         let mut fav_clicked = false;
+        let mut duplicate_clicked = false;
+        let mut export_clicked = false;
+        let mut import_clicked = false;
+        let mut delete_clicked = false;
         {
             let mut child = ui.new_child(
                 UiBuilder::new()
@@ -148,6 +152,64 @@ impl WadlockApp {
                 {
                     fav_clicked = true;
                 }
+                ui.add_space(6.0);
+                let menu_button = egui::Button::new(
+                    RichText::new("Profile actions")
+                        .font(theme::medium(13.0))
+                        .color(TEXT),
+                )
+                .fill(alpha(TEXT, 14))
+                .stroke(Stroke::new(1.0, BORDER_STRONG))
+                .corner_radius(CornerRadius::same(11))
+                .min_size(vec2(0.0, 31.0));
+                let _ = egui::containers::menu::MenuButton::from_button(menu_button).ui(ui, |ui| {
+                    ui.set_min_width(210.0);
+                    if ui
+                        .button(
+                            RichText::new("Duplicate profile")
+                                .font(theme::body(13.5))
+                                .color(TEXT),
+                        )
+                        .clicked()
+                    {
+                        duplicate_clicked = true;
+                        ui.close();
+                    }
+                    if ui
+                        .button(
+                            RichText::new("Export bundle…")
+                                .font(theme::body(13.5))
+                                .color(TEXT),
+                        )
+                        .clicked()
+                    {
+                        export_clicked = true;
+                        ui.close();
+                    }
+                    if ui
+                        .button(
+                            RichText::new("Import bundle…")
+                                .font(theme::body(13.5))
+                                .color(TEXT),
+                        )
+                        .clicked()
+                    {
+                        import_clicked = true;
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui
+                        .button(
+                            RichText::new("Delete profile…")
+                                .font(theme::body(13.5))
+                                .color(DANGER),
+                        )
+                        .clicked()
+                    {
+                        delete_clicked = true;
+                        ui.close();
+                    }
+                });
             });
         }
 
@@ -242,6 +304,21 @@ impl WadlockApp {
         if fav_clicked {
             self.toggle_favorite(&profile.id);
         }
+        if duplicate_clicked {
+            self.duplicate_profile(&profile.id);
+        }
+        if export_clicked {
+            self.start_export_profile_bundle_dialog(&profile.id);
+        }
+        if import_clicked {
+            self.start_import_profile_bundle_dialog(&profile.id);
+        }
+        if delete_clicked {
+            self.ui.modal = Some(ModalState::DeleteProfile {
+                id: profile.id.clone(),
+                title: profile.title.clone(),
+            });
+        }
         if play_clicked {
             self.play_profile(&profile.id);
         }
@@ -262,36 +339,39 @@ impl WadlockApp {
                 LaunchStatus::Blocked => DANGER,
             }
         };
-        ui.horizontal(|ui| {
+        let current = self.ui.detail_tab;
+        let mut chosen: Option<DetailTab> = None;
+        let mut draw_tabs = |ui: &mut Ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             for tab in DetailTab::ALL {
-                let selected = self.ui.detail_tab == tab;
-                if ui
-                    .add(
-                        Btn::new(tab.label())
-                            .icon(tab.icon())
-                            .height(36.0)
-                            .kind(if selected {
-                                BtnKind::Primary
-                            } else {
-                                BtnKind::Ghost
-                            }),
-                    )
-                    .clicked()
-                    && !selected
-                {
-                    if self.ui.detail_tab == DetailTab::Loadout {
-                        self.commit_draft_if_dirty();
-                    }
-                    self.ui.detail_tab = tab;
-                    self.ui.options.keymap_capture = None;
-                    self.ui.reset_scroll = true;
+                let selected = current == tab;
+                if detail_tab_button(ui, tab, selected).clicked() && !selected {
+                    chosen = Some(tab);
                 }
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        };
+        if ui.available_width() >= 830.0 {
+            ui.horizontal(|ui| {
+                draw_tabs(ui);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    status_badge(ui, status, status_color);
+                });
+            });
+        } else {
+            ui.horizontal_wrapped(|ui| draw_tabs(ui));
+            ui.add_space(5.0);
+            ui.horizontal(|ui| {
                 status_badge(ui, status, status_color);
             });
-        });
+        }
+        if let Some(tab) = chosen {
+            if self.ui.detail_tab == DetailTab::Loadout {
+                self.commit_draft_if_dirty();
+            }
+            self.ui.detail_tab = tab;
+            self.ui.options.keymap_capture = None;
+            self.ui.reset_scroll = true;
+        }
     }
 
     // ── Loadout tab ────────────────────────────────────────────────────────
@@ -1362,8 +1442,6 @@ impl WadlockApp {
                 ui.set_width(right_w);
                 self.desktop_card(ui, &profile);
                 self.launch_tips_card(ui, &profile);
-                ui.add_space(14.0);
-                self.delete_profile_card(ui, &profile);
             });
         });
     }
@@ -1541,6 +1619,8 @@ impl WadlockApp {
     fn config_card(&mut self, ui: &mut Ui, profile: &Profile) {
         let config_path = self.paths.profile_runtime_config(&profile.id);
         let saves_dir = self.paths.profile_saves(&profile.id);
+        let profile_dir = self.paths.profile_dir(&profile.id);
+        let mut open_folder: Option<PathBuf> = None;
         panel_card(
             ui,
             "Profile config & folders",
@@ -1560,8 +1640,39 @@ impl WadlockApp {
                     )
                     .wrap(),
                 );
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                    if ui
+                        .add(
+                            Btn::new("Open profile folder")
+                                .small()
+                                .height(30.0)
+                                .icon(Icon::Folder),
+                        )
+                        .clicked()
+                    {
+                        let _ = std::fs::create_dir_all(&profile_dir);
+                        open_folder = Some(profile_dir.clone());
+                    }
+                    if ui
+                        .add(
+                            Btn::new("Open saves folder")
+                                .small()
+                                .height(30.0)
+                                .icon(Icon::Folder),
+                        )
+                        .clicked()
+                    {
+                        let _ = std::fs::create_dir_all(&saves_dir);
+                        open_folder = Some(saves_dir.clone());
+                    }
+                });
             },
         );
+        if let Some(folder) = open_folder {
+            self.open_path_or_toast(&folder);
+        }
     }
 
     // ── Backup/Restore tab ─────────────────────────────────────────────────
@@ -1596,7 +1707,7 @@ impl WadlockApp {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
-                RichText::new("Backup/Restore")
+                RichText::new("What each backup handles")
                     .font(theme::display(21.0))
                     .color(TEXT),
             );
@@ -2679,54 +2790,22 @@ impl WadlockApp {
         });
         chosen
     }
-
-    fn delete_profile_card(&mut self, ui: &mut Ui, profile: &Profile) {
-        let mut confirm = false;
-        egui::Frame::new()
-            .fill(alpha(DANGER, 12))
-            .stroke(Stroke::new(1.0, alpha(DANGER, 55)))
-            .corner_radius(CornerRadius::same(R_LG))
-            .inner_margin(egui::Margin::same(18))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new("Remove from library")
-                        .font(theme::display(21.0))
-                        .color(TEXT),
-                );
-                ui.add_space(1.0);
-                ui.add(
-                    Label::new(
-                        RichText::new(
-                            "Deletes this profile and its desktop shortcut from WADlock. The saves folder and artwork stay on disk, so nothing is lost by accident. Files in the loadout are never touched.",
-                        )
-                        .font(theme::body(12.5))
-                        .color(TEXT_FAINT),
-                    )
-                    .wrap(),
-                );
-                ui.add_space(10.0);
-                if ui
-                    .add(
-                        Btn::danger("Delete profile…")
-                            .icon(Icon::Trash)
-                            .height(34.0),
-                    )
-                    .clicked()
-                {
-                    confirm = true;
-                }
-            });
-        if confirm {
-            self.ui.modal = Some(ModalState::DeleteProfile {
-                id: profile.id.clone(),
-                title: profile.title.clone(),
-            });
-        }
-    }
 }
 
 // ── Small helpers shared by the detail cards ───────────────────────────────
+
+fn detail_tab_button(ui: &mut Ui, tab: DetailTab, selected: bool) -> egui::Response {
+    ui.add(
+        Btn::new(tab.label())
+            .icon(tab.icon())
+            .height(36.0)
+            .kind(if selected {
+                BtnKind::Primary
+            } else {
+                BtnKind::Ghost
+            }),
+    )
+}
 
 /// A labelled, wrapped monospace path.
 fn backup_summary_row(ui: &mut Ui, title: &str, body: &str) {

@@ -1,0 +1,598 @@
+use super::*;
+
+fn scope(global: Option<GameSettings>) -> OptionsScope {
+    OptionsScope {
+        profile_id: Some("p1".into()),
+        title: "Test".into(),
+        is_global: false,
+        inherit_global: global.is_some(),
+        edit: GameSettings::default(),
+        global,
+        config_path: std::path::PathBuf::new(),
+        config_name: String::new(),
+        ini: Arc::new(IniValues::default()),
+        game_prefix: None,
+        keymap_prefix: "doom".into(),
+        snapshot_path: std::path::PathBuf::new(),
+        ingame_cvars: BTreeSet::new(),
+        ingame_bindings: BTreeSet::new(),
+        wad_cvars: Arc::new(Vec::new()),
+        mod_keybinds: Arc::new(Vec::new()),
+        mod_keybinds_loading: false,
+        mod_options: Arc::new(Vec::new()),
+        mod_options_loading: false,
+    }
+}
+
+fn global_scope() -> OptionsScope {
+    OptionsScope {
+        profile_id: None,
+        title: "Global defaults".into(),
+        is_global: true,
+        inherit_global: false,
+        edit: GameSettings::default(),
+        global: None,
+        config_path: std::path::PathBuf::new(),
+        config_name: String::new(),
+        ini: Arc::new(IniValues::default()),
+        game_prefix: None,
+        keymap_prefix: "doom".into(),
+        snapshot_path: std::path::PathBuf::new(),
+        ingame_cvars: BTreeSet::new(),
+        ingame_bindings: BTreeSet::new(),
+        wad_cvars: Arc::new(Vec::new()),
+        mod_keybinds: Arc::new(Vec::new()),
+        mod_keybinds_loading: false,
+        mod_options: Arc::new(Vec::new()),
+        mod_options_loading: false,
+    }
+}
+
+#[test]
+fn global_defaults_use_vanilla_baseline_and_explicit_overrides() {
+    let mut g = global_scope();
+    let cat = catalog::catalog();
+    let fov = cat.option("fov").unwrap();
+    let filter = cat.option("gl_texture_filter").unwrap();
+    // Global defaults baseline is the bundled vanilla/engine default, not
+    // anything saved in a runtime/game config file.
+    assert_eq!(
+        baseline_value(&g, "fov", Some(fov), None).as_deref(),
+        Some("90")
+    );
+    assert_eq!(
+        baseline_value(&g, "gl_texture_filter", Some(filter), None).as_deref(),
+        Some("6")
+    );
+    assert!(set_option_value(&mut g, "fov", "105"));
+    assert_eq!(g.edit.overrides.get("fov").map(String::as_str), Some("105"));
+    assert_eq!(current_value(&g.edit, "fov", None).as_deref(), Some("105"));
+    assert!(reset_option(&mut g, "fov"));
+    assert!(!g.edit.overrides.contains_key("fov"));
+}
+
+#[test]
+fn profile_baselines_and_values_use_layers_not_runtime_ini() {
+    let cat = catalog::catalog();
+    let fov = cat.option("fov").unwrap();
+    let mut profile = scope(None);
+    profile.game_prefix = Some("doom".into());
+    // Runtime ini contents are not consulted for profile values/baselines.
+    profile.ini = Arc::new(IniValues::parse("[Doom.Player]\nfov=105\n"));
+    let (value, source) = baseline_info(&profile, "fov", Some(fov), None);
+    assert_eq!(value.as_deref(), Some("90"));
+    assert_eq!(baseline_label(&profile, source), "UZDoom default");
+    assert!(profile_value_info(&profile, "fov", Some(fov), None).is_none());
+
+    // Global defaults provide the baseline when inherited.
+    let mut global = GameSettings::default();
+    global.overrides.insert("fov".into(), "120".into());
+    let mut inherited = scope(Some(global));
+    inherited.game_prefix = Some("doom".into());
+    let (value, source) = baseline_info(&inherited, "fov", Some(fov), None);
+    assert_eq!(value.as_deref(), Some("120"));
+    assert_eq!(baseline_label(&inherited, source), "Global");
+
+    // An explicit profile value overrides Global; the ingame marker shows
+    // that the value was captured from UZDoom instead of edited in WADlock.
+    inherited.edit.overrides.insert("fov".into(), "130".into());
+    inherited.ingame_cvars.insert("fov".into());
+    let info = profile_value_info(&inherited, "fov", Some(fov), None).unwrap();
+    assert_eq!(info.value, "130");
+    assert!(info.in_game);
+    assert!(option_modified(&inherited, "fov", Some(fov)));
+
+    // Editing in WADlock updates the value and clears the In-game source.
+    assert!(set_option_value(&mut inherited, "fov", "140"));
+    let info = profile_value_info(&inherited, "fov", Some(fov), None).unwrap();
+    assert_eq!(info.value, "140");
+    assert!(!info.in_game);
+    assert!(!inherited.ingame_cvars.contains("fov"));
+
+    // Global scope never shows profile values/pills.
+    let g = global_scope();
+    assert!(profile_value_info(&g, "fov", Some(fov), None).is_none());
+}
+
+#[test]
+fn setting_profile_value_to_global_default_does_not_show_reset() {
+    let mut global = GameSettings {
+        fullscreen: Some(true),
+        width: Some(1920),
+        height: Some(1080),
+        ..Default::default()
+    };
+    global.overrides.insert("fov".into(), "100".into());
+    let mut s = scope(Some(global));
+    let fov = catalog::catalog().option("fov").unwrap();
+    // Matching Global via generic option: no profile override.
+    assert!(!set_option_value(&mut s, "fov", "100"));
+    assert!(profile_value_info(&s, "fov", Some(fov), None).is_none());
+    // Matching Global via managed toggle: no profile field/override.
+    assert!(!set_option_value(&mut s, "vid_fullscreen", "true"));
+    assert_eq!(s.edit.fullscreen, None);
+    assert!(
+        profile_value_info(
+            &s,
+            "vid_fullscreen",
+            catalog::catalog().option("vid_fullscreen"),
+            Some(ManagedField::Fullscreen)
+        )
+        .is_none()
+    );
+    // Matching Global resolution pair: no profile resolution override.
+    assert!(!set_option_value(&mut s, "vid_defwidth", "1920"));
+    assert_eq!((s.edit.width, s.edit.height), (None, None));
+    // A value differing from Global creates an override and reset button.
+    assert!(set_option_value(&mut s, "vid_fullscreen", "false"));
+    assert_eq!(s.edit.fullscreen, Some(false));
+    assert!(
+        profile_value_info(
+            &s,
+            "vid_fullscreen",
+            catalog::catalog().option("vid_fullscreen"),
+            Some(ManagedField::Fullscreen)
+        )
+        .is_some()
+    );
+}
+
+#[test]
+fn profile_reset_clears_override_marker_and_runtime_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("uzdoom.runtime.ini");
+    let snapshot = dir.path().join("uzdoom.runtime.snapshot.json");
+    std::fs::write(&runtime, "[Doom.Player]\nfov=105\nautoaim=0\n").unwrap();
+    let mut global = GameSettings::default();
+    global.overrides.insert("fov".into(), "100".into());
+    let mut s = scope(Some(global));
+    s.game_prefix = Some("doom".into());
+    s.config_path = runtime.clone();
+    s.snapshot_path = snapshot;
+    s.ini = Arc::new(IniValues::parse("[Doom.Player]\nfov=105\nautoaim=0\n"));
+    s.wad_cvars = Arc::new(catalog::wad_section_cvars(&s.ini, "doom"));
+    s.edit.overrides.insert("fov".into(), "105".into());
+    s.ingame_cvars.insert("fov".into());
+    let fov = catalog::catalog().option("fov").unwrap();
+    let info = profile_value_info(&s, "fov", Some(fov), None).unwrap();
+    assert_eq!(info.value, "105");
+    assert!(info.in_game);
+    // Changing Global does not touch profile values.
+    s.global
+        .as_mut()
+        .unwrap()
+        .overrides
+        .insert("fov".into(), "110".into());
+    let info = profile_value_info(&s, "fov", Some(fov), None).unwrap();
+    assert_eq!(info.value, "105");
+    assert!(info.in_game);
+    // Reset to Global removes override, marker and runtime entry.
+    assert!(reset_option(&mut s, "fov"));
+    assert!(profile_value_info(&s, "fov", Some(fov), None).is_none());
+    assert!(!s.ingame_cvars.contains("fov"));
+    let text = std::fs::read_to_string(&runtime).unwrap();
+    assert!(!text.contains("fov="));
+    assert!(text.contains("autoaim=0"));
+}
+
+#[test]
+fn option_control_column_width_is_consistent_across_scopes() {
+    let global = global_scope();
+    let profile = scope(None);
+    assert_eq!(scope_control_width(&global), OPTION_CONTROL_WIDTH);
+    assert_eq!(scope_control_width(&profile), OPTION_CONTROL_WIDTH);
+}
+
+#[test]
+fn enum_defaults_display_matching_choice_labels() {
+    let cat = catalog::catalog();
+    for def in &cat.options {
+        if def.kind != OptionKind::Enum {
+            continue;
+        }
+        assert!(!def.default.is_empty(), "{} has no default", def.cvar);
+        let matched = def
+            .choices
+            .iter()
+            .find(|(value, _)| catalog::values_equivalent(value, &def.default));
+        assert!(
+            matched.is_some(),
+            "{} default {:?} has no equivalent choice in {:?}",
+            def.cvar,
+            def.default,
+            def.choices
+        );
+        let (matched_value, matched_label) = matched.unwrap();
+        assert_eq!(
+            display_value(&def.default, Some(def)),
+            choice_option_label(matched_value, matched_label),
+            "{} default display",
+            def.cvar
+        );
+    }
+    let cat = catalog::catalog();
+    let quality = cat.option("gl_seamless").unwrap();
+    assert_eq!(display_value("true", Some(quality)), "Quality");
+    assert_eq!(display_value("1", Some(quality)), "Quality");
+    let speed = cat.option("gl_seamless").unwrap();
+    assert_eq!(choice_label(speed, "false"), "Speed");
+    let hud = cat.option("hud_showtimestat").unwrap();
+    assert_eq!(display_value("0", Some(hud)), "Off");
+    let rocket = cat.option("addrocketexplosion").unwrap();
+    assert_eq!(display_value("true", Some(rocket)), "Additive");
+    let crop = cat.option("vid_cropaspect").unwrap();
+    assert_eq!(display_value("false", Some(crop)), "Stretch");
+}
+
+#[test]
+fn every_catalog_default_and_choice_label_is_unambiguous() {
+    let cat = catalog::catalog();
+    for def in &cat.options {
+        let shown = display_value(&def.default, Some(def));
+        assert!(
+            !matches!(
+                shown.trim().to_ascii_lowercase().as_str(),
+                "default" | "global" | "config" | "uzdoom default" | "mod default"
+            ),
+            "{} default displays ambiguously as {shown:?}",
+            def.cvar
+        );
+        let note = format_reset_note("UZDoom default", Some(def), &Some(def.default.clone()));
+        assert!(
+            !matches!(
+                note.to_ascii_lowercase().as_str(),
+                "uzdoom default: default" | "uzdoom default: global"
+            ),
+            "{} note is ambiguous: {note}",
+            def.cvar
+        );
+        if def.kind == OptionKind::Enum {
+            let mut seen = std::collections::BTreeSet::new();
+            for (value, label) in &def.choices {
+                let display = choice_label(def, value);
+                let lower = display.trim().to_ascii_lowercase();
+                assert!(
+                    !matches!(
+                        lower.as_str(),
+                        "default" | "global" | "config" | "uzdoom default" | "mod default"
+                    ),
+                    "{} choice {value:?} displays ambiguously as {display:?}",
+                    def.cvar
+                );
+                assert!(
+                    seen.insert(lower.clone()),
+                    "{} has duplicate display choice {display:?}",
+                    def.cvar
+                );
+                if is_reserved_choice_label(label) {
+                    assert!(
+                        display.contains(value),
+                        "{} reserved choice {label:?} must include raw value {value:?}, got {display:?}",
+                        def.cvar
+                    );
+                }
+            }
+        }
+    }
+
+    // Literal text defaults are quoted so `Default` reads as a value.
+    let device = cat.option("snd_aldevice").unwrap();
+    assert_eq!(display_value("Default", Some(device)), "\"Default\"");
+    assert_eq!(
+        format_reset_note("UZDoom default", Some(device), &Some("Default".into())),
+        "UZDoom default: \"Default\""
+    );
+    // Empty text defaults are explicit in Global and profile rows.
+    let midi = cat.option("midi_config").unwrap();
+    assert_eq!(
+        format_reset_note("UZDoom default", Some(midi), &Some(String::new())),
+        "UZDoom default: (empty)"
+    );
+
+    // Vague UZDoom choices are explained by the catalog clarification
+    // layer instead of showing bare "Default"/"Global".
+    let jump = cat.option("sv_jump").unwrap();
+    assert_eq!(choice_label(jump, "0"), "Map default (On)");
+    assert_eq!(choice_label(jump, "1"), "Force Off");
+    assert_eq!(choice_label(jump, "2"), "Force On");
+    assert_eq!(display_value("0", Some(jump)), "Map default (On)");
+    assert_eq!(
+        format_reset_note("UZDoom default", Some(jump), &Some("0".into())),
+        "UZDoom default: Map default (On)"
+    );
+    assert!(jump.desc.contains("allowed by default"));
+    let chat = cat.option("cl_showchat").unwrap();
+    assert_eq!(choice_label(chat, "2"), "Everyone");
+    assert_eq!(
+        format_reset_note("UZDoom default", Some(chat), &Some("2".into())),
+        "UZDoom default: Everyone"
+    );
+    let color = cat.option("msg0color").unwrap();
+    assert_eq!(choice_label(color, "11"), "Original colors");
+    let reverb = cat.option("timidity_reverb").unwrap();
+    assert_eq!(choice_label(reverb, "2"), "Global reverb");
+    assert_eq!(
+        choice_label(cat.option("r_actorspriteshadow").unwrap(), "1"),
+        "Actor flag only"
+    );
+    assert_eq!(
+        choice_label(cat.option("compatmode").unwrap(), "0"),
+        "Off (no compat fixes)"
+    );
+
+    // Generic reserved words on mod-declared choices still carry the raw
+    // cvar value so they never read as WADlock's own baseline words.
+    assert_eq!(choice_option_label("2", "Global"), "Global (2)");
+    assert_eq!(choice_option_label("0", "Default"), "Default (0)");
+
+    // Profile rows keep the explained value with the inherited layer.
+    let mut global = GameSettings::default();
+    global
+        .overrides
+        .insert("timidity_reverb".into(), "2".into());
+    let profile = scope(Some(global));
+    let (raw, source) = baseline_info(&profile, "timidity_reverb", Some(reverb), None);
+    assert_eq!(raw.as_deref(), Some("2"));
+    assert_eq!(baseline_label(&profile, source), "Global");
+    assert_eq!(
+        choice_label(reverb, raw.as_deref().unwrap()),
+        "Global reverb"
+    );
+    assert_eq!(
+        format_reset_note("Global", Some(reverb), &raw),
+        "Global: Global reverb"
+    );
+    let profile_default = scope(None);
+    let (raw, source) = baseline_info(&profile_default, "sv_jump", Some(jump), None);
+    assert_eq!(raw.as_deref(), Some("0"));
+    assert_eq!(baseline_label(&profile_default, source), "UZDoom default");
+    assert_eq!(
+        choice_label(jump, raw.as_deref().unwrap()),
+        "Map default (On)"
+    );
+
+    assert_eq!(
+        baseline_label(&profile_default, BaselineSource::InheritedGlobal),
+        "Global"
+    );
+    assert_eq!(
+        baseline_label(&profile_default, BaselineSource::EngineDefault),
+        "UZDoom default"
+    );
+    assert_eq!(
+        baseline_label(&profile_default, BaselineSource::ModDefault),
+        "Mod default"
+    );
+    assert_eq!(
+        baseline_label(&profile_default, BaselineSource::SavedConfig),
+        "Config"
+    );
+}
+
+#[test]
+fn toggle_controls_keep_uzdoom_labels_and_polarity() {
+    let cat = catalog::catalog();
+    let labels_and_selected = |cvar: &str, raw: &str| {
+        let def = cat.option(cvar).unwrap();
+        let (false_choice, true_choice) = bool_choices(def).unwrap();
+        let ordered = ordered_toggle_choices(false_choice, true_choice);
+        let labels: Vec<String> = ordered.iter().map(|c| c.label.clone()).collect();
+        let selected: Vec<bool> = ordered
+            .iter()
+            .map(|choice| toggle_selected(raw, choice))
+            .collect();
+        (labels, selected)
+    };
+    // Defaults must highlight the button matching the real UZDoom value.
+    assert_eq!(
+        labels_and_selected("vid_fullscreen", "true"),
+        (vec!["No".to_string(), "Yes".to_string()], vec![false, true])
+    );
+    assert_eq!(
+        labels_and_selected("sv_fastmonsters", "false"),
+        (vec!["No".to_string(), "Yes".to_string()], vec![true, false])
+    );
+    // Inverted cvars (false = Yes/On, true = No/Off).
+    assert_eq!(
+        labels_and_selected("sv_noautoaim", "false"),
+        (vec!["No".to_string(), "Yes".to_string()], vec![false, true])
+    );
+    assert_eq!(
+        labels_and_selected("cl_capfps", "false"),
+        (vec!["Off".to_string(), "On".to_string()], vec![false, true])
+    );
+    assert_eq!(
+        labels_and_selected("screenshot_quiet", "false"),
+        (vec!["Off".to_string(), "On".to_string()], vec![false, true])
+    );
+    // Catalog bool defaults stored as 0/1 still select correctly.
+    assert_eq!(
+        labels_and_selected("hud_showtimestat", "0"),
+        (vec!["Off".to_string(), "On".to_string()], vec![true, false])
+    );
+}
+
+#[test]
+fn managed_fields_are_shared_with_the_browser() {
+    let mut s = global_scope();
+    assert!(!row_modified(
+        &s.edit,
+        "vid_fullscreen",
+        Some(ManagedField::Fullscreen)
+    ));
+    // Setting the engine default does not create a redundant override.
+    assert!(!set_option_value(&mut s, "vid_fullscreen", "true"));
+    assert_eq!(s.edit.fullscreen, None);
+    assert!(set_option_value(&mut s, "vid_fullscreen", "false"));
+    assert_eq!(s.edit.fullscreen, Some(false));
+    assert_eq!(
+        current_value(&s.edit, "vid_fullscreen", Some(ManagedField::Fullscreen)).as_deref(),
+        Some("false")
+    );
+    assert!(row_modified(
+        &s.edit,
+        "vid_fullscreen",
+        Some(ManagedField::Fullscreen)
+    ));
+    assert!(reset_option(&mut s, "vid_fullscreen"));
+    assert_eq!(s.edit.fullscreen, None);
+
+    assert!(set_option_value(&mut s, "vid_maxfps", "0"));
+    assert_eq!(s.edit.max_fps, Some(0));
+    assert!(set_option_value(&mut s, "vid_maxfps", "1000"));
+    assert_eq!(s.edit.max_fps, Some(1000));
+
+    assert!(set_option_value(&mut s, "gl_texture_filter", "5"));
+    assert_eq!(s.edit.texture_filter, Some(5));
+    assert!(!set_option_value(&mut s, "gl_texture_filter", "7"));
+    assert_eq!(s.edit.texture_filter, Some(5));
+
+    assert!(set_option_value(&mut s, "snd_musicvolume", "0.5"));
+    assert_eq!(s.edit.music_volume, Some(0.5));
+    assert!(set_option_value(&mut s, "r_dynlights", "false"));
+    assert_eq!(s.edit.dynamic_lights, Some(false));
+}
+
+#[test]
+fn resolution_is_edited_as_a_valid_pair() {
+    let mut global = GameSettings {
+        width: Some(3840),
+        height: Some(2160),
+        ..Default::default()
+    };
+    let mut s = scope(Some(global.clone()));
+    // A profile inheriting the global 3840x2160 pair keeps its height when
+    // only the width is changed, and stores both dimensions for launch.
+    assert!(set_option_value(&mut s, "vid_defwidth", "2560"));
+    assert_eq!((s.edit.width, s.edit.height), (Some(2560), Some(2160)));
+    assert!(!s.edit.overrides.contains_key("vid_defwidth"));
+    assert!(reset_option(&mut s, "vid_defwidth"));
+    assert_eq!((s.edit.width, s.edit.height), (None, None));
+
+    let mut g = global_scope();
+    g.edit.height = Some(1440);
+    assert!(set_option_value(&mut g, "vid_defwidth", "2560"));
+    assert_eq!((g.edit.width, g.edit.height), (Some(2560), Some(1440)));
+    global.height = Some(1440);
+    let _ = global;
+}
+
+#[test]
+fn crosshair_and_override_semantics() {
+    // Profiles inheriting global values fall back to the global override.
+    let mut global = GameSettings::default();
+    global.overrides.insert("gl_tonemap".into(), "1".into());
+    let mut s = scope(Some(global));
+    let def = catalog::catalog().option("gl_tonemap").unwrap();
+    assert_eq!(
+        baseline_value(&s, "gl_tonemap", Some(def), None).as_deref(),
+        Some("1")
+    );
+    assert!(set_option_value(&mut s, "gl_tonemap", "3"));
+    assert_eq!(
+        s.edit.overrides.get("gl_tonemap").map(String::as_str),
+        Some("3")
+    );
+    assert!(reset_option(&mut s, "gl_tonemap"));
+    assert!(!s.edit.overrides.contains_key("gl_tonemap"));
+    // Setting an unmanaged option back to its inherited baseline removes
+    // the override instead of storing a redundant value.
+    assert!(set_option_value(&mut s, "gl_tonemap", "3"));
+    assert!(set_option_value(&mut s, "gl_tonemap", "1"));
+    assert!(!s.edit.overrides.contains_key("gl_tonemap"));
+
+    // Crosshair 0/1 uses the quick bool field; other styles become an
+    // override so the engine receives the style number.
+    let mut g = global_scope();
+    assert!(set_option_value(&mut g, "crosshair", "5"));
+    assert_eq!(g.edit.crosshair, None);
+    assert_eq!(
+        g.edit.overrides.get("crosshair").map(String::as_str),
+        Some("5")
+    );
+    assert!(set_option_value(&mut g, "crosshair", "0"));
+    assert_eq!(g.edit.crosshair, Some(false));
+    assert!(!g.edit.overrides.contains_key("crosshair"));
+    // The catalog default is crosshair=1; selecting it clears the override.
+    assert!(set_option_value(&mut g, "crosshair", "1"));
+    assert_eq!(g.edit.crosshair, None);
+    assert!(set_option_value(&mut g, "crosshair", "0"));
+    assert!(reset_option(&mut g, "crosshair"));
+    assert_eq!(g.edit.crosshair, None);
+}
+
+#[test]
+fn wad_config_value_is_used_as_reset_baseline() {
+    let mut s = global_scope();
+    Arc::make_mut(&mut s.wad_cvars).push(WadCvar {
+        cvar: "pb_setting".into(),
+        value: "5".into(),
+        section: "doom.player.mod".into(),
+        section_label: "Player · mod",
+    });
+    // No override yet: the saved config value is the effective baseline.
+    assert_eq!(current_value(&s.edit, "pb_setting", None), None);
+    let def = None;
+    let wad = s.wad_cvars.first();
+    assert_eq!(
+        baseline_value(&s, "pb_setting", def, wad).as_deref(),
+        Some("5")
+    );
+    assert!(set_option_value(&mut s, "pb_setting", "7"));
+    assert_eq!(
+        s.edit.overrides.get("pb_setting").map(String::as_str),
+        Some("7")
+    );
+    assert!(set_option_value(&mut s, "pb_setting", "5"));
+    assert!(!s.edit.overrides.contains_key("pb_setting"));
+    assert!(!set_option_value(&mut s, "pb_setting", "+quit"));
+    assert!(!s.edit.overrides.contains_key("pb_setting"));
+}
+
+#[test]
+fn custom_cvar_validation_and_counts() {
+    let mut s = global_scope();
+    assert!(validate_cvar_name("pb_setting"));
+    assert!(!validate_cvar_name("bad name"));
+    assert!(validate_cvar_value("5"));
+    assert!(!validate_cvar_value(""));
+    assert!(!validate_cvar_value("+quit"));
+    s.edit.overrides.insert("pb_setting".into(), "5".into());
+    s.edit.overrides.insert("gl_tonemap".into(), "2".into());
+    assert_eq!(custom_overrides(&s).len(), 1);
+    assert_eq!(wad_changed_count(&s), 1);
+    assert_eq!(total_changed_count(&s), 2);
+}
+
+#[test]
+fn color_parsing_and_search_match() {
+    assert_eq!(parse_color("ff 00 1a"), Some([255, 0, 26]));
+    assert_eq!(parse_color("nope"), None);
+    let cat = catalog::catalog();
+    let def = cat.option("cl_run").unwrap();
+    assert!(option_matches(def, "always run"));
+    assert!(option_matches(def, "cl_run"));
+    let snd = cat.option("snd_musicvolume").unwrap();
+    assert!(option_matches(snd, "controls music volume"));
+    assert!(!option_matches(def, "no-such-thing-xyz"));
+}

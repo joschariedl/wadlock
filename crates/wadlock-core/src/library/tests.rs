@@ -1,0 +1,648 @@
+use super::*;
+use crate::model::{Iwad, IwadSource};
+
+fn write_minimal_wad(path: &Path, header: &[u8; 4]) {
+    let mut data = Vec::new();
+    data.extend_from_slice(header);
+    data.extend_from_slice(&0i32.to_le_bytes());
+    data.extend_from_slice(&12i32.to_le_bytes());
+    fs::write(path, data).unwrap();
+}
+
+#[test]
+fn add_iwad_create_profile_and_add_mod() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let iwad_path = dir.path().join("freedoom2.wad");
+    write_minimal_wad(&iwad_path, b"IWAD");
+    let mod_path = dir.path().join("cool_maps.wad");
+    write_minimal_wad(&mod_path, b"PWAD");
+
+    let iwad: Iwad = add_iwad(
+        &mut state,
+        &paths,
+        &iwad_path,
+        IwadSource::Imported,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(iwad.name, "Freedoom: Phase 2");
+    assert_eq!(iwad.game, GameFamily::Doom2);
+
+    let profile = create_profile(
+        &mut state,
+        &paths,
+        None,
+        None,
+        &iwad.id,
+        std::slice::from_ref(&mod_path),
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    assert_eq!(profile.mods.len(), 1);
+    assert!(profile.banner.as_ref().unwrap().exists());
+    assert!(profile.icon.as_ref().unwrap().exists());
+
+    let id = profile.id.clone();
+    add_mod(&mut state, &paths, &id, &mod_path).unwrap_err();
+    let other = dir.path().join("other.pk3");
+    fs::write(&other, b"not a zip yet").unwrap();
+    add_mod(&mut state, &paths, &id, &other).unwrap();
+    assert_eq!(state.profile(&id).unwrap().mods.len(), 2);
+    move_mod(&mut state, &paths, &id, 1, -1).unwrap();
+    set_mod_enabled(&mut state, &paths, &id, 0, false).unwrap();
+    assert!(!state.profile(&id).unwrap().mods[0].enabled);
+}
+
+#[test]
+fn selecting_extracted_banner_updates_profile_and_auto_mode() {
+    use std::io::{Cursor, Write};
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let iwad_path = dir.path().join("doom2.wad");
+    write_minimal_wad(&iwad_path, b"IWAD");
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &iwad_path,
+        IwadSource::Imported,
+        Some("Doom II"),
+        None,
+    )
+    .unwrap();
+    let zip_path = dir.path().join("art.pk3");
+    let file = std::fs::File::create(&zip_path).unwrap();
+    let mut writer = zip::ZipWriter::new(file);
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, color) in [
+        ("Graphics/TITLEPIC.png", [200, 30, 30, 255]),
+        ("Graphics/INTERPIC.png", [30, 60, 200, 255]),
+    ] {
+        let img = image::RgbaImage::from_pixel(80, 50, image::Rgba(color));
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        writer.start_file(name, options).unwrap();
+        writer.write_all(png.get_ref()).unwrap();
+    }
+    writer.finish().unwrap();
+
+    let profile = create_profile(
+        &mut state,
+        &paths,
+        Some("Art Test"),
+        None,
+        &iwad.id,
+        std::slice::from_ref(&zip_path),
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    assert!(profile.banner_choices_scanned);
+    assert_eq!(profile.artwork_version, ARTWORK_VERSION);
+    assert_eq!(profile.banner_choices.len(), 2);
+    assert_eq!(profile.banner_choices[0].asset, "TITLEPIC");
+    assert_eq!(profile.banner, Some(profile.banner_choices[0].path.clone()));
+    let chosen = profile
+        .banner_choices
+        .iter()
+        .find(|choice| choice.asset == "INTERPIC")
+        .unwrap()
+        .clone();
+
+    select_profile_banner(&mut state, &paths, &profile.id, &chosen.id).unwrap();
+    let updated = state.profile(&profile.id).unwrap();
+    assert_eq!(updated.selected_banner.as_deref(), Some(chosen.id.as_str()));
+    assert_eq!(updated.banner.as_ref(), Some(&chosen.path));
+    assert!(updated.artwork_auto);
+    assert!(select_profile_banner(&mut state, &paths, &profile.id, "missing").is_err());
+
+    // Picking an extracted banner while custom artwork is active returns
+    // the profile to automatic mode and restores the automatic icon.
+    {
+        let current = state.profile_mut(&profile.id).unwrap();
+        current.artwork_auto = false;
+        current.banner = Some(dir.path().join("custom-banner.png"));
+    }
+    select_profile_banner(&mut state, &paths, &profile.id, &chosen.id).unwrap();
+    let restored = state.profile(&profile.id).unwrap();
+    assert!(restored.artwork_auto);
+    assert_eq!(
+        restored.selected_banner.as_deref(),
+        Some(chosen.id.as_str())
+    );
+    assert_eq!(restored.banner.as_ref(), Some(&chosen.path));
+    assert_eq!(
+        restored.icon,
+        Some(
+            paths
+                .artwork_dir
+                .join(format!("profile-{}-icon-auto.png", profile.id))
+        )
+    );
+
+    // Explicit regeneration returns to the automatic default banner.
+    regenerate_art(&mut state, &paths, &profile.id).unwrap();
+    let regenerated = state.profile(&profile.id).unwrap();
+    assert_eq!(regenerated.selected_banner, None);
+    assert_eq!(
+        regenerated.banner.as_ref(),
+        Some(&regenerated.banner_choices[0].path)
+    );
+
+    // Disabling the only source removes the chosen option and clears the
+    // stale preference, falling back to generated artwork.
+    set_mod_enabled(&mut state, &paths, &profile.id, 0, false).unwrap();
+    let refreshed = state.profile(&profile.id).unwrap();
+    assert!(refreshed.banner_choices.is_empty());
+    assert_eq!(refreshed.selected_banner, None);
+    assert_eq!(
+        refreshed.banner,
+        Some(
+            paths
+                .artwork_dir
+                .join(format!("profile-{}-banner-auto.png", profile.id))
+        )
+    );
+}
+
+#[test]
+fn iwad_cannot_be_added_as_mod() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = AppState::default();
+    let a = dir.path().join("a.wad");
+    let b = dir.path().join("b.wad");
+    write_minimal_wad(&a, b"IWAD");
+    write_minimal_wad(&b, b"PWAD");
+    let paths = AppPaths::with_root(dir.path());
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &a,
+        IwadSource::Imported,
+        Some("A"),
+        None,
+    )
+    .unwrap();
+    let err = create_profile(
+        &mut state,
+        &paths,
+        None,
+        None,
+        &iwad.id,
+        std::slice::from_ref(&a),
+        ProfileSource::Custom,
+    );
+    assert!(err.is_err());
+}
+
+#[test]
+fn playtime_tags_and_deferred_art_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let iwad_path = dir.path().join("doom2.wad");
+    let heretic_path = dir.path().join("heretic.wad");
+    write_minimal_wad(&iwad_path, b"IWAD");
+    write_minimal_wad(&heretic_path, b"IWAD");
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &iwad_path,
+        IwadSource::Imported,
+        None,
+        None,
+    )
+    .unwrap();
+    let heretic = add_iwad(
+        &mut state,
+        &paths,
+        &heretic_path,
+        IwadSource::Imported,
+        None,
+        None,
+    )
+    .unwrap();
+    let profile = create_profile(
+        &mut state,
+        &paths,
+        Some("Playtest"),
+        None,
+        &iwad.id,
+        &[],
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    let id = profile.id.clone();
+    assert_eq!(state.profile(&id).unwrap().tags, vec!["Doom 2"]);
+
+    {
+        let profile = state.profile_mut(&id).unwrap();
+        record_play_start(profile, 100);
+        record_play_start(profile, 50);
+        assert_eq!(profile.last_played, Some(100));
+        assert!(!record_playtime(profile, 0));
+        assert!(record_playtime(profile, 3661));
+        assert!(record_playtime(profile, 5));
+        assert_eq!(profile.playtime_secs, 3666);
+        // Simulate stale artwork so we can verify deferred mutations do
+        // not refresh synchronously.
+        profile.banner_choices_scanned = false;
+        profile.artwork_version = 0;
+    }
+    let extra_path = dir.path().join("extra.wad");
+    write_minimal_wad(&extra_path, b"PWAD");
+    add_mod_without_art(&mut state, &paths, &id, &extra_path).unwrap();
+    assert!(!state.profile(&id).unwrap().banner_choices_scanned);
+    assert_eq!(state.profile(&id).unwrap().artwork_version, 0);
+
+    let prepared =
+        prepare_profile_art(state.profile(&id).unwrap(), state.iwad(&iwad.id), &paths).unwrap();
+    apply_profile_art(state.profile_mut(&id).unwrap(), Ok(prepared)).unwrap();
+    assert!(state.profile(&id).unwrap().banner_choices_scanned);
+    assert_eq!(state.profile(&id).unwrap().artwork_version, ARTWORK_VERSION);
+
+    set_profile_iwad_without_art(&mut state, &paths, &id, &heretic.id).unwrap();
+    assert_eq!(state.profile(&id).unwrap().tags, vec!["Heretic"]);
+
+    // Editable custom tags deduplicate case-insensitively and survive IWAD
+    // changes instead of being overwritten by the auto family tag.
+    update_profile_details(
+        state.profile_mut(&id).unwrap(),
+        "Playtest",
+        "Description",
+        "Doom 2, My Tag, my tag, , ",
+    )
+    .unwrap();
+    assert_eq!(
+        state.profile(&id).unwrap().tags,
+        vec!["Doom 2".to_string(), "My Tag".to_string()]
+    );
+    set_profile_iwad_without_art(&mut state, &paths, &id, &iwad.id).unwrap();
+    assert_eq!(
+        state.profile(&id).unwrap().tags,
+        vec!["Doom 2".to_string(), "My Tag".to_string()]
+    );
+}
+
+#[test]
+fn external_mod_edit_rehashes_and_backfills_legacy_timestamps() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let iwad_path = dir.path().join("doom2.wad");
+    write_minimal_wad(&iwad_path, b"IWAD");
+    let mod_path = dir.path().join("edit_me.wad");
+    write_minimal_wad(&mod_path, b"PWAD");
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &iwad_path,
+        IwadSource::Imported,
+        None,
+        None,
+    )
+    .unwrap();
+    let profile = create_profile(
+        &mut state,
+        &paths,
+        Some("Rehash"),
+        None,
+        &iwad.id,
+        std::slice::from_ref(&mod_path),
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    let id = profile.id.clone();
+    let original = state.profile(&id).unwrap().mods[0].clone();
+    assert!(original.sha256.is_some());
+    assert_eq!(original.size, 12);
+    assert!(original.file_mtime.is_some());
+
+    // Unchanged file: no work, no update.
+    let mut profile = state.profile(&id).unwrap().clone();
+    assert!(refresh_changed_mod_metadata(&mut profile).is_empty());
+
+    // External edit: rewrite with a larger PWAD; hashes and size update.
+    write_minimal_wad(&mod_path, b"PWAD");
+    let mut bytes = std::fs::read(&mod_path).unwrap();
+    bytes.extend_from_slice(&[0u8; 8]);
+    std::fs::write(&mod_path, bytes).unwrap();
+    let mut profile = state.profile(&id).unwrap().clone();
+    let updates = refresh_changed_mod_metadata(&mut profile);
+    assert_eq!(updates.len(), 1);
+    assert!(updates[0].content_changed);
+    assert_eq!(updates[0].size, 20);
+    assert_ne!(updates[0].sha256, original.sha256);
+    assert_eq!(profile.mods[0].sha256, updates[0].sha256);
+    assert_eq!(profile.mods[0].size, 20);
+    assert!(refresh_changed_mod_metadata(&mut profile).is_empty());
+
+    // Old state files lack timestamps: adopt them without a forced rehash
+    // when the recorded size still matches.
+    profile.mods[0].file_mtime = None;
+    profile.mods[0].file_ctime = None;
+    let legacy_sha = profile.mods[0].sha256.clone();
+    let updates = refresh_changed_mod_metadata(&mut profile);
+    assert_eq!(updates.len(), 1);
+    assert!(!updates[0].content_changed);
+    assert_eq!(updates[0].sha256, legacy_sha);
+    assert!(profile.mods[0].file_mtime.is_some());
+}
+
+#[test]
+fn duplicate_profile_copies_config_with_fresh_saves_and_art() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let iwad_path = dir.path().join("doom2.wad");
+    let mod_path = dir.path().join("maps.wad");
+    write_minimal_wad(&iwad_path, b"IWAD");
+    write_minimal_wad(&mod_path, b"PWAD");
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &iwad_path,
+        IwadSource::Imported,
+        None,
+        None,
+    )
+    .unwrap();
+    let profile = create_profile(
+        &mut state,
+        &paths,
+        Some("Play"),
+        Some("Description"),
+        &iwad.id,
+        std::slice::from_ref(&mod_path),
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    let id = profile.id.clone();
+    {
+        let original = state.profile_mut(&id).unwrap();
+        original.settings.fullscreen = Some(false);
+        original.launch.skill = Some(4);
+        original.launch.map = "MAP01".into();
+        original.tags = vec!["Doom 2".into(), "Favourite mod".into()];
+        original.desktop.enabled = true;
+        original.favorite = true;
+        record_play_start(original, 1234);
+        record_playtime(original, 99);
+        original.ingame_cvars.insert("fov".into());
+    }
+    let original_banner = profile.banner.clone();
+    let copy = duplicate_profile(&mut state, &paths, &id).unwrap();
+    assert_ne!(copy.id, id);
+    assert_eq!(copy.title, "Play (copy)");
+    assert_eq!(copy.description, "Description");
+    assert_eq!(copy.iwad_id, profile.iwad_id);
+    assert_eq!(copy.mods.len(), 1);
+    assert_eq!(copy.mods[0].path, profile.mods[0].path);
+    assert_eq!(copy.mods[0].sha256, profile.mods[0].sha256);
+    assert_eq!(copy.settings.fullscreen, Some(false));
+    assert_eq!(copy.launch.skill, Some(4));
+    assert_eq!(copy.launch.map, "MAP01");
+    assert_eq!(copy.tags, vec!["Doom 2", "Favourite mod"]);
+    assert!(copy.desktop.enabled);
+    assert!(copy.desktop.desktop_file.is_none());
+    assert_eq!(copy.last_played, None);
+    assert_eq!(copy.playtime_secs, 0);
+    assert!(copy.ingame_cvars.is_empty());
+    assert!(copy.banner.as_ref().is_some_and(|path| path.is_file()));
+    assert!(copy.icon.as_ref().is_some_and(|path| path.is_file()));
+    assert_ne!(copy.banner, original_banner);
+    assert!(!paths.profile_saves(&copy.id).exists());
+    // Original untouched.
+    let original = state.profile(&id).unwrap();
+    assert_eq!(original.last_played, Some(1234));
+    assert_eq!(original.playtime_secs, 99);
+    // A second duplicate gets a distinct title.
+    let copy2 = duplicate_profile(&mut state, &paths, &id).unwrap();
+    assert_eq!(copy2.title, "Play (copy 2)");
+}
+
+#[test]
+fn mod_library_reuses_hashes_and_syncs_external_edits_across_profiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let iwad_path = dir.path().join("doom2.wad");
+    let mod_path = dir.path().join("shared.pk3");
+    write_minimal_wad(&iwad_path, b"IWAD");
+    fs::write(&mod_path, b"not a zip but allowed archive extension").unwrap();
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &iwad_path,
+        IwadSource::Imported,
+        None,
+        None,
+    )
+    .unwrap();
+    let p1 = create_profile(
+        &mut state,
+        &paths,
+        Some("P1"),
+        None,
+        &iwad.id,
+        std::slice::from_ref(&mod_path),
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    let p2 = create_profile(
+        &mut state,
+        &paths,
+        Some("P2"),
+        None,
+        &iwad.id,
+        &[],
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    assert_eq!(state.mod_library.len(), 1);
+    let canonical_mod = state.mod_library[0].path.clone();
+    assert!(reusable_library_entry(&state, &mod_path).is_some());
+    let candidates = library_candidates_for_profile(&state, state.profile(&p2.id).unwrap());
+    assert_eq!(candidates.len(), 1);
+    add_library_mod_without_art(&mut state, &p2.id, &canonical_mod).unwrap();
+    assert_eq!(state.profile(&p2.id).unwrap().mods.len(), 1);
+    let old_hash = state.mod_library[0].sha256.clone();
+
+    // External edit changes the hash; both profiles and the library update.
+    fs::write(&mod_path, b"changed archive contents with different bytes").unwrap();
+    assert!(reusable_library_entry(&state, &mod_path).is_none());
+    let mut scanned = state.profile(&p1.id).unwrap().clone();
+    let updates = refresh_changed_mod_metadata(&mut scanned);
+    assert_eq!(updates.len(), 1);
+    let changed_profiles = apply_mod_metadata_updates(&mut state, &updates);
+    assert_eq!(changed_profiles.len(), 2);
+    let new_hash = state.mod_library[0].sha256.clone();
+    assert_ne!(new_hash, old_hash);
+    for profile in &state.profiles {
+        assert_eq!(profile.mods[0].sha256, new_hash);
+        assert!(!mod_changed_on_disk(&profile.mods[0]));
+    }
+    assert!(reusable_library_entry(&state, &mod_path).is_some());
+}
+
+#[test]
+fn drag_drop_collection_and_absolute_reorder() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let folder = dir.path().join("dropped");
+    fs::create_dir_all(folder.join("nested")).unwrap();
+    fs::write(folder.join("nested/good.pk3"), b"zip").unwrap();
+    fs::write(folder.join("notes.txt"), b"ignore me").unwrap();
+    fs::write(folder.join(".hidden.wad"), b"ignore").unwrap();
+    let standalone = dir.path().join("standalone.wad");
+    write_minimal_wad(&standalone, b"PWAD");
+    let collected = collect_mod_drop_paths(&[folder, standalone.clone()]);
+    assert_eq!(collected.len(), 2);
+    assert!(collected.iter().any(|p| p.ends_with("good.pk3")));
+    assert!(
+        collected
+            .iter()
+            .any(|p| p == &fs::canonicalize(&standalone).unwrap())
+    );
+    assert!(
+        !collected
+            .iter()
+            .any(|p| p.ends_with("notes.txt") || p.ends_with(".hidden.wad"))
+    );
+
+    let mut state = AppState::default();
+    let iwad_path = dir.path().join("doom2.wad");
+    write_minimal_wad(&iwad_path, b"IWAD");
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &iwad_path,
+        IwadSource::Imported,
+        None,
+        None,
+    )
+    .unwrap();
+    let profile = create_profile(
+        &mut state,
+        &paths,
+        Some("Order"),
+        None,
+        &iwad.id,
+        &[],
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    let other = dir.path().join("second.wad");
+    write_minimal_wad(&other, b"PWAD");
+    add_mod_without_art(&mut state, &paths, &profile.id, &standalone).unwrap();
+    add_mod_without_art(&mut state, &paths, &profile.id, &other).unwrap();
+    let before: Vec<PathBuf> = state
+        .profile(&profile.id)
+        .unwrap()
+        .mods
+        .iter()
+        .map(|m| m.path.clone())
+        .collect();
+    assert_eq!(before.len(), 2);
+    move_mod_to_without_art(&mut state, &paths, &profile.id, 0, 1).unwrap();
+    let after: Vec<PathBuf> = state
+        .profile(&profile.id)
+        .unwrap()
+        .mods
+        .iter()
+        .map(|m| m.path.clone())
+        .collect();
+    assert_eq!(after, vec![before[1].clone(), before[0].clone()]);
+}
+
+#[test]
+fn mod_library_standalone_entries_refresh_and_forget_safely() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let iwad_path = dir.path().join("doom2.wad");
+    let mod_path = dir.path().join("standalone.pk3");
+    write_minimal_wad(&iwad_path, b"IWAD");
+    fs::write(&mod_path, b"standalone archive bytes").unwrap();
+    let entry = prepare_mod_entry(&mod_path).unwrap();
+    assert!(!library_entry_needs_refresh(&entry));
+    add_prepared_library_mod(&mut state, entry.clone()).unwrap();
+    add_prepared_library_mod(&mut state, entry.clone()).unwrap();
+    assert_eq!(state.mod_library.len(), 1);
+    // Standalone entries survive state normalization / re-population.
+    populate_mod_library(&mut state);
+    assert_eq!(state.mod_library.len(), 1);
+    assert_eq!(library_mod_usage(&state, &entry.path), 0);
+
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &iwad_path,
+        IwadSource::Imported,
+        None,
+        None,
+    )
+    .unwrap();
+    let profile = create_profile(
+        &mut state,
+        &paths,
+        Some("Reuse"),
+        None,
+        &iwad.id,
+        &[],
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    let canonical = state.mod_library[0].path.clone();
+    add_library_mod_without_art(&mut state, &profile.id, &canonical).unwrap();
+    assert_eq!(library_mod_usage(&state, &canonical), 1);
+    let touched = update_mod_text(
+        &mut state,
+        &canonical,
+        "  Renamed Mod  ",
+        "  Favourite maps  ",
+    )
+    .unwrap();
+    assert_eq!(touched, 1);
+    assert_eq!(state.mod_library[0].display_name(), "Renamed Mod");
+    assert_eq!(state.mod_library[0].note, "Favourite maps");
+    assert_eq!(
+        state.profile(&profile.id).unwrap().mods[0].title.as_deref(),
+        Some("Renamed Mod")
+    );
+    assert_eq!(
+        state.profile(&profile.id).unwrap().mods[0].note,
+        "Favourite maps"
+    );
+    let err = remove_library_mod(&mut state, &canonical).unwrap_err();
+    assert!(err.to_string().contains("still used by 1 profile"));
+    assert_eq!(state.mod_library.len(), 1);
+
+    // External edit: metadata refresh updates the library and every profile
+    // sharing the path, and clears the changed-on-disk flag.
+    fs::write(&mod_path, b"edited standalone archive with more bytes").unwrap();
+    let stale = state.mod_library[0].clone();
+    assert!(library_entry_needs_refresh(&stale));
+    let update = refresh_library_mod_metadata(&stale).unwrap();
+    assert!(update.content_changed);
+    let touched = apply_mod_metadata_updates(&mut state, &[update]);
+    assert_eq!(touched, vec![profile.id.clone()]);
+    assert!(!library_entry_needs_refresh(&state.mod_library[0]));
+    let hash = state.mod_library[0].sha256.clone();
+    assert_eq!(state.profile(&profile.id).unwrap().mods[0].sha256, hash);
+
+    // Removing from the profile keeps the reusable library entry; it can
+    // then be forgotten explicitly without deleting the file on disk.
+    remove_mod_without_art(&mut state, &paths, &profile.id, 0).unwrap();
+    assert_eq!(state.mod_library.len(), 1);
+    remove_library_mod(&mut state, &canonical).unwrap();
+    assert!(state.mod_library.is_empty());
+    assert!(mod_path.is_file());
+    assert!(remove_library_mod(&mut state, &canonical).is_err());
+}

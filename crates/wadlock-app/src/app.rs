@@ -22,7 +22,7 @@ use wadlock_core::compat::{self, CompatibilityReport};
 use wadlock_core::desktop;
 use wadlock_core::download::{self, FreedoomWad, UzdoomRelease};
 use wadlock_core::engine::{self, ResolvedEngine};
-use wadlock_core::keymap::{BindingKind, ModKeybindSource};
+use wadlock_core::keymap::{self, BindingKind, Keymap, ModKeybindSource};
 use wadlock_core::launch;
 use wadlock_core::library;
 use wadlock_core::mod_options::{self, ModOptionSource};
@@ -174,6 +174,7 @@ pub enum ModalState {
         profile_title: String,
         bundle: Box<backup::ProfileBundle>,
         path: PathBuf,
+        binding_warning: Option<String>,
     },
     ResetFlatpakOverrides {
         id: String,
@@ -200,12 +201,22 @@ pub struct ProfileDraft {
     pub dirty: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct ModEditDraft {
+    pub path: PathBuf,
+    pub title: String,
+    pub note: String,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CreateDraft {
     pub title: String,
     pub description: String,
     pub iwad_id: Option<String>,
     pub mod_paths: Vec<PathBuf>,
+    /// Optional configuration bundle loaded for this new profile. Applied
+    /// after the profile shell is created (it never includes WADs/mods/saves).
+    pub bundle: Option<Box<backup::ProfileBundle>>,
     pub error: Option<String>,
 }
 
@@ -298,6 +309,8 @@ pub struct UiState {
     pub lump_filter: String,
     /// Search text for the Mods library view.
     pub mods_search: String,
+    /// Inline title/note editor for one Mods library entry.
+    pub mod_edit: Option<ModEditDraft>,
     /// Library filters (transient per session).
     pub library_favorites_only: bool,
     pub library_tag_filter: Option<String>,
@@ -318,6 +331,7 @@ impl Default for UiState {
             launch_preview: None,
             lump_filter: String::new(),
             mods_search: String::new(),
+            mod_edit: None,
             library_favorites_only: false,
             library_tag_filter: None,
             reset_scroll: true,
@@ -882,6 +896,12 @@ impl WadlockApp {
     }
 
     // ── Compatibility report cache ─────────────────────────────────────────
+
+    /// Force report loadout keys to be recomputed (for metadata-only title/note
+    /// edits that change the display-name component of the key).
+    pub(crate) fn clear_report_keys(&mut self) {
+        self.report_key_cache.clear();
+    }
 
     fn report_key(&mut self, profile: &Profile) -> u64 {
         const KEY_TTL: Duration = Duration::from_millis(2000);
@@ -2421,17 +2441,80 @@ impl WadlockApp {
                 };
                 match result {
                     Ok(bundle) => {
+                        let binding_warning =
+                            app.bundle_binding_warning(&id, &bundle.settings.keymap);
                         app.ui.modal = Some(ModalState::ImportProfileBundle {
                             profile_id: id.clone(),
                             profile_title: title.clone(),
                             bundle: Box::new(bundle),
                             path,
+                            binding_warning,
                         });
                     }
                     Err(err) => app.toast_error(format!("Couldn't import profile bundle: {err}")),
                 }
             }
         });
+    }
+
+    /// Warn before importing a bundle when some key bindings point at commands
+    /// that are neither UZDoom built-ins nor declared by currently enabled mods
+    /// (usually a mod-action binding whose mod is not enabled in this profile).
+    fn bundle_binding_warning(&mut self, profile_id: &str, keymap: &Keymap) -> Option<String> {
+        let profile = self.state.profile(profile_id).cloned()?;
+        let (mod_keybinds, loading) = self.mod_keybinds_for(&profile);
+        if loading {
+            return None;
+        }
+        let mut known: Vec<String> = keymap::builtin_key_actions()
+            .iter()
+            .map(|action| action.command.to_string())
+            .collect();
+        for source in mod_keybinds.iter() {
+            for action in &source.actions {
+                known.push(action.command.clone());
+            }
+        }
+        if profile.inherit_global_settings {
+            for (_, command) in self.state.global_settings.keymap.commands() {
+                known.push(command);
+            }
+        }
+        let mut unknown: Vec<String> = Vec::new();
+        for (_, command) in keymap.commands() {
+            if command.trim().is_empty()
+                || known
+                    .iter()
+                    .any(|known| keymap::commands_equal(known, &command))
+                || unknown
+                    .iter()
+                    .any(|seen| keymap::commands_equal(seen, &command))
+            {
+                continue;
+            }
+            unknown.push(command);
+        }
+        if unknown.is_empty() {
+            return None;
+        }
+        let count = unknown.len();
+        let list = unknown
+            .iter()
+            .take(5)
+            .map(|command| util::truncate_chars(command, 28))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = if count > 5 {
+            format!(" and {} more", count - 5)
+        } else {
+            String::new()
+        };
+        Some(format!(
+            "{count} bound command{} in this bundle ({list}{more}) {} not a UZDoom built-in or declared by this profile's currently enabled mods. The binding{} will still be restored and appear under Custom bindings in Keymap until a matching mod is enabled.",
+            if count == 1 { "" } else { "s" },
+            if count == 1 { "is" } else { "are" },
+            if count == 1 { "" } else { "s" },
+        ))
     }
 
     fn import_profile_bundle_execute(
@@ -2819,6 +2902,7 @@ impl WadlockApp {
             description,
             iwad_id: selected,
             mod_paths: Vec::new(),
+            bundle: None,
             error: None,
         };
     }
@@ -2829,6 +2913,48 @@ impl WadlockApp {
         {
             self.ui.create.iwad_id = Some(first.id.clone());
         }
+    }
+
+    /// Pick a profile bundle and preload its configuration into the New
+    /// profile draft. The user still chooses a game IWAD and optional mods.
+    pub(crate) fn start_new_profile_from_bundle_dialog(&mut self) {
+        self.start_dialog(|| {
+            let path = rfd::FileDialog::new()
+                .set_title("Load a profile bundle for a new profile")
+                .add_filter("WADlock profile bundle", &["json"])
+                .pick_file();
+            move |app: &mut WadlockApp| {
+                let Some(path) = path else {
+                    return;
+                };
+                match backup::read_profile_bundle(&path) {
+                    Ok(bundle) => app.apply_bundle_to_create_draft(bundle, &path),
+                    Err(err) => {
+                        app.toast_error(format!("Couldn't load profile bundle: {err:#}"));
+                    }
+                }
+            }
+        });
+    }
+
+    fn apply_bundle_to_create_draft(&mut self, bundle: backup::ProfileBundle, path: &Path) {
+        self.prepare_profile_draft(None, None, None);
+        if !bundle.source_title.trim().is_empty() {
+            self.ui.create.title = util::truncate_chars(bundle.source_title.trim(), 80);
+        }
+        if !bundle.description.trim().is_empty() {
+            self.ui.create.description = util::truncate_chars(bundle.description.trim(), 600);
+        }
+        self.ui.create.bundle = Some(Box::new(bundle));
+        self.ui.create.error = None;
+        self.go(View::Create);
+        let file = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("profile bundle");
+        self.toast_info(format!(
+            "Loaded {file}. Choose a game IWAD and any mods, then Create profile to apply the bundle configuration."
+        ));
     }
 
     /// Create the profile described by `ui.create`. Returns true on success.
@@ -2856,6 +2982,22 @@ impl WadlockApp {
         match result {
             Ok(profile) => {
                 let id = profile.id.clone();
+                let mut desktop_error: Option<String> = None;
+                if let Some(bundle) = draft.bundle.as_deref() {
+                    let desktop_pref = bundle.desktop_enabled;
+                    if let Err(err) =
+                        backup::apply_profile_bundle(&mut self.state, &self.paths, &id, bundle)
+                    {
+                        let _ = library::delete_profile(&mut self.state, &id);
+                        self.ui.create.error =
+                            Some(format!("Couldn't apply the profile bundle: {err:#}"));
+                        return false;
+                    }
+                    if desktop_pref && let Err(err) = self.refresh_desktop_entry(&id) {
+                        desktop_error = Some(format!("{err:#}"));
+                    }
+                }
+                let imported = draft.bundle.is_some();
                 self.state.first_run_complete = true;
                 self.state.ui.selected_profile = Some(id.clone());
                 self.ui.create = CreateDraft::default();
@@ -2866,10 +3008,25 @@ impl WadlockApp {
                 self.view = View::Profile(id);
                 self.dirty();
                 self.save_now();
-                self.toast_success(format!(
-                    "Created \u{201c}{}\u{201d}. Banner and icon were generated automatically.",
-                    profile.title
-                ));
+                self.toast_success(if imported {
+                    format!(
+                        "Created \u{201c}{}\u{201d} and applied the profile bundle configuration. Banner and icon were generated automatically.",
+                        profile.title
+                    )
+                } else {
+                    format!(
+                        "Created \u{201c}{}\u{201d}. Banner and icon were generated automatically.",
+                        profile.title
+                    )
+                });
+                if let Some(err) = desktop_error {
+                    self.alert(
+                        "Profile created and bundle applied, but the desktop shortcut couldn't be created",
+                        format!(
+                            "{err}\n\nYou can create the shortcut later from the profile's Launch & desktop tab."
+                        ),
+                    );
+                }
                 true
             }
             Err(err) => {
@@ -4016,6 +4173,7 @@ impl WadlockApp {
                         profile_title,
                         bundle,
                         path,
+                        binding_warning,
                         ..
                     } => {
                         let source = if bundle.source_title.trim().is_empty() {
@@ -4056,13 +4214,24 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(
-                                    "This replaces this profile's UZDoom settings, launch options, tags and desktop-shortcut preference, including its In-game layer. The IWAD, mods, artwork and saves stay untouched.",
+                                    "This replaces this profile's UZDoom settings, keymaps, launch options, tags and desktop-shortcut preference, including its In-game layer. Global defaults, the IWAD, mods, artwork and saves stay untouched.",
                                 )
                                 .font(theme::body(13.0))
                                 .color(TEXT_MUTED),
                             )
                             .wrap(),
                         );
+                        if let Some(warning) = binding_warning {
+                            ui.add_space(8.0);
+                            ui.add(
+                                Label::new(
+                                    RichText::new(warning)
+                                        .font(theme::body(12.5))
+                                        .color(WARNING),
+                                )
+                                .wrap(),
+                            );
+                        }
                         ui.add_space(16.0);
                         ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui

@@ -3,15 +3,15 @@
 //! rehashing and non-destructive "forget" removal from the cache.
 
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, Label, Layout, RichText, Sense, Stroke, Ui, Vec2,
-    vec2,
+    self, Align, Align2, Color32, CornerRadius, Label, Layout, RichText, Sense, Stroke, TextEdit,
+    Ui, Vec2, vec2,
 };
 
 use wadlock_core::library;
 use wadlock_core::model::{ModEntry, ModKind};
 use wadlock_core::util;
 
-use crate::app::{ModalState, WadlockApp, page_scroll};
+use crate::app::{ModEditDraft, ModalState, WadlockApp, page_scroll};
 use crate::theme::{self, *};
 use crate::widgets::{self, Btn, Icon, IconBtn, card_frame, h1, paint_icon, pill, pretty_path};
 
@@ -244,6 +244,15 @@ impl WadlockApp {
     }
 
     fn mods_row(&mut self, ui: &mut Ui, entry: &ModEntry) {
+        if self
+            .ui
+            .mod_edit
+            .as_ref()
+            .is_some_and(|draft| draft.path == entry.path)
+        {
+            self.mods_row_edit(ui, entry);
+            return;
+        }
         let missing = !entry.path.is_file();
         let changed = !missing && library::library_entry_needs_refresh(entry);
         let usage: Vec<(String, bool)> = self
@@ -259,6 +268,7 @@ impl WadlockApp {
         let mut refresh_clicked = false;
         let mut open_clicked = false;
         let mut forget_clicked = false;
+        let mut edit_clicked = false;
         let hash = match entry.sha256.as_deref() {
             Some(hash) if !hash.is_empty() => {
                 format!("SHA-256 {}…", util::truncate_chars(hash, 12))
@@ -354,7 +364,7 @@ impl WadlockApp {
                             kind_color,
                         );
                         ui.add_space(4.0);
-                        let actions_w = 3.0 * 32.0 + 8.0 * 3.0 + 8.0;
+                        let actions_w = 4.0 * 32.0 + 8.0 * 4.0 + 8.0;
                         let text_w = (ui.available_width() - actions_w).max(180.0);
                         ui.allocate_ui_with_layout(
                             vec2(text_w, text_h),
@@ -444,6 +454,13 @@ impl WadlockApp {
                                 );
                             },
                         );
+                        if ui
+                            .add(IconBtn::ghost(Icon::Edit).size(32.0))
+                            .on_hover_text("Edit title and note")
+                            .clicked()
+                        {
+                            edit_clicked = true;
+                        }
                         let can_forget = usage.is_empty();
                         if ui
                             .add_enabled(can_forget, IconBtn::ghost(Icon::Trash).size(32.0))
@@ -492,11 +509,132 @@ impl WadlockApp {
             let parent = parent.to_path_buf();
             self.open_path_or_toast(&parent);
         }
+        if edit_clicked {
+            self.ui.mod_edit = Some(ModEditDraft {
+                path: entry.path.clone(),
+                title: entry.title.clone().unwrap_or_default(),
+                note: entry.note.clone(),
+            });
+        }
         if forget_clicked {
             self.ui.modal = Some(ModalState::ForgetLibraryMod {
                 path: entry.path.clone(),
                 name: entry.display_name(),
             });
+        }
+    }
+
+    fn mods_row_edit(&mut self, ui: &mut Ui, entry: &ModEntry) {
+        let Some(mut draft) = self.ui.mod_edit.clone() else {
+            return;
+        };
+        let mut save_clicked = false;
+        let mut cancel_clicked = false;
+        egui::Frame::new()
+            .fill(CARD)
+            .stroke(Stroke::new(1.0, alpha(ACCENT, 120)))
+            .corner_radius(CornerRadius::same(14))
+            .inner_margin(egui::Margin::symmetric(14, 12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(format!("Edit details — {}", entry.display_name()))
+                        .font(theme::semibold(16.0))
+                        .color(TEXT),
+                );
+                ui.add_space(2.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(
+                            "The title replaces the filename in the Mods library and profile loadouts; the note appears on the mod row. File path, hash, timestamps and contents are unchanged, and every profile using this path is updated.",
+                        )
+                        .font(theme::body(12.0))
+                        .color(TEXT_FAINT),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(8.0);
+                ui.label(
+                    RichText::new("TITLE")
+                        .font(theme::semibold(10.5))
+                        .color(TEXT_FAINT),
+                );
+                ui.add(
+                    TextEdit::singleline(&mut draft.title)
+                        .align(Align2::LEFT_CENTER)
+                        .char_limit(80)
+                        .hint_text("Empty uses the filename")
+                        .font(theme::body(14.0))
+                        .margin(egui::Margin::symmetric(10, 8))
+                        .desired_width(ui.available_width()),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("NOTE")
+                        .font(theme::semibold(10.5))
+                        .color(TEXT_FAINT),
+                );
+                ui.add(
+                    TextEdit::singleline(&mut draft.note)
+                        .align(Align2::LEFT_CENTER)
+                        .char_limit(300)
+                        .hint_text("Optional note: maps, version, source…")
+                        .font(theme::body(14.0))
+                        .margin(egui::Margin::symmetric(10, 8))
+                        .desired_width(ui.available_width()),
+                );
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            Btn::primary("Save details")
+                                .icon(Icon::Check)
+                                .small()
+                                .height(32.0),
+                        )
+                        .clicked()
+                    {
+                        save_clicked = true;
+                    }
+                    if ui.add(Btn::new("Cancel").small().height(32.0)).clicked() {
+                        cancel_clicked = true;
+                    }
+                    ui.add(
+                        Label::new(
+                            RichText::new(pretty_path(&entry.path))
+                                .font(theme::mono(11.0))
+                                .color(TEXT_FAINT),
+                        )
+                        .truncate(),
+                    );
+                });
+            });
+        if save_clicked {
+            match library::update_mod_text(&mut self.state, &entry.path, &draft.title, &draft.note)
+            {
+                Ok(_) => {
+                    let label = if draft.title.trim().is_empty() {
+                        entry
+                            .path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("mod")
+                            .to_string()
+                    } else {
+                        draft.title.trim().to_string()
+                    };
+                    self.ui.mod_edit = None;
+                    self.clear_report_keys();
+                    self.dirty();
+                    self.save_now();
+                    self.toast_success(format!("Updated details for {label}."));
+                }
+                Err(err) => self.toast_error(format!("Couldn't update mod details: {err:#}")),
+            }
+        } else if cancel_clicked {
+            self.ui.mod_edit = None;
+        } else {
+            self.ui.mod_edit = Some(draft);
         }
     }
 

@@ -48,7 +48,9 @@ impl WadlockApp {
                         )
                         .wrap(),
                     );
-                    ui.add_space(18.0);
+                    ui.add_space(14.0);
+                    self.create_bundle_card(ui);
+                    ui.add_space(14.0);
                     if self.state.iwads.is_empty() {
                         self.create_needs_iwad(ui);
                     } else {
@@ -60,6 +62,89 @@ impl WadlockApp {
                 });
             });
         });
+    }
+
+    fn create_bundle_card(&mut self, ui: &mut Ui) {
+        let loaded = self.ui.create.bundle.as_ref().map(|bundle| {
+            if bundle.source_title.trim().is_empty() {
+                "profile bundle".to_string()
+            } else {
+                format!(
+                    "\u{201c}{}\u{201d}",
+                    util::truncate_chars(bundle.source_title.trim(), 48)
+                )
+            }
+        });
+        let mut load_clicked = false;
+        let mut remove_clicked = false;
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let width = (ui.available_width() - 200.0).max(220.0);
+                ui.allocate_ui_with_layout(
+                    vec2(width, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(width);
+                        ui.label(
+                            RichText::new(if loaded.is_some() {
+                                "Profile bundle loaded"
+                            } else {
+                                "Have a profile bundle?"
+                            })
+                            .font(theme::semibold(15.5))
+                            .color(TEXT),
+                        );
+                        ui.add(
+                            Label::new(
+                                RichText::new(if let Some(name) = &loaded {
+                                    format!(
+                                        "{name} is loaded. Its UZDoom options, cvar/mod-option overrides, keymaps, launch options, tags and desktop-shortcut preference will be applied when you create the profile. Game IWADs, mod files, saves and artwork are not included — choose an IWAD and optional mods below."
+                                    )
+                                } else {
+                                    "Moving from another WADlock library? Load an exported profile bundle to prefill this profile's UZDoom options, keymaps, launch options, tags and desktop-shortcut preference. Bundles never include game IWADs, mod files, saves or artwork, so pick an IWAD and optional mods below."
+                                        .to_string()
+                                })
+                                .font(theme::body(12.2))
+                                .color(TEXT_FAINT),
+                            )
+                            .wrap(),
+                        );
+                    },
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(
+                            Btn::new(if loaded.is_some() {
+                                "Replace bundle…"
+                            } else {
+                                "Load bundle…"
+                            })
+                            .icon(Icon::Restore)
+                            .small()
+                            .height(32.0),
+                        )
+                        .clicked()
+                    {
+                        load_clicked = true;
+                    }
+                    if loaded.is_some()
+                        && ui
+                            .add(Btn::ghost("Remove").small().height(32.0))
+                            .on_hover_text("Do not apply this bundle to the new profile")
+                            .clicked()
+                    {
+                        remove_clicked = true;
+                    }
+                });
+            });
+        });
+        if load_clicked {
+            self.start_new_profile_from_bundle_dialog();
+        }
+        if remove_clicked {
+            self.ui.create.bundle = None;
+        }
     }
 
     fn create_needs_iwad(&mut self, ui: &mut Ui) {
