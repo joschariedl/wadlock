@@ -200,8 +200,8 @@ fn clarify_options(options: &mut [OptionDef]) {
                 set_choice_label(option, "None", "Game default cursor");
             }
             "compatmode" => {
-                option.desc = "Off (no flags) disables every compatibility option. The other modes enable compatibility flag groups that emulate Doom, Boom, MBF, MBF21 or ZDoom 2.0.63 behavior.".to_string();
-                set_choice_label(option, "0", "Off (no flags)");
+                option.desc = "Off (no compat fixes) disables every compatibility option. The other modes enable compatibility flag groups that emulate Doom, Boom, MBF, MBF21 or ZDoom 2.0.63 behavior.".to_string();
+                set_choice_label(option, "0", "Off (no compat fixes)");
             }
             "snd_aldevice" => {
                 option.desc = "OpenAL playback device. The value Default uses the system's default output device; enter a device name to override it.".to_string();
@@ -677,7 +677,7 @@ mod tests {
         );
         assert_eq!(
             cat.option("compatmode").unwrap().choices[0].1,
-            "Off (no flags)"
+            "Off (no compat fixes)"
         );
         assert!(
             cat.option("snd_aldevice")

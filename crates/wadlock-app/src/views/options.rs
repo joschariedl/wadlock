@@ -5339,7 +5339,7 @@ mod tests {
         );
         assert_eq!(
             choice_label(cat.option("compatmode").unwrap(), "0"),
-            "Off (no flags)"
+            "Off (no compat fixes)"
         );
 
         // Generic reserved words on mod-declared choices still carry the raw
