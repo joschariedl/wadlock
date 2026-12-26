@@ -450,11 +450,15 @@ pub struct ModEntry {
     /// Game family inferred from the detected maps / file metadata.
     #[serde(default)]
     pub map_family: GameFamily,
-    /// True once map slots have been scanned for this entry (old state entries
-    /// start false so the Map Library can lazily scan them).
+    /// Version of map-slot scanning applied to this entry. Entries saved
+    /// before the Map Library or before PK7 map discovery have version 0 and
+    /// are lazily rescanned.
     #[serde(default)]
-    pub maps_scanned: bool,
+    pub map_scan_version: u8,
 }
+
+/// Current map-slot inspection version stored on [`ModEntry`].
+pub const MAP_SCAN_VERSION: u8 = 1;
 
 impl ModEntry {
     pub fn display_name(&self) -> String {
@@ -477,8 +481,8 @@ pub enum ModKind {
     Wad,
     /// .pk3, .ipk3, .pke, .zip — zip-based GZDoom archives.
     Archive,
-    /// .pk7 — 7z-based archive. UZDoom can load it; WADlock reads option and
-    /// key-binding text entries from it.
+    /// .pk7 — 7z-based archive. UZDoom can load it; WADlock reads its entry
+    /// paths for maps and bounded option/key-binding text entries.
     Pk7,
     /// .deh / .bex DeHackEd patches. Loaded with `-deh` instead of `-file`.
     Dehacked,

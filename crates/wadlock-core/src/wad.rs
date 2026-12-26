@@ -20,6 +20,8 @@ const MAX_WAD_SIZE: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_LUMP_SIZE: usize = 64 * 1024 * 1024;
 const MAX_SCRIPT_READ: usize = 8 * 1024 * 1024;
 const MAX_ZIP_ENTRIES: usize = 200_000;
+const MAX_PK7_TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+const MAX_PK7_MEMORY_KB: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WadKind {
@@ -133,12 +135,14 @@ pub fn inspect_mod(path: &Path) -> ModInfo {
             }
             Err(err) => info.error = Some(format!("Invalid archive: {err}")),
         },
-        ModKind::Pk7 => {
-            info.error = Some(
-                "PK7 options and key actions are inspected, but maps, actors and artwork are not fully inspected; UZDoom can still load it."
-                    .to_string(),
-            );
-        }
+        ModKind::Pk7 => match read_pk7_info(path) {
+            Ok(pk7) => {
+                info.lumps = pk7.lumps;
+                info.maps = pk7.maps;
+                info.game = pk7.game;
+            }
+            Err(err) => info.error = Some(format!("Could not read PK7 archive: {err:#}")),
+        },
         ModKind::Dehacked => {
             info.error = None;
         }
@@ -287,6 +291,48 @@ pub struct ZipInfo {
     pub gameinfo_iwad: Option<String>,
     pub gameinfo_name: Option<String>,
     pub actors: Vec<String>,
+}
+
+/// Read only the PK7 (7z) entry directory to discover map slots. This uses the
+/// same bounded read-only 7z reader as mod option discovery; encrypted or
+/// malformed archives produce an error instead of being extracted.
+fn read_pk7_info(path: &Path) -> Result<ModInfo> {
+    use sevenz_rust2::{ArchiveReader, Password};
+
+    let file =
+        File::open(path).with_context(|| format!("Cannot open PK7 archive {}", path.display()))?;
+    let reader = ArchiveReader::new_with_memory_limit(file, Password::empty(), MAX_PK7_MEMORY_KB)
+        .map_err(|err| anyhow::anyhow!("Not a readable 7z archive: {err}"))?;
+    let archive = reader.archive();
+    if archive.files.len() > MAX_ZIP_ENTRIES {
+        bail!("PK7 archive contains too many entries");
+    }
+    let total_size = archive
+        .files
+        .iter()
+        .try_fold(0u64, |total, entry| total.checked_add(entry.size()))
+        .context("PK7 archive declared size overflow")?;
+    if total_size > MAX_PK7_TOTAL_BYTES {
+        bail!("PK7 archive is too large");
+    }
+
+    let mut lumps = Vec::with_capacity(archive.files.len());
+    for entry in &archive.files {
+        if entry.is_directory() || entry.is_anti_item() {
+            continue;
+        }
+        lumps.push(entry.name().replace('\\', "/").to_ascii_lowercase());
+    }
+    let maps = find_maps(&lumps);
+    let game = game_for(&lumps, &maps, path);
+    Ok(ModInfo {
+        kind: ModKind::Pk7,
+        size: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+        lumps,
+        maps,
+        game,
+        ..Default::default()
+    })
 }
 
 pub fn read_zip_info(path: &Path) -> Result<ZipInfo> {
@@ -934,5 +980,23 @@ mod tests {
         assert!(maps.contains(&"MAP01".to_string()));
         assert!(maps.contains(&"E1M1".to_string()));
         assert_eq!(family_from_maps(&["MAP01".into()]), GameFamily::Doom2);
+    }
+
+    #[test]
+    fn discovers_maps_in_pk7_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("pk7maps");
+        fs::create_dir_all(src.join("maps/map01")).unwrap();
+        fs::create_dir_all(src.join("maps/map02")).unwrap();
+        fs::write(src.join("maps/map01/things"), b"").unwrap();
+        fs::write(src.join("maps/map02/things"), b"").unwrap();
+        let archive = dir.path().join("maps.pk7");
+        sevenz_rust2::compress_to_path(&src, &archive).unwrap();
+
+        let info = inspect_mod(&archive);
+        assert_eq!(info.kind, ModKind::Pk7);
+        assert_eq!(info.maps, vec!["MAP01".to_string(), "MAP02".to_string()]);
+        assert_eq!(info.map_family(), GameFamily::Doom2);
+        assert!(info.error.is_none());
     }
 }

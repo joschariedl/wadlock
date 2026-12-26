@@ -1913,7 +1913,7 @@ defaultbind P +pk7special
             maps: Vec::new(),
 
             map_family: Default::default(),
-            maps_scanned: true,
+            map_scan_version: 1,
         }];
         let (options, keybinds) = discover_mod_configuration(&mods);
         assert_eq!(options.len(), 1);
@@ -1965,7 +1965,7 @@ defaultbind P +pk7special
             maps: Vec::new(),
 
             map_family: Default::default(),
-            maps_scanned: true,
+            map_scan_version: 1,
         }];
         let discovered = discover_mod_options(&mods);
         assert_eq!(discovered.len(), 1);
@@ -2010,7 +2010,7 @@ defaultbind P +pk7special
             maps: Vec::new(),
 
             map_family: Default::default(),
-            maps_scanned: true,
+            map_scan_version: 1,
         }];
         let (_options, keybinds) = discover_mod_configuration(&mods);
         assert_eq!(keybinds.len(), 1);

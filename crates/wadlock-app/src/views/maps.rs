@@ -61,6 +61,19 @@ fn map_slots_text(entry: &ModEntry) -> String {
 
 impl WadlockApp {
     pub(crate) fn maps_view(&mut self, ui: &mut Ui) {
+        // First open of the Map Library this session: pick up legacy Mod
+        // Library entries that have not been inspected for map slots yet.
+        if !self.ui.map_library_auto_scan_attempted
+            && self.job.is_none()
+            && self
+                .state
+                .mod_library
+                .iter()
+                .any(|entry| entry.path.is_file() && library::map_entry_needs_scan(entry))
+        {
+            self.ui.map_library_auto_scan_attempted = true;
+            self.start_library_refresh(None);
+        }
         page_scroll(ui, "maps-scroll", |ui| {
             let entries = library::map_library_entries(&self.state);
             let playlist_count = self.state.map_playlists.len();
@@ -136,9 +149,10 @@ impl WadlockApp {
                         add_clicked = true;
                     }
                     ui.add_space(4.0);
-                    if pending_scan > 0
-                        && ui
-                            .add(
+                    if pending_scan > 0 {
+                        let response = ui
+                            .add_enabled(
+                                self.job.is_none(),
                                 Btn::new(if changed_on_disk > 0 {
                                     format!("Refresh library ({pending_scan})")
                                 } else {
@@ -149,10 +163,10 @@ impl WadlockApp {
                             )
                             .on_hover_text(
                                 "Rehash changed files and scan map slots for unscanned mods",
-                            )
-                            .clicked()
-                    {
-                        refresh_clicked = true;
+                            );
+                        if response.clicked() {
+                            refresh_clicked = true;
+                        }
                     }
                     if pending_scan > 0 {
                         ui.add_space(4.0);
@@ -237,21 +251,33 @@ impl WadlockApp {
                         paint_icon(ui.painter(), rect, Icon::Map, TEXT_FAINT);
                         ui.add_space(4.0);
                         if unscanned > 0 {
+                            let scanning = self.job.is_some();
                             ui.label(
-                                RichText::new("Scan your Mod Library for maps")
-                                    .font(theme::display(22.0))
-                                    .color(TEXT),
+                                RichText::new(if scanning {
+                                    "Scanning your Mod Library for maps…"
+                                } else {
+                                    "Some Mod Library files still need a map scan"
+                                })
+                                .font(theme::display(22.0))
+                                .color(TEXT),
                             );
                             ui.add_space(2.0);
                             ui.add(
                                 Label::new(
-                                    RichText::new(format!(
-                                        "{} file{} already in your Mod Library {} added before the Map Library existed and {} checked for map slots yet. Scanning only reads the files; they stay where they are.",
-                                        unscanned,
-                                        if unscanned == 1 { "" } else { "s" },
-                                        if unscanned == 1 { "was" } else { "were" },
-                                        if unscanned == 1 { "hasn't been" } else { "haven't been" },
-                                    ))
+                                    RichText::new(if scanning {
+                                        format!(
+                                            "Checking {} file{} in the background for map slots. You can keep using the rest of WADlock while it runs.",
+                                            unscanned,
+                                            if unscanned == 1 { "" } else { "s" },
+                                        )
+                                    } else {
+                                        format!(
+                                            "{} file{} in your Mod Library {} not been checked for map slots yet (the automatic scan did not finish). Scanning only reads the files; they stay where they are.",
+                                            unscanned,
+                                            if unscanned == 1 { "" } else { "s" },
+                                            if unscanned == 1 { "has" } else { "have" },
+                                        )
+                                    })
                                     .font(theme::body(13.5))
                                     .color(TEXT_MUTED),
                                 )
@@ -259,17 +285,17 @@ impl WadlockApp {
                             );
                             ui.add_space(10.0);
                             ui.horizontal(|ui| {
-                                if ui
-                                    .add(
+                                let response = ui
+                                    .add_enabled(
+                                        !scanning,
                                         Btn::primary(format!(
                                             "Scan {unscanned} file{} for maps",
                                             if unscanned == 1 { "" } else { "s" }
                                         ))
                                         .icon(Icon::Refresh)
                                         .height(36.0),
-                                    )
-                                    .clicked()
-                                {
+                                    );
+                                if response.clicked() {
                                     scan_clicked = true;
                                 }
                                 if ui
@@ -289,7 +315,7 @@ impl WadlockApp {
                             ui.add(
                                 Label::new(
                                     RichText::new(
-                                        "Gather WAD, PK3 and ZIP files that contain maps here. Map selection and playlists live in each profile's Loadout and Launch tabs.",
+                                        "Gather WAD, PK3, ZIP and PK7 files that contain maps here. Map selection and playlists live in each profile's Maps tab.",
                                     )
                                     .font(theme::body(13.5))
                                     .color(TEXT_MUTED),
@@ -726,6 +752,7 @@ impl WadlockApp {
         let mut edit = false;
         let mut delete = false;
         let mut move_entry: Option<(usize, isize)> = None;
+        let mut move_to_entry: Option<(usize, usize)> = None;
         let mut remove_entry: Option<usize> = None;
         let mut add_entry: Option<(PathBuf, String)> = None;
         let selected_path = self.ui.map_playlist_add_path.clone();
@@ -782,6 +809,8 @@ impl WadlockApp {
                 });
                 ui.add_space(6.0);
 
+                let dragged_payload = egui::DragAndDrop::payload::<PlaylistDrag>(ui.ctx());
+                let mut row_rects: Vec<egui::Rect> = Vec::with_capacity(playlist.entries.len());
                 if playlist.entries.is_empty() {
                     ui.add(
                         Label::new(
@@ -793,63 +822,241 @@ impl WadlockApp {
                     );
                 } else {
                     for (index, entry) in playlist.entries.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(format!("{}.", index + 1))
-                                    .font(theme::mono(12.0))
-                                    .color(TEXT_FAINT),
-                            );
-                            pill(ui, &entry.map, HIGHLIGHT, alpha(ACCENT, 26));
-                            let missing = !entry.path.is_file()
-                                || !map_names.contains_key(&entry.path);
-                            let name_response = ui.add(
-                                Label::new(
-                                    RichText::new(filename_by_path(&entry.path))
-                                        .font(theme::body(13.0))
-                                        .color(if missing { DANGER } else { TEXT }),
-                                )
-                                .truncate(),
-                            );
-                            if missing {
-                                name_response.on_hover_text(
-                                    "The map file is missing or no longer in the Map Library. Remove this entry or add the file back.",
+                        let being_dragged = dragged_payload.as_deref().is_some_and(|drag| {
+                            drag.playlist_id == playlist.id && drag.index == index
+                        });
+                        let mut row_frame = egui::Frame::new()
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(egui::Margin::symmetric(4, 3));
+                        if being_dragged {
+                            row_frame = row_frame
+                                .fill(alpha(ACCENT, 12))
+                                .stroke(Stroke::new(1.2, alpha(ACCENT, 140)));
+                        } else {
+                            row_frame = row_frame.fill(egui::Color32::TRANSPARENT);
+                        }
+                        let row_response = row_frame.show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let drag_id = ui.make_persistent_id((
+                                    "map-playlist-entry-drag",
+                                    playlist.id.as_str(),
+                                    index,
+                                ));
+                                let drag_response = ui
+                                    .dnd_drag_source(
+                                        drag_id,
+                                        PlaylistDrag {
+                                            playlist_id: playlist.id.clone(),
+                                            index,
+                                        },
+                                        |ui| {
+                                            let (rect, _) = ui.allocate_exact_size(
+                                                vec2(24.0, 28.0),
+                                                Sense::hover(),
+                                            );
+                                            if !ui.ctx().is_being_dragged(drag_id) {
+                                                let hovered = ui.rect_contains_pointer(rect);
+                                                if hovered {
+                                                    ui.painter().rect_filled(
+                                                        rect,
+                                                        CornerRadius::same(6),
+                                                        alpha(TEXT, 12),
+                                                    );
+                                                }
+                                                paint_icon(
+                                                    ui.painter(),
+                                                    egui::Rect::from_center_size(
+                                                        rect.center(),
+                                                        Vec2::splat(16.0),
+                                                    ),
+                                                    Icon::Grip,
+                                                    if hovered { ACCENT_HOVER } else { TEXT_MUTED },
+                                                );
+                                            }
+                                        },
+                                    )
+                                    .response;
+                                let _ = drag_response.on_hover_text(
+                                    "Drag to reorder — a line shows where the map will land",
                                 );
-                                pill(ui, "Missing", DANGER, alpha(DANGER, 26));
-                            }
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui
-                                    .add(IconBtn::ghost(Icon::Trash).size(26.0).icon_scale(0.45))
-                                    .on_hover_text("Remove from playlist")
-                                    .clicked()
-                                {
-                                    remove_entry = Some(index);
+                                ui.label(
+                                    RichText::new(format!("{}.", index + 1))
+                                        .font(theme::mono(12.0))
+                                        .color(TEXT_FAINT),
+                                );
+                                pill(ui, &entry.map, HIGHLIGHT, alpha(ACCENT, 26));
+                                let missing = !entry.path.is_file()
+                                    || !map_names.contains_key(&entry.path);
+                                let name_response = ui.add(
+                                    Label::new(
+                                        RichText::new(filename_by_path(&entry.path))
+                                            .font(theme::body(13.0))
+                                            .color(if missing { DANGER } else { TEXT }),
+                                    )
+                                    .truncate(),
+                                );
+                                if missing {
+                                    name_response.on_hover_text(
+                                        "The map file is missing or no longer in the Map Library. Remove this entry or add the file back.",
+                                    );
+                                    pill(ui, "Missing", DANGER, alpha(DANGER, 26));
                                 }
-                                if index + 1 < playlist.entries.len()
-                                    && ui
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui
                                         .add(
-                                            IconBtn::ghost(Icon::ArrowDown)
+                                            IconBtn::ghost(Icon::Trash)
                                                 .size(26.0)
                                                 .icon_scale(0.45),
                                         )
-                                        .on_hover_text("Move down")
+                                        .on_hover_text("Remove from playlist")
                                         .clicked()
-                                {
-                                    move_entry = Some((index, 1));
-                                }
-                                if index > 0
-                                    && ui
-                                        .add(
-                                            IconBtn::ghost(Icon::ArrowUp)
-                                                .size(26.0)
-                                                .icon_scale(0.45),
-                                        )
-                                        .on_hover_text("Move up")
-                                        .clicked()
-                                {
-                                    move_entry = Some((index, -1));
-                                }
+                                    {
+                                        remove_entry = Some(index);
+                                    }
+                                    if index + 1 < playlist.entries.len()
+                                        && ui
+                                            .add(
+                                                IconBtn::ghost(Icon::ArrowDown)
+                                                    .size(26.0)
+                                                    .icon_scale(0.45),
+                                            )
+                                            .on_hover_text("Move down")
+                                            .clicked()
+                                    {
+                                        move_entry = Some((index, 1));
+                                    }
+                                    if index > 0
+                                        && ui
+                                            .add(
+                                                IconBtn::ghost(Icon::ArrowUp)
+                                                    .size(26.0)
+                                                    .icon_scale(0.45),
+                                            )
+                                            .on_hover_text("Move up")
+                                            .clicked()
+                                    {
+                                        move_entry = Some((index, -1));
+                                    }
+                                });
                             });
                         });
+                        row_rects.push(row_response.response.rect);
+                        ui.add_space(2.0);
+                    }
+
+                    if let Some(drag) = dragged_payload
+                        .as_deref()
+                        .filter(|drag| drag.playlist_id == playlist.id)
+                        && drag.index < row_rects.len()
+                    {
+                        if let Some(pointer) = ui.ctx().pointer_interact_pos() {
+                            let title = filename_by_path(&playlist.entries[drag.index].path);
+                            let map = &playlist.entries[drag.index].map;
+                            egui::Area::new(egui::Id::unique("map-playlist-drag-preview"))
+                                .order(egui::Order::Tooltip)
+                                .fixed_pos(pointer + vec2(14.0, 16.0))
+                                .interactable(false)
+                                .show(ui.ctx(), |ui| {
+                                    egui::Frame::new()
+                                        .fill(ELEVATED)
+                                        .stroke(Stroke::new(1.5, ACCENT))
+                                        .corner_radius(CornerRadius::same(10))
+                                        .inner_margin(egui::Margin::symmetric(9, 6))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                let (rect, _) = ui.allocate_exact_size(
+                                                    Vec2::splat(16.0),
+                                                    Sense::hover(),
+                                                );
+                                                paint_icon(
+                                                    ui.painter(),
+                                                    rect,
+                                                    Icon::Grip,
+                                                    ACCENT_HOVER,
+                                                );
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "Move {} · {}",
+                                                        map,
+                                                        util::truncate_chars(&title, 32)
+                                                    ))
+                                                    .font(theme::semibold(12.5))
+                                                    .color(TEXT),
+                                                );
+                                            });
+                                        });
+                                });
+                        }
+                        if !row_rects.is_empty() {
+                            let list_rect = row_rects
+                                .iter()
+                                .skip(1)
+                                .fold(row_rects[0], |acc, rect| acc.union(*rect));
+                            let active_drop =
+                                ui.ctx().pointer_interact_pos().is_some_and(|pointer| {
+                                    pointer.x >= list_rect.left() - 12.0
+                                        && pointer.x <= list_rect.right() + 12.0
+                                        && pointer.y >= list_rect.top() - 12.0
+                                        && pointer.y <= list_rect.bottom() + 12.0
+                                });
+                            if active_drop {
+                                let pointer =
+                                    ui.ctx().pointer_interact_pos().expect("checked above");
+                                let mut gap = row_rects.len();
+                                for (index, rect) in row_rects.iter().enumerate() {
+                                    if pointer.y < rect.center().y {
+                                        gap = index;
+                                        break;
+                                    }
+                                }
+                                let target =
+                                    playlist_drop_target(drag.index, gap, row_rects.len());
+                                let line_y = if gap == 0 {
+                                    row_rects[0].top() - 2.0
+                                } else if gap >= row_rects.len() {
+                                    row_rects[row_rects.len() - 1].bottom() + 2.0
+                                } else {
+                                    (row_rects[gap - 1].bottom() + row_rects[gap].top()) * 0.5
+                                };
+                                let color = if target.is_some() {
+                                    ACCENT_HOVER
+                                } else {
+                                    alpha(TEXT_FAINT, 160)
+                                };
+                                let (x0, x1) = (list_rect.left() + 3.0, list_rect.right() - 3.0);
+                                let painter = ui.painter();
+                                if target.is_some() {
+                                    painter.rect_filled(
+                                        egui::Rect::from_min_max(
+                                            egui::pos2(x0, line_y - 4.0),
+                                            egui::pos2(x1, line_y + 4.0),
+                                        ),
+                                        CornerRadius::same(4),
+                                        alpha(ACCENT, 26),
+                                    );
+                                }
+                                painter.line_segment(
+                                    [
+                                        egui::pos2(x0 + 8.0, line_y),
+                                        egui::pos2(x1 - 4.0, line_y),
+                                    ],
+                                    Stroke::new(if target.is_some() { 3.0 } else { 2.0 }, color),
+                                );
+                                let knob = if target.is_some() { 4.5 } else { 3.0 };
+                                painter.circle_filled(egui::pos2(x0 + 8.0, line_y), knob, color);
+                                painter.circle_filled(egui::pos2(x1 - 4.0, line_y), knob, color);
+                                if ui.input(|input| input.pointer.any_released()) {
+                                    let _ = egui::DragAndDrop::take_payload::<PlaylistDrag>(ui.ctx());
+                                    if let Some(target) = target {
+                                        move_to_entry = Some((drag.index, target));
+                                    }
+                                }
+                            } else if ui.input(|input| input.pointer.any_released()) {
+                                let _ = egui::DragAndDrop::take_payload::<PlaylistDrag>(ui.ctx());
+                            }
+                        }
                     }
                 }
                 ui.add_space(6.0);
@@ -960,6 +1167,9 @@ impl WadlockApp {
         }
         if delete {
             self.remove_map_playlist(&playlist.id);
+        }
+        if let Some((from, to)) = move_to_entry {
+            self.map_playlist_move_to_entry(&playlist.id, from, to);
         }
         if let Some((index, delta)) = move_entry {
             self.map_playlist_move_entry(&playlist.id, index, delta);
@@ -1462,7 +1672,7 @@ impl WadlockApp {
                     ui.add(
                         Label::new(
                             RichText::new(
-                                "No map files in the Map Library yet. Open the Map Library to add WAD, PK3 or ZIP map files.",
+                                "No map files in the Map Library yet. Open the Map Library to add WAD, PK3, ZIP or PK7 map files.",
                             )
                             .font(theme::body(12.5))
                             .color(TEXT_MUTED),
@@ -1629,6 +1839,22 @@ impl WadlockApp {
             self.apply_loadout_action(&profile.id, action);
         }
     }
+}
+
+#[derive(Debug, Clone)]
+struct PlaylistDrag {
+    playlist_id: String,
+    index: usize,
+}
+
+/// Map a visual insertion gap for a remove-then-insert playlist drag to the
+/// dragged entry's final index.
+fn playlist_drop_target(dragged: usize, gap: usize, len: usize) -> Option<usize> {
+    if dragged >= len || gap > len {
+        return None;
+    }
+    let target = if gap > dragged { gap - 1 } else { gap };
+    (target != dragged).then_some(target)
 }
 
 enum MapEntryAction {

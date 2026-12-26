@@ -718,7 +718,7 @@ mod tests {
             maps: Vec::new(),
 
             map_family: Default::default(),
-            maps_scanned: true,
+            map_scan_version: 1,
         };
         assert!(mod_matches_search(&entry, ""));
         assert!(mod_matches_search(&entry, "cool pack"));

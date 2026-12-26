@@ -13,8 +13,8 @@ use crate::artwork::{
     save_custom_banner, save_custom_icon,
 };
 use crate::model::{
-    AppState, GameFamily, Iwad, IwadSource, MapPlaylist, MapPlaylistEntry, ModEntry, ModKind,
-    Profile, ProfileSource,
+    AppState, GameFamily, Iwad, IwadSource, MAP_SCAN_VERSION, MapPlaylist, MapPlaylistEntry,
+    ModEntry, ModKind, Profile, ProfileSource,
 };
 use crate::paths::AppPaths;
 use crate::util::{ensure_dir, file_stamp, hash_file, now_unix, title_from_path, truncate_chars};
@@ -186,7 +186,7 @@ pub fn prepare_mod_entry(path: &Path) -> Result<ModEntry> {
         note: String::new(),
         maps: info.maps.clone(),
         map_family: info.map_family(),
-        maps_scanned: true,
+        map_scan_version: MAP_SCAN_VERSION,
     })
 }
 
@@ -201,7 +201,7 @@ pub struct ModMetadataUpdate {
     pub file_ctime: Option<u64>,
     pub maps: Vec<String>,
     pub map_family: GameFamily,
-    pub maps_scanned: bool,
+    pub map_scan_version: u8,
     /// True when the rehashed file's SHA-256 differs from the stored one (or
     /// no prior hash existed); false for timestamp-only changes/backfill.
     pub content_changed: bool,
@@ -253,7 +253,7 @@ pub fn refresh_changed_mod_metadata(profile: &mut Profile) -> Vec<ModMetadataUpd
         let map_family = info.map_family();
         entry.maps = info.maps.clone();
         entry.map_family = map_family;
-        entry.maps_scanned = true;
+        entry.map_scan_version = MAP_SCAN_VERSION;
         updates.push(ModMetadataUpdate {
             path: entry.path.clone(),
             size: entry.size,
@@ -262,7 +262,7 @@ pub fn refresh_changed_mod_metadata(profile: &mut Profile) -> Vec<ModMetadataUpd
             file_ctime: entry.file_ctime,
             maps: info.maps,
             map_family,
-            maps_scanned: true,
+            map_scan_version: MAP_SCAN_VERSION,
             content_changed,
         });
     }
@@ -299,10 +299,10 @@ pub fn populate_mod_library(state: &mut AppState) {
                 {
                     existing.map_family = entry.map_family;
                 }
-                if !existing.maps_scanned && entry.maps_scanned {
+                if existing.map_scan_version < entry.map_scan_version {
                     existing.maps = entry.maps.clone();
                     existing.map_family = entry.map_family;
-                    existing.maps_scanned = true;
+                    existing.map_scan_version = entry.map_scan_version;
                 }
             } else {
                 let mut copy = entry.clone();
@@ -424,7 +424,7 @@ pub fn apply_mod_metadata_updates(
                 || existing.file_ctime != update.file_ctime
                 || existing.maps != update.maps
                 || existing.map_family != update.map_family
-                || existing.maps_scanned != update.maps_scanned)
+                || existing.map_scan_version != update.map_scan_version)
         {
             existing.sha256 = update.sha256.clone();
             existing.size = update.size;
@@ -432,7 +432,7 @@ pub fn apply_mod_metadata_updates(
             existing.file_ctime = update.file_ctime;
             existing.maps = update.maps.clone();
             existing.map_family = update.map_family;
-            existing.maps_scanned = update.maps_scanned;
+            existing.map_scan_version = update.map_scan_version;
         }
         for profile in &mut state.profiles {
             let mut changed = false;
@@ -444,7 +444,7 @@ pub fn apply_mod_metadata_updates(
                         || entry.file_ctime != update.file_ctime
                         || entry.maps != update.maps
                         || entry.map_family != update.map_family
-                        || entry.maps_scanned != update.maps_scanned)
+                        || entry.map_scan_version != update.map_scan_version)
                 {
                     entry.sha256 = update.sha256.clone();
                     entry.size = update.size;
@@ -452,7 +452,7 @@ pub fn apply_mod_metadata_updates(
                     entry.file_ctime = update.file_ctime;
                     entry.maps = update.maps.clone();
                     entry.map_family = update.map_family;
-                    entry.maps_scanned = update.maps_scanned;
+                    entry.map_scan_version = update.map_scan_version;
                     changed = true;
                 }
             }
@@ -540,10 +540,12 @@ pub fn library_entry_needs_refresh(entry: &ModEntry) -> bool {
     entry.sha256.is_none() || mod_changed_on_disk(entry)
 }
 
-/// True for WAD/PK3/zip entries whose map slots have not been scanned yet
-/// (including library entries created before the Map Library existed).
+/// True for WAD/PK3/zip/PK7 entries whose map slots have not been scanned at
+/// the current inspection version (including entries created before the Map
+/// Library or before PK7 map discovery).
 pub fn map_entry_needs_scan(entry: &ModEntry) -> bool {
-    !entry.maps_scanned && matches!(entry.kind, ModKind::Wad | ModKind::Archive)
+    entry.map_scan_version < MAP_SCAN_VERSION
+        && matches!(entry.kind, ModKind::Wad | ModKind::Archive | ModKind::Pk7)
 }
 
 /// Hash one library entry from disk and return the updated metadata. Safe to
@@ -561,7 +563,7 @@ pub fn refresh_library_mod_metadata(entry: &ModEntry) -> Result<ModMetadataUpdat
         file_ctime: stamp.changed,
         maps: info.maps.clone(),
         map_family: info.map_family(),
-        maps_scanned: true,
+        map_scan_version: MAP_SCAN_VERSION,
         content_changed: entry.sha256 != sha256,
     })
 }
@@ -1785,6 +1787,29 @@ pub fn map_playlist_move_entry(
     Ok(())
 }
 
+/// Move one playlist entry to an explicit final index (used by Map Library
+/// drag reordering after mapping the visual drop gap).
+pub fn map_playlist_move_to_entry(
+    state: &mut AppState,
+    playlist_id: &str,
+    from: usize,
+    to: usize,
+) -> Result<()> {
+    let playlist = state
+        .map_playlists
+        .iter_mut()
+        .find(|playlist| playlist.id == playlist_id)
+        .context("That playlist no longer exists.")?;
+    if from >= playlist.entries.len() || to >= playlist.entries.len() {
+        bail!("That playlist entry no longer exists.");
+    }
+    if from != to {
+        let entry = playlist.entries.remove(from);
+        playlist.entries.insert(to, entry);
+    }
+    Ok(())
+}
+
 /// Apply a Map Library playlist to a profile: move its map files to the end of
 /// the load order in playlist order (enabling them and adding missing files
 /// from the library), select the playlist, and set the start map to its first
@@ -1851,7 +1876,7 @@ pub fn apply_map_playlist_to_profile(
         entry.enabled = true;
         entry.maps = lib_entry.maps.clone();
         entry.map_family = lib_entry.map_family;
-        entry.maps_scanned = lib_entry.maps_scanned;
+        entry.map_scan_version = lib_entry.map_scan_version;
         appended.push(entry);
     }
     profile

@@ -532,7 +532,7 @@ mod tests {
                     maps: Vec::new(),
 
                     map_family: Default::default(),
-                    maps_scanned: true,
+                    map_scan_version: 1,
                 },
                 ModEntry {
                     path: deh_path,
@@ -548,7 +548,7 @@ mod tests {
                     maps: Vec::new(),
 
                     map_family: Default::default(),
-                    maps_scanned: true,
+                    map_scan_version: 1,
                 },
             ],
             banner: None,

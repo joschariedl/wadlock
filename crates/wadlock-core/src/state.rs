@@ -360,8 +360,8 @@ mod tests {
             profile.mods[0].map_family,
             crate::model::GameFamily::Unknown
         );
-        assert!(!profile.mods[0].maps_scanned);
+        assert_eq!(profile.mods[0].map_scan_version, 0);
         assert!(crate::library::map_entry_needs_scan(&profile.mods[0]));
-        assert!(!loaded.state.mod_library[0].maps_scanned);
+        assert_eq!(loaded.state.mod_library[0].map_scan_version, 0);
     }
 }

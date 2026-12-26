@@ -351,6 +351,9 @@ pub struct UiState {
     pub mod_edit: Option<ModEditDraft>,
     /// Search text for the Map Library view.
     pub maps_search: String,
+    /// Set after the first Map Library open has triggered the automatic
+    /// legacy map-scan pass for this session.
+    pub map_library_auto_scan_attempted: bool,
     /// Inline playlist create/edit form.
     pub map_playlist_edit: Option<MapPlaylistDraft>,
     /// Selected file/slot for the Map Library playlist entry adder.
@@ -382,6 +385,7 @@ impl Default for UiState {
             mods_search: String::new(),
             mod_edit: None,
             maps_search: String::new(),
+            map_library_auto_scan_attempted: false,
             map_playlist_edit: None,
             map_playlist_add_path: None,
             map_playlist_add_slot: String::new(),
@@ -867,6 +871,17 @@ impl WadlockApp {
     ) {
         if let Err(err) =
             library::map_playlist_move_entry(&mut self.state, playlist_id, index, delta)
+        {
+            self.toast_error(format!("Couldn't reorder playlist: {err:#}"));
+        } else {
+            self.dirty();
+            self.save_now();
+        }
+    }
+
+    pub(crate) fn map_playlist_move_to_entry(&mut self, playlist_id: &str, from: usize, to: usize) {
+        if let Err(err) =
+            library::map_playlist_move_to_entry(&mut self.state, playlist_id, from, to)
         {
             self.toast_error(format!("Couldn't reorder playlist: {err:#}"));
         } else {
@@ -2083,8 +2098,8 @@ impl WadlockApp {
             let files = rfd::FileDialog::new()
                 .set_title("Add map files to the Map Library")
                 .add_filter(
-                    "Doom map files (WAD, PK3, ZIP)",
-                    &["wad", "pk3", "ipk3", "pke", "zip"],
+                    "Doom map files (WAD, PK3, ZIP, PK7)",
+                    &["wad", "pk3", "ipk3", "pke", "zip", "pk7"],
                 )
                 .pick_files();
             move |app: &mut WadlockApp| {
@@ -2177,7 +2192,7 @@ impl WadlockApp {
                 Ok(entry) => {
                     if target == LibraryAddTarget::Maps && entry.maps.is_empty() {
                         errors.push(format!(
-                            "{}: no map slots were found (maps are read from WAD, PK3 and ZIP files).",
+                            "{}: no map slots were found (maps are read from WAD, PK3, ZIP and PK7 files).",
                             file.display()
                         ));
                         continue;
@@ -5343,7 +5358,7 @@ impl WadlockApp {
                 let mods = library::collect_mod_drop_paths(&paths);
                 if mods.is_empty() {
                     self.toast_info(
-                        "No supported map files (WAD, PK3, ZIP) were found in the dropped items.",
+                        "No supported map files (WAD, PK3, ZIP, PK7) were found in the dropped items.",
                     );
                 } else {
                     self.toast_info(format!(

@@ -718,7 +718,7 @@ fn map_library_and_playlists_apply_maps_to_profile() {
 
     let entry = prepare_mod_entry(&map_path).unwrap();
     assert_eq!(entry.maps, vec!["MAP01".to_string(), "MAP02".to_string()]);
-    assert!(entry.maps_scanned);
+    assert_eq!(entry.map_scan_version, MAP_SCAN_VERSION);
     assert!(!map_entry_needs_scan(&entry));
     add_prepared_library_mod(&mut state, entry.clone()).unwrap();
     let canonical = state.mod_library[0].path.clone();
@@ -731,6 +731,11 @@ fn map_library_and_playlists_apply_maps_to_profile() {
     assert!(map_playlist_add_entry(&mut state, &playlist_id, &canonical, "MAP03").is_err());
     map_playlist_move_entry(&mut state, &playlist_id, 1, -1).unwrap();
     assert_eq!(state.map_playlists[0].entries[0].map, "MAP01");
+    map_playlist_move_to_entry(&mut state, &playlist_id, 0, 1).unwrap();
+    assert_eq!(state.map_playlists[0].entries[1].map, "MAP01");
+    map_playlist_move_to_entry(&mut state, &playlist_id, 1, 0).unwrap();
+    assert_eq!(state.map_playlists[0].entries[0].map, "MAP01");
+    assert!(map_playlist_move_to_entry(&mut state, &playlist_id, 0, 9).is_err());
 
     let profile = create_profile(
         &mut state,

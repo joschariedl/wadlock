@@ -417,7 +417,7 @@ pub fn check_profile(
                     Severity::Info,
                     "pk7-uninspected",
                     format!("PK7 archive: {}", m.name),
-                    "PK7 options and key actions are inspected from its 7z entries, but maps, actors, artwork and lump-overlap checks are skipped for PK7. UZDoom can still load it.",
+                    "PK7 map slots are discovered from its 7z entry list and options/key actions are inspected, but actors, artwork and lump-overlap checks are skipped for PK7. UZDoom can still load it.",
                 ));
             }
         }
@@ -760,7 +760,7 @@ mod tests {
             maps: Vec::new(),
 
             map_family: Default::default(),
-            maps_scanned: true,
+            map_scan_version: 1,
         }]);
         let checked = vec![CheckedMod {
             index: 0,
