@@ -524,7 +524,7 @@ impl WadlockApp {
         }
     }
 
-    fn mods_row_edit(&mut self, ui: &mut Ui, entry: &ModEntry) {
+    pub(crate) fn mods_row_edit(&mut self, ui: &mut Ui, entry: &ModEntry) {
         let Some(mut draft) = self.ui.mod_edit.clone() else {
             return;
         };
@@ -546,7 +546,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "Title replaces the filename in Mods Library and profile loadouts; note appears on this row. Path, hash, timestamps and the file stay unchanged. Profiles using this mod are updated too.",
+                            "Title replaces the filename in the Mods Library, Map Library and profile loadouts; note appears on this row. Path, hash, timestamps and the file stay unchanged. Profiles using this mod are updated too.",
                         )
                         .font(theme::body(12.0))
                         .color(TEXT_FAINT),
@@ -714,6 +714,11 @@ mod tests {
             file_mtime: None,
             file_ctime: None,
             note: "favourite maps".into(),
+
+            maps: Vec::new(),
+
+            map_family: Default::default(),
+            maps_scanned: true,
         };
         assert!(mod_matches_search(&entry, ""));
         assert!(mod_matches_search(&entry, "cool pack"));

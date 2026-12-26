@@ -29,6 +29,9 @@ pub struct AppState {
     pub library_roots: Vec<PathBuf>,
     #[serde(default)]
     pub first_run_complete: bool,
+    /// Named ordered map playlists managed from the Map Library.
+    #[serde(default)]
+    pub map_playlists: Vec<MapPlaylist>,
     /// One-time migration marker from the legacy shared global.ini model to
     /// per-profile layered runtime configs.
     #[serde(default)]
@@ -65,6 +68,7 @@ impl Default for AppState {
             global_settings: GameSettings::default(),
             library_roots: Vec::new(),
             first_run_complete: false,
+            map_playlists: Vec::new(),
             layered_configs_migrated: false,
             wayland_window_fix: true,
             auto_save_snapshots: true,
@@ -399,7 +403,27 @@ pub enum ProfileSource {
     Imported,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// One ordered entry in a Map Library playlist: a map file plus a map slot.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct MapPlaylistEntry {
+    pub path: PathBuf,
+    pub map: String,
+}
+
+/// A named ordered map playlist stored in the Map Library and selectable on
+/// profiles. Applying one enables its map files in order and sets the start map
+/// to the first entry's map slot.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct MapPlaylist {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub entries: Vec<MapPlaylistEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ModEntry {
     pub path: PathBuf,
     #[serde(default = "default_true")]
@@ -420,6 +444,16 @@ pub struct ModEntry {
     pub file_ctime: Option<u64>,
     #[serde(default)]
     pub note: String,
+    /// Map slots detected in this mod file (for example MAP01, E1M1).
+    #[serde(default)]
+    pub maps: Vec<String>,
+    /// Game family inferred from the detected maps / file metadata.
+    #[serde(default)]
+    pub map_family: GameFamily,
+    /// True once map slots have been scanned for this entry (old state entries
+    /// start false so the Map Library can lazily scan them).
+    #[serde(default)]
+    pub maps_scanned: bool,
 }
 
 impl ModEntry {
@@ -498,6 +532,9 @@ pub struct LaunchOptions {
     pub no_music: bool,
     #[serde(default)]
     pub no_sfx: bool,
+    /// Optional Map Library playlist selected for this profile.
+    #[serde(default)]
+    pub map_playlist_id: Option<String>,
 }
 
 impl LaunchOptions {

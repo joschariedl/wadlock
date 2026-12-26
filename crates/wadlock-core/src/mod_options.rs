@@ -1909,6 +1909,11 @@ defaultbind P +pk7special
             file_mtime: None,
             file_ctime: None,
             note: String::new(),
+
+            maps: Vec::new(),
+
+            map_family: Default::default(),
+            maps_scanned: true,
         }];
         let (options, keybinds) = discover_mod_configuration(&mods);
         assert_eq!(options.len(), 1);
@@ -1956,6 +1961,11 @@ defaultbind P +pk7special
             file_mtime: None,
             file_ctime: None,
             note: String::new(),
+
+            maps: Vec::new(),
+
+            map_family: Default::default(),
+            maps_scanned: true,
         }];
         let discovered = discover_mod_options(&mods);
         assert_eq!(discovered.len(), 1);
@@ -1996,6 +2006,11 @@ defaultbind P +pk7special
             file_mtime: None,
             file_ctime: None,
             note: String::new(),
+
+            maps: Vec::new(),
+
+            map_family: Default::default(),
+            maps_scanned: true,
         }];
         let (_options, keybinds) = discover_mod_configuration(&mods);
         assert_eq!(keybinds.len(), 1);

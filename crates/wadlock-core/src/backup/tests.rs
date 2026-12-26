@@ -247,6 +247,8 @@ fn profile_bundle_roundtrips_and_applies_configuration_only() {
         extra_args: "-fast".into(),
         no_music: true,
         no_sfx: false,
+
+        map_playlist_id: None,
     };
     source.tags = vec!["Doom 2".into(), "Custom".into()];
     source.desktop.enabled = true;

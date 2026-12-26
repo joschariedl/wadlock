@@ -4,6 +4,7 @@ mod create;
 mod detail;
 mod engine;
 mod library;
+mod maps;
 mod mods;
 mod onboarding;
 mod options;

@@ -409,6 +409,8 @@ impl WadlockApp {
                 self.loadout_engine_card(ui);
             });
         });
+        ui.add_space(14.0);
+        self.loadout_maps_card(ui, profile, report, pending);
     }
 
     fn loadout_details_card(&mut self, ui: &mut Ui) {
@@ -1619,6 +1621,40 @@ impl WadlockApp {
     ) {
         let mut launch = profile.launch.clone();
         let mut changed = false;
+        let mut detected_maps: Vec<String> = report.iwad_maps.clone();
+        for checked in &report.checked {
+            if checked.enabled {
+                for map in checked.maps() {
+                    if !detected_maps
+                        .iter()
+                        .any(|known| known.eq_ignore_ascii_case(map))
+                    {
+                        detected_maps.push(map.clone());
+                    }
+                }
+            }
+        }
+        if detected_maps.is_empty() {
+            for entry in &profile.mods {
+                if entry.enabled {
+                    for map in &entry.maps {
+                        if !detected_maps
+                            .iter()
+                            .any(|known| known.eq_ignore_ascii_case(map))
+                        {
+                            detected_maps.push(map.clone());
+                        }
+                    }
+                }
+            }
+        }
+        detected_maps.sort();
+        let mut explicit_custom = self.ui.launch_custom_map;
+        let mut custom_map = explicit_custom
+            || (!launch.map.trim().is_empty()
+                && !detected_maps
+                    .iter()
+                    .any(|map| map.eq_ignore_ascii_case(launch.map.trim())));
         panel_card(
             ui,
             "Launch options",
@@ -1659,21 +1695,89 @@ impl WadlockApp {
                 setting_row(
                     ui,
                     "Start map",
-                    "Optional map lump to jump straight into, such as MAP01 or E1M1. Empty opens the game's menu.",
+                    "Optional map to jump straight into. Pick Default (menu), a slot detected in this profile's IWAD and enabled map files, or choose Custom map… for another map lump.",
                     |ui| {
-                        if ui
-                            .add(
-                                TextEdit::singleline(&mut launch.map)
-                                    .align(egui::Align2::LEFT_CENTER)
-                                    .hint_text("MAP01")
-                                    .font(theme::mono(13.0))
-                                    .desired_width(116.0)
-                                    .char_limit(16)
-                                    .margin(egui::Margin::symmetric(8, 6)),
+                        let current = launch.map.trim().to_ascii_uppercase();
+                        let selected_text = if custom_map {
+                            if current.is_empty() {
+                                "Custom map…".to_string()
+                            } else {
+                                current.clone()
+                            }
+                        } else if current.is_empty() {
+                            "Default (menu)".to_string()
+                        } else {
+                            current.clone()
+                        };
+                        let mut choose_custom = false;
+                        let mut chosen: Option<Option<String>> = None;
+                        ComboBox::from_id_salt("launch-start-map")
+                            .selected_text(
+                                RichText::new(selected_text)
+                                    .font(theme::medium(13.5))
+                                    .color(TEXT),
                             )
-                            .changed()
-                        {
+                            .width(196.0)
+                            .show_ui(ui, |ui| {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("launch-start-map-list")
+                                    .max_height(260.0)
+                                    .show(ui, |ui| {
+                                        if ui
+                                            .selectable_label(
+                                                !custom_map && current.is_empty(),
+                                                "Default (menu)",
+                                            )
+                                            .clicked()
+                                        {
+                                            chosen = Some(None);
+                                        }
+                                        for map in &detected_maps {
+                                            let selected =
+                                                !custom_map && current.eq_ignore_ascii_case(map);
+                                            if ui.selectable_label(selected, map).clicked()
+                                                && !selected
+                                            {
+                                                chosen = Some(Some(map.clone()));
+                                            }
+                                        }
+                                        ui.separator();
+                                        if ui.selectable_label(custom_map, "Custom map…").clicked()
+                                        {
+                                            choose_custom = true;
+                                        }
+                                    });
+                            });
+                        if choose_custom {
+                            custom_map = true;
+                            explicit_custom = true;
+                        }
+                        if let Some(choice) = chosen {
+                            launch.map = choice.unwrap_or_default();
+                            launch.map_playlist_id = None;
+                            custom_map = false;
+                            explicit_custom = false;
                             changed = true;
+                        }
+                        if custom_map {
+                            ui.add_space(4.0);
+                            if ui
+                                .add(
+                                    TextEdit::singleline(&mut launch.map)
+                                        .align(egui::Align2::LEFT_CENTER)
+                                        .hint_text("MAP01")
+                                        .font(theme::mono(13.0))
+                                        .desired_width(116.0)
+                                        .char_limit(16)
+                                        .margin(egui::Margin::symmetric(8, 6)),
+                                )
+                                .changed()
+                            {
+                                launch.map_playlist_id = None;
+                                explicit_custom = true;
+                                custom_map = true;
+                                changed = true;
+                            }
                         }
                     },
                 );
@@ -1684,27 +1788,6 @@ impl WadlockApp {
                             .color(WARNING),
                     );
                     ui.add_space(4.0);
-                }
-                if !report.maps.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                        ui.label(
-                            RichText::new("DETECTED")
-                                .font(theme::semibold(10.5))
-                                .color(TEXT_FAINT),
-                        );
-                        for map in report.maps.iter().take(8) {
-                            if ui
-                                .add(Btn::ghost(map).small().height(26.0).font_size(12.5))
-                                .on_hover_text("Jump here on launch")
-                                .clicked()
-                            {
-                                launch.map = map.clone();
-                                changed = true;
-                            }
-                        }
-                    });
-                    ui.add_space(6.0);
                 }
                 row_divider(ui);
                 ui.label(
@@ -1771,6 +1854,7 @@ impl WadlockApp {
                 );
             },
         );
+        self.ui.launch_custom_map = explicit_custom;
         if changed {
             if let Some(p) = self.state.profile_mut(&profile.id) {
                 p.launch = launch;

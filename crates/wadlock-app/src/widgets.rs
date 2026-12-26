@@ -25,6 +25,7 @@ pub enum Icon {
     Library,
     Engine,
     Mods,
+    Map,
     Settings,
     Plus,
     Play,
@@ -187,6 +188,24 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 false,
             );
             seg(0.5, 0.64, 0.5, 0.74);
+        }
+        Icon::Map => {
+            // Folded map with three panels.
+            path(
+                &[
+                    (0.10, 0.24),
+                    (0.36, 0.14),
+                    (0.64, 0.24),
+                    (0.90, 0.14),
+                    (0.90, 0.78),
+                    (0.64, 0.88),
+                    (0.36, 0.78),
+                    (0.10, 0.88),
+                ],
+                true,
+            );
+            seg(0.36, 0.14, 0.36, 0.78);
+            seg(0.64, 0.24, 0.64, 0.88);
         }
         Icon::Settings => {
             // WADlock settings uses the WADlock logo's pixel-W braille dots.

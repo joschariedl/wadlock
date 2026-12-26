@@ -120,6 +120,9 @@ pub struct CompatibilityReport {
     pub checked: Vec<CheckedMod>,
     pub enabled_count: usize,
     pub maps: Vec<String>,
+    /// Map slots provided by the selected IWAD itself.
+    #[serde(default)]
+    pub iwad_maps: Vec<String>,
 }
 
 impl CompatibilityReport {
@@ -157,7 +160,7 @@ impl CompatibilityReport {
 
 /// Version of the on-disk compatibility/mod-options cache. Bump when the
 /// inspection or option-discovery format/logic changes so old caches refetch.
-pub const REPORT_CACHE_VERSION: u32 = 4;
+pub const REPORT_CACHE_VERSION: u32 = 5;
 pub const MAX_LUMP_OVERLAPS: usize = 300;
 
 /// One lump name contained in multiple enabled mods; the last mod in load
@@ -351,6 +354,7 @@ pub fn check_profile(
         .filter(|g| *g != GameFamily::Unknown)
         .unwrap_or(iwad.game);
     if let Some(info) = iwad_info {
+        report.iwad_maps = info.maps.clone();
         if let Some(error) = &info.error {
             report.issues.push(Issue::new(
                 Severity::Error,
@@ -752,6 +756,11 @@ mod tests {
             file_mtime: None,
             file_ctime: None,
             note: String::new(),
+
+            maps: Vec::new(),
+
+            map_family: Default::default(),
+            maps_scanned: true,
         }]);
         let checked = vec![CheckedMod {
             index: 0,
@@ -822,6 +831,8 @@ mod tests {
             checked: Vec::new(),
             enabled_count: 0,
             maps: vec!["MAP01".into()],
+
+            iwad_maps: Vec::new(),
         };
         let cached = CachedReport {
             version: REPORT_CACHE_VERSION,

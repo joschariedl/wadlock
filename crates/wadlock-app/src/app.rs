@@ -79,6 +79,7 @@ pub enum View {
     Profile(String),
     Engine,
     Mods,
+    Maps,
     Options,
     Settings,
     Create,
@@ -204,6 +205,13 @@ pub struct ProfileDraft {
     pub description: String,
     pub tags: String,
     pub dirty: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MapPlaylistDraft {
+    pub id: Option<String>,
+    pub name: String,
+    pub description: String,
 }
 
 #[derive(Debug, Clone)]
@@ -337,6 +345,17 @@ pub struct UiState {
     pub mods_search: String,
     /// Inline title/note editor for one Mods Library entry.
     pub mod_edit: Option<ModEditDraft>,
+    /// Search text for the Map Library view.
+    pub maps_search: String,
+    /// Inline playlist create/edit form.
+    pub map_playlist_edit: Option<MapPlaylistDraft>,
+    /// Selected file/slot for the Map Library playlist entry adder.
+    pub map_playlist_add_path: Option<PathBuf>,
+    pub map_playlist_add_slot: String,
+    /// True while the Launch start-map picker is in custom-text mode.
+    pub launch_custom_map: bool,
+    /// Search for the profile's available Map Library files.
+    pub profile_map_add_search: String,
     /// Library filters (transient per session).
     pub library_favorites_only: bool,
     pub library_tag_filter: Option<String>,
@@ -358,6 +377,12 @@ impl Default for UiState {
             lump_filter: String::new(),
             mods_search: String::new(),
             mod_edit: None,
+            maps_search: String::new(),
+            map_playlist_edit: None,
+            map_playlist_add_path: None,
+            map_playlist_add_slot: String::new(),
+            launch_custom_map: false,
+            profile_map_add_search: String::new(),
             library_favorites_only: false,
             library_tag_filter: None,
             reset_scroll: true,
@@ -572,6 +597,12 @@ pub struct WadlockApp {
     modal_last_frame: Option<u64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LibraryAddTarget {
+    Mods,
+    Maps,
+}
+
 impl WadlockApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
@@ -762,6 +793,140 @@ impl WadlockApp {
         }
     }
 
+    pub(crate) fn create_map_playlist(&mut self, name: &str, description: &str) -> Option<String> {
+        match library::create_map_playlist(&mut self.state, name, description) {
+            Ok(id) => {
+                self.dirty();
+                self.save_now();
+                Some(id)
+            }
+            Err(err) => {
+                self.toast_error(format!("Couldn't create playlist: {err:#}"));
+                None
+            }
+        }
+    }
+
+    pub(crate) fn update_map_playlist(&mut self, id: &str, name: &str, description: &str) -> bool {
+        match library::update_map_playlist(&mut self.state, id, name, description) {
+            Ok(()) => {
+                self.dirty();
+                self.save_now();
+                true
+            }
+            Err(err) => {
+                self.toast_error(format!("Couldn't update playlist: {err:#}"));
+                false
+            }
+        }
+    }
+
+    pub(crate) fn remove_map_playlist(&mut self, id: &str) -> bool {
+        match library::remove_map_playlist(&mut self.state, id) {
+            Ok(()) => {
+                self.dirty();
+                self.save_now();
+                self.toast_info("Map playlist removed.");
+                true
+            }
+            Err(err) => {
+                self.toast_error(format!("Couldn't remove playlist: {err:#}"));
+                false
+            }
+        }
+    }
+
+    pub(crate) fn map_playlist_add_entry(&mut self, playlist_id: &str, path: &Path, map: &str) {
+        match library::map_playlist_add_entry(&mut self.state, playlist_id, path, map) {
+            Ok(()) => {
+                self.dirty();
+                self.save_now();
+            }
+            Err(err) => self.toast_error(format!("Couldn't add map to playlist: {err:#}")),
+        }
+    }
+
+    pub(crate) fn map_playlist_remove_entry(&mut self, playlist_id: &str, index: usize) {
+        if let Err(err) = library::map_playlist_remove_entry(&mut self.state, playlist_id, index) {
+            self.toast_error(format!("Couldn't remove map from playlist: {err:#}"));
+        } else {
+            self.dirty();
+            self.save_now();
+        }
+    }
+
+    pub(crate) fn map_playlist_move_entry(
+        &mut self,
+        playlist_id: &str,
+        index: usize,
+        delta: isize,
+    ) {
+        if let Err(err) =
+            library::map_playlist_move_entry(&mut self.state, playlist_id, index, delta)
+        {
+            self.toast_error(format!("Couldn't reorder playlist: {err:#}"));
+        } else {
+            self.dirty();
+            self.save_now();
+        }
+    }
+
+    pub(crate) fn apply_map_playlist_to_profile(
+        &mut self,
+        profile_id: &str,
+        playlist_id: Option<&str>,
+    ) {
+        if playlist_id.is_some() {
+            self.maybe_auto_snapshot_saves(profile_id);
+        }
+        self.ui.launch_preview = None;
+        self.ui.launch_custom_map = false;
+        let selected_name = playlist_id.and_then(|id| {
+            self.state
+                .map_playlists
+                .iter()
+                .find(|playlist| playlist.id == id)
+                .map(|playlist| playlist.name.clone())
+        });
+        match library::apply_map_playlist_to_profile(&mut self.state, profile_id, playlist_id) {
+            Ok(()) => {
+                if playlist_id.is_some() {
+                    self.report_key_cache.remove(profile_id);
+                    self.invalidate_report();
+                    self.schedule_artwork_refresh(profile_id, false);
+                    self.dirty();
+                    self.save_now();
+                    if let Some(name) = selected_name {
+                        self.toast_success(format!(
+                            "Applied playlist {name}: map files enabled and start map set."
+                        ));
+                    }
+                } else {
+                    self.dirty();
+                    self.save_now();
+                }
+            }
+            Err(err) => self.toast_error(format!("Couldn't apply map playlist: {err:#}")),
+        }
+    }
+
+    pub(crate) fn set_profile_start_map(&mut self, profile_id: &str, map: &str) {
+        let map = map.trim().to_ascii_uppercase();
+        if let Some(profile) = self.state.profile_mut(profile_id) {
+            profile.launch.map = map;
+            profile.launch.map_playlist_id = None;
+            profile.touch();
+        }
+        self.ui.launch_preview = None;
+        self.ui.launch_custom_map = false;
+        self.dirty();
+        self.save_now();
+    }
+
+    pub(crate) fn play_profile_at_map(&mut self, profile_id: &str, map: &str) {
+        self.play_profile_with_map(profile_id, Some(map.trim().to_ascii_uppercase()));
+    }
+
     pub(crate) fn refresh_engine(&mut self) {
         self.engine_probe = None;
         self.engine_probing = false;
@@ -886,6 +1051,7 @@ impl WadlockApp {
                 self.sync_runtime_changes();
                 self.ui.detail_tab = DetailTab::Loadout;
                 self.ui.reset_scroll = true;
+                self.ui.launch_custom_map = false;
                 self.state.ui.selected_profile = Some(id.clone());
                 self.dirty();
             }
@@ -1416,10 +1582,17 @@ impl WadlockApp {
     }
 
     pub(crate) fn play_profile(&mut self, profile_id: &str) {
+        self.play_profile_with_map(profile_id, None);
+    }
+
+    fn play_profile_with_map(&mut self, profile_id: &str, map_override: Option<String>) {
         self.sync_runtime_changes();
-        let Some(profile) = self.state.profile(profile_id).cloned() else {
+        let Some(mut profile) = self.state.profile(profile_id).cloned() else {
             return;
         };
+        if let Some(map) = map_override {
+            profile.launch.map = map;
+        }
         if self
             .job
             .as_ref()
@@ -1895,13 +2068,30 @@ impl WadlockApp {
                 .pick_files();
             move |app: &mut WadlockApp| {
                 if let Some(files) = files {
-                    app.apply_added_library_mods(files);
+                    app.apply_added_library_mods(files, LibraryAddTarget::Mods);
                 }
             }
         });
     }
 
-    fn apply_added_library_mods(&mut self, files: Vec<PathBuf>) {
+    pub(crate) fn add_map_library_mods_dialog(&mut self) {
+        self.start_dialog(|| {
+            let files = rfd::FileDialog::new()
+                .set_title("Add map files to the Map Library")
+                .add_filter(
+                    "Doom map files (WAD, PK3, ZIP)",
+                    &["wad", "pk3", "ipk3", "pke", "zip"],
+                )
+                .pick_files();
+            move |app: &mut WadlockApp| {
+                if let Some(files) = files {
+                    app.apply_added_library_mods(files, LibraryAddTarget::Maps);
+                }
+            }
+        });
+    }
+
+    fn apply_added_library_mods(&mut self, files: Vec<PathBuf>, target: LibraryAddTarget) {
         if files.is_empty() {
             return;
         }
@@ -1913,14 +2103,16 @@ impl WadlockApp {
             if !seen.insert(canonical) {
                 continue;
             }
-            if let Some(entry) = library::reusable_library_entry(&self.state, &file) {
+            if let Some(entry) = library::reusable_library_entry(&self.state, &file)
+                && (target == LibraryAddTarget::Mods || !library::map_entry_needs_scan(&entry))
+            {
                 results.push((file, Ok(entry)));
             } else {
                 to_prepare.push(file);
             }
         }
         if to_prepare.is_empty() {
-            self.finish_library_added_mods(results);
+            self.finish_library_added_mods(results, target);
             return;
         }
         if self.job.is_some() {
@@ -1928,7 +2120,7 @@ impl WadlockApp {
                 let prepared = library::prepare_mod_entry(&file).map_err(|err| format!("{err:#}"));
                 (file, prepared)
             }));
-            self.finish_library_added_mods(results);
+            self.finish_library_added_mods(results, target);
             return;
         }
         let ctx = self.ctx.clone();
@@ -1960,31 +2152,47 @@ impl WadlockApp {
                 move |app: &mut WadlockApp| {
                     let mut combined = results;
                     combined.extend(prepared);
-                    app.finish_library_added_mods(combined);
+                    app.finish_library_added_mods(combined, target);
                 }
             },
         );
         self.job = Some(handle);
     }
 
-    fn finish_library_added_mods(&mut self, results: Vec<(PathBuf, Result<ModEntry, String>)>) {
+    fn finish_library_added_mods(
+        &mut self,
+        results: Vec<(PathBuf, Result<ModEntry, String>)>,
+        target: LibraryAddTarget,
+    ) {
         let mut added = 0usize;
         let mut refreshed = 0usize;
+        let mut map_slots = 0usize;
         let mut errors: Vec<String> = Vec::new();
         for (file, result) in results {
             match result {
                 Ok(entry) => {
+                    if target == LibraryAddTarget::Maps && entry.maps.is_empty() {
+                        errors.push(format!(
+                            "{}: no map slots were found (maps are read from WAD, PK3 and ZIP files).",
+                            file.display()
+                        ));
+                        continue;
+                    }
                     let existed = self
                         .state
                         .mod_library
                         .iter()
                         .any(|known| known.path == entry.path);
+                    let maps = entry.maps.len();
                     match library::add_prepared_library_mod(&mut self.state, entry) {
                         Ok(()) => {
                             if existed {
                                 refreshed += 1;
                             } else {
                                 added += 1;
+                            }
+                            if target == LibraryAddTarget::Maps && maps > 0 {
+                                map_slots += maps;
                             }
                         }
                         Err(err) => errors.push(format!("{}: {err}", file.display())),
@@ -2009,11 +2217,25 @@ impl WadlockApp {
                     if refreshed == 1 { "y" } else { "ies" }
                 ));
             }
-            self.toast_success(format!("Mods Library: {}.", parts.join(", ")));
+            if target == LibraryAddTarget::Maps {
+                if map_slots > 0 {
+                    parts.push(format!(
+                        "{map_slots} map slot{}",
+                        if map_slots == 1 { "" } else { "s" }
+                    ));
+                }
+                self.toast_success(format!("Map Library: {}.", parts.join(", ")));
+            } else {
+                self.toast_success(format!("Mods Library: {}.", parts.join(", ")));
+            }
         }
         if !errors.is_empty() {
             self.alert(
-                "Some mods couldn't be added to the Mods Library",
+                if target == LibraryAddTarget::Maps {
+                    "Some files couldn't be added to the Map Library"
+                } else {
+                    "Some mods couldn't be added to the Mods Library"
+                },
                 errors.join("\n"),
             );
         }
@@ -2032,6 +2254,7 @@ impl WadlockApp {
                         &entry.path == path
                     } else {
                         library::library_entry_needs_refresh(entry)
+                            || library::map_entry_needs_scan(entry)
                     }
             })
             .cloned()
@@ -4064,6 +4287,7 @@ impl WadlockApp {
                     View::Profile(id) => self.detail_view(ui, &id),
                     View::Engine => self.engine_view(ui),
                     View::Mods => self.mods_view(ui),
+                    View::Maps => self.maps_view(ui),
                     View::Options => self.options_view(ui),
                     View::Settings => self.settings_view(ui),
                     View::Create => self.create_view(ui),
@@ -4165,6 +4389,10 @@ impl WadlockApp {
         .clicked()
         {
             self.go(View::Mods);
+        }
+        ui.add_space(2.0);
+        if nav_item(ui, Icon::Map, "Map Library", self.view == View::Maps, None).clicked() {
+            self.go(View::Maps);
         }
         ui.add_space(2.0);
         if nav_item(
@@ -5112,12 +5340,27 @@ impl WadlockApp {
                         mods.len(),
                         if mods.len() == 1 { "" } else { "s" }
                     ));
-                    self.apply_added_library_mods(mods);
+                    self.apply_added_library_mods(mods, LibraryAddTarget::Mods);
+                }
+            }
+            View::Maps => {
+                let mods = library::collect_mod_drop_paths(&paths);
+                if mods.is_empty() {
+                    self.toast_info(
+                        "No supported map files (WAD, PK3, ZIP) were found in the dropped items.",
+                    );
+                } else {
+                    self.toast_info(format!(
+                        "Adding {} dropped file{} to the Map Library…",
+                        mods.len(),
+                        if mods.len() == 1 { "" } else { "s" }
+                    ));
+                    self.apply_added_library_mods(mods, LibraryAddTarget::Maps);
                 }
             }
             _ => {
                 self.toast_info(
-                    "Open a profile to add mods to a loadout, or open Mods Library to register them.",
+                    "Open a profile to add mods to a loadout, or open Mods or Map Library to register them.",
                 );
             }
         }

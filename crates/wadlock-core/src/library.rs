@@ -13,11 +13,12 @@ use crate::artwork::{
     save_custom_banner, save_custom_icon,
 };
 use crate::model::{
-    AppState, GameFamily, Iwad, IwadSource, ModEntry, ModKind, Profile, ProfileSource,
+    AppState, GameFamily, Iwad, IwadSource, MapPlaylist, MapPlaylistEntry, ModEntry, ModKind,
+    Profile, ProfileSource,
 };
 use crate::paths::AppPaths;
 use crate::util::{ensure_dir, file_stamp, hash_file, now_unix, title_from_path, truncate_chars};
-use crate::wad::{WadKind, inspect_iwad, read_wad_info};
+use crate::wad::{WadKind, inspect_iwad, inspect_mod};
 
 pub fn new_id() -> String {
     Uuid::new_v4().to_string()
@@ -156,10 +157,12 @@ pub fn prepare_mod_entry(path: &Path) -> Result<ModEntry> {
             canonical.display()
         );
     }
+    let info = inspect_mod(&canonical);
     if kind == ModKind::Wad {
-        let info = read_wad_info(&canonical)
-            .with_context(|| format!("{} is not a readable WAD", canonical.display()))?;
-        if info.header == WadKind::Iwad {
+        if let Some(err) = info.error.as_deref() {
+            bail!("{} is not a readable WAD: {err}", canonical.display());
+        }
+        if info.header == Some(WadKind::Iwad) {
             bail!(
                 "{} is an IWAD, not a mod. Add core game IWADs in Engine & IWADs.",
                 canonical.display()
@@ -181,6 +184,9 @@ pub fn prepare_mod_entry(path: &Path) -> Result<ModEntry> {
         file_mtime: stamp.and_then(|stamp| stamp.modified),
         file_ctime: stamp.and_then(|stamp| stamp.changed),
         note: String::new(),
+        maps: info.maps.clone(),
+        map_family: info.map_family(),
+        maps_scanned: true,
     })
 }
 
@@ -193,6 +199,9 @@ pub struct ModMetadataUpdate {
     pub sha256: Option<String>,
     pub file_mtime: Option<u64>,
     pub file_ctime: Option<u64>,
+    pub maps: Vec<String>,
+    pub map_family: GameFamily,
+    pub maps_scanned: bool,
     /// True when the rehashed file's SHA-256 differs from the stored one (or
     /// no prior hash existed); false for timestamp-only changes/backfill.
     pub content_changed: bool,
@@ -221,6 +230,7 @@ pub fn refresh_changed_mod_metadata(profile: &mut Profile) -> Vec<ModMetadataUpd
             continue;
         }
         let previous_hash = entry.sha256.clone();
+        let info = inspect_mod(&entry.path);
         let sha256 = if hash_needed {
             match hash_file(&entry.path) {
                 Ok(hash) => Some(hash),
@@ -240,12 +250,19 @@ pub fn refresh_changed_mod_metadata(profile: &mut Profile) -> Vec<ModMetadataUpd
         entry.sha256 = sha256.clone();
         entry.file_mtime = stamp.modified;
         entry.file_ctime = stamp.changed;
+        let map_family = info.map_family();
+        entry.maps = info.maps.clone();
+        entry.map_family = map_family;
+        entry.maps_scanned = true;
         updates.push(ModMetadataUpdate {
             path: entry.path.clone(),
             size: entry.size,
             sha256,
             file_mtime: entry.file_mtime,
             file_ctime: entry.file_ctime,
+            maps: info.maps,
+            map_family,
+            maps_scanned: true,
             content_changed,
         });
     }
@@ -273,6 +290,19 @@ pub fn populate_mod_library(state: &mut AppState) {
                 }
                 if existing.file_ctime.is_none() {
                     existing.file_ctime = entry.file_ctime;
+                }
+                if existing.maps.is_empty() && !entry.maps.is_empty() {
+                    existing.maps = entry.maps.clone();
+                }
+                if existing.map_family == GameFamily::Unknown
+                    && entry.map_family != GameFamily::Unknown
+                {
+                    existing.map_family = entry.map_family;
+                }
+                if !existing.maps_scanned && entry.maps_scanned {
+                    existing.maps = entry.maps.clone();
+                    existing.map_family = entry.map_family;
+                    existing.maps_scanned = true;
                 }
             } else {
                 let mut copy = entry.clone();
@@ -391,12 +421,18 @@ pub fn apply_mod_metadata_updates(
             && (existing.sha256 != update.sha256
                 || existing.size != update.size
                 || existing.file_mtime != update.file_mtime
-                || existing.file_ctime != update.file_ctime)
+                || existing.file_ctime != update.file_ctime
+                || existing.maps != update.maps
+                || existing.map_family != update.map_family
+                || existing.maps_scanned != update.maps_scanned)
         {
             existing.sha256 = update.sha256.clone();
             existing.size = update.size;
             existing.file_mtime = update.file_mtime;
             existing.file_ctime = update.file_ctime;
+            existing.maps = update.maps.clone();
+            existing.map_family = update.map_family;
+            existing.maps_scanned = update.maps_scanned;
         }
         for profile in &mut state.profiles {
             let mut changed = false;
@@ -405,12 +441,18 @@ pub fn apply_mod_metadata_updates(
                     && (entry.sha256 != update.sha256
                         || entry.size != update.size
                         || entry.file_mtime != update.file_mtime
-                        || entry.file_ctime != update.file_ctime)
+                        || entry.file_ctime != update.file_ctime
+                        || entry.maps != update.maps
+                        || entry.map_family != update.map_family
+                        || entry.maps_scanned != update.maps_scanned)
                 {
                     entry.sha256 = update.sha256.clone();
                     entry.size = update.size;
                     entry.file_mtime = update.file_mtime;
                     entry.file_ctime = update.file_ctime;
+                    entry.maps = update.maps.clone();
+                    entry.map_family = update.map_family;
+                    entry.maps_scanned = update.maps_scanned;
                     changed = true;
                 }
             }
@@ -474,6 +516,16 @@ pub fn remove_library_mod(state: &mut AppState, path: &Path) -> Result<()> {
             if users == 1 { "" } else { "s" }
         );
     }
+    let playlist_uses = map_playlist_usage(state, &canonical);
+    if playlist_uses > 0 {
+        bail!(
+            "This map is still used by {} map playlist{}. Remove it from {} playlist{} first; the file itself is never deleted.",
+            playlist_uses,
+            if playlist_uses == 1 { "" } else { "s" },
+            if playlist_uses == 1 { "that" } else { "those" },
+            if playlist_uses == 1 { "" } else { "s" }
+        );
+    }
     let before = state.mod_library.len();
     state.mod_library.retain(|entry| entry.path != canonical);
     if state.mod_library.len() == before {
@@ -488,18 +540,28 @@ pub fn library_entry_needs_refresh(entry: &ModEntry) -> bool {
     entry.sha256.is_none() || mod_changed_on_disk(entry)
 }
 
+/// True for WAD/PK3/zip entries whose map slots have not been scanned yet
+/// (including library entries created before the Map Library existed).
+pub fn map_entry_needs_scan(entry: &ModEntry) -> bool {
+    !entry.maps_scanned && matches!(entry.kind, ModKind::Wad | ModKind::Archive)
+}
+
 /// Hash one library entry from disk and return the updated metadata. Safe to
 /// run on a background job; apply the result with [`apply_mod_metadata_updates`].
 pub fn refresh_library_mod_metadata(entry: &ModEntry) -> Result<ModMetadataUpdate> {
     let stamp = file_stamp(&entry.path)
         .with_context(|| format!("Cannot access mod file {}", entry.path.display()))?;
     let sha256 = Some(hash_file(&entry.path)?);
+    let info = inspect_mod(&entry.path);
     Ok(ModMetadataUpdate {
         path: entry.path.clone(),
         size: stamp.len,
         sha256: sha256.clone(),
         file_mtime: stamp.modified,
         file_ctime: stamp.changed,
+        maps: info.maps.clone(),
+        map_family: info.map_family(),
+        maps_scanned: true,
         content_changed: entry.sha256 != sha256,
     })
 }
@@ -1549,6 +1611,257 @@ pub fn ensure_profile_icon(
         .and_then(|p| p.icon.clone())
         .filter(|p| p.is_file())
         .context("Could not create an icon for this profile.")
+}
+
+/// All map-containing files currently registered in the shared library.
+pub fn map_library_entries(state: &AppState) -> Vec<ModEntry> {
+    let mut entries: Vec<ModEntry> = state
+        .mod_library
+        .iter()
+        .filter(|entry| !entry.maps.is_empty())
+        .cloned()
+        .collect();
+    entries.sort_by(|a, b| {
+        a.display_name()
+            .to_lowercase()
+            .cmp(&b.display_name().to_lowercase())
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    entries
+}
+
+/// How many map playlists reference this canonical file path.
+pub fn map_playlist_usage(state: &AppState, path: &Path) -> usize {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    state
+        .map_playlists
+        .iter()
+        .filter(|playlist| {
+            playlist
+                .entries
+                .iter()
+                .any(|entry| entry.path == canonical || entry.path == path)
+        })
+        .count()
+}
+
+pub fn create_map_playlist(state: &mut AppState, name: &str, description: &str) -> Result<String> {
+    let name = crate::util::single_line(name, 80);
+    if name.is_empty() {
+        bail!("A playlist needs a name.");
+    }
+    let description = crate::util::single_line(description, 300);
+    let id = new_id();
+    state.map_playlists.push(MapPlaylist {
+        id: id.clone(),
+        name,
+        description,
+        entries: Vec::new(),
+    });
+    Ok(id)
+}
+
+pub fn update_map_playlist(
+    state: &mut AppState,
+    playlist_id: &str,
+    name: &str,
+    description: &str,
+) -> Result<()> {
+    let name = crate::util::single_line(name, 80);
+    if name.is_empty() {
+        bail!("A playlist needs a name.");
+    }
+    let description = crate::util::single_line(description, 300);
+    let playlist = state
+        .map_playlists
+        .iter_mut()
+        .find(|playlist| playlist.id == playlist_id)
+        .context("That playlist no longer exists.")?;
+    playlist.name = name;
+    playlist.description = description;
+    Ok(())
+}
+
+pub fn remove_map_playlist(state: &mut AppState, playlist_id: &str) -> Result<()> {
+    let before = state.map_playlists.len();
+    state
+        .map_playlists
+        .retain(|playlist| playlist.id != playlist_id);
+    if state.map_playlists.len() == before {
+        bail!("That playlist no longer exists.");
+    }
+    for profile in &mut state.profiles {
+        if profile.launch.map_playlist_id.as_deref() == Some(playlist_id) {
+            profile.launch.map_playlist_id = None;
+            profile.touch();
+        }
+    }
+    Ok(())
+}
+
+pub fn map_playlist_add_entry(
+    state: &mut AppState,
+    playlist_id: &str,
+    path: &Path,
+    map: &str,
+) -> Result<()> {
+    let map = map.trim().to_ascii_uppercase();
+    if !crate::util::valid_map_name(&map) {
+        bail!("Map names may only contain letters, digits, '_' or '-'.");
+    }
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let Some(library_entry) = state
+        .mod_library
+        .iter()
+        .find(|entry| entry.path == canonical)
+    else {
+        bail!("That map file is not in the Map Library.");
+    };
+    if !library_entry
+        .maps
+        .iter()
+        .any(|candidate| candidate.eq_ignore_ascii_case(&map))
+    {
+        bail!(
+            "{} does not provide map {}.",
+            library_entry.display_name(),
+            map
+        );
+    }
+    let playlist = state
+        .map_playlists
+        .iter_mut()
+        .find(|playlist| playlist.id == playlist_id)
+        .context("That playlist no longer exists.")?;
+    if playlist
+        .entries
+        .iter()
+        .any(|entry| entry.path == canonical && entry.map.eq_ignore_ascii_case(&map))
+    {
+        bail!("That map is already in the playlist.");
+    }
+    playlist.entries.push(MapPlaylistEntry {
+        path: canonical,
+        map,
+    });
+    Ok(())
+}
+
+pub fn map_playlist_remove_entry(
+    state: &mut AppState,
+    playlist_id: &str,
+    index: usize,
+) -> Result<()> {
+    let playlist = state
+        .map_playlists
+        .iter_mut()
+        .find(|playlist| playlist.id == playlist_id)
+        .context("That playlist no longer exists.")?;
+    if index >= playlist.entries.len() {
+        bail!("That playlist entry no longer exists.");
+    }
+    playlist.entries.remove(index);
+    Ok(())
+}
+
+pub fn map_playlist_move_entry(
+    state: &mut AppState,
+    playlist_id: &str,
+    index: usize,
+    delta: isize,
+) -> Result<()> {
+    let playlist = state
+        .map_playlists
+        .iter_mut()
+        .find(|playlist| playlist.id == playlist_id)
+        .context("That playlist no longer exists.")?;
+    let Some(target) = index.checked_add_signed(delta) else {
+        return Ok(());
+    };
+    if index >= playlist.entries.len() || target >= playlist.entries.len() {
+        return Ok(());
+    }
+    playlist.entries.swap(index, target);
+    Ok(())
+}
+
+/// Apply a Map Library playlist to a profile: move its map files to the end of
+/// the load order in playlist order (enabling them and adding missing files
+/// from the library), select the playlist, and set the start map to its first
+/// entry. Passing `None` clears the playlist selection without changing maps.
+pub fn apply_map_playlist_to_profile(
+    state: &mut AppState,
+    profile_id: &str,
+    playlist_id: Option<&str>,
+) -> Result<()> {
+    let Some(playlist_id) = playlist_id else {
+        let profile = state
+            .profile_mut(profile_id)
+            .context("Profile not found.")?;
+        profile.launch.map_playlist_id = None;
+        profile.touch();
+        return Ok(());
+    };
+    let playlist = state
+        .map_playlists
+        .iter()
+        .find(|playlist| playlist.id == playlist_id)
+        .cloned()
+        .context("That playlist no longer exists.")?;
+    if playlist.entries.is_empty() {
+        bail!("Playlist '{}' has no maps yet.", playlist.name);
+    }
+    let start_map = playlist.entries[0].map.clone();
+    if !crate::util::valid_map_name(&start_map) {
+        bail!("The playlist's first map name is invalid.");
+    }
+    let mut ordered_library_entries: Vec<ModEntry> = Vec::new();
+    let mut ordered_paths: Vec<PathBuf> = Vec::new();
+    for entry in &playlist.entries {
+        let Some(lib_entry) = state
+            .mod_library
+            .iter()
+            .find(|candidate| candidate.path == entry.path)
+            .cloned()
+        else {
+            bail!(
+                "Map file {} is no longer in the Map Library.",
+                entry.path.display()
+            );
+        };
+        if !lib_entry.path.is_file() {
+            bail!("The map file is missing: {}", lib_entry.path.display());
+        }
+        if !ordered_paths.contains(&lib_entry.path) {
+            ordered_paths.push(lib_entry.path.clone());
+            ordered_library_entries.push(lib_entry);
+        }
+    }
+    let profile = state
+        .profile_mut(profile_id)
+        .context("Profile not found.")?;
+    let mut appended = Vec::with_capacity(ordered_library_entries.len());
+    for lib_entry in &ordered_library_entries {
+        let mut entry = profile
+            .mods
+            .iter()
+            .find(|existing| existing.path == lib_entry.path)
+            .cloned()
+            .unwrap_or_else(|| lib_entry.clone());
+        entry.enabled = true;
+        entry.maps = lib_entry.maps.clone();
+        entry.map_family = lib_entry.map_family;
+        entry.maps_scanned = lib_entry.maps_scanned;
+        appended.push(entry);
+    }
+    profile
+        .mods
+        .retain(|existing| !ordered_paths.contains(&existing.path));
+    profile.mods.extend(appended);
+    profile.launch.map = start_map;
+    profile.launch.map_playlist_id = Some(playlist.id);
+    profile.touch();
+    Ok(())
 }
 
 pub fn ensure_profile_dir(paths: &AppPaths, id: &str) -> Result<()> {

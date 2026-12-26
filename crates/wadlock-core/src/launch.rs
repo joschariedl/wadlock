@@ -528,6 +528,11 @@ mod tests {
                     file_mtime: None,
                     file_ctime: None,
                     note: String::new(),
+
+                    maps: Vec::new(),
+
+                    map_family: Default::default(),
+                    maps_scanned: true,
                 },
                 ModEntry {
                     path: deh_path,
@@ -539,6 +544,11 @@ mod tests {
                     file_mtime: None,
                     file_ctime: None,
                     note: String::new(),
+
+                    maps: Vec::new(),
+
+                    map_family: Default::default(),
+                    maps_scanned: true,
                 },
             ],
             banner: None,

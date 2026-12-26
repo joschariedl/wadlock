@@ -330,4 +330,38 @@ mod tests {
         assert_eq!(saved["version"], serde_json::json!(2));
         assert!(saved["profiles"][0].get("config_mode").is_none());
     }
+
+    #[test]
+    fn legacy_state_without_map_metadata_loads_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        let legacy = serde_json::json!({
+            "version": 2,
+            "profiles": [{
+                "id": "p1",
+                "title": "Old library",
+                "mods": [{"path": "/tmp/old_maps.wad", "enabled": true, "kind": "wad"}],
+                "launch": {"map": "MAP01"},
+                "created_at": 1,
+                "updated_at": 1
+            }],
+            "mod_library": [{"path": "/tmp/old_maps.wad", "enabled": true, "kind": "wad"}],
+            "created_at": 1,
+            "updated_at": 1
+        });
+        fs::write(&paths.state_file, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let loaded = load_state(&paths).unwrap();
+        assert!(loaded.state.map_playlists.is_empty());
+        let profile = &loaded.state.profiles[0];
+        assert!(profile.launch.map_playlist_id.is_none());
+        assert!(profile.mods[0].maps.is_empty());
+        assert_eq!(
+            profile.mods[0].map_family,
+            crate::model::GameFamily::Unknown
+        );
+        assert!(!profile.mods[0].maps_scanned);
+        assert!(crate::library::map_entry_needs_scan(&profile.mods[0]));
+        assert!(!loaded.state.mod_library[0].maps_scanned);
+    }
 }

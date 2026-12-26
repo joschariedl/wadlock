@@ -1,0 +1,1453 @@
+//! Map Library and per-profile map selection/playlists.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use eframe::egui::{
+    self, Align, Align2, ComboBox, CornerRadius, Label, Layout, RichText, ScrollArea, Sense,
+    Stroke, TextEdit, Ui, Vec2, vec2,
+};
+use wadlock_core::compat::CompatibilityReport;
+use wadlock_core::library;
+use wadlock_core::model::{GameFamily, MapPlaylist, ModEntry, Profile};
+use wadlock_core::util;
+
+use crate::app::{LoadoutAction, MapPlaylistDraft, ModalState, View, WadlockApp, page_scroll};
+use crate::theme::{self, *};
+use crate::widgets::{
+    self, Btn, BtnKind, Icon, IconBtn, card_frame, h1, paint_icon, pill, pretty_path,
+};
+
+fn family_color(family: GameFamily) -> egui::Color32 {
+    match family {
+        GameFamily::Doom1 => HIGHLIGHT,
+        GameFamily::Doom2 => ACCENT_HOVER,
+        GameFamily::Heretic => SUCCESS,
+        GameFamily::Hexen => WARNING,
+        GameFamily::Strife => INFO,
+        GameFamily::Chex => HIGHLIGHT,
+        GameFamily::Unknown => TEXT_FAINT,
+    }
+}
+
+fn map_matches_search(entry: &ModEntry, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    entry.display_name().to_lowercase().contains(query)
+        || entry.path.to_string_lossy().to_lowercase().contains(query)
+        || entry.note.to_lowercase().contains(query)
+        || entry.kind.label().to_lowercase().contains(query)
+        || entry.map_family.label().to_lowercase().contains(query)
+        || entry
+            .maps
+            .iter()
+            .any(|map| map.to_lowercase().contains(query))
+}
+
+fn map_slots_text(entry: &ModEntry) -> String {
+    if entry.maps.is_empty() {
+        "No maps detected".to_string()
+    } else {
+        let shown: Vec<&str> = entry.maps.iter().take(8).map(String::as_str).collect();
+        let mut text = shown.join(", ");
+        if entry.maps.len() > shown.len() {
+            text.push_str(&format!(" +{} more", entry.maps.len() - shown.len()));
+        }
+        text
+    }
+}
+
+impl WadlockApp {
+    pub(crate) fn maps_view(&mut self, ui: &mut Ui) {
+        page_scroll(ui, "maps-scroll", |ui| {
+            let entries = library::map_library_entries(&self.state);
+            let playlist_count = self.state.map_playlists.len();
+            let total_slots: usize = entries.iter().map(|entry| entry.maps.len()).sum();
+            let unscanned = self
+                .state
+                .mod_library
+                .iter()
+                .filter(|entry| entry.path.is_file() && library::map_entry_needs_scan(entry))
+                .count();
+            let changed_on_disk = self
+                .state
+                .mod_library
+                .iter()
+                .filter(|entry| {
+                    entry.path.is_file()
+                        && library::library_entry_needs_refresh(entry)
+                        && !library::map_entry_needs_scan(entry)
+                })
+                .count();
+            let pending_scan = unscanned + changed_on_disk;
+
+            let mut add_clicked = false;
+            let mut refresh_clicked = false;
+            let mut clear_search = false;
+
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    h1(ui, "Map Library");
+                    ui.add_space(-2.0);
+                    let mut parts = vec![
+                        format!(
+                            "{} map file{}",
+                            entries.len(),
+                            if entries.len() == 1 { "" } else { "s" }
+                        ),
+                        format!(
+                            "{} map slot{}",
+                            total_slots,
+                            if total_slots == 1 { "" } else { "s" }
+                        ),
+                        format!(
+                            "{} playlist{}",
+                            playlist_count,
+                            if playlist_count == 1 { "" } else { "s" }
+                        ),
+                    ];
+                    if changed_on_disk > 0 {
+                        parts.push(format!("{changed_on_disk} changed on disk"));
+                    }
+                    if unscanned > 0 {
+                        parts.push(format!("{unscanned} to scan for maps"));
+                    }
+                    ui.label(
+                        RichText::new(parts.join("  ·  "))
+                            .font(theme::body(13.0))
+                            .color(TEXT_FAINT),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(
+                            Btn::primary("Add maps…")
+                                .icon(Icon::Plus)
+                                .height(38.0)
+                                .width(150.0),
+                        )
+                        .on_hover_text(
+                            "Add map files to the Map Library without assigning them to a profile",
+                        )
+                        .clicked()
+                    {
+                        add_clicked = true;
+                    }
+                    ui.add_space(4.0);
+                    if pending_scan > 0
+                        && ui
+                            .add(
+                                Btn::new(if changed_on_disk > 0 {
+                                    format!("Refresh library ({pending_scan})")
+                                } else {
+                                    format!("Scan for maps ({pending_scan})")
+                                })
+                                .icon(Icon::Refresh)
+                                .height(38.0),
+                            )
+                            .on_hover_text(
+                                "Rehash changed files and scan map slots for unscanned mods",
+                            )
+                            .clicked()
+                    {
+                        refresh_clicked = true;
+                    }
+                    if pending_scan > 0 {
+                        ui.add_space(4.0);
+                    }
+                    let search_id = egui::Id::unique("wadlock-maps-search");
+                    let focused = ui.memory(|memory| memory.has_focus(search_id));
+                    let field_w = if self.ui.maps_search.is_empty() {
+                        210.0
+                    } else {
+                        241.0
+                    };
+                    egui::Frame::new()
+                        .fill(if focused { alpha(ACCENT, 18) } else { INPUT })
+                        .stroke(Stroke::new(
+                            if focused { 1.5 } else { 1.0 },
+                            if focused { ACCENT } else { BORDER },
+                        ))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(egui::Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(field_w);
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 7.0;
+                                let (rect, _) =
+                                    ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                                paint_icon(ui.painter(), rect, Icon::Search, TEXT_FAINT);
+                                let response = ui.add(
+                                    TextEdit::singleline(&mut self.ui.maps_search)
+                                        .id(search_id)
+                                        .frame(egui::Frame::NONE)
+                                        .align(Align2::LEFT_CENTER)
+                                        .hint_text(RichText::new("Search maps").color(TEXT_FAINT))
+                                        .font(theme::body(14.0))
+                                        .desired_width(field_w - 42.0)
+                                        .margin(egui::Margin::symmetric(2, 0)),
+                                );
+                                if response.has_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Escape))
+                                {
+                                    clear_search = true;
+                                }
+                                if !self.ui.maps_search.is_empty()
+                                    && ui
+                                        .add(
+                                            IconBtn::ghost(Icon::Close).size(24.0).icon_scale(0.38),
+                                        )
+                                        .on_hover_text("Clear search (Esc)")
+                                        .clicked()
+                                {
+                                    clear_search = true;
+                                }
+                            });
+                        });
+                });
+            });
+            if clear_search {
+                self.ui.maps_search.clear();
+            }
+            if add_clicked {
+                self.add_map_library_mods_dialog();
+            }
+            if refresh_clicked {
+                self.start_library_refresh(None);
+            }
+            ui.add_space(14.0);
+
+            self.map_playlists_card(ui, &entries);
+            ui.add_space(14.0);
+
+            if entries.is_empty() {
+                let mut scan_clicked = false;
+                widgets::inset_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(6.0);
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+                        paint_icon(ui.painter(), rect, Icon::Map, TEXT_FAINT);
+                        ui.add_space(4.0);
+                        if unscanned > 0 {
+                            ui.label(
+                                RichText::new("Scan your Mods Library for maps")
+                                    .font(theme::display(22.0))
+                                    .color(TEXT),
+                            );
+                            ui.add_space(2.0);
+                            ui.add(
+                                Label::new(
+                                    RichText::new(format!(
+                                        "{} file{} already in your Mods Library {} added before the Map Library existed and {} checked for map slots yet. Scanning only reads the files; they stay where they are.",
+                                        unscanned,
+                                        if unscanned == 1 { "" } else { "s" },
+                                        if unscanned == 1 { "was" } else { "were" },
+                                        if unscanned == 1 { "hasn't been" } else { "haven't been" },
+                                    ))
+                                    .font(theme::body(13.5))
+                                    .color(TEXT_MUTED),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(10.0);
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add(
+                                        Btn::primary(format!(
+                                            "Scan {unscanned} file{} for maps",
+                                            if unscanned == 1 { "" } else { "s" }
+                                        ))
+                                        .icon(Icon::Refresh)
+                                        .height(36.0),
+                                    )
+                                    .clicked()
+                                {
+                                    scan_clicked = true;
+                                }
+                                if ui
+                                    .add(Btn::new("Add maps…").icon(Icon::Plus).height(36.0))
+                                    .clicked()
+                                {
+                                    self.add_map_library_mods_dialog();
+                                }
+                            });
+                        } else {
+                            ui.label(
+                                RichText::new("No map files yet")
+                                    .font(theme::display(22.0))
+                                    .color(TEXT),
+                            );
+                            ui.add_space(2.0);
+                            ui.add(
+                                Label::new(
+                                    RichText::new(
+                                        "Gather WAD, PK3 and ZIP files that contain maps here. Map selection and playlists live in each profile's Loadout and Launch tabs.",
+                                    )
+                                    .font(theme::body(13.5))
+                                    .color(TEXT_MUTED),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(10.0);
+                            if ui
+                                .add(Btn::primary("Add maps…").icon(Icon::Plus).height(36.0))
+                                .clicked()
+                            {
+                                self.add_map_library_mods_dialog();
+                            }
+                        }
+                        ui.add_space(6.0);
+                    });
+                });
+                if scan_clicked {
+                    self.start_library_refresh(None);
+                }
+                return;
+            }
+
+            let query = self.ui.maps_search.trim().to_lowercase();
+            let visible: Vec<ModEntry> = entries
+                .into_iter()
+                .filter(|entry| map_matches_search(entry, &query))
+                .collect();
+            if !query.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} match{} for \u{201c}{}\u{201d}",
+                            visible.len(),
+                            if visible.len() == 1 { "" } else { "es" },
+                            self.ui.maps_search.trim()
+                        ))
+                        .font(theme::medium(12.5))
+                        .color(TEXT_FAINT),
+                    );
+                    if ui.add(Btn::ghost("Clear search").small()).clicked() {
+                        self.ui.maps_search.clear();
+                    }
+                });
+                ui.add_space(8.0);
+            }
+            if visible.is_empty() {
+                widgets::inset_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.add(
+                        Label::new(
+                            RichText::new(
+                                "No map files match this search. Try a filename, family, map slot or format.",
+                            )
+                            .font(theme::body(13.5))
+                            .color(TEXT_MUTED),
+                        )
+                        .wrap(),
+                    );
+                });
+                return;
+            }
+            let mut refresh_path: Option<PathBuf> = None;
+            for entry in &visible {
+                let action = self.map_entry_card(ui, entry);
+                match action {
+                    MapEntryAction::None => {}
+                    MapEntryAction::Open => {
+                        if let Some(parent) = entry.path.parent() {
+                            self.open_path_or_toast(parent);
+                        }
+                    }
+                    MapEntryAction::Refresh => refresh_path = Some(entry.path.clone()),
+                    MapEntryAction::Edit => {
+                        self.ui.mod_edit = Some(crate::app::ModEditDraft {
+                            path: entry.path.clone(),
+                            title: entry.title.clone().unwrap_or_default(),
+                            note: entry.note.clone(),
+                        });
+                    }
+                    MapEntryAction::Forget => {
+                        self.ui.modal = Some(ModalState::ForgetLibraryMod {
+                            path: entry.path.clone(),
+                            name: entry.display_name(),
+                        });
+                    }
+                }
+                if self
+                    .ui
+                    .mod_edit
+                    .as_ref()
+                    .is_some_and(|draft| draft.path == entry.path)
+                {
+                    self.mods_row_edit(ui, entry);
+                }
+                ui.add_space(12.0);
+            }
+            if let Some(path) = refresh_path {
+                self.start_library_refresh(Some(path));
+            }
+        });
+    }
+
+    fn map_entry_card(&mut self, ui: &mut Ui, entry: &ModEntry) -> MapEntryAction {
+        let usage = library::library_mod_usage(&self.state, &entry.path);
+        let playlist_uses = library::map_playlist_usage(&self.state, &entry.path);
+        let missing = !entry.path.is_file();
+        let changed = !missing && library::library_entry_needs_refresh(entry);
+        let mut action = MapEntryAction::None;
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(
+                            RichText::new(entry.display_name())
+                                .font(theme::semibold(17.0))
+                                .color(if missing { DANGER } else { TEXT }),
+                        );
+                        pill(ui, entry.kind.label(), ACCENT_HOVER, alpha(ACCENT, 30));
+                        pill(
+                            ui,
+                            entry.map_family.label(),
+                            family_color(entry.map_family),
+                            alpha(family_color(entry.map_family), 24),
+                        );
+                        if missing {
+                            pill(ui, "Missing", DANGER, alpha(DANGER, 26));
+                        } else if changed {
+                            pill(ui, "Changed on disk", WARNING, alpha(WARNING, 26));
+                        }
+                    });
+                    ui.add_space(1.0);
+                    let mut meta = vec![
+                        format!(
+                            "{} map{}",
+                            entry.maps.len(),
+                            if entry.maps.len() == 1 { "" } else { "s" }
+                        ),
+                        util::human_size(entry.size),
+                        if usage == 0 {
+                            "Not in any profile".to_string()
+                        } else {
+                            format!("In {} profile{}", usage, if usage == 1 { "" } else { "s" })
+                        },
+                    ];
+                    if playlist_uses > 0 {
+                        meta.push(format!(
+                            "In {} playlist{}",
+                            playlist_uses,
+                            if playlist_uses == 1 { "" } else { "s" }
+                        ));
+                    }
+                    ui.label(
+                        RichText::new(meta.join("  ·  "))
+                            .font(theme::body(12.5))
+                            .color(TEXT_FAINT),
+                    );
+                });
+            });
+            if !entry.note.trim().is_empty() {
+                ui.add_space(4.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(entry.note.trim())
+                            .font(theme::body(12.5))
+                            .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+            }
+            ui.add_space(7.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                for map in entry.maps.iter().take(24) {
+                    pill(ui, map, TEXT, alpha(TEXT, 16));
+                }
+                if entry.maps.len() > 24 {
+                    ui.label(
+                        RichText::new(format!("+{} more", entry.maps.len() - 24))
+                            .font(theme::body(12.0))
+                            .color(TEXT_FAINT),
+                    );
+                }
+            });
+            ui.add_space(7.0);
+            ui.horizontal(|ui| {
+                ui.add(
+                    Label::new(
+                        RichText::new(pretty_path(&entry.path))
+                            .font(theme::mono(11.5))
+                            .color(TEXT_FAINT),
+                    )
+                    .truncate(),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    let parent_ok = entry.path.parent().is_some_and(|p| p.is_dir());
+                    if ui
+                        .add_enabled(parent_ok, IconBtn::ghost(Icon::Folder).size(30.0))
+                        .on_hover_text("Open containing folder")
+                        .clicked()
+                    {
+                        action = MapEntryAction::Open;
+                    }
+                    let can_refresh = !missing && library::library_entry_needs_refresh(entry);
+                    if ui
+                        .add_enabled(can_refresh, IconBtn::ghost(Icon::Refresh).size(30.0))
+                        .on_hover_text("Rehash this file and refresh its map slots")
+                        .clicked()
+                    {
+                        action = MapEntryAction::Refresh;
+                    }
+                    if ui
+                        .add(IconBtn::ghost(Icon::Edit).size(30.0))
+                        .on_hover_text("Edit title and note")
+                        .clicked()
+                    {
+                        action = MapEntryAction::Edit;
+                    }
+                    let can_forget = usage == 0 && playlist_uses == 0;
+                    if ui
+                        .add_enabled(can_forget, IconBtn::ghost(Icon::Trash).size(30.0))
+                        .on_hover_text(if can_forget {
+                            "Forget this file from the Map Library (the file stays on disk)"
+                        } else {
+                            "Still used by a profile or playlist; remove it there first"
+                        })
+                        .on_disabled_hover_text(
+                            "Still used by a profile or playlist; remove it there first",
+                        )
+                        .clicked()
+                    {
+                        action = MapEntryAction::Forget;
+                    }
+                });
+            });
+        });
+        action
+    }
+
+    fn map_playlists_card(&mut self, ui: &mut Ui, entries: &[ModEntry]) {
+        let playlists = self.state.map_playlists.clone();
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Map playlists")
+                            .font(theme::display(21.0))
+                            .color(TEXT),
+                    );
+                    ui.add_space(1.0);
+                    ui.label(
+                        RichText::new(
+                            "Ordered map queues for a profile: applying a playlist enables its map files in order and starts on the first map. Edit the order or remove maps here.",
+                        )
+                        .font(theme::body(12.5))
+                        .color(TEXT_FAINT),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(Btn::new("New playlist").icon(Icon::Plus).small().height(32.0))
+                        .clicked()
+                    {
+                        self.ui.map_playlist_edit = Some(MapPlaylistDraft::default());
+                    }
+                });
+            });
+            ui.add_space(10.0);
+
+            if let Some(draft) = self.ui.map_playlist_edit.clone() {
+                self.map_playlist_edit_form(ui, draft);
+                ui.add_space(8.0);
+            }
+
+            if playlists.is_empty() && self.ui.map_playlist_edit.is_none() {
+                ui.add(
+                    Label::new(
+                        RichText::new(
+                            "No playlists yet. Create one, add map slots from your gathered map files, then select it on a profile.",
+                        )
+                        .font(theme::body(13.0))
+                        .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+                return;
+            }
+
+            if entries.is_empty() {
+                ui.add(
+                    Label::new(
+                        RichText::new(
+                            "Add map files above before adding map slots to a playlist.",
+                        )
+                        .font(theme::body(13.0))
+                        .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+            }
+
+            // Validate shared add-entry selection against the current map entries.
+            let selection_ok = self
+                .ui
+                .map_playlist_add_path
+                .as_ref()
+                .is_some_and(|path| entries.iter().any(|entry| &entry.path == path));
+            if !selection_ok {
+                self.ui.map_playlist_add_path = entries.first().map(|entry| entry.path.clone());
+                self.ui.map_playlist_add_slot = entries
+                    .first()
+                    .and_then(|entry| entry.maps.first().cloned())
+                    .unwrap_or_default();
+            }
+            let selected_path = self.ui.map_playlist_add_path.clone();
+            let selected_slot = self.ui.map_playlist_add_slot.clone();
+            let selected_entry = selected_path
+                .as_ref()
+                .and_then(|path| entries.iter().find(|entry| &entry.path == path));
+            if selected_entry.is_some_and(|entry| !entry.maps.contains(&selected_slot)) {
+                self.ui.map_playlist_add_slot = selected_entry
+                    .and_then(|entry| entry.maps.first().cloned())
+                    .unwrap_or_default();
+            }
+
+            for playlist in &playlists {
+                self.map_playlist_card(ui, playlist, entries);
+                ui.add_space(8.0);
+            }
+        });
+    }
+
+    fn map_playlist_edit_form(&mut self, ui: &mut Ui, mut draft: MapPlaylistDraft) {
+        let mut save = false;
+        let mut cancel = false;
+        egui::Frame::new()
+            .fill(INPUT)
+            .stroke(Stroke::new(1.0, alpha(ACCENT, 120)))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(egui::Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new(if draft.id.is_some() {
+                        "Edit playlist"
+                    } else {
+                        "New playlist"
+                    })
+                    .font(theme::semibold(14.5))
+                    .color(TEXT),
+                );
+                ui.add_space(6.0);
+                ui.add(
+                    TextEdit::singleline(&mut draft.name)
+                        .id(egui::Id::unique("map-playlist-name"))
+                        .align(Align2::LEFT_CENTER)
+                        .hint_text("Playlist name (for example: Favourite Doom 2 maps)")
+                        .font(theme::body(13.5))
+                        .desired_width(ui.available_width())
+                        .margin(egui::Margin::symmetric(8, 6)),
+                );
+                ui.add_space(5.0);
+                ui.add(
+                    TextEdit::singleline(&mut draft.description)
+                        .id(egui::Id::unique("map-playlist-description"))
+                        .align(Align2::LEFT_CENTER)
+                        .hint_text("Optional note shown on the playlist and in profiles")
+                        .font(theme::body(12.5))
+                        .desired_width(ui.available_width())
+                        .margin(egui::Margin::symmetric(8, 6)),
+                );
+                ui.add_space(7.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            Btn::primary("Save playlist")
+                                .icon(Icon::Check)
+                                .small()
+                                .height(30.0),
+                        )
+                        .clicked()
+                    {
+                        save = true;
+                    }
+                    if ui.add(Btn::ghost("Cancel").small().height(30.0)).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if save {
+            if let Some(id) = draft.id.as_deref() {
+                if self.update_map_playlist(id, &draft.name, &draft.description) {
+                    self.ui.map_playlist_edit = None;
+                }
+            } else if self
+                .create_map_playlist(&draft.name, &draft.description)
+                .is_some()
+            {
+                self.ui.map_playlist_edit = None;
+            } else {
+                self.ui.map_playlist_edit = Some(draft);
+            }
+        } else if cancel {
+            self.ui.map_playlist_edit = None;
+        } else {
+            self.ui.map_playlist_edit = Some(draft);
+        }
+    }
+
+    fn map_playlist_card(&mut self, ui: &mut Ui, playlist: &MapPlaylist, entries: &[ModEntry]) {
+        let filename_by_path = |path: &std::path::Path| {
+            library::map_library_entries(&self.state)
+                .into_iter()
+                .find(|entry| entry.path == path)
+                .map(|entry| entry.display_name())
+                .unwrap_or_else(|| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("file")
+                        .to_string()
+                })
+        };
+        let mut edit = false;
+        let mut delete = false;
+        let mut move_entry: Option<(usize, isize)> = None;
+        let mut remove_entry: Option<usize> = None;
+        let mut add_entry: Option<(PathBuf, String)> = None;
+        let selected_path = self.ui.map_playlist_add_path.clone();
+        let selected_slot = self.ui.map_playlist_add_slot.clone();
+
+        egui::Frame::new()
+            .fill(INPUT)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(egui::Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(&playlist.name)
+                                    .font(theme::semibold(15.5))
+                                    .color(TEXT),
+                            );
+                            pill(
+                                ui,
+                                &format!("{} maps", playlist.entries.len()),
+                                ACCENT_HOVER,
+                                alpha(ACCENT, 28),
+                            );
+                        });
+                        if !playlist.description.trim().is_empty() {
+                            ui.add(
+                                Label::new(
+                                    RichText::new(playlist.description.trim())
+                                        .font(theme::body(12.0))
+                                        .color(TEXT_MUTED),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(Btn::ghost("Delete").small().height(28.0))
+                            .on_hover_text("Remove this playlist (map files stay in the library)")
+                            .clicked()
+                        {
+                            delete = true;
+                        }
+                        if ui
+                            .add(Btn::ghost("Edit").icon(Icon::Edit).small().height(28.0))
+                            .clicked()
+                        {
+                            edit = true;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+
+                if playlist.entries.is_empty() {
+                    ui.add(
+                        Label::new(
+                            RichText::new("No maps in this playlist yet.")
+                                .font(theme::body(12.5))
+                                .color(TEXT_FAINT),
+                        )
+                        .wrap(),
+                    );
+                } else {
+                    for (index, entry) in playlist.entries.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("{}.", index + 1))
+                                    .font(theme::mono(12.0))
+                                    .color(TEXT_FAINT),
+                            );
+                            pill(ui, &entry.map, HIGHLIGHT, alpha(ACCENT, 26));
+                            ui.add(
+                                Label::new(
+                                    RichText::new(filename_by_path(&entry.path))
+                                        .font(theme::body(13.0))
+                                        .color(TEXT),
+                                )
+                                .truncate(),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add(IconBtn::ghost(Icon::Trash).size(26.0).icon_scale(0.45))
+                                    .on_hover_text("Remove from playlist")
+                                    .clicked()
+                                {
+                                    remove_entry = Some(index);
+                                }
+                                if index + 1 < playlist.entries.len()
+                                    && ui
+                                        .add(
+                                            IconBtn::ghost(Icon::ArrowDown)
+                                                .size(26.0)
+                                                .icon_scale(0.45),
+                                        )
+                                        .on_hover_text("Move down")
+                                        .clicked()
+                                {
+                                    move_entry = Some((index, 1));
+                                }
+                                if index > 0
+                                    && ui
+                                        .add(
+                                            IconBtn::ghost(Icon::ArrowUp)
+                                                .size(26.0)
+                                                .icon_scale(0.45),
+                                        )
+                                        .on_hover_text("Move up")
+                                        .clicked()
+                                {
+                                    move_entry = Some((index, -1));
+                                }
+                            });
+                        });
+                    }
+                }
+                ui.add_space(6.0);
+
+                if !entries.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                        let selected_text = selected_path
+                            .as_ref()
+                            .and_then(|path| entries.iter().find(|entry| &entry.path == path))
+                            .map(|entry| util::truncate_chars(&entry.display_name(), 28))
+                            .unwrap_or_else(|| "Choose map file".to_string());
+                        let mut new_path: Option<PathBuf> = None;
+                        ComboBox::from_id_salt(("playlist-map-file", playlist.id.as_str()))
+                            .selected_text(
+                                RichText::new(selected_text)
+                                    .font(theme::body(12.5))
+                                    .color(TEXT),
+                            )
+                            .width(230.0)
+                            .show_ui(ui, |ui| {
+                                for entry in entries {
+                                    let selected = selected_path
+                                        .as_ref()
+                                        .is_some_and(|path| path == &entry.path);
+                                    if ui
+                                        .selectable_label(
+                                            selected,
+                                            format!(
+                                                "{}  ({} maps)",
+                                                util::truncate_chars(&entry.display_name(), 36),
+                                                entry.maps.len()
+                                            ),
+                                        )
+                                        .clicked()
+                                        && !selected
+                                    {
+                                        new_path = Some(entry.path.clone());
+                                    }
+                                }
+                            });
+                        let slots: Vec<String> = selected_path
+                            .as_ref()
+                            .and_then(|path| entries.iter().find(|entry| &entry.path == path))
+                            .map(|entry| entry.maps.clone())
+                            .unwrap_or_default();
+                        let mut new_slot: Option<String> = None;
+                        ComboBox::from_id_salt(("playlist-map-slot", playlist.id.as_str()))
+                            .selected_text(
+                                RichText::new(if selected_slot.is_empty() {
+                                    "Slot".to_string()
+                                } else {
+                                    selected_slot.clone()
+                                })
+                                .font(theme::mono(12.5))
+                                .color(TEXT),
+                            )
+                            .width(110.0)
+                            .show_ui(ui, |ui| {
+                                for slot in &slots {
+                                    let selected = selected_slot == *slot;
+                                    if ui.selectable_label(selected, slot).clicked() && !selected {
+                                        new_slot = Some(slot.clone());
+                                    }
+                                }
+                            });
+                        if let Some(path) = new_path {
+                            if let Some(entry) = entries.iter().find(|entry| entry.path == path) {
+                                self.ui.map_playlist_add_path = Some(path);
+                                self.ui.map_playlist_add_slot =
+                                    entry.maps.first().cloned().unwrap_or_default();
+                            }
+                        } else if let Some(slot) = new_slot {
+                            self.ui.map_playlist_add_slot = slot;
+                        }
+                        let can_add = !selected_slot.is_empty()
+                            && selected_path.is_some()
+                            && selected_path.as_ref().is_some_and(|path| {
+                                entries.iter().any(|entry| {
+                                    &entry.path == path && entry.maps.contains(&selected_slot)
+                                })
+                            });
+                        if ui
+                            .add_enabled(
+                                can_add,
+                                Btn::new("Add map").icon(Icon::Plus).small().height(28.0),
+                            )
+                            .clicked()
+                            && let Some(path) = selected_path.clone()
+                        {
+                            add_entry = Some((path, selected_slot.clone()));
+                        }
+                    });
+                }
+                ui.add_space(4.0);
+                // Keep the shared selection synchronized with controls just edited.
+                if self.ui.map_playlist_add_path.is_none() {
+                    self.ui.map_playlist_add_path = entries.first().map(|entry| entry.path.clone());
+                }
+            });
+
+        if edit {
+            self.ui.map_playlist_edit = Some(MapPlaylistDraft {
+                id: Some(playlist.id.clone()),
+                name: playlist.name.clone(),
+                description: playlist.description.clone(),
+            });
+        }
+        if delete {
+            self.remove_map_playlist(&playlist.id);
+        }
+        if let Some((index, delta)) = move_entry {
+            self.map_playlist_move_entry(&playlist.id, index, delta);
+        }
+        if let Some(index) = remove_entry {
+            self.map_playlist_remove_entry(&playlist.id, index);
+        }
+        if let Some((path, map)) = add_entry {
+            self.map_playlist_add_entry(&playlist.id, &path, &map);
+        }
+    }
+
+    /// Per-profile map controls inside the Loadout tab: playlist selection,
+    /// Map Library assignment and detected map slots (play / set start map).
+    pub(crate) fn loadout_maps_card(
+        &mut self,
+        ui: &mut Ui,
+        profile: &Profile,
+        report: &CompatibilityReport,
+        pending: bool,
+    ) {
+        let map_entries = library::map_library_entries(&self.state);
+        let playlists = self.state.map_playlists.clone();
+        let selected_playlist = profile.launch.map_playlist_id.clone();
+        let mut apply_playlist: Option<Option<String>> = None;
+        let mut loadout_action: Option<LoadoutAction> = None;
+        let mut set_start: Option<String> = None;
+        let mut play_map: Option<String> = None;
+        let mut open_library = false;
+
+        // Sources in load order: IWAD first, then enabled mods.
+        let mut sources: Vec<(String, Vec<String>)> = Vec::new();
+        let iwad_name = profile
+            .iwad_id
+            .as_deref()
+            .and_then(|id| self.state.iwad(id))
+            .map(|iwad| iwad.name.clone())
+            .unwrap_or_else(|| "IWAD".to_string());
+        if !report.iwad_maps.is_empty() {
+            sources.push((format!("IWAD · {iwad_name}"), report.iwad_maps.clone()));
+        }
+        let mut seen_mod_sources = false;
+        for checked in &report.checked {
+            if checked.enabled && !checked.maps().is_empty() {
+                seen_mod_sources = true;
+                sources.push((checked.name.clone(), checked.maps().to_vec()));
+            }
+        }
+        if pending && !seen_mod_sources {
+            for entry in &profile.mods {
+                if entry.enabled && !entry.maps.is_empty() {
+                    sources.push((entry.display_name(), entry.maps.clone()));
+                }
+            }
+        }
+        let mut slot_owners: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (source, maps) in &sources {
+            for map in maps {
+                slot_owners
+                    .entry(map.clone())
+                    .or_default()
+                    .push(source.clone());
+            }
+        }
+        let winners: BTreeMap<String, String> = slot_owners
+            .iter()
+            .filter_map(|(map, owners)| owners.last().map(|winner| (map.clone(), winner.clone())))
+            .collect();
+        let all_slots: BTreeSet<String> = slot_owners.keys().cloned().collect();
+        let conflicts: Vec<String> = slot_owners
+            .iter()
+            .filter(|(_, owners)| owners.len() > 1)
+            .map(|(map, _)| map.clone())
+            .collect();
+
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Maps")
+                            .font(theme::display(21.0))
+                            .color(TEXT),
+                    );
+                    ui.add_space(1.0);
+                    ui.label(
+                        RichText::new(
+                            "Choose map files from your Map Library for this profile and pick a slot to play or set as the start map. Later files in the load order win when two files define the same slot.",
+                        )
+                        .font(theme::body(12.5))
+                        .color(TEXT_FAINT),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(Btn::ghost("Open Map Library").small().height(30.0))
+                        .clicked()
+                    {
+                        open_library = true;
+                    }
+                });
+            });
+            ui.add_space(10.0);
+
+            // Playlist picker
+            let mut playlist_text = "Manual map selection".to_string();
+            if let Some(id) = selected_playlist.as_deref()
+                && let Some(playlist) = playlists.iter().find(|playlist| playlist.id == id)
+            {
+                playlist_text = format!("Playlist: {}", playlist.name);
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("MAP PLAYLIST")
+                        .font(theme::semibold(10.5))
+                        .color(TEXT_FAINT),
+                );
+                let mut chosen: Option<Option<String>> = None;
+                ComboBox::from_id_salt("profile-map-playlist")
+                    .selected_text(
+                        RichText::new(playlist_text)
+                            .font(theme::medium(13.0))
+                            .color(TEXT),
+                    )
+                    .width(280.0)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(selected_playlist.is_none(), "Manual map selection")
+                            .clicked()
+                            && selected_playlist.is_some()
+                        {
+                            chosen = Some(None);
+                        }
+                        if !playlists.is_empty() {
+                            ui.separator();
+                        }
+                        for playlist in &playlists {
+                            let selected = selected_playlist.as_deref() == Some(playlist.id.as_str());
+                            if ui
+                                .selectable_label(
+                                    selected,
+                                    format!(
+                                        "{}  ({} map{})",
+                                        playlist.name,
+                                        playlist.entries.len(),
+                                        if playlist.entries.len() == 1 { "" } else { "s" }
+                                    ),
+                                )
+                                .clicked()
+                            {
+                                chosen = Some(Some(playlist.id.clone()));
+                            }
+                        }
+                    });
+                if playlists.is_empty() {
+                    ui.label(
+                        RichText::new("No playlists yet — create one in the Map Library.")
+                            .font(theme::body(12.0))
+                            .color(TEXT_FAINT),
+                    );
+                }
+                if let Some(choice) = chosen {
+                    apply_playlist = Some(choice);
+                }
+            });
+            if let Some(id) = selected_playlist.as_deref()
+                && let Some(playlist) = playlists.iter().find(|playlist| playlist.id == id)
+            {
+                ui.add_space(4.0);
+                if playlist.entries.is_empty() {
+                    ui.add(
+                        Label::new(
+                            RichText::new(
+                                "This playlist has no maps yet. Add map slots in the Map Library, then re-select it here.",
+                            )
+                            .font(theme::body(12.0))
+                            .color(WARNING),
+                        )
+                        .wrap(),
+                    );
+                } else {
+                    let summary: Vec<String> = playlist
+                        .entries
+                        .iter()
+                        .take(6)
+                        .map(|entry| entry.map.clone())
+                        .collect();
+                    let mut text = format!(
+                        "{} · {} map{}{}",
+                        playlist.name,
+                        playlist.entries.len(),
+                        if playlist.entries.len() == 1 { "" } else { "s" },
+                        if !playlist.description.trim().is_empty() {
+                            format!(" · {}", playlist.description.trim())
+                        } else {
+                            String::new()
+                        }
+                    );
+                    if !summary.is_empty() {
+                        text.push_str(&format!(" — {}", summary.join(" → ")));
+                        if playlist.entries.len() > 6 {
+                            text.push_str(" → …");
+                        }
+                    }
+                    ui.add(
+                        Label::new(RichText::new(text).font(theme::body(12.0)).color(TEXT_FAINT))
+                            .wrap(),
+                    );
+                }
+            }
+            ui.add_space(8.0);
+            ui.columns(2, |columns| {
+                let ui = &mut columns[0];
+                // Detected slots in this profile.
+                ui.label(
+                    RichText::new(format!(
+                        "SLOTS IN THIS PROFILE ({})",
+                        all_slots.len()
+                    ))
+                    .font(theme::semibold(10.5))
+                    .color(TEXT_FAINT),
+                );
+                ui.add_space(4.0);
+                if pending && all_slots.is_empty() {
+                    ui.add(
+                        Label::new(
+                            RichText::new("Checking the loadout for map slots in the background…")
+                                .font(theme::body(12.5))
+                                .color(TEXT_FAINT),
+                        )
+                        .wrap(),
+                    );
+                } else if all_slots.is_empty() {
+                    ui.add(
+                        Label::new(
+                            RichText::new(
+                                "No map slots detected yet. Add a map file below, pick a map IWAD, or wait for the loadout check.",
+                            )
+                            .font(theme::body(12.5))
+                            .color(TEXT_MUTED),
+                        )
+                        .wrap(),
+                    );
+                } else {
+                    if !conflicts.is_empty() {
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!(
+                                    "{} slot{} defined by multiple files — the last loaded file wins: {}",
+                                    conflicts.len(),
+                                    if conflicts.len() == 1 { "" } else { "s" },
+                                    conflicts.iter().take(6).cloned().collect::<Vec<_>>().join(", ")
+                                ))
+                                .font(theme::body(12.0))
+                                .color(WARNING),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(5.0);
+                    }
+                    let selected_start = profile.launch.map.trim().to_ascii_uppercase();
+                    for (source, maps) in &sources {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(source)
+                                .font(theme::semibold(12.5))
+                                .color(TEXT_MUTED),
+                        );
+                        ui.add_space(2.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+                            for map in maps {
+                                let is_start = selected_start.eq_ignore_ascii_case(map);
+                                let owner = winners.get(map).map(String::as_str).unwrap_or("");
+                                let mut tip = format!(
+                                    "{} · defined by {} — click to set as the start map",
+                                    map, owner
+                                );
+                                if let Some(owners) = slot_owners.get(map)
+                                    && owners.len() > 1
+                                {
+                                    tip.push_str(&format!(
+                                        " (also defined by: {})",
+                                        owners[..owners.len() - 1].join(", ")
+                                    ));
+                                }
+                                if ui
+                                    .add(
+                                        Btn::new(map)
+                                            .small()
+                                            .height(26.0)
+                                            .font_size(12.5)
+                                            .kind(if is_start {
+                                                BtnKind::Primary
+                                            } else {
+                                                BtnKind::Secondary
+                                            }),
+                                    )
+                                    .on_hover_text(tip)
+                                    .clicked()
+                                {
+                                    set_start = Some(map.clone());
+                                }
+                                if ui
+                                    .add(
+                                        IconBtn::ghost(Icon::Play)
+                                            .size(26.0)
+                                            .icon_scale(0.45),
+                                    )
+                                    .on_hover_text(format!("Play {} now", map))
+                                    .clicked()
+                                {
+                                    play_map = Some(map.clone());
+                                }
+                            }
+                        });
+                    }
+                    if !selected_start.is_empty() && !all_slots.contains(&selected_start) {
+                        ui.add_space(6.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!(
+                                    "Start map {} is not provided by the IWAD or enabled map files.",
+                                    selected_start
+                                ))
+                                .font(theme::body(12.0))
+                                .color(WARNING),
+                            )
+                            .wrap(),
+                        );
+                    }
+                }
+
+                let ui = &mut columns[1];
+                ui.label(
+                    RichText::new("MAP FILES FROM THE MAP LIBRARY")
+                        .font(theme::semibold(10.5))
+                        .color(TEXT_FAINT),
+                );
+                ui.add_space(4.0);
+                if map_entries.is_empty() {
+                    ui.add(
+                        Label::new(
+                            RichText::new(
+                                "No map files in the Map Library yet. Open the Map Library to add WAD, PK3 or ZIP map files.",
+                            )
+                            .font(theme::body(12.5))
+                            .color(TEXT_MUTED),
+                        )
+                        .wrap(),
+                    );
+                } else {
+                    let search_id = egui::Id::unique("profile-map-add-search");
+                    let focused = ui.memory(|memory| memory.has_focus(search_id));
+                    let search_w = ui.available_width().min(320.0);
+                    egui::Frame::new()
+                        .fill(if focused { alpha(ACCENT, 18) } else { INPUT })
+                        .stroke(Stroke::new(
+                            if focused { 1.5 } else { 1.0 },
+                            if focused { ACCENT } else { BORDER },
+                        ))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(egui::Margin::symmetric(9, 6))
+                        .show(ui, |ui| {
+                            ui.allocate_ui_with_layout(
+                                vec2(search_w, 24.0),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    let (rect, _) =
+                                        ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                                    paint_icon(ui.painter(), rect, Icon::Search, TEXT_FAINT);
+                                    ui.add(
+                                        TextEdit::singleline(&mut self.ui.profile_map_add_search)
+                                            .id(search_id)
+                                            .frame(egui::Frame::NONE)
+                                            .align(Align2::LEFT_CENTER)
+                                            .hint_text(
+                                                RichText::new("Filter Map Library files")
+                                                    .color(TEXT_FAINT),
+                                            )
+                                            .font(theme::body(13.0))
+                                            .desired_width((search_w - 42.0).max(100.0))
+                                            .margin(egui::Margin::symmetric(2, 0)),
+                                    );
+                                },
+                            );
+                        });
+                    ui.add_space(6.0);
+                    let query = self.ui.profile_map_add_search.trim().to_lowercase();
+                    let visible: Vec<&ModEntry> = map_entries
+                        .iter()
+                        .filter(|entry| map_matches_search(entry, &query))
+                        .collect();
+                    if visible.is_empty() {
+                        ui.label(
+                            RichText::new("No Map Library files match this filter.")
+                                .font(theme::body(12.0))
+                                .color(TEXT_FAINT),
+                        );
+                    } else {
+                        ScrollArea::vertical()
+                            .id_salt("profile-map-library-list")
+                            .max_height(230.0)
+                            .show(ui, |ui| {
+                                for entry in visible {
+                                    let in_profile = profile
+                                        .mods
+                                        .iter()
+                                        .enumerate()
+                                        .find(|(_, existing)| existing.path == entry.path)
+                                        .map(|(index, existing)| (index, existing.enabled));
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                RichText::new(entry.display_name())
+                                                    .font(theme::semibold(13.0))
+                                                    .color(TEXT),
+                                            );
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} · {} maps · {}",
+                                                    entry.map_family.short(),
+                                                    entry.maps.len(),
+                                                    map_slots_text(entry)
+                                                ))
+                                                .font(theme::body(11.5))
+                                                .color(TEXT_FAINT),
+                                            );
+                                        });
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            match in_profile {
+                                                Some((index, enabled)) => {
+                                                    pill(
+                                                        ui,
+                                                        if enabled { "Enabled" } else { "Disabled" },
+                                                        if enabled { SUCCESS } else { TEXT_FAINT },
+                                                        if enabled {
+                                                            alpha(SUCCESS, 24)
+                                                        } else {
+                                                            alpha(TEXT, 16)
+                                                        },
+                                                    );
+                                                    if ui
+                                                        .add(
+                                                            Btn::ghost(if enabled {
+                                                                "Disable"
+                                                            } else {
+                                                                "Enable"
+                                                            })
+                                                            .small()
+                                                            .height(28.0),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        loadout_action =
+                                                            Some(LoadoutAction::Toggle(index, !enabled));
+                                                    }
+                                                }
+                                                None => {
+                                                    if ui
+                                                        .add(
+                                                            Btn::new("Add to profile")
+                                                                .icon(Icon::Plus)
+                                                                .small()
+                                                                .height(28.0),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        loadout_action = Some(
+                                                            LoadoutAction::AddFromLibrary(
+                                                                entry.path.clone(),
+                                                            ),
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    });
+                                    ui.add_space(3.0);
+                                }
+                            });
+                    }
+                }
+            });
+        });
+
+        if open_library {
+            self.go(View::Maps);
+        }
+        if let Some(choice) = apply_playlist {
+            self.apply_map_playlist_to_profile(&profile.id, choice.as_deref());
+        }
+        if let Some(map) = set_start {
+            self.set_profile_start_map(&profile.id, &map);
+        }
+        if let Some(map) = play_map {
+            self.play_profile_at_map(&profile.id, &map);
+        }
+        if let Some(action) = loadout_action {
+            self.apply_loadout_action(&profile.id, action);
+        }
+    }
+}
+
+enum MapEntryAction {
+    None,
+    Open,
+    Refresh,
+    Edit,
+    Forget,
+}
