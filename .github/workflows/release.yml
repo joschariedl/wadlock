@@ -7,6 +7,10 @@ on:
         description: "Release tag to publish (must match Cargo.toml, e.g. v0.1.0-beta.2)"
         required: true
         type: string
+      notes:
+        description: "Optional release highlights/notes to include on the release page"
+        required: false
+        type: string
   push:
     tags:
       - "v*"
@@ -202,20 +206,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          NOTES: ${{ inputs.notes }}
         run: |
           set -euo pipefail
           tag="${TAG}"
           version="${VERSION}"
+          notes="${NOTES:-}"
+          has_notes=0
+          if [[ -n "${notes//[[:space:]]/}" ]]; then
+            has_notes=1
+          fi
           if [[ "$tag" == *-* ]]; then
-            cat > release-notes.md <<'NOTES'
-          > **Beta release:** WADlock BETA_VERSION is an early beta and will have bugs. Please keep backups of your library and report issues on GitHub. There is no final/stable release yet.
+            {
+              printf '> **Beta release:** WADlock %s is an early beta and will have bugs. Please keep backups of your library and report issues on GitHub. There is no final/stable release yet.\n' "$version"
+              if [[ "$has_notes" == 1 ]]; then
+                printf '\n%s\n' "$notes"
+              fi
+              cat <<'TEMPLATE'
 
           Prebuilt Linux and Windows zips are attached below; verify the `.sha256` sidecars if you like. Both versions remain buildable from source with Cargo.
 
           - **Linux:** unzip the zip, then run `./install.sh` inside the extracted folder.
           - **Windows:** extract the zip, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` inside the extracted folder.
-          NOTES
-            sed -i "s/BETA_VERSION/${version}/g" release-notes.md
+          TEMPLATE
+            } > release-notes.md
             title="WADlock ${version} — Beta"
             if gh release view "$tag" >/dev/null 2>&1; then
               gh release edit "$tag" --title "$title" --notes-file release-notes.md --prerelease
@@ -223,6 +237,17 @@ jobs:
             else
               gh release create "$tag" dist/*.zip dist/*.zip.sha256 \
                 --title "$title" --notes-file release-notes.md --prerelease \
+                --target "$GITHUB_SHA"
+            fi
+          elif [[ "$has_notes" == 1 ]]; then
+            printf '%s\n' "$notes" > release-notes.md
+            title="WADlock ${version}"
+            if gh release view "$tag" >/dev/null 2>&1; then
+              gh release edit "$tag" --title "$title" --notes-file release-notes.md
+              gh release upload "$tag" dist/*.zip dist/*.zip.sha256 --clobber
+            else
+              gh release create "$tag" dist/*.zip dist/*.zip.sha256 \
+                --title "$title" --notes-file release-notes.md \
                 --target "$GITHUB_SHA"
             fi
           else
