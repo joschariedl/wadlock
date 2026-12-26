@@ -219,7 +219,11 @@ impl WadlockApp {
             }
             ui.add_space(14.0);
 
-            self.map_playlists_card(ui, &entries);
+            let map_names: BTreeMap<PathBuf, String> = entries
+                .iter()
+                .map(|entry| (entry.path.clone(), entry.display_name()))
+                .collect();
+            self.map_playlists_card(ui, &entries, &map_names);
             ui.add_space(14.0);
 
             if entries.is_empty() {
@@ -528,7 +532,12 @@ impl WadlockApp {
         action
     }
 
-    fn map_playlists_card(&mut self, ui: &mut Ui, entries: &[ModEntry]) {
+    fn map_playlists_card(
+        &mut self,
+        ui: &mut Ui,
+        entries: &[ModEntry],
+        map_names: &BTreeMap<PathBuf, String>,
+    ) {
         let playlists = self.state.map_playlists.clone();
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -616,7 +625,7 @@ impl WadlockApp {
             }
 
             for playlist in &playlists {
-                self.map_playlist_card(ui, playlist, entries);
+                self.map_playlist_card(ui, playlist, entries, map_names);
                 ui.add_space(8.0);
             }
         });
@@ -699,18 +708,20 @@ impl WadlockApp {
         }
     }
 
-    fn map_playlist_card(&mut self, ui: &mut Ui, playlist: &MapPlaylist, entries: &[ModEntry]) {
+    fn map_playlist_card(
+        &mut self,
+        ui: &mut Ui,
+        playlist: &MapPlaylist,
+        entries: &[ModEntry],
+        map_names: &BTreeMap<PathBuf, String>,
+    ) {
         let filename_by_path = |path: &std::path::Path| {
-            library::map_library_entries(&self.state)
-                .into_iter()
-                .find(|entry| entry.path == path)
-                .map(|entry| entry.display_name())
-                .unwrap_or_else(|| {
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or("file")
-                        .to_string()
-                })
+            map_names.get(path).cloned().unwrap_or_else(|| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("file")
+                    .to_string()
+            })
         };
         let mut edit = false;
         let mut delete = false;
