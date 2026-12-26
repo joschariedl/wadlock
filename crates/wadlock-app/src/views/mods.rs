@@ -1,4 +1,4 @@
-//! Mods Library: reusable shared metadata and SHA-256 hashes for known mod
+//! Mod Library: reusable shared metadata and SHA-256 hashes for known mod
 //! files, with per-profile usage, changed-on-disk detection, background
 //! rehashing and non-destructive "forget" removal from the cache.
 
@@ -69,7 +69,7 @@ impl WadlockApp {
             let mut clear_search = false;
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    h1(ui, "Mods Library");
+                    h1(ui, "Mod Library");
                     ui.add_space(-2.0);
                     let mut parts = vec![
                         format!(
@@ -465,7 +465,7 @@ impl WadlockApp {
                         if ui
                             .add_enabled(can_forget, IconBtn::ghost(Icon::Trash).size(32.0))
                             .on_hover_text(if can_forget {
-                                "Forget this entry from the Mods Library (the file stays on disk)"
+                                "Forget this entry from the Mod Library (the file stays on disk)"
                             } else {
                                 "Still used by a profile; remove it from that loadout first"
                             })
@@ -546,7 +546,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "Title replaces the filename in the Mods Library, Map Library and profile loadouts; note appears on this row. Path, hash, timestamps and the file stay unchanged. Profiles using this mod are updated too.",
+                            "Title replaces the filename in the Mod Library, Map Library and profile loadouts; note appears on this row. Path, hash, timestamps and the file stay unchanged. Profiles using this mod are updated too.",
                         )
                         .font(theme::body(12.0))
                         .color(TEXT_FAINT),
@@ -669,7 +669,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "The Mods Library caches size, timestamp and SHA-256 metadata for the WAD, PK3/ZIP, PK7 and DeHackEd mods you use. Add mods here, drop files or folders onto this page, or add them from a profile loadout; unchanged files are reused without rehashing.",
+                            "The Mod Library caches size, timestamp and SHA-256 metadata for the WAD, PK3/ZIP, PK7 and DeHackEd mods you use. Add mods here, drop files or folders onto this page, or add them from a profile loadout; unchanged files are reused without rehashing.",
                         )
                         .font(theme::body(13.5))
                         .color(TEXT_MUTED),

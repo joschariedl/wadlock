@@ -238,7 +238,7 @@ impl WadlockApp {
                         ui.add_space(4.0);
                         if unscanned > 0 {
                             ui.label(
-                                RichText::new("Scan your Mods Library for maps")
+                                RichText::new("Scan your Mod Library for maps")
                                     .font(theme::display(22.0))
                                     .color(TEXT),
                             );
@@ -246,7 +246,7 @@ impl WadlockApp {
                             ui.add(
                                 Label::new(
                                     RichText::new(format!(
-                                        "{} file{} already in your Mods Library {} added before the Map Library existed and {} checked for map slots yet. Scanning only reads the files; they stay where they are.",
+                                        "{} file{} already in your Mod Library {} added before the Map Library existed and {} checked for map slots yet. Scanning only reads the files; they stay where they are.",
                                         unscanned,
                                         if unscanned == 1 { "" } else { "s" },
                                         if unscanned == 1 { "was" } else { "were" },

@@ -2,7 +2,7 @@
 
 **WADlock** is a native desktop library, mod manager and launcher for [UZDoom](https://github.com/UZDoom/UZDoom) on Linux and Windows. Each **profile** bundles an engine, a game IWAD, load-ordered mods, settings, key bindings, saves and artwork — so you can launch any Doom setup with one click from a library window or a desktop shortcut.
 
-![WADlock library showing profile cards, favourite/tag filters, quick launch and the sidebar with Library, Engine & IWADs, Mods Library, Map Library, UZDoom Options and WADlock settings](docs/images/wadlock-library.png)
+![WADlock library showing profile cards, favourite/tag filters, quick launch and the sidebar with Library, Engine & IWADs, Mod Library, Map Library, UZDoom Options and WADlock settings](docs/images/wadlock-library.png)
 
 WADlock is written in Rust with `egui`/`eframe` as a single native app — no Electron, no web view, no account and no telemetry. The repository, Cargo packages, CLI command and support folders stay lowercase `wadlock`; **WADlock** is the application name.
 
@@ -139,7 +139,7 @@ wadlock --version          Print version
 wadlock --help             Show help
 ```
 
-On first run, the setup wizard can install an engine, install Freedoom and create your first profile. Afterwards, manage engines and game IWADs under **Engine & IWADs**, register reusable mods in **Mods Library**, gather map files and build named map playlists in **Map Library**, and create profiles from **Library → New profile**. Map selection, playlists and the start map live in a profile's **Maps** tab; options live in **UZDoom Options** or a profile's **All options** tab; controls live in a profile's **Keymap** tab or **UZDoom Options → Key bindings**.
+On first run, the setup wizard can install an engine, install Freedoom and create your first profile. Afterwards, manage engines and game IWADs under **Engine & IWADs**, register reusable mods in **Mod Library**, gather map files and build named map playlists in **Map Library**, and create profiles from **Library → New profile**. Map selection, playlists and the start map live in a profile's **Maps** tab; options live in **UZDoom Options** or a profile's **All options** tab; controls live in a profile's **Keymap** tab or **UZDoom Options → Key bindings**.
 
 ### Where WADlock keeps files
 
