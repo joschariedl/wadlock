@@ -800,14 +800,22 @@ impl WadlockApp {
                                     .color(TEXT_FAINT),
                             );
                             pill(ui, &entry.map, HIGHLIGHT, alpha(ACCENT, 26));
-                            ui.add(
+                            let missing = !entry.path.is_file()
+                                || !map_names.contains_key(&entry.path);
+                            let name_response = ui.add(
                                 Label::new(
                                     RichText::new(filename_by_path(&entry.path))
                                         .font(theme::body(13.0))
-                                        .color(TEXT),
+                                        .color(if missing { DANGER } else { TEXT }),
                                 )
                                 .truncate(),
                             );
+                            if missing {
+                                name_response.on_hover_text(
+                                    "The map file is missing or no longer in the Map Library. Remove this entry or add the file back.",
+                                );
+                                pill(ui, "Missing", DANGER, alpha(DANGER, 26));
+                            }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if ui
                                     .add(IconBtn::ghost(Icon::Trash).size(26.0).icon_scale(0.45))
@@ -976,6 +984,16 @@ impl WadlockApp {
         let map_entries = library::map_library_entries(&self.state);
         let playlists = self.state.map_playlists.clone();
         let selected_playlist = profile.launch.map_playlist_id.clone();
+        let playlist_missing_count = |playlist: &MapPlaylist| {
+            playlist
+                .entries
+                .iter()
+                .filter(|entry| {
+                    !entry.path.is_file()
+                        || !map_entries.iter().any(|known| known.path == entry.path)
+                })
+                .count()
+        };
         let mut apply_playlist: Option<Option<String>> = None;
         let mut loadout_action: Option<LoadoutAction> = None;
         let mut set_start: Option<String> = None;
@@ -1077,11 +1095,17 @@ impl WadlockApp {
                                 for playlist in &playlists {
                                     let selected =
                                         selected_playlist.as_deref() == Some(playlist.id.as_str());
+                                    let missing = playlist_missing_count(playlist);
+                                    let missing_text = if missing > 0 {
+                                        format!(" · {missing} missing")
+                                    } else {
+                                        String::new()
+                                    };
                                     if ui
                                         .selectable_label(
                                             selected,
                                             format!(
-                                                "{}  ({} map{})",
+                                                "{}  ({} map{}{missing_text})",
                                                 playlist.name,
                                                 playlist.entries.len(),
                                                 if playlist.entries.len() == 1 { "" } else { "s" }
@@ -1153,6 +1177,23 @@ impl WadlockApp {
                             )
                             .wrap(),
                         );
+                        let missing = playlist_missing_count(playlist);
+                        if missing > 0 {
+                            ui.add(
+                                Label::new(
+                                    RichText::new(format!(
+                                        "{} playlist map file{} {} missing or no longer in the Map Library. Remove or re-add {} in the Map Library before applying.",
+                                        missing,
+                                        if missing == 1 { "" } else { "s" },
+                                        if missing == 1 { "is" } else { "are" },
+                                        if missing == 1 { "it" } else { "them" },
+                                    ))
+                                    .font(theme::body(12.0))
+                                    .color(WARNING),
+                                )
+                                .wrap(),
+                            );
+                        }
                     }
                 }
                 row_divider(ui);
