@@ -27,7 +27,8 @@ use wadlock_core::launch;
 use wadlock_core::library;
 use wadlock_core::mod_options::{self, ModOptionSource};
 use wadlock_core::model::{
-    AppState, EngineKind, Iwad, IwadSource, LibrarySort, ModEntry, Profile, ProfileSource,
+    AppState, EngineConfig, EngineKind, Iwad, IwadSource, LibrarySort, ModEntry, Profile,
+    ProfileSource,
 };
 use wadlock_core::paths::AppPaths;
 use wadlock_core::saves;
@@ -384,10 +385,27 @@ impl EngineStatus {
     pub fn ready(&self) -> bool {
         self.resolved.is_ok()
     }
+
+    /// Placeholder shown until the background engine probe finishes.
+    fn checking() -> Self {
+        Self {
+            resolved: Err("Checking installed engines…".into()),
+            flatpak_version: None,
+            flatpak_bin: false,
+            flatpak_user_installed: false,
+            system_engine: None,
+            appimage_ok: false,
+            windows_ok: false,
+            summary: "Checking engine…".into(),
+        }
+    }
 }
 
 pub fn probe_engine(state: &AppState) -> EngineStatus {
-    let cfg = &state.engine;
+    probe_engine_config(&state.engine)
+}
+
+fn probe_engine_config(cfg: &EngineConfig) -> EngineStatus {
     let flatpak_bin = engine::flatpak_binary_available();
     let flatpak_version = if flatpak_bin {
         engine::flatpak_version(&cfg.flatpak_id)
@@ -522,6 +540,8 @@ pub struct WadlockApp {
     pub view: View,
     pub images: ImageCache,
     pub engine: EngineStatus,
+    pub engine_probing: bool,
+    engine_probe: Option<mpsc::Receiver<EngineStatus>>,
     pub freedoom: Vec<FreedoomWad>,
     pub freedoom_refreshed: bool,
     pub freedoom_error: Option<String>,
@@ -561,13 +581,14 @@ impl WadlockApp {
     ) -> Self {
         theme::install(&cc.egui_ctx);
         let state = loaded.state;
-        let engine = probe_engine(&state);
         let mut app = Self {
             paths,
             state,
             view: View::Library,
             images: ImageCache::new(),
-            engine,
+            engine: EngineStatus::checking(),
+            engine_probing: true,
+            engine_probe: None,
             freedoom: download::bundled_freedoom_catalog(),
             freedoom_refreshed: false,
             freedoom_error: None,
@@ -608,6 +629,7 @@ impl WadlockApp {
             app.dirty();
         }
         app.sync_runtime_changes();
+        app.start_engine_probe();
         app
     }
 
@@ -741,7 +763,50 @@ impl WadlockApp {
     }
 
     pub(crate) fn refresh_engine(&mut self) {
+        self.engine_probe = None;
+        self.engine_probing = false;
         self.engine = probe_engine(&self.state);
+    }
+
+    /// Kick off the initial engine filesystem/Flatpak probe off the UI thread
+    /// so launching the GUI is never blocked by `flatpak info` subprocesses.
+    fn start_engine_probe(&mut self) {
+        let cfg = self.state.engine.clone();
+        let (tx, rx) = mpsc::channel::<EngineStatus>();
+        let ctx = self.ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("wadlock-engine-probe".into())
+            .spawn(move || {
+                let status = probe_engine_config(&cfg);
+                let _ = tx.send(status);
+                ctx.request_repaint();
+            });
+        if spawned.is_ok() {
+            self.engine_probe = Some(rx);
+            self.engine_probing = true;
+        } else {
+            self.engine_probing = false;
+            self.engine = probe_engine(&self.state);
+        }
+    }
+
+    fn poll_engine_probe(&mut self) {
+        let Some(rx) = self.engine_probe.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(status) => {
+                self.engine = status;
+                self.engine_probe = None;
+                self.engine_probing = false;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.engine_probe = None;
+                self.engine_probing = false;
+                self.engine = probe_engine(&self.state);
+            }
+        }
     }
 
     pub(crate) fn toast(&mut self, kind: ToastKind, text: impl Into<String>) {
@@ -4181,7 +4246,13 @@ impl WadlockApp {
             ui.add_space(8.0);
 
             let ready = self.engine.ready();
-            let dot_color = if ready { SUCCESS } else { WARNING };
+            let dot_color = if self.engine_probing {
+                TEXT_FAINT
+            } else if ready {
+                SUCCESS
+            } else {
+                WARNING
+            };
             let summary = util::truncate_chars(&self.engine.summary, 24);
             let (rect, resp) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
@@ -4211,7 +4282,11 @@ impl WadlockApp {
                 Align2::LEFT_TOP,
                 summary,
                 theme::medium(13.5),
-                if ready { TEXT } else { TEXT_MUTED },
+                if ready && !self.engine_probing {
+                    TEXT
+                } else {
+                    TEXT_MUTED
+                },
             );
             paint_icon(
                 painter,
@@ -4996,6 +5071,7 @@ impl eframe::App for WadlockApp {
             self.ui.options.keymap_capture_gamepad = None;
             self.gamepad.set_active(false);
         }
+        self.poll_engine_probe();
         self.poll_dialog();
         self.poll_report();
         self.poll_job();

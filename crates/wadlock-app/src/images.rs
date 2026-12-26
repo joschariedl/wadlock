@@ -10,8 +10,10 @@
 //! policy; explicit profile invalidation handles in-app artwork changes while a
 //! short revalidation interval avoids a metadata syscall on every frame.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{
@@ -77,7 +79,35 @@ struct Slot {
     texture: TextureHandle,
 }
 
-#[derive(Default)]
+struct ImageJob {
+    key: CacheKey,
+    path: PathBuf,
+    max_width: u32,
+    name_prefix: &'static str,
+    modified: Option<SystemTime>,
+    len: u64,
+    transform: Box<dyn FnOnce(RgbaImage) -> RgbaImage + Send>,
+    ctx: egui::Context,
+}
+
+struct DecodedImage {
+    key: CacheKey,
+    name_prefix: &'static str,
+    modified: Option<SystemTime>,
+    len: u64,
+    image: Option<RgbaImage>,
+}
+
+struct FailedImage {
+    modified: Option<SystemTime>,
+    len: u64,
+}
+
+/// LRU texture cache with a dedicated background decode/transform worker.
+/// Cache misses return the caller's placeholder immediately and enqueue the
+/// PNG decode + blur/scrim work off the UI thread; when the result is ready
+/// the worker wakes egui (`request_repaint`) and the next frame uploads and
+/// displays the texture.
 pub struct ImageCache {
     slots: HashMap<CacheKey, Slot>,
     total_bytes: u64,
@@ -85,11 +115,50 @@ pub struct ImageCache {
     banner_placeholders: HashMap<String, TextureHandle>,
     background_placeholders: HashMap<String, TextureHandle>,
     icon_placeholders: HashMap<String, TextureHandle>,
+    worker: Option<Sender<ImageJob>>,
+    done: Receiver<DecodedImage>,
+    pending: HashSet<CacheKey>,
+    failed: HashMap<CacheKey, FailedImage>,
+}
+
+impl Default for ImageCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ImageCache {
     pub fn new() -> Self {
-        Self::default()
+        let (job_tx, job_rx) = mpsc::channel::<ImageJob>();
+        let (done_tx, done_rx) = mpsc::channel::<DecodedImage>();
+        let spawned = thread::Builder::new()
+            .name("wadlock-image".into())
+            .spawn(move || {
+                while let Ok(job) = job_rx.recv() {
+                    let image = decode(&job.path, job.max_width).map(|rgba| (job.transform)(rgba));
+                    let _ = done_tx.send(DecodedImage {
+                        key: job.key,
+                        name_prefix: job.name_prefix,
+                        modified: job.modified,
+                        len: job.len,
+                        image,
+                    });
+                    job.ctx.request_repaint();
+                }
+            });
+        let worker = if spawned.is_ok() { Some(job_tx) } else { None };
+        Self {
+            slots: HashMap::new(),
+            total_bytes: 0,
+            tick: 0,
+            banner_placeholders: HashMap::new(),
+            background_placeholders: HashMap::new(),
+            icon_placeholders: HashMap::new(),
+            worker,
+            done: done_rx,
+            pending: HashSet::new(),
+            failed: HashMap::new(),
+        }
     }
 
     /// Banner texture for a profile/IWAD. `scrim` in `0.0..=1.0` bakes in a
@@ -231,6 +300,10 @@ impl ImageCache {
                 self.total_bytes = self.total_bytes.saturating_sub(slot.bytes);
             }
         }
+        self.pending
+            .retain(|key| !path_matches_profile(key.path(), &prefix, &choice_dir));
+        self.failed
+            .retain(|key, _| !path_matches_profile(key.path(), &prefix, &choice_dir));
         self.banner_placeholders.remove(profile_id);
         self.background_placeholders.remove(profile_id);
         self.icon_placeholders.remove(profile_id);
@@ -278,7 +351,7 @@ impl ImageCache {
         } else {
             (ICON_MAX, "icon")
         };
-        self.load_texture(ctx, key, path, max_width, name_prefix, |mut rgba| {
+        self.load_texture(ctx, key, path, max_width, name_prefix, move |mut rgba| {
             if banner && scrim_q > 0 {
                 apply_scrim(&mut rgba, scrim_q as f32 / 255.0);
             }
@@ -292,9 +365,10 @@ impl ImageCache {
         key: CacheKey,
         path: &Path,
         max_width: u32,
-        name_prefix: &str,
-        transform: impl FnOnce(RgbaImage) -> RgbaImage,
+        name_prefix: &'static str,
+        transform: impl FnOnce(RgbaImage) -> RgbaImage + Send + 'static,
     ) -> Option<TextureHandle> {
+        self.ingest_completed(ctx);
         let now = Instant::now();
         if let Some(slot) = self.slots.get(&key)
             && now.duration_since(slot.checked_at) < REVALIDATE_AFTER
@@ -326,28 +400,106 @@ impl ImageCache {
             slot.last_used = tick;
             return Some(slot.texture.clone());
         }
+        if let Some(failed) = self.failed.get(&key) {
+            if failed.len == len && failed.modified == modified {
+                return None;
+            }
+            self.failed.remove(&key);
+        }
+        if self.pending.contains(&key) {
+            return None;
+        }
 
+        if let Some(worker) = self.worker.as_ref() {
+            let job = ImageJob {
+                key: key.clone(),
+                path: path.to_path_buf(),
+                max_width,
+                name_prefix,
+                modified,
+                len,
+                transform: Box::new(transform),
+                ctx: ctx.clone(),
+            };
+            if worker.send(job).is_ok() {
+                self.pending.insert(key);
+                return None;
+            }
+            self.failed.insert(key, FailedImage { modified, len });
+            return None;
+        }
+
+        // Fallback when the worker thread could not be started.
         let decoded = decode(path, max_width)?;
         let transformed = transform(decoded);
+        Some(self.store_texture(ctx, key, name_prefix, modified, len, transformed))
+    }
+
+    fn ingest_completed(&mut self, ctx: &egui::Context) {
+        while let Ok(done) = self.done.try_recv() {
+            if !self.pending.remove(&done.key) {
+                // Invalidated while the worker was decoding: drop the stale result.
+                continue;
+            }
+            let still_same = std::fs::metadata(done.key.path()).ok().is_some_and(|meta| {
+                meta.is_file() && meta.len() == done.len && meta.modified().ok() == done.modified
+            });
+            if !still_same {
+                continue;
+            }
+            match done.image {
+                Some(image) => {
+                    self.failed.remove(&done.key);
+                    let _ = self.store_texture(
+                        ctx,
+                        done.key,
+                        done.name_prefix,
+                        done.modified,
+                        done.len,
+                        image,
+                    );
+                }
+                None => {
+                    self.failed.insert(
+                        done.key,
+                        FailedImage {
+                            modified: done.modified,
+                            len: done.len,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    fn store_texture(
+        &mut self,
+        ctx: &egui::Context,
+        key: CacheKey,
+        name_prefix: &'static str,
+        modified: Option<SystemTime>,
+        len: u64,
+        transformed: RgbaImage,
+    ) -> TextureHandle {
         let bytes = u64::from(transformed.width())
             .saturating_mul(u64::from(transformed.height()))
             .saturating_mul(4);
         let tick = self.tick + 1;
         self.tick = tick;
-        let name = format!("{name_prefix}:{}:{tick}", path.display());
+        let name = format!("{name_prefix}:{}:{tick}", key.path().display());
         let texture = ctx.load_texture(name, color_image(transformed), SMOOTH_TEXTURE);
         self.insert_slot(
             key,
             Slot {
                 modified,
                 len,
-                checked_at: now,
+                checked_at: Instant::now(),
                 last_used: tick,
                 bytes,
                 texture: texture.clone(),
             },
         );
-        Some(texture)
+        texture
     }
 
     fn insert_slot(&mut self, key: CacheKey, slot: Slot) {
@@ -476,6 +628,26 @@ mod tests {
         assert!(blurred.pixels().all(|pixel| pixel.0[3] == 255));
         // The sharp checkerboard must actually be softened.
         assert!(blurred.get_pixel(80, 45).0[0] > 40 && blurred.get_pixel(80, 45).0[0] < 230);
+    }
+
+    #[test]
+    fn image_cache_decodes_in_background() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("icon.png");
+        let image = RgbaImage::from_pixel(64, 64, image::Rgba([10, 20, 30, 255]));
+        DynamicImage::ImageRgba8(image).save(&path).unwrap();
+        let ctx = egui::Context::default();
+        let mut cache = ImageCache::new();
+        let placeholder_id = cache.icon(&ctx, Some(&path), "seed").id();
+        let mut loaded = false;
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(10));
+            if cache.icon(&ctx, Some(&path), "seed").id() != placeholder_id {
+                loaded = true;
+                break;
+            }
+        }
+        assert!(loaded, "background image decode should complete");
     }
 
     #[test]

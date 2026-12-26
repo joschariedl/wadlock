@@ -106,13 +106,29 @@ impl WadlockApp {
     }
 
     fn active_engine_card(&mut self, ui: &mut Ui) {
-        let ready = self.engine.ready();
-        let color = if ready { SUCCESS } else { WARNING };
+        let probing = self.engine_probing;
+        let ready = self.engine.ready() && !probing;
+        let color = if probing {
+            TEXT_MUTED
+        } else if ready {
+            SUCCESS
+        } else {
+            WARNING
+        };
         let strategy = self.state.engine.kind.label();
         let resolved = self.engine.resolved.clone();
         egui::Frame::new()
             .fill(CARD)
-            .stroke(Stroke::new(1.3, if ready { alpha(SUCCESS, 70) } else { alpha(WARNING, 70) }))
+            .stroke(Stroke::new(
+                1.3,
+                if ready {
+                    alpha(SUCCESS, 70)
+                } else if probing {
+                    alpha(BORDER_STRONG, 140)
+                } else {
+                    alpha(WARNING, 70)
+                },
+            ))
             .corner_radius(CornerRadius::same(16))
             .inner_margin(Margin::same(16))
             .show(ui, |ui| {
@@ -123,7 +139,13 @@ impl WadlockApp {
                     paint_icon(
                         ui.painter(),
                         egui::Rect::from_center_size(rect.center(), Vec2::splat(21.0)),
-                        if ready { Icon::Check } else { Icon::Warning },
+                        if probing {
+                            Icon::Engine
+                        } else if ready {
+                            Icon::Check
+                        } else {
+                            Icon::Warning
+                        },
                         color,
                     );
                     ui.add_space(4.0);
@@ -161,15 +183,24 @@ impl WadlockApp {
                                 }
                                 Err(err) => {
                                     ui.label(
-                                        RichText::new("No usable UZDoom engine yet")
-                                            .font(theme::semibold(17.0))
-                                            .color(TEXT),
+                                        RichText::new(if probing {
+                                            "Checking installed engines…"
+                                        } else {
+                                            "No usable UZDoom engine yet"
+                                        })
+                                        .font(theme::semibold(17.0))
+                                        .color(TEXT),
                                     );
                                     ui.add(
                                         Label::new(
-                                            RichText::new(err)
-                                                .font(theme::body(12.5))
-                                                .color(TEXT_MUTED),
+                                            RichText::new(if probing {
+                                                "Looking for Flatpak, AppImage and system UZDoom…"
+                                                    .to_string()
+                                            } else {
+                                                err.clone()
+                                            })
+                                            .font(theme::body(12.5))
+                                            .color(TEXT_MUTED),
                                         )
                                         .wrap(),
                                     );
@@ -178,7 +209,17 @@ impl WadlockApp {
                         },
                     );
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                        status_badge(ui, if ready { "Ready" } else { "Not set up" }, color);
+                        status_badge(
+                            ui,
+                            if probing {
+                                "Checking"
+                            } else if ready {
+                                "Ready"
+                            } else {
+                                "Not set up"
+                            },
+                            color,
+                        );
                     });
                 });
             });

@@ -320,7 +320,8 @@ impl WadlockApp {
         ui.add_space(10.0);
 
         // Current status strip.
-        let ready = self.engine.ready();
+        let probing = self.engine_probing;
+        let ready = self.engine.ready() && !probing;
         let resolved = self.engine.resolved.clone();
         let color = if ready { SUCCESS } else { TEXT_FAINT };
         Frame::new()
@@ -342,7 +343,9 @@ impl WadlockApp {
                     ui.add_space(2.0);
                     ui.vertical(|ui| {
                         ui.label(
-                            RichText::new(if ready {
+                            RichText::new(if probing {
+                                "Checking installed engines…"
+                            } else if ready {
                                 "UZDoom is ready to play"
                             } else {
                                 "No engine selected yet"
@@ -360,9 +363,11 @@ impl WadlockApp {
                             }
                             Err(_) => {
                                 ui.label(
-                                    RichText::new(
-                                        "Pick an option below. Installing can take a few minutes on a slow connection.",
-                                    )
+                                    RichText::new(if probing {
+                                        "Looking for Flatpak, AppImage and system UZDoom…"
+                                    } else {
+                                        "Pick an option below. Installing can take a few minutes on a slow connection."
+                                    })
                                     .font(theme::body(12.5))
                                     .color(TEXT_MUTED),
                                 );
@@ -372,7 +377,13 @@ impl WadlockApp {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         status_badge(
                             ui,
-                            if ready { "Ready" } else { "Not set up" },
+                            if probing {
+                                "Checking"
+                            } else if ready {
+                                "Ready"
+                            } else {
+                                "Not set up"
+                            },
                             if ready { SUCCESS } else { TEXT_FAINT },
                         );
                     });

@@ -159,7 +159,7 @@ impl WadlockApp {
             });
 
             // Engine reminder when profiles exist but no engine resolves.
-            if !filtering && !self.engine.ready() {
+            if !filtering && !self.engine.ready() && !self.engine_probing {
                 let detail = match &self.engine.resolved {
                     Err(err) => err.clone(),
                     Ok(_) => String::new(),

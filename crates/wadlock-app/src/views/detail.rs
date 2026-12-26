@@ -391,8 +391,6 @@ impl WadlockApp {
         report: &CompatibilityReport,
         pending: bool,
     ) {
-        let profile = profile.clone();
-        let report = report.clone();
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
             let avail = ui.available_width();
@@ -401,13 +399,13 @@ impl WadlockApp {
             ui.allocate_ui_with_layout(vec2(left_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(left_w);
                 self.loadout_details_card(ui);
-                self.loadout_iwad_card(ui, &profile);
-                self.loadout_mods_card(ui, &profile, &report, pending);
-                self.loadout_lump_inspector_card(ui, &profile, pending);
+                self.loadout_iwad_card(ui, profile);
+                self.loadout_mods_card(ui, profile, report, pending);
+                self.loadout_lump_inspector_card(ui, profile, pending);
             });
             ui.allocate_ui_with_layout(vec2(right_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(right_w);
-                self.readiness_card(ui, &report, pending);
+                self.readiness_card(ui, report, pending);
                 self.loadout_engine_card(ui);
             });
         });
@@ -1503,6 +1501,7 @@ impl WadlockApp {
 
     fn loadout_engine_card(&mut self, ui: &mut Ui) {
         let mut open_engine = false;
+        let probing = self.engine_probing;
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
@@ -1511,52 +1510,73 @@ impl WadlockApp {
                     .color(TEXT),
             );
             ui.add_space(6.0);
-            match &self.engine.resolved {
-                Ok(eng) => {
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                        status_dot(ui.painter(), r.center(), SUCCESS);
-                        ui.label(
-                            RichText::new("UZDoom is ready")
-                                .font(theme::semibold(14.5))
-                                .color(TEXT),
-                        );
-                    });
-                    ui.add_space(3.0);
-                    ui.add(
-                        Label::new(
-                            RichText::new(&eng.description)
-                                .font(theme::body(12.5))
-                                .color(TEXT_FAINT),
-                        )
-                        .wrap(),
+            if probing {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                    status_dot(ui.painter(), r.center(), TEXT_FAINT);
+                    ui.label(
+                        RichText::new("Checking installed engines…")
+                            .font(theme::semibold(14.5))
+                            .color(TEXT),
                     );
-                    ui.add_space(8.0);
-                    if ui
-                        .add(
-                            Btn::new("Engine & IWADs")
-                                .icon(Icon::ArrowRight)
-                                .small()
-                                .height(30.0),
-                        )
-                        .clicked()
-                    {
-                        open_engine = true;
+                });
+                ui.add_space(3.0);
+                ui.add(
+                    Label::new(
+                        RichText::new("Looking for Flatpak, AppImage and system UZDoom…")
+                            .font(theme::body(12.5))
+                            .color(TEXT_FAINT),
+                    )
+                    .wrap(),
+                );
+            } else {
+                match &self.engine.resolved {
+                    Ok(eng) => {
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                            status_dot(ui.painter(), r.center(), SUCCESS);
+                            ui.label(
+                                RichText::new("UZDoom is ready")
+                                    .font(theme::semibold(14.5))
+                                    .color(TEXT),
+                            );
+                        });
+                        ui.add_space(3.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(&eng.description)
+                                    .font(theme::body(12.5))
+                                    .color(TEXT_FAINT),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(8.0);
+                        if ui
+                            .add(
+                                Btn::new("Engine & IWADs")
+                                    .icon(Icon::ArrowRight)
+                                    .small()
+                                    .height(30.0),
+                            )
+                            .clicked()
+                        {
+                            open_engine = true;
+                        }
                     }
-                }
-                Err(err) => {
-                    callout(ui, WARNING, Icon::Warning, "No engine available", err);
-                    ui.add_space(8.0);
-                    if ui
-                        .add(
-                            Btn::new("Set up engine")
-                                .icon(Icon::ArrowRight)
-                                .small()
-                                .height(30.0),
-                        )
-                        .clicked()
-                    {
-                        open_engine = true;
+                    Err(err) => {
+                        callout(ui, WARNING, Icon::Warning, "No engine available", err);
+                        ui.add_space(8.0);
+                        if ui
+                            .add(
+                                Btn::new("Set up engine")
+                                    .icon(Icon::ArrowRight)
+                                    .small()
+                                    .height(30.0),
+                            )
+                            .clicked()
+                        {
+                            open_engine = true;
+                        }
                     }
                 }
             }
@@ -1569,8 +1589,6 @@ impl WadlockApp {
     // ── Launch & desktop tab ───────────────────────────────────────────────
 
     fn detail_launch(&mut self, ui: &mut Ui, profile: &Profile, report: &CompatibilityReport) {
-        let profile = profile.clone();
-        let report = report.clone();
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
             let avail = ui.available_width();
@@ -1578,13 +1596,13 @@ impl WadlockApp {
             let right_w = (avail - 16.0 - left_w).max(260.0);
             ui.allocate_ui_with_layout(vec2(left_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(left_w);
-                self.launch_options_card(ui, &profile, &report);
-                self.config_card(ui, &profile);
+                self.launch_options_card(ui, profile, report);
+                self.config_card(ui, profile);
             });
             ui.allocate_ui_with_layout(vec2(right_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(right_w);
-                self.desktop_card(ui, &profile);
-                self.launch_tips_card(ui, &profile);
+                self.desktop_card(ui, profile);
+                self.launch_tips_card(ui, profile);
             });
         });
     }
@@ -1821,26 +1839,25 @@ impl WadlockApp {
     // ── Backup/Restore tab ─────────────────────────────────────────────────
 
     fn detail_backups(&mut self, ui: &mut Ui, profile: &Profile) {
-        let profile = profile.clone();
         self.backup_overview_card(ui);
         ui.add_space(14.0);
         let gap = 16.0;
         let avail = ui.available_width();
         if avail < 900.0 {
-            self.save_backup_card(ui, &profile);
+            self.save_backup_card(ui, profile);
             ui.add_space(14.0);
-            self.profile_actions_card(ui, &profile);
+            self.profile_actions_card(ui, profile);
         } else {
             let col_w = ((avail - gap) / 2.0).floor();
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
                     ui.set_width(col_w);
-                    self.save_backup_card(ui, &profile);
+                    self.save_backup_card(ui, profile);
                 });
                 ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
                     ui.set_width(col_w);
-                    self.profile_actions_card(ui, &profile);
+                    self.profile_actions_card(ui, profile);
                 });
             });
         }
@@ -2589,7 +2606,6 @@ impl WadlockApp {
 
     fn detail_artwork(&mut self, ui: &mut Ui, profile: &Profile) {
         let ctx = ui.ctx().clone();
-        let profile = profile.clone();
         let banner_tex = self
             .images
             .banner(&ctx, profile.banner.as_deref(), &profile.id, 0.0);
@@ -2823,7 +2839,7 @@ impl WadlockApp {
                     );
                 });
                 ui.add_space(16.0);
-                choose_extracted_banner = self.banner_choices_card(ui, &profile);
+                choose_extracted_banner = self.banner_choices_card(ui, profile);
             });
         });
 
