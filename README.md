@@ -41,28 +41,28 @@ WADlock is available as **prebuilt release zips** and as **source builds**. The 
 
 ### Download a release (beta)
 
-The first release is **`0.1.0-beta.1` — an early beta that will have bugs**. There is no final or stable release yet; the GitHub Release is marked as a prerelease with this warning.
+The latest release is **`0.1.0-beta.2` — an early beta that will have bugs**. There is no final or stable release yet; the GitHub Release is marked as a prerelease with this warning.
 
 Download the zips (and their `.sha256` checksum files) from the repository's [GitHub Releases page](../../releases):
 
-- `wadlock-0.1.0-beta.1-linux-x86_64.zip`
-- `wadlock-0.1.0-beta.1-windows-x86_64.zip`
+- `wadlock-0.1.0-beta.2-linux-x86_64.zip`
+- `wadlock-0.1.0-beta.2-windows-x86_64.zip`
 
 Each zip contains the prebuilt binary, the installer script, icons, branding notice, README and LICENSE. The installers work entirely offline — they never download anything.
 
 **Linux:**
 
 ```bash
-unzip wadlock-0.1.0-beta.1-linux-x86_64.zip
-cd wadlock-0.1.0-beta.1-linux-x86_64
+unzip wadlock-0.1.0-beta.2-linux-x86_64.zip
+cd wadlock-0.1.0-beta.2-linux-x86_64
 ./install.sh
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-Expand-Archive .\wadlock-0.1.0-beta.1-windows-x86_64.zip -DestinationPath .
-cd .\wadlock-0.1.0-beta.1-windows-x86_64
+Expand-Archive .\wadlock-0.1.0-beta.2-windows-x86_64.zip -DestinationPath .
+cd .\wadlock-0.1.0-beta.2-windows-x86_64
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
@@ -141,7 +141,7 @@ On first run, the setup wizard can install an engine, install Freedoom and creat
 | State and global config | `~/.config/wadlock/` |
 | Profiles, downloaded IWADs, engines, artwork, logs | `~/.local/share/wadlock/` |
 | Download cache | `~/.cache/wadlock/` |
-| Profile shortcuts | `~/.local/share/applications/wadlock-*.desktop` (Linux) · `%APPDATA%\Microsoft\Windows\Start Menu\Programs\WADlock\wadlock-*.lnk` plus an optional Desktop `wadlock-*.lnk` and a generated `profile-*-shortcut.ico` in WADlock's artwork folder (Windows) |
+| Profile shortcuts | `~/.local/share/applications/wadlock-*.desktop` (Linux) · `%APPDATA%\Microsoft\Windows\Start Menu\Programs\WADlock\<Profile Title>.lnk` plus an optional Desktop `<Profile Title>.lnk` and a generated `profile-*-shortcut.ico` in WADlock's artwork folder (Windows) |
 | Installed app files | Linux: `~/.local/bin/wadlock` + XDG data dirs · Windows: `%LOCALAPPDATA%\Programs\WADlock` + Start Menu `WADlock\WADlock.lnk` |
 
 `state.json` is written atomically with mode `0600` on Unix. A corrupt file is backed up beside it, and a library from a newer WADlock version is refused instead of overwritten.
@@ -175,7 +175,8 @@ cargo test --workspace --locked
 On Windows:
 
 - **Engine:** **Engine & IWADs** (and the first-run wizard) can download the official UZDoom Windows x86_64 zip from GitHub, verify GitHub's published SHA-256 digest and extract it safely into `%LOCALAPPDATA%\wadlock\engines\UZDoom-<version>-windows-x86_64`. Extraction is bounded and rejects traversal/absolute/drive paths, symlinks, encrypted entries, duplicates and oversized archives; the extracted `uzdoom.exe` becomes the selected engine (`Auto` or **Windows build**) and can be updated or uninstalled from its card. An existing `uzdoom.exe` also works through **System UZDoom**.
-- **Shortcuts:** the profile **Launch & desktop** tab creates a Start Menu shortcut in **Start Menu → Programs → WADlock** as a Shell `.lnk` (`wadlock-<slug>-<id8>.lnk`) that runs `wadlock.exe --launch <profile-id>`. The profile icon is converted into a multi-size `.ico` (16–256 px) under WADlock's artwork, and the **Also add a shortcut on my Desktop** toggle additionally places the same `.lnk` on the user's Desktop (including OneDrive-redirected Desktops). Update/Remove work for both locations. Shortcuts are written through the Windows Shell COM API, never through PowerShell or a shell command line.
+- **No console window:** release builds are linked as Windows GUI binaries, so opening the app or a profile shortcut shows only the WADlock window — no Command Prompt window appears alongside it.
+- **Shortcuts:** the profile **Launch & desktop** tab creates a Start Menu shortcut in **Start Menu → Programs → WADlock** as a Shell `.lnk` named after the profile title 1:1 (for example `Project Brutality.lnk`, preserving capitalization) that runs `wadlock.exe --launch <profile-id>`. The profile icon is converted into a multi-size `.ico` (16–256 px) under WADlock's artwork, and the **Also add a shortcut on my Desktop** toggle additionally places the same `.lnk` on the user's Desktop (including OneDrive-redirected Desktops). Update/Remove work for both locations. Shortcuts are written through the Windows Shell COM API, never through PowerShell or a shell command line.
 - **Key bindings:** keycap labels follow the active Windows keyboard layout (Win32 `GetKeyboardLayout`/`MapVirtualKeyExW`/`ToUnicodeEx`) just like XKB on Linux, so German/French/etc. symbol keys display their printed legends while UZDoom key ids and capture stay physical.
 
 `wadlock-core` keeps OS-specific behaviour behind a small platform boundary (`platform::{paths, engine, desktop, launch, util}`): Windows uses `%APPDATA%`/`%LOCALAPPDATA%` for data, the Windows shell (`ShellExecuteW`) for opening folders and links, and `OpenProcess` for stale single-instance lock recovery. Flatpak/AppImage engine strategies, the Wayland window fix and `.desktop` entries are Linux-only and either compile to no-ops or report a clear unsupported error on Windows. `install.sh` is Linux-only; `install.ps1` is Windows-only.
