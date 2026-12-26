@@ -127,7 +127,7 @@ jobs:
           (cd dist && sha256sum "${name}.zip" > "${name}.zip.sha256")
 
       - name: Upload Linux artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: wadlock-linux-x86_64
           path: |
@@ -211,7 +211,7 @@ jobs:
           if (Test-Path -LiteralPath $shortcut) { throw "uninstall left the shortcut behind" }
 
       - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: wadlock-windows-x86_64
           path: |
@@ -227,7 +227,7 @@ jobs:
         uses: actions/checkout@v5
 
       - name: Download packaged zips
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: dist
           pattern: wadlock-*
