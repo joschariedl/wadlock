@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # WADlock installer / uninstaller.
 #
-# WADlock's Linux build is source-only: no precompiled binaries are distributed
-# or downloaded. This script builds target/release/wadlock from a local source
-# checkout with Cargo (or reuses the local release build with --no-build), then
-# installs per-user by default:
+# Installs WADlock on Linux from a source checkout (building with Cargo) or
+# from an extracted release zip with a prebuilt wadlock binary next to this
+# script. Default per-user install:
 #   - the wadlock binary
 #   - an application-menu entry (wadlock.desktop)
 #   - 512px PNG + scalable SVG icons in the hicolor theme
@@ -34,17 +33,18 @@ usage() {
     cat <<'EOF'
 WADlock installer
 
-WADlock's Linux build is source-only: there are no precompiled release binaries.
-This script builds target/release/wadlock from this checkout with Cargo, then
-installs it with an application-menu entry, icons and the branding notice.
+Installs from a source checkout (built with Cargo), or from an extracted
+release folder containing the prebuilt wadlock binary next to this script.
+Installs an application-menu entry, icons and the branding notice.
 
 Usage:
   ./install.sh [OPTIONS]
   ./install.sh --uninstall [OPTIONS]
 
 Build:
-  --no-build              Reuse target/release/wadlock already built from this
-                          checkout (skips `cargo build --release --locked`)
+  --no-build              In a source checkout, reuse target/release/wadlock
+                          already built there (skips `cargo build --release --locked`).
+                          Release folders with a bundled wadlock always use it.
 
 Where to install:
   --user                  Per-user install (default): ~/.local/bin and
@@ -241,40 +241,55 @@ if [ "$UNINSTALL" -eq 1 ]; then
     exit 0
 fi
 
-# ── Source checkout & build ─────────────────────────────────────────────────
+# ── Source checkout / release bundle & build ────────────────────────────────
 
-is_source_tree() {
+has_assets() {
     [ -n "$SCRIPT_DIR" ] &&
-        [ -f "$SCRIPT_DIR/Cargo.toml" ] &&
-        [ -f "$SCRIPT_DIR/crates/wadlock-app/Cargo.toml" ] &&
         [ -f "$SCRIPT_DIR/assets/wadlock.svg" ] &&
         [ -f "$SCRIPT_DIR/assets/wadlock.png" ] &&
         [ -f "$SCRIPT_DIR/assets/BRANDING-NOTICE.md" ]
 }
 
-is_source_tree || die "Run this script from a WADlock source checkout. Clone it and build locally:
-    git clone ${SOURCE_URL}.git
-    cd wadlock
-    ./install.sh"
+is_source_tree() {
+    has_assets &&
+        [ -f "$SCRIPT_DIR/Cargo.toml" ] &&
+        [ -f "$SCRIPT_DIR/crates/wadlock-app/Cargo.toml" ]
+}
+
+is_release_bundle() {
+    has_assets &&
+        [ -f "$SCRIPT_DIR/$BIN_NAME" ] &&
+        [ -x "$SCRIPT_DIR/$BIN_NAME" ]
+}
 
 if ! command -v install >/dev/null 2>&1; then
     die "The 'install' command (GNU coreutils) is required."
 fi
 
-BINARY_SRC="$SCRIPT_DIR/target/release/wadlock"
-if [ "$NO_BUILD" -eq 1 ]; then
-    [ -x "$BINARY_SRC" ] || die "--no-build was given but $BINARY_SRC does not exist. Run ./install.sh without --no-build first."
-else
-    command -v cargo >/dev/null 2>&1 || die "cargo was not found. Install Rust 1.95 or newer from https://rustup.rs, then run ./install.sh again."
-    if ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists libudev 2>/dev/null; then
-        die "Controller support needs pkg-config and the libudev development files.
+if is_source_tree; then
+    BINARY_SRC="$SCRIPT_DIR/target/release/wadlock"
+    if [ "$NO_BUILD" -eq 1 ]; then
+        [ -x "$BINARY_SRC" ] || die "--no-build was given but $BINARY_SRC does not exist. Run ./install.sh without --no-build first."
+    else
+        command -v cargo >/dev/null 2>&1 || die "cargo was not found. Install Rust 1.95 or newer from https://rustup.rs, then run ./install.sh again."
+        if ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists libudev 2>/dev/null; then
+            die "Controller support needs pkg-config and the libudev development files.
     Debian/Ubuntu: sudo apt install pkg-config libudev-dev
     Fedora: sudo dnf install pkgconf-pkg-config systemd-devel
     Arch: sudo pacman -S pkgconf systemd-libs"
+        fi
+        info "Building WADlock in release mode from $SCRIPT_DIR ..."
+        (cd "$SCRIPT_DIR" && cargo build --release --locked)
+        [ -x "$BINARY_SRC" ] || die "The build finished but $BINARY_SRC was not produced."
     fi
-    info "Building WADlock in release mode from $SCRIPT_DIR ..."
-    (cd "$SCRIPT_DIR" && cargo build --release --locked)
-    [ -x "$BINARY_SRC" ] || die "The build finished but $BINARY_SRC was not produced."
+elif is_release_bundle; then
+    BINARY_SRC="$SCRIPT_DIR/$BIN_NAME"
+    info "Using the bundled prebuilt wadlock binary in $SCRIPT_DIR."
+else
+    die "Run this script from a WADlock source checkout or an extracted release folder. Clone or download it from:
+    git clone ${SOURCE_URL}.git
+    cd wadlock
+    ./install.sh"
 fi
 
 VERSION_OUTPUT="$("$BINARY_SRC" --version 2>/dev/null || true)"

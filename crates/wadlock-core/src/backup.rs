@@ -77,6 +77,9 @@ pub struct ProfileBundle {
     pub launch: LaunchOptions,
     #[serde(default)]
     pub desktop_enabled: bool,
+    /// Also place a shortcut on the Desktop on Windows.
+    #[serde(default)]
+    pub desktop_folder: bool,
 }
 
 /// Display label for the scope recorded in a backup file.
@@ -321,6 +324,7 @@ pub fn create_profile_bundle(profile: &Profile) -> Result<ProfileBundle> {
         settings: profile.settings.clone(),
         launch: profile.launch.clone(),
         desktop_enabled: profile.desktop.enabled,
+        desktop_folder: profile.desktop.desktop_folder,
     });
     validate_profile_bundle(&bundle)?;
     Ok(bundle)
@@ -356,7 +360,13 @@ pub fn profile_bundle_summary(bundle: &ProfileBundle) -> String {
         launch_label,
         bundle.tags.len(),
         if bundle.tags.len() == 1 { "" } else { "s" },
-        if bundle.desktop_enabled { "on" } else { "off" }
+        if bundle.desktop_enabled && bundle.desktop_folder {
+            "on (Start Menu + Desktop)"
+        } else if bundle.desktop_enabled {
+            "on"
+        } else {
+            "off"
+        }
     )
 }
 
@@ -470,6 +480,7 @@ pub fn apply_profile_bundle(
     profile.launch = bundle.launch;
     profile.tags = bundle.tags;
     profile.desktop.enabled = bundle.desktop_enabled;
+    profile.desktop.desktop_folder = bundle.desktop_folder;
     profile.touch();
     Ok(profile.title.clone())
 }

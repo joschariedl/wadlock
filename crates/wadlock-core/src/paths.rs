@@ -23,6 +23,9 @@ pub struct AppPaths {
     /// Where profile shortcuts are installed: `$XDG_DATA_HOME/applications`
     /// on Linux, a WADlock-owned Start Menu folder on Windows.
     pub desktop_dir: PathBuf,
+    /// Optional second shortcut location on the user's Windows Desktop (an
+    /// isolated folder under `with_root` for tests/portable runs).
+    pub desktop_folder_dir: PathBuf,
 }
 
 impl AppPaths {
@@ -41,7 +44,14 @@ impl AppPaths {
         let data_dir = root.join("data");
         let cache_dir = root.join("cache");
         let desktop_dir = data_dir.join("desktop").join("applications");
-        Self::assemble(config_dir, data_dir, cache_dir, desktop_dir)
+        let desktop_folder_dir = data_dir.join("desktop-folder");
+        Self::assemble(
+            config_dir,
+            data_dir,
+            cache_dir,
+            desktop_dir,
+            desktop_folder_dir,
+        )
     }
 
     /// Build the full derived layout from the four top-level folders chosen by
@@ -51,6 +61,7 @@ impl AppPaths {
         data_dir: PathBuf,
         cache_dir: PathBuf,
         desktop_dir: PathBuf,
+        desktop_folder_dir: PathBuf,
     ) -> Self {
         Self {
             profiles_dir: data_dir.join("profiles"),
@@ -65,6 +76,7 @@ impl AppPaths {
             global_config: config_dir.join("uzdoom").join("global.ini"),
             log_file: data_dir.join("logs").join("wadlock.log"),
             desktop_dir,
+            desktop_folder_dir,
             config_dir,
             data_dir,
             cache_dir,

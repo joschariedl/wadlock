@@ -12,7 +12,10 @@ use anyhow::{Context, Result, bail};
 use crate::model::{APP_NAME, Profile};
 use crate::util::{slugify, valid_id};
 
-pub use crate::platform::desktop::{install_desktop, remove_desktop};
+pub use crate::platform::desktop::{
+    InstalledDesktopShortcuts, install_desktop, install_desktop_shortcuts, remove_desktop,
+    remove_desktop_folder_shortcut,
+};
 
 pub fn desktop_file_name(profile: &Profile) -> String {
     let slug = slugify(&profile.title);

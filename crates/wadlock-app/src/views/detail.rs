@@ -1954,15 +1954,30 @@ impl WadlockApp {
         let desktop_name = desktop::desktop_file_name(profile);
         let target_path = self.paths.desktop_dir.join(&desktop_name);
         let windows = cfg!(windows);
+        let desktop_folder = profile.desktop.desktop_folder;
+        let desktop_folder_file = profile.desktop.desktop_folder_file.clone();
+        let desktop_folder_exists = desktop_folder_file
+            .as_ref()
+            .is_some_and(|path| path.is_file());
+        let desktop_folder_target = self.paths.desktop_folder_dir.join(&desktop_name);
         let card_title = if windows {
             "Start Menu shortcut"
         } else {
             "Desktop shortcut"
         };
         let create_label = if windows {
-            "Create Start Menu shortcut"
+            if desktop_folder {
+                "Create shortcuts"
+            } else {
+                "Create Start Menu shortcut"
+            }
         } else {
             "Create desktop shortcut"
+        };
+        let update_hover = if windows && desktop_folder {
+            "Recreate the Start Menu and Desktop shortcuts after changing the title, icon or description"
+        } else {
+            "Recreate the entry after changing the title, icon or description"
         };
         let launch_command = if windows {
             format!("wadlock.exe --launch {}", profile.id)
@@ -1978,6 +1993,7 @@ impl WadlockApp {
         let mut create_clicked = false;
         let mut update_clicked = false;
         let mut remove_clicked = false;
+        let mut toggle_desktop_folder: Option<bool> = None;
 
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -2040,6 +2056,45 @@ impl WadlockApp {
                     });
                 });
             ui.add_space(10.0);
+            if windows {
+                ui.horizontal(|ui| {
+                    let toggle_w = 104.0;
+                    let text_w = (ui.available_width() - toggle_w).max(140.0);
+                    ui.allocate_ui_with_layout(
+                        vec2(text_w, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(text_w);
+                            ui.label(
+                                RichText::new("Also add a shortcut on my Desktop")
+                                    .font(theme::semibold(13.0))
+                                    .color(TEXT),
+                            );
+                            ui.add(
+                                Label::new(
+                                    RichText::new(
+                                        "Places the same .lnk directly on your Windows Desktop as well as in the Start Menu WADlock folder.",
+                                    )
+                                    .font(theme::body(11.5))
+                                    .color(TEXT_FAINT),
+                                )
+                                .wrap(),
+                            );
+                        },
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::toggle(ui, desktop_folder).clicked() {
+                            toggle_desktop_folder = Some(!desktop_folder);
+                        }
+                        ui.label(
+                            RichText::new(if desktop_folder { "On" } else { "Off" })
+                                .font(theme::medium(12.0))
+                                .color(if desktop_folder { SUCCESS } else { TEXT_FAINT }),
+                        );
+                    });
+                });
+                ui.add_space(10.0);
+            }
             let shown_file = if desktop_exists {
                 desktop_file.clone().unwrap_or_else(|| target_path.clone())
             } else {
@@ -2048,13 +2103,33 @@ impl WadlockApp {
             path_line(
                 ui,
                 if desktop_exists {
-                    if windows { "Shortcut file" } else { "Desktop file" }
+                    if windows { "Start Menu file" } else { "Desktop file" }
                 } else {
                     "Will be installed to"
                 },
                 &shown_file,
                 None,
             );
+            if windows && desktop_folder {
+                ui.add_space(4.0);
+                let shown_folder = if desktop_folder_exists {
+                    desktop_folder_file
+                        .clone()
+                        .unwrap_or_else(|| desktop_folder_target.clone())
+                } else {
+                    desktop_folder_target.clone()
+                };
+                path_line(
+                    ui,
+                    if desktop_folder_exists {
+                        "Desktop shortcut"
+                    } else {
+                        "Desktop target"
+                    },
+                    &shown_folder,
+                    None,
+                );
+            }
             ui.add_space(6.0);
             ui.label(
                 RichText::new("LAUNCH COMMAND")
@@ -2076,7 +2151,7 @@ impl WadlockApp {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     if ui
                         .add(Btn::new("Update shortcut").icon(Icon::Refresh).small().height(32.0))
-                        .on_hover_text("Recreate the entry after changing the title, icon or description")
+                        .on_hover_text(update_hover)
                         .clicked()
                     {
                         update_clicked = true;
@@ -2117,6 +2192,9 @@ impl WadlockApp {
             );
         });
 
+        if let Some(enabled) = toggle_desktop_folder {
+            self.set_desktop_folder_shortcut(&profile.id, enabled);
+        }
         if create_clicked || update_clicked {
             self.create_or_update_desktop(&profile.id);
         }

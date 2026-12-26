@@ -522,6 +522,11 @@ pub struct DesktopIntegration {
     pub desktop_file: Option<PathBuf>,
     #[serde(default)]
     pub icon_file: Option<PathBuf>,
+    /// Also place a shortcut on the user's Desktop (Windows).
+    #[serde(default)]
+    pub desktop_folder: bool,
+    #[serde(default)]
+    pub desktop_folder_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]

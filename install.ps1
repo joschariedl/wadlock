@@ -1,0 +1,322 @@
+#Requires -Version 5.1
+<#
+.SYNOPSIS
+WADlock installer / uninstaller for Windows.
+
+.DESCRIPTION
+Builds WADlock from a local source checkout with Cargo (or reuses a local
+release build with -NoBuild), or installs the bundled prebuilt wadlock.exe from
+a release zip. Installs per-user by default:
+  - wadlock.exe and its icons / branding notice
+  - a Start Menu shortcut under Programs\WADlock
+
+Your WADlock library, profiles, saves, artwork and settings are never touched
+by this script.
+#>
+[CmdletBinding()]
+param(
+    [switch]$NoBuild,
+    [switch]$NoShortcut,
+    [switch]$Uninstall,
+    [string]$Prefix = "",
+    [Alias("h")]
+    [switch]$Help
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+
+$BinName = "wadlock.exe"
+$SourceUrl = "https://github.com/joschariedl/wadlock"
+
+function Write-Info([string]$Message) {
+    Write-Host "==> $Message"
+}
+
+function Fail([string]$Message) {
+    [Console]::Error.WriteLine("error: $Message")
+    exit 1
+}
+
+function Show-Usage {
+@'
+WADlock installer for Windows
+
+Installs WADlock from a source checkout (built with Cargo) or from a release
+folder that contains a prebuilt wadlock.exe next to install.ps1 and assets\.
+
+Usage:
+  .\install.ps1 [OPTIONS]
+  .\install.ps1 -Uninstall [OPTIONS]
+
+Build:
+  -NoBuild              In a source checkout, reuse target\release\wadlock.exe
+                        already built there (skips cargo build --release --locked).
+                        Release folders with a bundled wadlock.exe always use it.
+
+Where to install:
+  -Prefix DIR           Install into DIR (contains wadlock.exe and assets\).
+                        Default (per-user): %LOCALAPPDATA%\Programs\WADlock
+
+Other:
+  -NoShortcut           Skip the Start Menu shortcut
+  -Uninstall            Remove the installed files and Start Menu shortcut
+                        (your library, profiles, saves, artwork and the
+                        %LOCALAPPDATA%\wadlock data folder are left untouched)
+  -Help                 Show this help
+
+Requirements:
+  Source checkout: Rust 1.95 or newer with the MSVC toolchain and Cargo.
+  Release folder: no Rust toolchain is needed.
+
+Examples:
+  .\install.ps1
+  .\install.ps1 -NoBuild
+  .\install.ps1 -Prefix C:\Tools\WADlock
+  .\install.ps1 -Uninstall
+'@ | Write-Host
+}
+
+if ($Help) {
+    Show-Usage
+    exit 0
+}
+
+$ScriptDir = if ($PSScriptRoot) {
+    (Resolve-Path -LiteralPath $PSScriptRoot).Path
+} else {
+    Split-Path -Parent $MyInvocation.MyCommand.Path
+}
+
+$UserHome = if ($env:USERPROFILE) {
+    $env:USERPROFILE
+} elseif ($env:HOME) {
+    $env:HOME
+} else {
+    Fail "Cannot determine the user profile folder."
+}
+
+$LocalAppData = if ($env:LOCALAPPDATA) {
+    $env:LOCALAPPDATA
+} else {
+    Join-Path (Join-Path $UserHome "AppData") "Local"
+}
+
+$AppData = if ($env:APPDATA) {
+    $env:APPDATA
+} else {
+    Join-Path (Join-Path $UserHome "AppData") "Roaming"
+}
+
+function Resolve-InstallDir {
+    if ([string]::IsNullOrWhiteSpace($Prefix)) {
+        return (Join-Path (Join-Path $LocalAppData "Programs") "WADlock")
+    }
+    if (-not [System.IO.Path]::IsPathRooted($Prefix)) {
+        Fail "-Prefix must be an absolute directory path."
+    }
+    $full = [System.IO.Path]::GetFullPath($Prefix)
+    if ($full -eq [System.IO.Path]::GetPathRoot($full)) {
+        Fail "-Prefix cannot be a drive or filesystem root."
+    }
+    return $full.TrimEnd([char[]]@('\', '/'))
+}
+
+$InstallDir = Resolve-InstallDir
+$StartMenuDir = Join-Path (Join-Path (Join-Path $AppData "Microsoft") "Windows") (Join-Path (Join-Path "Start Menu" "Programs") "WADlock")
+$ShortcutPath = Join-Path $StartMenuDir "WADlock.lnk"
+
+# ── Uninstall ───────────────────────────────────────────────────────────────
+
+if ($Uninstall) {
+    $targets = @(
+        (Join-Path $InstallDir $BinName),
+        (Join-Path (Join-Path $InstallDir "assets") "wadlock.svg"),
+        (Join-Path (Join-Path $InstallDir "assets") "wadlock.png"),
+        (Join-Path (Join-Path $InstallDir "assets") "wadlock.ico"),
+        (Join-Path (Join-Path $InstallDir "assets") "BRANDING-NOTICE.md"),
+        (Join-Path $InstallDir "README.md"),
+        (Join-Path $InstallDir "LICENSE"),
+        $ShortcutPath
+    )
+    $removed = 0
+    foreach ($target in $targets) {
+        if (Test-Path -LiteralPath $target) {
+            Remove-Item -LiteralPath $target -Force
+            Write-Info "Removed $target"
+            $removed++
+        }
+    }
+    foreach ($dir in @((Join-Path $InstallDir "assets"), $InstallDir)) {
+        if (Test-Path -LiteralPath $dir -PathType Container) {
+            $remaining = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue)
+            if ($remaining.Count -eq 0) {
+                Remove-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+    if ($removed -eq 0) {
+        Write-Info "No WADlock installation was found in $InstallDir or the Start Menu folder."
+    } else {
+        Write-Info "Uninstalled WADlock. Your library and game data were left untouched."
+    }
+    exit 0
+}
+
+# ── Source checkout or prebuilt release folder ──────────────────────────────
+
+function Test-SourceCheckout {
+    return (Test-Path -LiteralPath (Join-Path $ScriptDir "Cargo.toml") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $ScriptDir "crates\wadlock-app\Cargo.toml") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $ScriptDir "assets\wadlock.svg") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $ScriptDir "assets\wadlock.png") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $ScriptDir "assets\BRANDING-NOTICE.md") -PathType Leaf)
+}
+
+function Test-ReleaseFolder {
+    return (Test-Path -LiteralPath (Join-Path $ScriptDir $BinName) -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $ScriptDir "assets\wadlock.svg") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $ScriptDir "assets\wadlock.png") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $ScriptDir "assets\wadlock.ico") -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $ScriptDir "assets\BRANDING-NOTICE.md") -PathType Leaf)
+}
+
+$AssetsSrc = Join-Path $ScriptDir "assets"
+$BinarySrc = ""
+
+if (Test-SourceCheckout) {
+    $BinarySrc = Join-Path (Join-Path $ScriptDir "target\release") $BinName
+    if ($NoBuild) {
+        if (-not (Test-Path -LiteralPath $BinarySrc -PathType Leaf)) {
+            Fail "-NoBuild was given but $BinarySrc does not exist. Run .\install.ps1 without -NoBuild first."
+        }
+    } else {
+        if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
+            Fail "cargo was not found. Install Rust 1.95 or newer from https://rustup.rs, then run .\install.ps1 again."
+        }
+        Write-Info "Building WADlock in release mode from $ScriptDir ..."
+        Push-Location -LiteralPath $ScriptDir
+        try {
+            & cargo build --release --locked
+            if ($LASTEXITCODE -ne 0) {
+                Fail "cargo build --release --locked failed (exit code $LASTEXITCODE)."
+            }
+        } finally {
+            Pop-Location
+        }
+        if (-not (Test-Path -LiteralPath $BinarySrc -PathType Leaf)) {
+            Fail "The build finished but $BinarySrc was not produced."
+        }
+    }
+} elseif (Test-ReleaseFolder) {
+    $BinarySrc = Join-Path $ScriptDir $BinName
+} else {
+    Fail "Run this script from a WADlock source checkout or an extracted WADlock release folder. Clone or download it from:
+    ${SourceUrl}"
+}
+
+if (-not (Test-Path -LiteralPath (Join-Path $AssetsSrc "wadlock.ico") -PathType Leaf)) {
+    Fail "The WADlock icon set is incomplete: missing assets\wadlock.ico."
+}
+
+$VersionOutput = ""
+try {
+    $VersionOutput = (& $BinarySrc --version 2>$null | Out-String).Trim()
+} catch {
+    Fail "Could not run $BinarySrc --version: $($_.Exception.Message)"
+}
+if ($LASTEXITCODE -ne 0 -or $VersionOutput -notmatch '^wadlock .+') {
+    Fail "The selected file does not look like a WADlock binary (--version returned: $VersionOutput)."
+}
+$DetectedVersion = $VersionOutput -replace '^wadlock\s+', ''
+
+# ── Install ─────────────────────────────────────────────────────────────────
+
+function Copy-FileAtomic {
+    param(
+        [Parameter(Mandatory = $true)][string]$Source,
+        [Parameter(Mandatory = $true)][string]$Destination
+    )
+    $parent = Split-Path -Parent $Destination
+    if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
+        New-Item -ItemType Directory -Force -Path $parent | Out-Null
+    }
+    $leaf = Split-Path -Leaf $Destination
+    $tmp = Join-Path $parent (".{0}.tmp.{1}" -f $leaf, $PID)
+    try {
+        Copy-Item -LiteralPath $Source -Destination $tmp -Force
+        if (Test-Path -LiteralPath $Destination) {
+            Remove-Item -LiteralPath $Destination -Force
+        }
+        Move-Item -LiteralPath $tmp -Destination $Destination -Force
+    } finally {
+        if (Test-Path -LiteralPath $tmp) {
+            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+$TargetBin = Join-Path $InstallDir $BinName
+$TargetAssets = Join-Path $InstallDir "assets"
+$TargetIco = Join-Path $TargetAssets "wadlock.ico"
+
+New-Item -ItemType Directory -Force -Path $TargetAssets | Out-Null
+
+$sourceFull = [System.IO.Path]::GetFullPath($BinarySrc)
+$targetFull = [System.IO.Path]::GetFullPath($TargetBin)
+if ($sourceFull -ne $targetFull) {
+    Copy-FileAtomic -Source $BinarySrc -Destination $TargetBin
+} else {
+    Write-Info "Binary is already in place at $TargetBin"
+}
+
+foreach ($asset in @("wadlock.svg", "wadlock.png", "wadlock.ico", "BRANDING-NOTICE.md")) {
+    Copy-FileAtomic -Source (Join-Path $AssetsSrc $asset) -Destination (Join-Path $TargetAssets $asset)
+}
+foreach ($doc in @("README.md", "LICENSE")) {
+    $docSource = Join-Path $ScriptDir $doc
+    if (Test-Path -LiteralPath $docSource -PathType Leaf) {
+        Copy-FileAtomic -Source $docSource -Destination (Join-Path $InstallDir $doc)
+    }
+}
+
+if (-not $NoShortcut) {
+    try {
+        if (-not (Test-Path -LiteralPath $StartMenuDir -PathType Container)) {
+            New-Item -ItemType Directory -Force -Path $StartMenuDir | Out-Null
+        }
+        $shell = $null
+        $shortcut = $null
+        try {
+            $shell = New-Object -ComObject WScript.Shell
+            $shortcut = $shell.CreateShortcut($ShortcutPath)
+            $shortcut.TargetPath = $TargetBin
+            $shortcut.WorkingDirectory = $InstallDir
+            $shortcut.IconLocation = "$TargetIco,0"
+            $shortcut.Description = "WADlock - a native Doom library and launcher for UZDoom"
+            $shortcut.Save()
+        } finally {
+            if ($null -ne $shortcut) {
+                [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shortcut)
+            }
+            if ($null -ne $shell) {
+                [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shell)
+            }
+        }
+    } catch {
+        Fail "Could not create the Start Menu shortcut ${ShortcutPath}: $($_.Exception.Message)"
+    }
+}
+
+Write-Info "Installed WADlock $DetectedVersion to $InstallDir"
+Write-Info "Binary: $TargetBin"
+if (-not $NoShortcut) {
+    Write-Info "Shortcut: $ShortcutPath"
+}
+Write-Info "Launch WADlock from your Start Menu, or run: $TargetBin"
+Write-Info "WADlock library data lives in %LOCALAPPDATA%\wadlock and is never touched by this installer."
+if ($Prefix) {
+    Write-Info "Uninstall later with: .\install.ps1 -Uninstall -Prefix `"$Prefix`""
+} else {
+    Write-Info "Uninstall later with: .\install.ps1 -Uninstall"
+}

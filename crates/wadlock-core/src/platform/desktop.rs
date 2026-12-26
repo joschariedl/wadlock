@@ -37,6 +37,15 @@ use crate::desktop::{desktop_file_name, render_desktop_entry};
 #[cfg(target_os = "linux")]
 use crate::util::{atomic_write, ensure_dir};
 
+/// Paths created by [`install_desktop_shortcuts`]. `desktop_folder` is only
+/// populated on Windows when the profile opts into an additional Desktop
+/// shortcut.
+#[derive(Debug, Clone)]
+pub struct InstalledDesktopShortcuts {
+    pub primary: PathBuf,
+    pub desktop_folder: Option<PathBuf>,
+}
+
 #[cfg(target_os = "linux")]
 pub fn install_desktop(
     profile: &Profile,
@@ -67,6 +76,25 @@ pub fn install_desktop(
     Ok(target)
 }
 
+#[cfg(target_os = "linux")]
+pub fn install_desktop_shortcuts(
+    profile: &Profile,
+    exe: &Path,
+    icon: &Path,
+    paths: &AppPaths,
+) -> Result<InstalledDesktopShortcuts> {
+    let primary = install_desktop(profile, exe, icon, paths)?;
+    Ok(InstalledDesktopShortcuts {
+        primary,
+        desktop_folder: None,
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub fn remove_desktop_folder_shortcut(_paths: &AppPaths, _desktop_file: &Path) -> Result<bool> {
+    Ok(false)
+}
+
 #[cfg(target_os = "windows")]
 pub fn install_desktop(
     profile: &Profile,
@@ -74,6 +102,16 @@ pub fn install_desktop(
     icon: &Path,
     paths: &AppPaths,
 ) -> Result<PathBuf> {
+    Ok(install_desktop_shortcuts(profile, exe, icon, paths)?.primary)
+}
+
+#[cfg(target_os = "windows")]
+pub fn install_desktop_shortcuts(
+    profile: &Profile,
+    exe: &Path,
+    icon: &Path,
+    paths: &AppPaths,
+) -> Result<InstalledDesktopShortcuts> {
     if !valid_id(&profile.id) {
         bail!("Profile id is unsafe for a shortcut.");
     }
@@ -96,9 +134,33 @@ pub fn install_desktop(
     write_shortcut_icon(&icon, &ico_path)?;
     let ico_path = shortcut_absolute_path(&ico_path);
 
-    ensure_dir(&paths.desktop_dir)?;
-    let target = paths.desktop_dir.join(desktop_file_name(profile));
-    let temp = paths.desktop_dir.join(format!(
+    let primary = install_windows_shortcut_at(profile, &exe, &ico_path, &paths.desktop_dir)?;
+    let mut desktop_folder = None;
+    if profile.desktop.desktop_folder {
+        match install_windows_shortcut_at(profile, &exe, &ico_path, &paths.desktop_folder_dir) {
+            Ok(path) => desktop_folder = Some(path),
+            Err(err) => {
+                let _ = fs::remove_file(&primary);
+                return Err(err);
+            }
+        }
+    }
+    Ok(InstalledDesktopShortcuts {
+        primary,
+        desktop_folder,
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn install_windows_shortcut_at(
+    profile: &Profile,
+    exe: &Path,
+    ico_path: &Path,
+    target_dir: &Path,
+) -> Result<PathBuf> {
+    ensure_dir(target_dir)?;
+    let target = target_dir.join(desktop_file_name(profile));
+    let temp = target_dir.join(format!(
         "wadlock-{}-tmp-{}.lnk",
         profile.id,
         now_unix_nanos()
@@ -109,10 +171,10 @@ pub fn install_desktop(
 
     if let Err(err) = write_windows_shortcut(
         &temp,
-        &exe,
+        exe,
         &arguments,
         working_dir.as_deref(),
-        &ico_path,
+        ico_path,
         &description,
     ) {
         let _ = fs::remove_file(&temp);
@@ -269,7 +331,22 @@ pub fn install_desktop(
     _icon: &Path,
     _paths: &AppPaths,
 ) -> Result<PathBuf> {
-    anyhow::bail!("Desktop shortcuts are only available on Linux.")
+    anyhow::bail!("Desktop shortcuts are only available on Linux and Windows.")
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub fn install_desktop_shortcuts(
+    _profile: &Profile,
+    _exe: &Path,
+    _icon: &Path,
+    _paths: &AppPaths,
+) -> Result<InstalledDesktopShortcuts> {
+    anyhow::bail!("Desktop shortcuts are only available on Linux and Windows.")
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub fn remove_desktop_folder_shortcut(_paths: &AppPaths, _desktop_file: &Path) -> Result<bool> {
+    anyhow::bail!("Desktop shortcuts are only available on Linux and Windows.")
 }
 
 #[cfg(target_os = "linux")]
@@ -355,6 +432,16 @@ pub fn remove_desktop(paths: &AppPaths, desktop_file: &Path) -> Result<bool> {
 
 #[cfg(target_os = "windows")]
 pub fn remove_desktop(paths: &AppPaths, desktop_file: &Path) -> Result<bool> {
+    remove_windows_shortcut_in(&paths.desktop_dir, desktop_file)
+}
+
+#[cfg(target_os = "windows")]
+pub fn remove_desktop_folder_shortcut(paths: &AppPaths, desktop_file: &Path) -> Result<bool> {
+    remove_windows_shortcut_in(&paths.desktop_folder_dir, desktop_file)
+}
+
+#[cfg(target_os = "windows")]
+fn remove_windows_shortcut_in(expected_dir: &Path, desktop_file: &Path) -> Result<bool> {
     let Some(name) = desktop_file.file_name().and_then(|name| name.to_str()) else {
         return Ok(false);
     };
@@ -369,12 +456,11 @@ pub fn remove_desktop(paths: &AppPaths, desktop_file: &Path) -> Result<bool> {
         return Ok(false);
     };
     let parent_canon = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
-    let expected =
-        fs::canonicalize(&paths.desktop_dir).unwrap_or_else(|_| paths.desktop_dir.clone());
+    let expected = fs::canonicalize(expected_dir).unwrap_or_else(|_| expected_dir.to_path_buf());
     if parent_canon != expected {
         bail!(
             "Refusing to remove a shortcut outside {}: {}",
-            paths.desktop_dir.display(),
+            expected_dir.display(),
             desktop_file.display()
         );
     }
@@ -389,13 +475,16 @@ pub fn remove_desktop(paths: &AppPaths, desktop_file: &Path) -> Result<bool> {
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub fn remove_desktop(_paths: &AppPaths, _desktop_file: &Path) -> Result<bool> {
-    anyhow::bail!("Desktop shortcuts are only available on Linux.")
+    anyhow::bail!("Desktop shortcuts are only available on Linux and Windows.")
 }
 
 #[cfg(all(test, target_os = "windows"))]
 mod windows_tests {
     use super::*;
-    use crate::desktop::{desktop_file_name, install_desktop, remove_desktop};
+    use crate::desktop::{
+        desktop_file_name, install_desktop, install_desktop_shortcuts, remove_desktop,
+        remove_desktop_folder_shortcut,
+    };
     use crate::model::Profile;
     use crate::paths::AppPaths;
     use std::path::Path;
@@ -532,5 +621,51 @@ mod windows_tests {
         assert!(!installed.exists());
         assert!(!remove_desktop(&paths, &installed).unwrap());
         assert!(foreign.is_file());
+    }
+    #[test]
+    fn optional_desktop_folder_shortcut_is_separate_and_guarded() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        let exe = paths.engines_dir.join("wadlock.exe");
+        fs::write(&exe, b"fake exe").unwrap();
+        let icon = paths.artwork_dir.join("profile-test-icon.png");
+        let image = image::RgbaImage::from_fn(48, 48, |x, y| {
+            image::Rgba([(x * 5) as u8, (y * 5) as u8, 90, 255])
+        });
+        image::DynamicImage::ImageRgba8(image).save(&icon).unwrap();
+
+        let mut profile = test_profile();
+        profile.desktop.desktop_folder = true;
+        let installed = install_desktop_shortcuts(&profile, &exe, &icon, &paths).unwrap();
+        let name = desktop_file_name(&profile);
+        assert_eq!(installed.primary, paths.desktop_dir.join(&name));
+        let folder_shortcut = installed
+            .desktop_folder
+            .expect("desktop folder shortcut path");
+        assert_eq!(folder_shortcut, paths.desktop_folder_dir.join(&name));
+        assert!(installed.primary.is_file());
+        assert!(folder_shortcut.is_file());
+
+        let (target, arguments, _, _) = read_shortcut(&folder_shortcut);
+        assert_eq!(Path::new(&target), shortcut_absolute_path(&exe));
+        assert_eq!(arguments, format!("--launch {}", profile.id));
+
+        // Removing the folder shortcut never accepts foreign names or files
+        // that are not in the configured Desktop shortcut folder.
+        let outside = dir.path().join("wadlock-elsewhere.lnk");
+        fs::write(&outside, b"outside").unwrap();
+        assert!(remove_desktop_folder_shortcut(&paths, &outside).is_err());
+        assert!(outside.is_file());
+        let foreign = paths.desktop_folder_dir.join("notes.lnk");
+        fs::write(&foreign, b"foreign").unwrap();
+        assert!(remove_desktop_folder_shortcut(&paths, &foreign).is_err());
+        assert!(foreign.is_file());
+
+        assert!(remove_desktop_folder_shortcut(&paths, &folder_shortcut).unwrap());
+        assert!(!folder_shortcut.exists());
+        assert!(installed.primary.is_file());
+        assert!(remove_desktop(&paths, &installed.primary).unwrap());
+        assert!(!installed.primary.exists());
     }
 }

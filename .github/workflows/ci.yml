@@ -70,3 +70,17 @@ jobs:
 
       - name: Build release binary
         run: cargo build --release --locked
+
+      - name: Test Windows installer script
+        shell: pwsh
+        run: |
+          $prefix = Join-Path $env:RUNNER_TEMP "wadlock-install-test"
+          if (Test-Path $prefix) { Remove-Item -Recurse -Force $prefix }
+          ./install.ps1 -NoBuild -Prefix $prefix
+          & (Join-Path $prefix "wadlock.exe") --version | Out-Host
+          $shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\WADlock\WADlock.lnk"
+          if (-not (Test-Path -LiteralPath $shortcut)) { throw "Start Menu shortcut was not created" }
+          if (-not (Test-Path -LiteralPath (Join-Path $prefix "assets\wadlock.ico"))) { throw "wadlock.ico was not installed" }
+          ./install.ps1 -Uninstall -Prefix $prefix
+          if (Test-Path -LiteralPath (Join-Path $prefix "wadlock.exe")) { throw "uninstall left the binary behind" }
+          if (Test-Path -LiteralPath $shortcut) { throw "uninstall left the shortcut behind" }

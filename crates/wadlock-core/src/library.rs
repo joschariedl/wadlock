@@ -678,6 +678,7 @@ pub fn duplicate_profile(
     copy.ingame_bindings.clear();
     copy.desktop.desktop_file = None;
     copy.desktop.icon_file = None;
+    copy.desktop.desktop_folder_file = None;
     state.profiles.push(copy.clone());
     populate_mod_library(state);
     Ok(copy)

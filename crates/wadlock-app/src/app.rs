@@ -1546,13 +1546,32 @@ impl WadlockApp {
             .profile(profile_id)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("Profile not found."))?;
-        let installed = desktop::install_desktop(&profile, &exe, &icon, &self.paths)?;
+        let installed = desktop::install_desktop_shortcuts(&profile, &exe, &icon, &self.paths)?;
+        let primary = installed.primary.clone();
         if let Some(p) = self.state.profile_mut(profile_id) {
             p.desktop.enabled = true;
-            p.desktop.desktop_file = Some(installed.clone());
+            p.desktop.desktop_file = Some(installed.primary);
+            p.desktop.desktop_folder_file = installed.desktop_folder;
+            if !cfg!(windows) {
+                p.desktop.desktop_folder = false;
+                p.desktop.desktop_folder_file = None;
+            }
             p.desktop.icon_file = Some(icon);
         }
-        Ok(installed)
+        Ok(primary)
+    }
+
+    /// Remove the primary launcher shortcut and, on Windows, the optional
+    /// Desktop-folder shortcut. A failure leaves the state untouched so the
+    /// action can be retried.
+    fn remove_profile_shortcuts(&self, profile: &Profile) -> anyhow::Result<()> {
+        if let Some(file) = profile.desktop.desktop_file.as_ref() {
+            desktop::remove_desktop(&self.paths, file)?;
+        }
+        if let Some(file) = profile.desktop.desktop_folder_file.as_ref() {
+            desktop::remove_desktop_folder_shortcut(&self.paths, file)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn create_or_update_desktop(&mut self, profile_id: &str) {
@@ -1570,7 +1589,13 @@ impl WadlockApp {
                 } else {
                     "wadlock.desktop"
                 };
-                let kind = if cfg!(windows) {
+                let folder_ready = self
+                    .state
+                    .profile(profile_id)
+                    .is_some_and(|profile| profile.desktop.desktop_folder_file.is_some());
+                let kind = if cfg!(windows) && folder_ready {
+                    "Start Menu and Desktop shortcuts"
+                } else if cfg!(windows) {
                     "Start Menu shortcut"
                 } else {
                     "Desktop shortcut"
@@ -1597,24 +1622,79 @@ impl WadlockApp {
         let Some(profile) = self.state.profile(profile_id).cloned() else {
             return;
         };
-        if let Some(file) = profile.desktop.desktop_file.clone()
-            && let Err(err) = desktop::remove_desktop(&self.paths, &file)
-        {
-            self.alert("Couldn't remove the desktop shortcut", format!("{err:#}"));
+        if let Err(err) = self.remove_profile_shortcuts(&profile) {
+            self.alert("Couldn't remove the shortcut", format!("{err:#}"));
             return;
         }
+        let had_folder_shortcut = profile.desktop.desktop_folder_file.is_some();
         if let Some(p) = self.state.profile_mut(profile_id) {
             p.desktop.enabled = false;
             p.desktop.desktop_file = None;
+            p.desktop.desktop_folder_file = None;
             p.desktop.icon_file = None;
         }
         self.dirty();
         self.save_now();
-        self.toast_info(if cfg!(windows) {
+        self.toast_info(if cfg!(windows) && had_folder_shortcut {
+            "Start Menu and Desktop shortcuts removed."
+        } else if cfg!(windows) {
             "Start Menu shortcut removed."
         } else {
             "Desktop shortcut removed."
         });
+    }
+
+    /// Toggle the optional Windows Desktop-folder shortcut. When a shortcut is
+    /// already active, the change is applied immediately; otherwise it is saved
+    /// as a preference for the next Create/Update.
+    pub(crate) fn set_desktop_folder_shortcut(&mut self, profile_id: &str, enabled: bool) {
+        let Some(profile) = self.state.profile(profile_id).cloned() else {
+            return;
+        };
+        let primary_active = profile
+            .desktop
+            .desktop_file
+            .as_ref()
+            .is_some_and(|path| path.is_file());
+        if enabled {
+            if let Some(p) = self.state.profile_mut(profile_id) {
+                p.desktop.desktop_folder = true;
+            }
+            if !primary_active {
+                self.dirty();
+                self.save_now();
+                return;
+            }
+            match self.refresh_desktop_entry(profile_id) {
+                Ok(_) => {
+                    self.dirty();
+                    self.save_now();
+                    self.toast_success("Desktop shortcut added.");
+                }
+                Err(err) => {
+                    if let Some(p) = self.state.profile_mut(profile_id) {
+                        p.desktop.desktop_folder = false;
+                    }
+                    self.alert("Couldn't create the Desktop shortcut", format!("{err:#}"));
+                }
+            }
+        } else {
+            if let Some(file) = profile.desktop.desktop_folder_file.clone()
+                && let Err(err) = desktop::remove_desktop_folder_shortcut(&self.paths, &file)
+            {
+                self.alert("Couldn't remove the Desktop shortcut", format!("{err:#}"));
+                return;
+            }
+            if let Some(p) = self.state.profile_mut(profile_id) {
+                p.desktop.desktop_folder = false;
+                p.desktop.desktop_folder_file = None;
+            }
+            self.dirty();
+            self.save_now();
+            if profile.desktop.desktop_folder_file.is_some() {
+                self.toast_info("Desktop shortcut removed.");
+            }
+        }
     }
 
     pub(crate) fn toggle_favorite(&mut self, profile_id: &str) {
@@ -2569,13 +2649,8 @@ impl WadlockApp {
                         desktop_error = Some(format!("{err:#}"));
                     }
                 } else {
-                    let existing_file = self
-                        .state
-                        .profile(profile_id)
-                        .and_then(|profile| profile.desktop.desktop_file.clone());
-                    if let Some(file) = existing_file
-                        && file.exists()
-                        && let Err(err) = desktop::remove_desktop(&self.paths, &file)
+                    if let Some(profile) = self.state.profile(profile_id).cloned()
+                        && let Err(err) = self.remove_profile_shortcuts(&profile)
                     {
                         desktop_error = Some(format!("{err:#}"));
                     }
@@ -2584,6 +2659,7 @@ impl WadlockApp {
                     {
                         profile.desktop.enabled = false;
                         profile.desktop.desktop_file = None;
+                        profile.desktop.desktop_folder_file = None;
                         profile.desktop.icon_file = None;
                     }
                 }
@@ -2724,11 +2800,9 @@ impl WadlockApp {
         let Some(profile) = self.state.profile(profile_id).cloned() else {
             return;
         };
-        if let Some(file) = profile.desktop.desktop_file.as_ref()
-            && let Err(err) = desktop::remove_desktop(&self.paths, file)
-        {
+        if let Err(err) = self.remove_profile_shortcuts(&profile) {
             self.alert(
-                "Couldn't remove the profile's desktop shortcut",
+                "Couldn't remove the profile's shortcut",
                 format!("{err:#}\n\nThe profile was kept so nothing is left inconsistent."),
             );
             return;
