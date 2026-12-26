@@ -122,9 +122,30 @@ jobs:
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/*.zip dist/*.zip.sha256 --clobber
+          if [[ "$tag" == *-* ]]; then
+            version="${tag#v}"
+            cat > release-notes.md <<'NOTES'
+          > **Beta release:** WADlock BETA_VERSION is an early beta and will have bugs. Please keep backups of your library and report issues on GitHub. There is no final/stable release yet.
+
+          Prebuilt Linux and Windows zips are attached below; verify the `.sha256` sidecars if you like. Both versions remain buildable from source with Cargo.
+
+          - **Linux:** unzip the zip, then run `./install.sh` inside the extracted folder.
+          - **Windows:** extract the zip, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` inside the extracted folder.
+          NOTES
+            sed -i "s/BETA_VERSION/${version}/g" release-notes.md
+            title="WADlock ${version} — Beta"
+            if gh release view "$tag" >/dev/null 2>&1; then
+              gh release edit "$tag" --title "$title" --notes-file release-notes.md --prerelease
+              gh release upload "$tag" dist/*.zip dist/*.zip.sha256 --clobber
+            else
+              gh release create "$tag" dist/*.zip dist/*.zip.sha256 \
+                --title "$title" --notes-file release-notes.md --prerelease
+            fi
           else
-            gh release create "$tag" dist/*.zip dist/*.zip.sha256 \
-              --title "WADlock ${tag#v}" --generate-notes
+            if gh release view "$tag" >/dev/null 2>&1; then
+              gh release upload "$tag" dist/*.zip dist/*.zip.sha256 --clobber
+            else
+              gh release create "$tag" dist/*.zip dist/*.zip.sha256 \
+                --title "WADlock ${tag#v}" --generate-notes
+            fi
           fi

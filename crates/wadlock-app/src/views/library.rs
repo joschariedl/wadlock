@@ -638,8 +638,11 @@ impl WadlockApp {
         let painter = ui.painter_at(card_rect.expand(1.0));
         let card_corner = CornerRadius::same(18);
 
-        // Blurred, darkened colour artwork as the atmospheric backdrop.
+        // Blurred, darkened colour artwork as the atmospheric backdrop, with
+        // an extra dark wash so bright banners (Ashes Afterglow, pale title
+        // screens) stay faint behind the spotlight text.
         paint_cover(ui, card_rect, &backdrop_tex, 18);
+        painter.rect_filled(card_rect, card_corner, scrim(88));
         painter.rect_stroke(
             card_rect,
             card_corner,

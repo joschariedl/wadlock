@@ -22,7 +22,7 @@ use wadlock_core::settings::{validate_cvar_name, validate_cvar_value};
 use wadlock_core::sync;
 use wadlock_core::util;
 
-use crate::app::{KeymapCapture, OptionsUiState, WadlockApp};
+use crate::app::{KeymapBindNotice, KeymapCapture, OptionsUiState, WadlockApp};
 use crate::keylayout;
 use crate::options::row_divider;
 use crate::theme::{self, *};
@@ -82,6 +82,7 @@ impl WadlockApp {
             .iter()
             .map(|p| (p.id.clone(), p.title.clone()))
             .collect();
+        let old_scope = self.ui.options.scope_profile.clone();
         if let Some(selected) = &self.ui.options.scope_profile
             && !profiles.iter().any(|(id, _)| id == selected)
         {
@@ -145,6 +146,12 @@ impl WadlockApp {
                     });
                 }
             });
+
+        if self.ui.options.scope_profile != old_scope {
+            self.ui.options.keymap_capture = None;
+            self.ui.options.keymap_capture_gamepad = None;
+            self.ui.options.keymap_warning = None;
+        }
 
         // Trigger the background profile scan so Mod options are discovered
         // even when this top-level view is opened directly on a profile scope
@@ -4113,29 +4120,129 @@ fn keymap_default_conflict(row: &KeymapActionRow, effective: &Keymap) -> Option<
     Some(bound.to_string())
 }
 
-fn keymap_bind_conflict_warning(
+fn keymap_action_label(scope: &OptionsScope, kind: BindingKind, command: &str) -> String {
+    keymap_actions(scope)
+        .into_iter()
+        .find(|row| row.kind == kind && keymap::commands_equal(&row.command, command))
+        .map(|row| row.label)
+        .unwrap_or_else(|| command.to_string())
+}
+
+fn keymap_describe_action(label: &str, command: &str) -> String {
+    if label.trim().is_empty() || label.eq_ignore_ascii_case(command) {
+        command.to_string()
+    } else {
+        format!("{label} ({command})")
+    }
+}
+
+/// Build a live conflict notice for a bind that replaces another action's key.
+/// `previous_key` is Some when a key-chip capture moved the action from its old
+/// key, so Undo can restore both keys.
+fn keymap_bind_notice(
     scope: &OptionsScope,
     baseline: &Keymap,
     kind: BindingKind,
     key: &str,
     command: &str,
-) -> Option<String> {
+    previous_key: Option<&str>,
+) -> Option<KeymapBindNotice> {
     let effective = keymap_effective(scope, baseline);
     let existing = effective.get(kind, key)?;
     if existing.trim().is_empty() || keymap::commands_equal(existing, command) {
         return None;
     }
-    let owner = keymap_actions(scope)
-        .into_iter()
-        .find(|row| row.kind == kind && keymap::commands_equal(&row.command, existing))
-        .map(|row| row.label)
-        .unwrap_or_else(|| existing.to_string());
-    Some(format!(
-        "{} was already bound to {} — binding {} replaces it.",
-        keylayout::display_key_label(key),
-        owner,
-        command
-    ))
+    let replaced_command = existing.to_string();
+    Some(KeymapBindNotice {
+        scope_profile: scope.profile_id.clone(),
+        kind,
+        key: key.to_string(),
+        command: command.trim().to_string(),
+        action_label: keymap_action_label(scope, kind, command),
+        replaced_label: keymap_action_label(scope, kind, &replaced_command),
+        replaced_command,
+        previous_key: previous_key.map(str::to_string),
+    })
+}
+
+/// Remove any effective binding for `key` without leaving a baseline binding
+/// exposed (sets a tombstone when the baseline owns the key).
+fn keymap_free_key(
+    scope: &mut OptionsScope,
+    baseline: &Keymap,
+    kind: BindingKind,
+    key: &str,
+) -> bool {
+    let changed = if baseline.get(kind, key).is_some() {
+        if scope.edit.keymap.get(kind, key) == Some("") {
+            false
+        } else {
+            scope.edit.keymap.set(kind, key, "");
+            true
+        }
+    } else if scope.edit.keymap.get(kind, key).is_some() {
+        scope.edit.keymap.remove(kind, key);
+        true
+    } else {
+        false
+    };
+    if changed {
+        clear_ingame_binding_marker(scope, kind, key);
+    }
+    changed
+}
+
+fn keymap_undo_bind_notice(
+    scope: &mut OptionsScope,
+    baseline: &Keymap,
+    notice: &KeymapBindNotice,
+) -> bool {
+    let mut changed = false;
+    changed |= keymap_bind_key(
+        scope,
+        baseline,
+        notice.kind,
+        &notice.key,
+        &notice.replaced_command,
+    );
+    if let Some(previous) = notice.previous_key.as_deref()
+        && previous != notice.key
+    {
+        changed |= keymap_bind_key(scope, baseline, notice.kind, previous, &notice.command);
+    }
+    changed
+}
+
+#[derive(Clone)]
+struct KeymapModConflict {
+    row: KeymapActionRow,
+    key: String,
+    bound_command: String,
+    bound_label: String,
+}
+
+fn keymap_mod_conflicts(actions: &[KeymapActionRow], effective: &Keymap) -> Vec<KeymapModConflict> {
+    actions
+        .iter()
+        .filter_map(|row| {
+            let key = row.mod_default_key.as_ref()?;
+            let bound_command = keymap_default_conflict(row, effective)?;
+            let bound_label = actions
+                .iter()
+                .find(|candidate| {
+                    candidate.kind == row.kind
+                        && keymap::commands_equal(&candidate.command, &bound_command)
+                })
+                .map(|candidate| candidate.label.clone())
+                .unwrap_or_else(|| bound_command.clone());
+            Some(KeymapModConflict {
+                row: row.clone(),
+                key: key.clone(),
+                bound_command,
+                bound_label,
+            })
+        })
+        .collect()
 }
 
 fn keymap_content(
@@ -4160,10 +4267,9 @@ fn keymap_content(
             .iter()
             .filter(|row| keymap_row_modified(row, &baseline, &effective))
             .count();
-        let conflict_count = actions
-            .iter()
-            .filter(|row| keymap_default_conflict(row, &effective).is_some())
-            .count();
+        let mod_conflicts = keymap_mod_conflicts(&actions, &effective);
+        let conflict_count = mod_conflicts.len();
+        let mut conflict_action: Option<(KeymapModConflict, bool)> = None;
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -4216,22 +4322,179 @@ fn keymap_content(
                     Icon::Warning,
                     "Mod default key conflicts",
                     &format!(
-                        "{conflict_count} mod action{} suggest{} a key already bound to another command in this scope. Free the key (unbind it or change the other action) to let the mod default apply — mod defaults never silently overwrite your binding.",
+                        "{conflict_count} mod action{} suggest{} a key already bound to another command in this scope. Apply the mod default to take the key over, or free the key so the mod default can apply — mod defaults never silently overwrite your binding.",
                         if conflict_count == 1 { "" } else { "s" },
                         if conflict_count == 1 { "s" } else { "" },
                     ),
                 );
+                ui.add_space(8.0);
+                for conflict in &mod_conflicts {
+                    let key_label = keylayout::display_key_label(&conflict.key);
+                    egui::Frame::new()
+                        .fill(alpha(WARNING, 12))
+                        .stroke(Stroke::new(1.0, alpha(WARNING, 40)))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                pill(ui, &key_label, WARNING, alpha(WARNING, 26));
+                                ui.label(
+                                    RichText::new(&conflict.row.label)
+                                        .font(theme::semibold(13.0))
+                                        .color(TEXT),
+                                );
+                                ui.label(
+                                    RichText::new(format!("· {}", conflict.row.command))
+                                        .font(theme::mono(11.5))
+                                        .color(TEXT_FAINT),
+                                );
+                            });
+                            ui.add(
+                                Label::new(
+                                    RichText::new(format!(
+                                        "This mod action suggests {key_label}, but it is currently bound to {}.",
+                                        keymap_describe_action(
+                                            &conflict.bound_label,
+                                            &conflict.bound_command
+                                        )
+                                    ))
+                                    .font(theme::body(12.0))
+                                    .color(TEXT_MUTED),
+                                )
+                                .wrap(),
+                            );
+                            ui.add_space(4.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                                if ui
+                                    .add(
+                                        Btn::new("Apply mod default")
+                                            .icon(Icon::Check)
+                                            .small()
+                                            .height(28.0),
+                                    )
+                                    .on_hover_text(format!(
+                                        "Bind {key_label} to {} ({})",
+                                        conflict.row.label, conflict.row.command
+                                    ))
+                                    .clicked()
+                                {
+                                    conflict_action = Some((conflict.clone(), true));
+                                }
+                                if ui
+                                    .add(Btn::ghost("Free key").icon(Icon::Close).small().height(28.0))
+                                    .on_hover_text(format!(
+                                        "Remove the current binding for {key_label} so the mod default can apply"
+                                    ))
+                                    .clicked()
+                                {
+                                    conflict_action = Some((conflict.clone(), false));
+                                }
+                            });
+                        });
+                    ui.add_space(6.0);
+                }
             }
         });
+        if let Some((conflict, apply_default)) = conflict_action {
+            if apply_default {
+                changed |= keymap_bind_key(
+                    scope,
+                    &baseline,
+                    conflict.row.kind,
+                    &conflict.key,
+                    &conflict.row.command,
+                );
+            } else {
+                changed |= keymap_free_key(scope, &baseline, conflict.row.kind, &conflict.key);
+            }
+            opt_ui.keymap_warning = None;
+        }
         ui.add_space(14.0);
     }
     if opt_ui.keymap_capture.is_some() {
         keymap_capture_banner(ui, opt_ui);
         ui.add_space(10.0);
     }
-    if let Some(warning) = opt_ui.keymap_warning.clone() {
-        widgets::callout(ui, WARNING, Icon::Warning, "Key already in use", &warning);
-        ui.add_space(10.0);
+    if let Some(notice) = opt_ui.keymap_warning.clone() {
+        if notice.scope_profile != scope.profile_id {
+            opt_ui.keymap_warning = None;
+        } else {
+            let effective_now = keymap_effective(scope, &baseline);
+            let still_applied = effective_now
+                .get(notice.kind, &notice.key)
+                .is_some_and(|bound| keymap::commands_equal(bound, &notice.command));
+            if !still_applied {
+                opt_ui.keymap_warning = None;
+            } else {
+                let key_label = keylayout::display_key_label(&notice.key);
+                let action = keymap_describe_action(&notice.action_label, &notice.command);
+                let replaced =
+                    keymap_describe_action(&notice.replaced_label, &notice.replaced_command);
+                let body = if let Some(previous) = notice.previous_key.as_deref() {
+                    format!(
+                        "{key_label} was already bound to {replaced}. Binding it to {action} replaces that binding; {action} moved from {}.",
+                        keylayout::display_key_label(previous)
+                    )
+                } else {
+                    format!(
+                        "{key_label} was already bound to {replaced}. Binding it to {action} replaces that binding."
+                    )
+                };
+                let mut undo_clicked = false;
+                let mut dismiss_clicked = false;
+                egui::Frame::new()
+                    .fill(alpha(WARNING, 20))
+                    .stroke(Stroke::new(1.0, alpha(WARNING, 70)))
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::symmetric(14, 12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                            paint_icon(ui.painter(), r, Icon::Warning, WARNING);
+                            ui.add_space(2.0);
+                            ui.label(
+                                RichText::new("Key was already in use")
+                                    .font(theme::semibold(14.5))
+                                    .color(TEXT),
+                            );
+                        });
+                        ui.add_space(2.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(body)
+                                    .font(theme::body(13.0))
+                                    .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if ui
+                                .add(Btn::new("Undo").icon(Icon::ArrowLeft).small().height(28.0))
+                                .on_hover_text("Restore the previous binding")
+                                .clicked()
+                            {
+                                undo_clicked = true;
+                            }
+                            if ui.add(Btn::ghost("Dismiss").small().height(28.0)).clicked() {
+                                dismiss_clicked = true;
+                            }
+                        });
+                    });
+                if undo_clicked {
+                    changed |= keymap_undo_bind_notice(scope, &baseline, &notice);
+                }
+                if undo_clicked || dismiss_clicked {
+                    opt_ui.keymap_warning = None;
+                }
+                ui.add_space(10.0);
+            }
+        }
     }
     if scope.mod_keybinds_loading && !scope.is_global {
         ui.label(
@@ -4822,10 +5085,10 @@ fn keymap_custom_binding_card(
                 }
                 Some(key) => {
                     let kind = opt_ui.keymap_custom_kind;
-                    let warning =
-                        keymap_bind_conflict_warning(scope, baseline, kind, &key, &command);
+                    let notice =
+                        keymap_bind_notice(scope, baseline, kind, &key, &command, None);
                     let _ = keymap_bind_key(scope, baseline, kind, &key, &command);
-                    opt_ui.keymap_warning = warning;
+                    opt_ui.keymap_warning = notice;
                     changed = true;
                     opt_ui.keymap_custom_key.clear();
                     opt_ui.keymap_custom_command.clear();
@@ -5072,15 +5335,22 @@ fn process_keymap_capture(
         }
     };
     let mut changed = false;
-    let warning =
-        keymap_bind_conflict_warning(scope, baseline, capture.kind, &key, &capture.command);
+    let previous_key = capture.replace_key.as_deref().filter(|old| *old != key);
+    let notice = keymap_bind_notice(
+        scope,
+        baseline,
+        capture.kind,
+        &key,
+        &capture.command,
+        previous_key,
+    );
     if let Some(old) = capture.replace_key.as_deref()
         && old != key
     {
         changed |= keymap_unbind_key(scope, baseline, capture.kind, old, &capture.command);
     }
     changed |= keymap_bind_key(scope, baseline, capture.kind, &key, &capture.command);
-    opt_ui.keymap_warning = warning;
+    opt_ui.keymap_warning = notice;
     opt_ui.keymap_capture = None;
     changed
 }

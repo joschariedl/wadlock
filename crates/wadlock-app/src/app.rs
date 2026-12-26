@@ -255,6 +255,23 @@ pub struct KeymapCapture {
     pub started_frame: u64,
 }
 
+/// Live, dismissible notice describing a bind that replaced another action's
+/// key. It is shown only while `kind`/`key` still resolve to `command` and is
+/// tied to the scope where the bind happened, so resolving or undoing the
+/// conflict immediately clears it.
+#[derive(Debug, Clone)]
+pub struct KeymapBindNotice {
+    pub scope_profile: Option<String>,
+    pub kind: BindingKind,
+    pub key: String,
+    pub command: String,
+    pub action_label: String,
+    pub replaced_command: String,
+    pub replaced_label: String,
+    /// The action's previous key when a chip capture moved it to a new key.
+    pub previous_key: Option<String>,
+}
+
 /// Transient state for the full UZDoom options browser.
 pub struct OptionsUiState {
     /// Selected catalog category id (or "wad" for WAD & custom options).
@@ -277,8 +294,8 @@ pub struct OptionsUiState {
     pub keymap_custom_key: String,
     pub keymap_custom_command: String,
     pub keymap_custom_error: Option<String>,
-    /// Transient notice when a binding replaced an already-assigned key.
-    pub keymap_warning: Option<String>,
+    /// Live notice when a binding replaced an already-assigned key.
+    pub keymap_warning: Option<KeymapBindNotice>,
 }
 
 impl Default for OptionsUiState {
@@ -796,6 +813,9 @@ impl WadlockApp {
             return;
         }
         self.commit_draft_if_dirty();
+        self.ui.options.keymap_capture = None;
+        self.ui.options.keymap_capture_gamepad = None;
+        self.ui.options.keymap_warning = None;
         match &view {
             View::Profile(id) => {
                 self.sync_runtime_changes();

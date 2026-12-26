@@ -21,8 +21,8 @@ use crate::app::{
 use crate::options::{panel_card, row_divider, setting_row};
 use crate::theme::{self, *};
 use crate::widgets::{
-    self, Btn, BtnKind, Icon, IconBtn, R_MD, callout, card_frame, paint_cover, paint_icon,
-    pretty_path, status_badge, status_dot,
+    self, Btn, BtnKind, Icon, IconBtn, R_MD, callout, card_frame, paint_bottom_scrim, paint_cover,
+    paint_icon, pretty_path, status_badge, status_dot,
 };
 
 /// Lightweight report used while the background scan inspects mod archives:
@@ -109,6 +109,12 @@ impl WadlockApp {
         let height = (avail * 0.285).clamp(228.0, 310.0);
         let (banner_rect, _) = ui.allocate_exact_size(vec2(avail, height), Sense::hover());
         paint_cover(ui, banner_rect, &banner_tex, 18);
+        // Faint the banner behind the hero so bright artwork (for example a
+        // pale title screen) never matches the white hero text's brightness.
+        // The lower strip is darkened further behind the title and meta line.
+        ui.painter()
+            .rect_filled(banner_rect, CornerRadius::same(18), scrim(96));
+        paint_bottom_scrim(ui.painter(), banner_rect, 18, 0.16, 170);
 
         // Top strip: back button + favourite toggle (absolute overlay; does
         // not take part in the page's vertical flow).
@@ -273,7 +279,7 @@ impl WadlockApp {
             Align2::LEFT_TOP,
             util::truncate_chars(&meta, ((text_w / 6.6).floor() as usize).max(10)),
             theme::body(13.5),
-            alpha(TEXT, 205),
+            alpha(TEXT, 220),
         );
 
         let mut play_clicked = false;
@@ -371,6 +377,7 @@ impl WadlockApp {
             self.ui.detail_tab = tab;
             self.ui.options.keymap_capture = None;
             self.ui.options.keymap_capture_gamepad = None;
+            self.ui.options.keymap_warning = None;
             self.ui.reset_scroll = true;
         }
     }
@@ -671,6 +678,7 @@ impl WadlockApp {
         let mut add_clicked = false;
         let mut suggest_clicked = false;
         let mut add_library_path: Option<PathBuf> = None;
+        let mut row_action: Option<LoadoutAction> = None;
         let library_candidates = library::library_candidates_for_profile(&self.state, profile);
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -708,7 +716,7 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.label(
                 RichText::new(
-                    "Files load from top to bottom. Drag the grip to reorder, or use the arrows. When two mods contain the same lump, the later one wins. Drop mod files or folders here to add more.",
+                    "Files load from top to bottom. Drag the grip to reorder — a cyan line shows exactly where the mod will land — or use the arrows. When two mods contain the same lump, the later one wins. Drop mod files or folders here to add more.",
                 )
                 .font(theme::body(12.5))
                 .color(TEXT_FAINT),
@@ -803,18 +811,26 @@ impl WadlockApp {
             }
 
             let total = report.checked.len();
+            let mut row_rects: Vec<egui::Rect> = Vec::with_capacity(total);
             for m in &report.checked {
                 let Some(entry) = profile.mods.get(m.index) else {
                     continue;
                 };
                 let changed_on_disk = !m.missing && library::mod_changed_on_disk(entry);
-                let mut row_action: Option<LoadoutAction> = None;
-                let frame = egui::Frame::new()
-                    .fill(INPUT)
-                    .stroke(Stroke::new(1.0, BORDER))
+                let dragged_index = egui::DragAndDrop::payload::<usize>(ui.ctx())
+                    .map(|payload| *payload);
+                let being_dragged = dragged_index == Some(m.index);
+                let mut frame = egui::Frame::new()
                     .corner_radius(CornerRadius::same(12))
                     .inner_margin(egui::Margin::symmetric(10, 10));
-                let (_zone, dropped) = ui.dnd_drop_zone::<usize, _>(frame, |ui| {
+                if being_dragged {
+                    frame = frame
+                        .fill(alpha(ACCENT, 12))
+                        .stroke(Stroke::new(1.5, alpha(ACCENT, 140)));
+                } else {
+                    frame = frame.fill(INPUT).stroke(Stroke::new(1.0, BORDER));
+                }
+                let row_response = frame.show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.allocate_ui_with_layout(
                         vec2(ui.available_width(), 54.0),
@@ -827,18 +843,38 @@ impl WadlockApp {
                                 profile.id.as_str(),
                                 m.index,
                             ));
-                            ui.dnd_drag_source(drag_id, m.index, |ui| {
-                                let (rect, _) =
-                                    ui.allocate_exact_size(vec2(16.0, 32.0), Sense::hover());
-                                paint_icon(
-                                    ui.painter(),
-                                    egui::Rect::from_center_size(rect.center(), Vec2::splat(15.0)),
-                                    Icon::Grip,
-                                    TEXT_FAINT,
-                                );
-                            })
-                            .response
-                            .on_hover_text("Drag to reorder in the loadout");
+                            let drag_response = ui
+                                .dnd_drag_source(drag_id, m.index, |ui| {
+                                    let (rect, _) =
+                                        ui.allocate_exact_size(vec2(24.0, 40.0), Sense::hover());
+                                    if !ui.ctx().is_being_dragged(drag_id) {
+                                        let hovered = ui.rect_contains_pointer(rect);
+                                        if hovered {
+                                            ui.painter().rect_filled(
+                                                rect,
+                                                CornerRadius::same(7),
+                                                alpha(TEXT, 12),
+                                            );
+                                        }
+                                        paint_icon(
+                                            ui.painter(),
+                                            egui::Rect::from_center_size(
+                                                rect.center(),
+                                                Vec2::splat(16.0),
+                                            ),
+                                            Icon::Grip,
+                                            if hovered { ACCENT_HOVER } else { TEXT_MUTED },
+                                        );
+                                    }
+                                })
+                                .response;
+                            let _ = drag_response.on_hover_text(
+                                "Drag to reorder — a line shows where the mod will land",
+                            );
+                            if being_dragged {
+                                // Keep the row's grip slot stable; a floating
+                                // preview chip is drawn at the pointer below.
+                            }
                             // Reorder controls (keyboard/click alternatives).
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 2.0;
@@ -961,15 +997,114 @@ impl WadlockApp {
                         },
                     );
                 });
-                if let Some(dragged) = dropped
-                    && *dragged != m.index
-                {
-                    row_action = Some(LoadoutAction::MoveTo(*dragged, m.index));
-                }
-                if let Some(action) = row_action {
-                    self.apply_loadout_action(&profile.id, action);
-                }
+                row_rects.push(row_response.response.rect);
                 ui.add_space(7.0);
+            }
+
+            let dragged_payload =
+                egui::DragAndDrop::payload::<usize>(ui.ctx()).map(|payload| *payload);
+            if let Some(dragged) = dragged_payload
+                && let Some(pointer) = ui.ctx().pointer_interact_pos()
+            {
+                let title = profile
+                    .mods
+                    .get(dragged)
+                    .map(|entry| entry.display_name())
+                    .unwrap_or_default();
+                egui::Area::new(egui::Id::unique("loadout-drag-preview"))
+                    .order(egui::Order::Tooltip)
+                    .fixed_pos(pointer + vec2(14.0, 16.0))
+                    .interactable(false)
+                    .show(ui.ctx(), |ui| {
+                        egui::Frame::new()
+                            .fill(ELEVATED)
+                            .stroke(Stroke::new(1.5, ACCENT))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(egui::Margin::symmetric(9, 6))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        Vec2::splat(16.0),
+                                        Sense::hover(),
+                                    );
+                                    paint_icon(ui.painter(), rect, Icon::Grip, ACCENT_HOVER);
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Move {}",
+                                            util::truncate_chars(&title, 32)
+                                        ))
+                                        .font(theme::semibold(12.5))
+                                        .color(TEXT),
+                                    );
+                                });
+                            });
+                    });
+            }
+            if !row_rects.is_empty()
+                && let Some(dragged) = dragged_payload
+                && dragged < row_rects.len()
+            {
+                let list_rect = row_rects
+                    .iter()
+                    .skip(1)
+                    .fold(row_rects[0], |acc, rect| acc.union(*rect));
+                let active_drop = ui.ctx().pointer_interact_pos().is_some_and(|pointer| {
+                    pointer.x >= list_rect.left() - 12.0
+                        && pointer.x <= list_rect.right() + 12.0
+                        && pointer.y >= list_rect.top() - 12.0
+                        && pointer.y <= list_rect.bottom() + 12.0
+                });
+                if active_drop {
+                    let pointer = ui.ctx().pointer_interact_pos().expect("checked above");
+                    let mut gap = row_rects.len();
+                    for (index, rect) in row_rects.iter().enumerate() {
+                        if pointer.y < rect.center().y {
+                            gap = index;
+                            break;
+                        }
+                    }
+                    let target = loadout_drop_target(dragged, gap, row_rects.len());
+                    let line_y = if gap == 0 {
+                        row_rects[0].top() - 5.0
+                    } else if gap >= row_rects.len() {
+                        row_rects[row_rects.len() - 1].bottom() + 5.0
+                    } else {
+                        (row_rects[gap - 1].bottom() + row_rects[gap].top()) * 0.5
+                    };
+                    let color = if target.is_some() {
+                        ACCENT_HOVER
+                    } else {
+                        alpha(TEXT_FAINT, 160)
+                    };
+                    let (x0, x1) = (list_rect.left() + 3.0, list_rect.right() - 3.0);
+                    let painter = ui.painter();
+                    if target.is_some() {
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(
+                                pos2(x0, line_y - 4.0),
+                                pos2(x1, line_y + 4.0),
+                            ),
+                            CornerRadius::same(4),
+                            alpha(ACCENT, 26),
+                        );
+                    }
+                    painter.line_segment(
+                        [pos2(x0 + 8.0, line_y), pos2(x1 - 4.0, line_y)],
+                        Stroke::new(if target.is_some() { 3.0 } else { 2.0 }, color),
+                    );
+                    let knob = if target.is_some() { 4.5 } else { 3.0 };
+                    painter.circle_filled(pos2(x0 + 8.0, line_y), knob, color);
+                    painter.circle_filled(pos2(x1 - 4.0, line_y), knob, color);
+                    if ui.input(|input| input.pointer.any_released()) {
+                        let _ = egui::DragAndDrop::take_payload::<usize>(ui.ctx());
+                        if let Some(target) = target {
+                            row_action = Some(LoadoutAction::MoveTo(dragged, target));
+                        }
+                    }
+                } else if ui.input(|input| input.pointer.any_released()) {
+                    let _ = egui::DragAndDrop::take_payload::<usize>(ui.ctx());
+                }
             }
 
             if !report.checked.is_empty() {
@@ -983,6 +1118,9 @@ impl WadlockApp {
             }
         });
 
+        if let Some(action) = row_action {
+            self.apply_loadout_action(&profile.id, action);
+        }
         if let Some(path) = add_library_path {
             self.apply_loadout_action(&profile.id, LoadoutAction::AddFromLibrary(path));
         }
@@ -2992,4 +3130,37 @@ fn bullet(ui: &mut Ui, icon: Icon, text: &str) {
         });
     });
     ui.add_space(5.0);
+}
+
+/// Map a drop gap in the rendered mod list (0..=len, before row `gap`) and the
+/// dragged row index to the final index for remove-then-insert (`move_mod_to`).
+/// Returns `None` for invalid inputs or when the drop would not move the mod.
+fn loadout_drop_target(dragged: usize, gap: usize, len: usize) -> Option<usize> {
+    if dragged >= len || gap > len {
+        return None;
+    }
+    let target = if gap > dragged { gap - 1 } else { gap };
+    (target != dragged).then_some(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loadout_drop_target_maps_visual_gaps_to_final_indices() {
+        // [A,B,C,D] gaps: 0 before A, 1 between A/B, 2 between B/C, 3 between
+        // C/D, 4 after D.
+        assert_eq!(loadout_drop_target(0, 0, 4), None);
+        assert_eq!(loadout_drop_target(0, 1, 4), None);
+        assert_eq!(loadout_drop_target(0, 2, 4), Some(1));
+        assert_eq!(loadout_drop_target(0, 4, 4), Some(3));
+        assert_eq!(loadout_drop_target(2, 0, 4), Some(0));
+        assert_eq!(loadout_drop_target(2, 2, 4), None);
+        assert_eq!(loadout_drop_target(2, 3, 4), None);
+        assert_eq!(loadout_drop_target(2, 4, 4), Some(3));
+        assert_eq!(loadout_drop_target(3, 3, 4), None);
+        assert_eq!(loadout_drop_target(0, 2, 0), None);
+        assert_eq!(loadout_drop_target(0, 5, 4), None);
+    }
 }

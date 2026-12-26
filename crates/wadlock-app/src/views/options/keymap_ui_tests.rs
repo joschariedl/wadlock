@@ -294,19 +294,18 @@ fn keymap_conflict_warnings_detect_overwrites_and_mod_defaults() {
         .and_then(|map| map.iter().next())
         .map(|(key, command)| (key.clone(), command.clone()))
         .expect("vanilla gameplay binding");
-    let warning = keymap_bind_conflict_warning(&s, &baseline, BindingKind::Game, &key, "+use")
-        .expect("overwriting a bound key warns");
-    assert!(warning.contains("+use"));
-    assert!(
-        keymap_bind_conflict_warning(&s, &baseline, BindingKind::Game, &key, &existing).is_none()
-    );
+    let notice = keymap_bind_notice(&s, &baseline, BindingKind::Game, &key, "+use", None)
+        .expect("overwriting a bound key returns a notice");
+    assert_eq!(notice.key, key);
+    assert_eq!(notice.command, "+use");
+    assert_eq!(notice.replaced_command, existing);
+    assert!(!notice.replaced_label.is_empty());
+    assert!(keymap_bind_notice(&s, &baseline, BindingKind::Game, &key, &existing, None).is_none());
     let free_key = ["kpenter", "f12", "f11", "pause", "scroll"]
         .into_iter()
         .find(|key| effective.get(BindingKind::Game, key).is_none())
         .expect("an unbound vanilla key");
-    assert!(
-        keymap_bind_conflict_warning(&s, &baseline, BindingKind::Game, free_key, "+use").is_none()
-    );
+    assert!(keymap_bind_notice(&s, &baseline, BindingKind::Game, free_key, "+use", None).is_none());
 
     Arc::make_mut(&mut s.mod_keybinds).push(ModKeybindSource {
         mod_name: "Cool Mod".into(),
@@ -324,4 +323,129 @@ fn keymap_conflict_warnings_detect_overwrites_and_mod_defaults() {
         .find(|row| row.command == "+kick")
         .expect("mod action");
     assert_eq!(keymap_default_conflict(&kick, &effective), Some(existing));
+}
+
+#[test]
+fn keymap_conflict_resolution_frees_keys_undoes_and_tracks_live_state() {
+    let mut s = keymap_scope(None);
+    let baseline = keymap_baseline(&s);
+    let effective = keymap_effective(&s, &baseline);
+    let section = effective
+        .section(BindingKind::Game)
+        .expect("vanilla bindings");
+    let entries: Vec<(String, String)> = section
+        .iter()
+        .filter(|(_, command)| !command.trim().is_empty())
+        .map(|(key, command)| (key.clone(), command.clone()))
+        .collect();
+    let (key_b, cmd_b) = entries[0].clone();
+    let (key_a, cmd_a) = entries
+        .iter()
+        .find(|(key, command)| *key != key_b && *command != cmd_b)
+        .cloned()
+        .expect("two distinct vanilla bindings");
+
+    // Binding an occupied key produces a notice naming the previous owner.
+    let notice = keymap_bind_notice(&s, &baseline, BindingKind::Game, &key_b, &cmd_a, None)
+        .expect("occupied key notice");
+    assert_eq!(notice.replaced_command, cmd_b);
+    assert!(keymap_bind_key(
+        &mut s,
+        &baseline,
+        BindingKind::Game,
+        &key_b,
+        &cmd_a
+    ));
+    // The notice is only valid while the new binding is still in effect.
+    assert!(keymap_bind_notice(&s, &baseline, BindingKind::Game, &key_b, &cmd_a, None).is_none());
+    assert!(keymap_undo_bind_notice(&mut s, &baseline, &notice));
+    let effective = keymap_effective(&s, &baseline);
+    assert_eq!(
+        effective.get(BindingKind::Game, &key_b),
+        Some(cmd_b.as_str())
+    );
+
+    // Moving an action from key_a to key_b records the freed old key so Undo
+    // restores both sides.
+    let move_notice = keymap_bind_notice(
+        &s,
+        &baseline,
+        BindingKind::Game,
+        &key_b,
+        &cmd_a,
+        Some(&key_a),
+    )
+    .expect("moving to an occupied key notices");
+    assert!(keymap_unbind_key(
+        &mut s,
+        &baseline,
+        BindingKind::Game,
+        &key_a,
+        &cmd_a
+    ));
+    assert!(keymap_bind_key(
+        &mut s,
+        &baseline,
+        BindingKind::Game,
+        &key_b,
+        &cmd_a
+    ));
+    let effective = keymap_effective(&s, &baseline);
+    assert_eq!(effective.get(BindingKind::Game, &key_a), None);
+    assert_eq!(
+        effective.get(BindingKind::Game, &key_b),
+        Some(cmd_a.as_str())
+    );
+    assert!(keymap_undo_bind_notice(&mut s, &baseline, &move_notice));
+    let effective = keymap_effective(&s, &baseline);
+    assert_eq!(
+        effective.get(BindingKind::Game, &key_a),
+        Some(cmd_a.as_str())
+    );
+    assert_eq!(
+        effective.get(BindingKind::Game, &key_b),
+        Some(cmd_b.as_str())
+    );
+
+    // Freeing a key removes baseline bindings too, which immediately resolves
+    // a mod-default conflict; applying the mod default then binds that key.
+    assert!(keymap_free_key(
+        &mut s,
+        &baseline,
+        BindingKind::Game,
+        &key_b
+    ));
+    let effective = keymap_effective(&s, &baseline);
+    assert_eq!(effective.get(BindingKind::Game, &key_b), None);
+    Arc::make_mut(&mut s.mod_keybinds).push(ModKeybindSource {
+        mod_name: "Cool Mod".into(),
+        mod_path: std::path::PathBuf::from("/tmp/cool.pk3"),
+        actions: vec![wadlock_core::keymap::ModKeybindAction {
+            label: "Kick".into(),
+            command: "+kick".into(),
+            group: String::new(),
+            default_key: Some(key_b.clone()),
+        }],
+    });
+    let actions = keymap_actions(&s);
+    let kick = actions
+        .iter()
+        .find(|row| row.command == "+kick")
+        .expect("mod action");
+    assert_eq!(keymap_default_conflict(kick, &effective), None);
+    assert!(keymap_bind_key(
+        &mut s,
+        &baseline,
+        BindingKind::Game,
+        &key_b,
+        "+kick"
+    ));
+    let effective = keymap_effective(&s, &baseline);
+    assert_eq!(effective.get(BindingKind::Game, &key_b), Some("+kick"));
+    let conflicts = keymap_mod_conflicts(&actions, &effective);
+    assert!(
+        conflicts
+            .iter()
+            .all(|conflict| conflict.row.command != "+kick")
+    );
 }
