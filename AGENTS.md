@@ -19,6 +19,7 @@ Track bugfix-only changes here instead of editing `README.md` (README is reserve
 
 ### 0.1.0-beta.3 (in development)
 
+- **Library grid heading alignment:** “All profiles” (and the Search results / Filtered profiles variants) now sits optically centred against the Favourites/tag/sort controls by compensating for Barlow Condensed’s lower ink placement inside its line box.
 - **Windows-native UI polish:** removed Linux/Wayland/Flatpak wording from Windows surfaces — the WADlock settings Compatibility card hides the Wayland window-fix row and uses a Windows-native subtitle; Storage & logs explains `%APPDATA%`/`%LOCALAPPDATA%` instead of Linux XDG; About names the verified Windows build and `wadlock.exe`; engine probing text, launch tips, desktop-card copy, shortcut labels and onboarding/library copy are platform-aware; the system engine picker adds a Windows `*.exe` filter.
 - **Library view search/sort allocations:** `ProfileViewData` now precomputes `title_lower`/`description_lower`/`tags_lower` once per frame, so `matches_search` and `cmp_for` no longer allocate lowercase strings during every comparison/search check.
 - **Options scope without full profile clone:** `build_options_scope` now extracts only the fields it needs (id/title/settings/inherit/IWAD/ingame markers) instead of cloning the entire `Profile` every frame; mod option/keybind cache lookups use `report_key_by_id` + `mod_options_for_id`/`mod_keybinds_for_id` (same 2 s key TTL and report-cache semantics).

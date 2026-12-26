@@ -108,6 +108,20 @@ impl ProfileViewData {
     }
 }
 
+/// Section heading used inline with tall controls. Barlow Condensed's line box
+/// leaves extra space beneath the ink, so nudge the glyphs up to sit optically
+/// centred against the buttons/combos in the same row.
+fn centered_section_heading(ui: &mut Ui, text: &str) {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), theme::display(21.0), TEXT);
+    let size = galley.size();
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), text));
+    ui.painter()
+        .galley(pos2(rect.left(), rect.top() - 3.0), galley, TEXT);
+}
+
 impl WadlockApp {
     pub(crate) fn library_view(&mut self, ui: &mut Ui) {
         page_scroll(ui, "library-scroll", |ui| {
@@ -212,7 +226,7 @@ impl WadlockApp {
                 } else {
                     "All profiles"
                 };
-                ui.label(RichText::new(title).font(theme::display(21.0)).color(TEXT));
+                centered_section_heading(ui, title);
                 ui.add_space(2.0);
                 let subtitle = if !query.is_empty() {
                     format!(
