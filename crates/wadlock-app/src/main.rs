@@ -249,6 +249,16 @@ fn run_gui(
         height: icon_h,
     };
 
+    let renderer = {
+        #[cfg(windows)]
+        {
+            eframe::Renderer::Wgpu
+        }
+        #[cfg(not(windows))]
+        {
+            eframe::Renderer::Glow
+        }
+    };
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("WADlock")
@@ -256,10 +266,12 @@ fn run_gui(
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([1060.0, 680.0])
             .with_icon(Arc::new(icon)),
-        renderer: eframe::Renderer::Glow,
+        renderer,
         centered: true,
         ..Default::default()
     };
+    #[cfg(windows)]
+    let native_options = configure_windows_wgpu(native_options);
 
     eframe::run_native(
         "WADlock",
@@ -271,6 +283,17 @@ fn run_gui(
             )
         }),
     )
+}
+
+/// Force the Windows wgpu backend to Direct3D 12 and use the low-latency
+/// swapchain preset for this mostly-2D egui UI.
+#[cfg(windows)]
+fn configure_windows_wgpu(mut options: eframe::NativeOptions) -> eframe::NativeOptions {
+    options.wgpu_options.surface = eframe::SurfaceConfig::LOW_LATENCY;
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        setup.instance_descriptor.backends = eframe::wgpu::Backends::DX12;
+    }
+    options
 }
 
 /// Headless mode used by desktop shortcuts: load state, build the plan and

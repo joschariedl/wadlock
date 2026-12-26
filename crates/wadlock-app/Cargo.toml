@@ -19,10 +19,11 @@ rfd = "0.18"
 serde_json.workspace = true
 wadlock-core = { path = "../wadlock-core" }
 
-[dependencies.eframe]
-version = "0.38.1"
-default-features = false
-features = [
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.38.1", default-features = false, features = [
   "glow",
   "default_fonts",
   "wayland",
@@ -30,15 +31,20 @@ features = [
   "system_fonts",
   "clipboard",
   "links",
-]
-
-[dev-dependencies]
-tempfile = "3"
+] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 xkbcommon-dl = { version = "0.4", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
+# Windows uses wgpu (Direct3D 12); Linux keeps glow/OpenGL.
+eframe = { version = "0.38.1", default-features = false, features = [
+  "wgpu",
+  "default_fonts",
+  "system_fonts",
+  "clipboard",
+  "links",
+] }
 windows-sys = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_System_Threading",
