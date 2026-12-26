@@ -182,6 +182,10 @@ On Windows:
 
 See [`docs/DESIGN.md`](docs/DESIGN.md) for architecture, [`docs/SECURITY.md`](docs/SECURITY.md) for the trust model and [`AGENTS.md`](AGENTS.md) for contributor/agent guidance.
 
+## Contributing
+
+WADlock is open source and contributions are welcome. The `main` branch is protected, so contributors fork the repository, make changes on a branch and open a pull request against `main`. See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the workflow and local checks. Release tags and GitHub Releases are handled by the maintainer.
+
 ## Credits and license
 
 - **Creator:** WADlock is created and maintained by **Joscha Riedl**.
