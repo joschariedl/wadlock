@@ -550,10 +550,47 @@ struct CachedIni {
 
 /// A game process launched from WADlock, tracked until exit so it is reaped
 /// and its play duration is folded back into the profile.
+enum GameWait {
+    /// A named `wadlock-game-wait` thread owns the child and sends elapsed
+    /// seconds over the channel after blocking `wait()` returns.
+    Thread(mpsc::Receiver<u64>),
+    /// Rare fallback when the wait thread could not be spawned: keep the
+    /// child and poll it in `logic()` until it exits.
+    Fallback(Child),
+}
+
 struct ActiveGame {
     profile_id: String,
+    started_at: Instant,
+    wait: GameWait,
+}
+
+/// Hand a launched child to a dedicated blocking-wait thread. Returns the
+/// child unchanged if the thread could not be started so the caller can fall
+/// back to polling it.
+fn spawn_game_waiter(
     child: Child,
     started_at: Instant,
+    ctx: egui::Context,
+) -> Result<mpsc::Receiver<u64>, Child> {
+    let (done_tx, done_rx) = mpsc::channel();
+    let (child_tx, child_rx) = mpsc::channel::<(Child, Instant)>();
+    let spawned = std::thread::Builder::new()
+        .name("wadlock-game-wait".into())
+        .spawn(move || {
+            let Ok((mut child, started_at)) = child_rx.recv() else {
+                return;
+            };
+            let _ = child.wait();
+            let secs = started_at.elapsed().as_secs();
+            let _ = done_tx.send(secs);
+            ctx.request_repaint();
+        });
+    if spawned.is_err() {
+        return Err(child);
+    }
+    child_tx.send((child, started_at)).map_err(|err| err.0.0)?;
+    Ok(done_rx)
 }
 
 /// A background artwork regeneration. `key` captures the artwork inputs so a
@@ -1582,22 +1619,44 @@ impl WadlockApp {
         let mut finished = false;
         let mut index = 0;
         while index < self.active_games.len() {
-            match self.active_games[index].child.try_wait() {
-                Ok(None) => index += 1,
-                Ok(Some(_)) | Err(_) => {
-                    let game = self.active_games.remove(index);
-                    let secs = game.started_at.elapsed().as_secs();
-                    if let Some(profile) = self.state.profile_mut(&game.profile_id) {
-                        library::record_playtime(profile, secs);
-                    }
-                    finished = true;
+            let elapsed_secs = self.active_games[index].started_at.elapsed().as_secs();
+            let completed = match &mut self.active_games[index].wait {
+                GameWait::Thread(receiver) => match receiver.try_recv() {
+                    Ok(secs) => Some(secs),
+                    Err(TryRecvError::Empty) => None,
+                    Err(TryRecvError::Disconnected) => Some(elapsed_secs),
+                },
+                GameWait::Fallback(child) => match child.try_wait() {
+                    Ok(None) => None,
+                    Ok(Some(_)) | Err(_) => Some(elapsed_secs),
+                },
+            };
+            if let Some(secs) = completed {
+                let game = self.active_games.remove(index);
+                if let Some(profile) = self.state.profile_mut(&game.profile_id) {
+                    library::record_playtime(profile, secs);
                 }
+                finished = true;
+            } else {
+                index += 1;
             }
         }
         if finished {
             self.dirty();
             self.sync_runtime_changes();
         }
+    }
+
+    fn track_active_game(&mut self, profile_id: String, child: Child, started_at: Instant) {
+        let wait = match spawn_game_waiter(child, started_at, self.ctx.clone()) {
+            Ok(receiver) => GameWait::Thread(receiver),
+            Err(child) => GameWait::Fallback(child),
+        };
+        self.active_games.push(ActiveGame {
+            profile_id,
+            started_at,
+            wait,
+        });
     }
 
     pub(crate) fn play_profile(&mut self, profile_id: &str) {
@@ -1672,11 +1731,7 @@ impl WadlockApp {
                 if let Some(p) = self.state.profile_mut(profile_id) {
                     library::record_play_start(p, now);
                 }
-                self.active_games.push(ActiveGame {
-                    profile_id: profile_id.to_string(),
-                    child,
-                    started_at: Instant::now(),
-                });
+                self.track_active_game(profile_id.to_string(), child, Instant::now());
                 self.dirty();
                 self.save_now();
                 self.toast_success(format!("Launched {title}"));
@@ -5413,9 +5468,13 @@ impl eframe::App for WadlockApp {
             self.window_focused = focused;
         }
         self.flush_save();
-        if !self.active_games.is_empty() {
-            // Poll game exits so child processes are reaped and playtime is
-            // recorded promptly; no idle polling once every game has exited.
+        if self
+            .active_games
+            .iter()
+            .any(|game| matches!(game.wait, GameWait::Fallback(_)))
+        {
+            // Only the rare fallback path uses a timer; normal game exits wake
+            // the UI from the `wadlock-game-wait` thread.
             ctx.request_repaint_after(Duration::from_millis(350));
         }
         if self.artwork_job.is_some() {
@@ -5708,6 +5767,22 @@ mod tests {
         assert!(status.ready());
         assert!(status.windows_ok);
         assert_eq!(status.summary, "Official Windows build 5.0.4");
+    }
+
+    #[test]
+    fn game_wait_thread_reports_exit_without_polling() {
+        let exe = std::env::current_exe().unwrap();
+        let child = std::process::Command::new(exe)
+            .arg("--list")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let receiver = spawn_game_waiter(child, Instant::now(), egui::Context::default()).unwrap();
+        let secs = receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("wait thread should report exit");
+        assert!(secs <= 10);
     }
 
     #[test]
