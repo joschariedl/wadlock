@@ -477,7 +477,7 @@ pub fn remove_library_mod(state: &mut AppState, path: &Path) -> Result<()> {
     let before = state.mod_library.len();
     state.mod_library.retain(|entry| entry.path != canonical);
     if state.mod_library.len() == before {
-        bail!("That mod is no longer in the Mods library.");
+        bail!("That mod is no longer in the Mods Library.");
     }
     Ok(())
 }
@@ -504,7 +504,7 @@ pub fn refresh_library_mod_metadata(entry: &ModEntry) -> Result<ModMetadataUpdat
     })
 }
 
-/// Update the user-editable title and note for a Mods library entry and every
+/// Update the user-editable title and note for a Mods Library entry and every
 /// profile loadout entry that shares its canonical path. The file itself, path,
 /// hash and metadata timestamps are never touched. Returns the number of
 /// profiles updated.
@@ -527,7 +527,7 @@ pub fn update_mod_text(
                     .any(|entry| entry.path == *canonical)
             })
         })
-        .with_context(|| "That mod is no longer in the Mods library.")?;
+        .with_context(|| "That mod is no longer in the Mods Library.")?;
     let title = crate::util::single_line(title, 80);
     let note = crate::util::single_line(note, 300);
     let clean_title = if title.is_empty() { None } else { Some(title) };

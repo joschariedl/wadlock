@@ -332,9 +332,9 @@ pub struct UiState {
     pub launch_preview: Option<(String, Result<String, String>)>,
     /// Filter text in the profile Loadout's lump-winner inspector.
     pub lump_filter: String,
-    /// Search text for the Mods library view.
+    /// Search text for the Mods Library view.
     pub mods_search: String,
-    /// Inline title/note editor for one Mods library entry.
+    /// Inline title/note editor for one Mods Library entry.
     pub mod_edit: Option<ModEditDraft>,
     /// Library filters (transient per session).
     pub library_favorites_only: bool,
@@ -1771,7 +1771,7 @@ impl WadlockApp {
     pub(crate) fn add_library_mods_dialog(&mut self) {
         self.start_dialog(|| {
             let files = rfd::FileDialog::new()
-                .set_title("Add mods to the Mods library")
+                .set_title("Add mods to the Mods Library")
                 .add_filter(
                     "Doom mods (WAD, PK3, PK7, DEH, BEX)",
                     &["wad", "pk3", "ipk3", "pke", "zip", "pk7", "deh", "bex"],
@@ -1893,11 +1893,11 @@ impl WadlockApp {
                     if refreshed == 1 { "y" } else { "ies" }
                 ));
             }
-            self.toast_success(format!("Mods library: {}.", parts.join(", ")));
+            self.toast_success(format!("Mods Library: {}.", parts.join(", ")));
         }
         if !errors.is_empty() {
             self.alert(
-                "Some mods couldn't be added to the Mods library",
+                "Some mods couldn't be added to the Mods Library",
                 errors.join("\n"),
             );
         }
@@ -1924,7 +1924,7 @@ impl WadlockApp {
             self.toast_info(if only.is_some() {
                 "That mod's metadata is already up to date."
             } else {
-                "No changed mods need rehashing; the Mods library is up to date."
+                "No changed mods need rehashing; the Mods Library is up to date."
             });
             return;
         }
@@ -1972,7 +1972,7 @@ impl WadlockApp {
         errors: Vec<String>,
     ) {
         if updates.is_empty() && errors.is_empty() {
-            self.toast_info("The Mods library is already up to date.");
+            self.toast_info("The Mods Library is already up to date.");
             return;
         }
         let changed_paths: Vec<PathBuf> = updates
@@ -2044,7 +2044,7 @@ impl WadlockApp {
                 self.dirty();
                 self.save_now();
                 self.toast_info(format!(
-                    "Forgot {name} from the Mods library. The file stays on disk."
+                    "Forgot {name} from the Mods Library. The file stays on disk."
                 ));
             }
             Err(err) => self.toast_error(format!("Couldn't forget mod: {err:#}")),
@@ -4025,7 +4025,7 @@ impl WadlockApp {
         if nav_item(
             ui,
             Icon::Mods,
-            "Mods library",
+            "Mods Library",
             self.view == View::Mods,
             None,
         )
@@ -4965,7 +4965,7 @@ impl WadlockApp {
                     );
                 } else {
                     self.toast_info(format!(
-                        "Adding {} dropped mod file{} to the Mods library…",
+                        "Adding {} dropped mod file{} to the Mods Library…",
                         mods.len(),
                         if mods.len() == 1 { "" } else { "s" }
                     ));
@@ -4974,7 +4974,7 @@ impl WadlockApp {
             }
             _ => {
                 self.toast_info(
-                    "Open a profile to add mods to a loadout, or open Mods library to register them.",
+                    "Open a profile to add mods to a loadout, or open Mods Library to register them.",
                 );
             }
         }
