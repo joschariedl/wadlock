@@ -594,11 +594,16 @@ mod windows_tests {
         assert!(ico.is_file());
 
         let (target, arguments, icon_location, description) = read_shortcut(&installed);
-        assert_eq!(Path::new(&target), shortcut_absolute_path(&exe));
+        // ShellLink expands 8.3 short path components (RUNNER~1 -> runneradmin),
+        // so compare canonicalized paths rather than raw spellings.
+        assert_eq!(
+            fs::canonicalize(&target).unwrap(),
+            fs::canonicalize(&exe).unwrap()
+        );
         assert_eq!(arguments, format!("--launch {}", profile.id));
         assert_eq!(
-            Path::new(&icon_location),
-            shortcut_absolute_path(&ico).as_path()
+            fs::canonicalize(&icon_location).unwrap(),
+            fs::canonicalize(&ico).unwrap()
         );
         assert!(description.starts_with("A test profile."), "{description}");
 
@@ -648,7 +653,10 @@ mod windows_tests {
         assert!(folder_shortcut.is_file());
 
         let (target, arguments, _, _) = read_shortcut(&folder_shortcut);
-        assert_eq!(Path::new(&target), shortcut_absolute_path(&exe));
+        assert_eq!(
+            fs::canonicalize(&target).unwrap(),
+            fs::canonicalize(&exe).unwrap()
+        );
         assert_eq!(arguments, format!("--launch {}", profile.id));
 
         // Removing the folder shortcut never accepts foreign names or files
