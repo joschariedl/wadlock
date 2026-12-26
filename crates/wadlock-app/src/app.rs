@@ -1009,21 +1009,10 @@ impl WadlockApp {
         self.report_key_cache.clear();
     }
 
-    fn report_key(&mut self, profile: &Profile) -> u64 {
-        const KEY_TTL: Duration = Duration::from_millis(2000);
-        let now = Instant::now();
-        if let Some(cached) = self.report_key_cache.get(&profile.id)
-            && now.duration_since(cached.checked_at) < KEY_TTL
-        {
-            return cached.key;
-        }
+    fn compute_report_key(state: &AppState, profile: &Profile) -> u64 {
         let mut hasher = DefaultHasher::new();
         profile.iwad_id.hash(&mut hasher);
-        if let Some(iwad) = profile
-            .iwad_id
-            .as_deref()
-            .and_then(|id| self.state.iwad(id))
-        {
+        if let Some(iwad) = profile.iwad_id.as_deref().and_then(|id| state.iwad(id)) {
             iwad.path.hash(&mut hasher);
             (iwad.game as u8).hash(&mut hasher);
             iwad.path.is_file().hash(&mut hasher);
@@ -1040,7 +1029,18 @@ impl WadlockApp {
             let stamp = util::file_stamp(&m.path).map(|s| (s.len, s.modified, s.changed));
             stamp.hash(&mut hasher);
         }
-        let key = hasher.finish();
+        hasher.finish()
+    }
+
+    fn report_key(&mut self, profile: &Profile) -> u64 {
+        const KEY_TTL: Duration = Duration::from_millis(2000);
+        let now = Instant::now();
+        if let Some(cached) = self.report_key_cache.get(&profile.id)
+            && now.duration_since(cached.checked_at) < KEY_TTL
+        {
+            return cached.key;
+        }
+        let key = Self::compute_report_key(&self.state, profile);
         self.report_key_cache.insert(
             profile.id.clone(),
             CachedReportKey {
@@ -1049,6 +1049,30 @@ impl WadlockApp {
             },
         );
         key
+    }
+
+    /// Same loadout fingerprint as `report_key`, looked up by profile id so
+    /// option views can avoid cloning the whole profile just to get it.
+    fn report_key_by_id(&mut self, profile_id: &str) -> Option<u64> {
+        const KEY_TTL: Duration = Duration::from_millis(2000);
+        let now = Instant::now();
+        if let Some(cached) = self.report_key_cache.get(profile_id)
+            && now.duration_since(cached.checked_at) < KEY_TTL
+        {
+            return Some(cached.key);
+        }
+        let key = {
+            let profile = self.state.profile(profile_id)?;
+            Self::compute_report_key(&self.state, profile)
+        };
+        self.report_key_cache.insert(
+            profile_id.to_string(),
+            CachedReportKey {
+                key,
+                checked_at: now,
+            },
+        );
+        Some(key)
     }
 
     /// Force the next compatibility check to re-read every file, including
@@ -1275,15 +1299,19 @@ impl WadlockApp {
         }
     }
 
-    /// Mod-defined options from the profile's background scan, plus whether
-    /// that scan is still running.
-    pub(crate) fn mod_options_for(
+    pub(crate) fn mod_options_for_id(
         &mut self,
-        profile: &Profile,
+        profile_id: &str,
     ) -> (Arc<Vec<ModOptionSource>>, bool) {
-        let key = self.report_key(profile);
+        let Some(key) = self.report_key_by_id(profile_id) else {
+            return (Arc::new(Vec::new()), false);
+        };
+        self.mod_options_for_key(profile_id, key)
+    }
+
+    fn mod_options_for_key(&self, profile_id: &str, key: u64) -> (Arc<Vec<ModOptionSource>>, bool) {
         if let Some(cache) = &self.report_cache
-            && cache.profile_id == profile.id
+            && cache.profile_id == profile_id
             && cache.key == key
         {
             return (cache.mod_options.clone(), false);
@@ -1291,7 +1319,7 @@ impl WadlockApp {
         let loading = self
             .pending_report
             .as_ref()
-            .is_some_and(|pending| pending.profile_id == profile.id && pending.key == key);
+            .is_some_and(|pending| pending.profile_id == profile_id && pending.key == key);
         (Arc::new(Vec::new()), loading)
     }
 
@@ -1302,8 +1330,26 @@ impl WadlockApp {
         profile: &Profile,
     ) -> (Arc<Vec<ModKeybindSource>>, bool) {
         let key = self.report_key(profile);
+        self.mod_keybinds_for_key(&profile.id, key)
+    }
+
+    pub(crate) fn mod_keybinds_for_id(
+        &mut self,
+        profile_id: &str,
+    ) -> (Arc<Vec<ModKeybindSource>>, bool) {
+        let Some(key) = self.report_key_by_id(profile_id) else {
+            return (Arc::new(Vec::new()), false);
+        };
+        self.mod_keybinds_for_key(profile_id, key)
+    }
+
+    fn mod_keybinds_for_key(
+        &self,
+        profile_id: &str,
+        key: u64,
+    ) -> (Arc<Vec<ModKeybindSource>>, bool) {
         if let Some(cache) = &self.report_cache
-            && cache.profile_id == profile.id
+            && cache.profile_id == profile_id
             && cache.key == key
         {
             return (cache.mod_keybinds.clone(), false);
@@ -1311,7 +1357,7 @@ impl WadlockApp {
         let loading = self
             .pending_report
             .as_ref()
-            .is_some_and(|pending| pending.profile_id == profile.id && pending.key == key);
+            .is_some_and(|pending| pending.profile_id == profile_id && pending.key == key);
         (Arc::new(Vec::new()), loading)
     }
 

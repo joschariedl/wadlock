@@ -420,69 +420,82 @@ impl WadlockApp {
     // ── Scope construction & persistence ──────────────────────────────────
 
     fn build_options_scope(&mut self, profile_id: Option<String>) -> OptionsScope {
-        let profile = profile_id
+        let Some(profile_id) = profile_id.as_deref() else {
+            return self.global_options_scope();
+        };
+        let Some((id, title, inherit, settings, iwad_id, ingame_cvars, ingame_bindings)) =
+            self.state.profile(profile_id).map(|profile| {
+                (
+                    profile.id.clone(),
+                    profile.title.clone(),
+                    profile.inherit_global_settings,
+                    profile.settings.clone(),
+                    profile.iwad_id.clone(),
+                    profile.ingame_cvars.clone(),
+                    profile.ingame_bindings.clone(),
+                )
+            })
+        else {
+            return self.global_options_scope();
+        };
+        let config_path = self.paths.profile_runtime_config(&id);
+        let snapshot_path = self.paths.profile_snapshot(&id);
+        let family = iwad_id
             .as_deref()
-            .and_then(|id| self.state.profile(id))
-            .cloned();
-        if let Some(profile) = profile {
-            let inherit = profile.inherit_global_settings;
-            let config_path = self.paths.profile_runtime_config(&profile.id);
-            let snapshot_path = self.paths.profile_snapshot(&profile.id);
-            let family = profile
-                .iwad_id
-                .as_deref()
-                .and_then(|id| self.state.iwad(id))
-                .map(|iwad| iwad.game)
-                .unwrap_or(GameFamily::Unknown);
-            let prefix = catalog::config_section_prefix(family);
-            let (ini, wad_cvars) = self.cached_ini(&config_path, Some(prefix));
-            let (mod_options, mod_options_loading) = self.mod_options_for(&profile);
-            let (mod_keybinds, mod_keybinds_loading) = self.mod_keybinds_for(&profile);
-            OptionsScope {
-                profile_id: Some(profile.id.clone()),
-                title: profile.title.clone(),
-                is_global: false,
-                inherit_global: inherit,
-                edit: profile.settings.clone(),
-                global: inherit.then(|| self.state.global_settings.clone()),
-                config_name: "layered profile UZDoom config".to_string(),
-                config_path,
-                ini,
-                game_prefix: Some(prefix.to_string()),
-                keymap_prefix: prefix.to_string(),
-                snapshot_path,
-                ingame_cvars: profile.ingame_cvars.clone(),
-                ingame_bindings: profile.ingame_bindings.clone(),
-                wad_cvars,
-                mod_keybinds,
-                mod_keybinds_loading,
-                mod_options,
-                mod_options_loading,
-            }
-        } else {
-            let config_path = self.paths.global_config.clone();
-            let (ini, wad_cvars) = self.cached_ini(&config_path, None);
-            OptionsScope {
-                profile_id: None,
-                title: "Global defaults".to_string(),
-                is_global: true,
-                inherit_global: false,
-                edit: self.state.global_settings.clone(),
-                global: None,
-                config_name: "vanilla UZDoom catalogue defaults".to_string(),
-                config_path,
-                ini,
-                game_prefix: None,
-                keymap_prefix: "doom".to_string(),
-                snapshot_path: std::path::PathBuf::new(),
-                ingame_cvars: BTreeSet::new(),
-                ingame_bindings: BTreeSet::new(),
-                wad_cvars,
-                mod_keybinds: Arc::new(Vec::new()),
-                mod_keybinds_loading: false,
-                mod_options: Arc::new(Vec::new()),
-                mod_options_loading: false,
-            }
+            .and_then(|iwad_id| self.state.iwad(iwad_id))
+            .map(|iwad| iwad.game)
+            .unwrap_or(GameFamily::Unknown);
+        let prefix = catalog::config_section_prefix(family);
+        let (ini, wad_cvars) = self.cached_ini(&config_path, Some(prefix));
+        let (mod_options, mod_options_loading) = self.mod_options_for_id(&id);
+        let (mod_keybinds, mod_keybinds_loading) = self.mod_keybinds_for_id(&id);
+        let global = inherit.then(|| self.state.global_settings.clone());
+        OptionsScope {
+            profile_id: Some(id),
+            title,
+            is_global: false,
+            inherit_global: inherit,
+            edit: settings,
+            global,
+            config_name: "layered profile UZDoom config".to_string(),
+            config_path,
+            ini,
+            game_prefix: Some(prefix.to_string()),
+            keymap_prefix: prefix.to_string(),
+            snapshot_path,
+            ingame_cvars,
+            ingame_bindings,
+            wad_cvars,
+            mod_keybinds,
+            mod_keybinds_loading,
+            mod_options,
+            mod_options_loading,
+        }
+    }
+
+    fn global_options_scope(&mut self) -> OptionsScope {
+        let config_path = self.paths.global_config.clone();
+        let (ini, wad_cvars) = self.cached_ini(&config_path, None);
+        OptionsScope {
+            profile_id: None,
+            title: "Global defaults".to_string(),
+            is_global: true,
+            inherit_global: false,
+            edit: self.state.global_settings.clone(),
+            global: None,
+            config_name: "vanilla UZDoom catalogue defaults".to_string(),
+            config_path,
+            ini,
+            game_prefix: None,
+            keymap_prefix: "doom".to_string(),
+            snapshot_path: std::path::PathBuf::new(),
+            ingame_cvars: BTreeSet::new(),
+            ingame_bindings: BTreeSet::new(),
+            wad_cvars,
+            mod_keybinds: Arc::new(Vec::new()),
+            mod_keybinds_loading: false,
+            mod_options: Arc::new(Vec::new()),
+            mod_options_loading: false,
         }
     }
 

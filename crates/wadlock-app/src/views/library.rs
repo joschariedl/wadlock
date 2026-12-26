@@ -35,8 +35,11 @@ const CARD_WIDTH_MAX: f32 = 460.0;
 struct ProfileViewData {
     id: String,
     title: String,
+    title_lower: String,
     description: String,
+    description_lower: String,
     tags: Vec<String>,
+    tags_lower: Vec<String>,
     banner: Option<PathBuf>,
     icon: Option<PathBuf>,
     favorite: bool,
@@ -59,8 +62,11 @@ impl ProfileViewData {
         Self {
             id: profile.id.clone(),
             title: profile.title.clone(),
+            title_lower: profile.title.to_lowercase(),
             description: profile.description.clone(),
+            description_lower: profile.description.to_lowercase(),
             tags: profile.tags.clone(),
+            tags_lower: profile.tags.iter().map(|tag| tag.to_lowercase()).collect(),
             banner: profile.banner.clone(),
             icon: profile.icon.clone(),
             favorite: profile.favorite,
@@ -73,35 +79,31 @@ impl ProfileViewData {
         }
     }
 
-    fn matches_search(&self, query: &str) -> bool {
-        if query.is_empty() {
+    fn matches_search(&self, query_lower: &str) -> bool {
+        if query_lower.is_empty() {
             return true;
         }
-        self.title.to_lowercase().contains(query)
-            || self.description.to_lowercase().contains(query)
-            || self
-                .tags
-                .iter()
-                .any(|tag| tag.to_lowercase().contains(query))
+        self.title_lower.contains(query_lower)
+            || self.description_lower.contains(query_lower)
+            || self.tags_lower.iter().any(|tag| tag.contains(query_lower))
     }
 
     fn cmp_for(&self, other: &Self, sort: LibrarySort) -> Ordering {
         match sort {
             LibrarySort::Title => self
-                .title
-                .to_lowercase()
-                .cmp(&other.title.to_lowercase())
+                .title_lower
+                .cmp(&other.title_lower)
                 .then_with(|| self.id.cmp(&other.id)),
             LibrarySort::RecentlyAdded => other
                 .created_at
                 .cmp(&self.created_at)
-                .then_with(|| self.title.to_lowercase().cmp(&other.title.to_lowercase())),
+                .then_with(|| self.title_lower.cmp(&other.title_lower)),
             LibrarySort::RecentlyPlayed => other
                 .last_played
                 .unwrap_or(0)
                 .cmp(&self.last_played.unwrap_or(0))
                 .then_with(|| other.favorite.cmp(&self.favorite))
-                .then_with(|| self.title.to_lowercase().cmp(&other.title.to_lowercase())),
+                .then_with(|| self.title_lower.cmp(&other.title_lower)),
         }
     }
 }
