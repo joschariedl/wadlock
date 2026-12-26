@@ -111,9 +111,11 @@ jobs:
         run: cargo build --release --locked
 
       - name: Package Linux zip
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          version="$(./target/release/wadlock --version | awk '{print $2}')"
+          version="${VERSION}"
           name="wadlock-${version}-linux-x86_64"
           stage="dist/${name}"
           mkdir -p "${stage}/assets"
@@ -177,8 +179,10 @@ jobs:
 
       - name: Package Windows zip
         shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
-          $version = (& .\target\release\wadlock.exe --version).Trim() -replace '^wadlock\s+', ''
+          $version = $env:VERSION
           if (-not $version) { throw "Could not read the WADlock version" }
           $name = "wadlock-$version-windows-x86_64"
           $stage = Join-Path "dist" $name
@@ -191,6 +195,20 @@ jobs:
           Compress-Archive -Path $stage -DestinationPath $zip -CompressionLevel Optimal
           $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
           Set-Content -Path "$zip.sha256" -Value "$hash  $name.zip" -Encoding ASCII
+
+      - name: Smoke-test Windows installer
+        shell: pwsh
+        run: |
+          $prefix = Join-Path $env:RUNNER_TEMP "wadlock-install-test"
+          if (Test-Path $prefix) { Remove-Item -Recurse -Force $prefix }
+          ./install.ps1 -NoBuild -Prefix $prefix
+          $shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\WADlock\WADlock.lnk"
+          if (-not (Test-Path -LiteralPath (Join-Path $prefix "wadlock.exe"))) { throw "wadlock.exe was not installed" }
+          if (-not (Test-Path -LiteralPath (Join-Path $prefix "assets\wadlock.ico"))) { throw "wadlock.ico was not installed" }
+          if (-not (Test-Path -LiteralPath $shortcut)) { throw "Start Menu shortcut was not created" }
+          ./install.ps1 -Uninstall -Prefix $prefix
+          if (Test-Path -LiteralPath (Join-Path $prefix "wadlock.exe")) { throw "uninstall left the binary behind" }
+          if (Test-Path -LiteralPath $shortcut) { throw "uninstall left the shortcut behind" }
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4

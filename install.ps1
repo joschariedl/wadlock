@@ -220,13 +220,29 @@ if (-not (Test-Path -LiteralPath (Join-Path $AssetsSrc "wadlock.ico") -PathType 
 }
 
 $VersionOutput = ""
+$VersionError = ""
+$VersionBase = Join-Path ([System.IO.Path]::GetTempPath()) ("wadlock-version-" + [guid]::NewGuid().ToString("N"))
+$VersionOutFile = "$VersionBase.out"
+$VersionErrFile = "$VersionBase.err"
+$VersionExitCode = 1
 try {
-    $VersionOutput = (& $BinarySrc --version 2>$null | Out-String).Trim()
+    # Release binaries use the Windows GUI subsystem (no console window), so
+    # run --version with redirected pipes and wait explicitly instead of
+    # relying on the shell's console handling.
+    $VersionProcess = Start-Process -FilePath $BinarySrc -ArgumentList "--version" -Wait -PassThru -RedirectStandardOutput $VersionOutFile -RedirectStandardError $VersionErrFile
+    $VersionExitCode = $VersionProcess.ExitCode
+    $VersionOutput = Get-Content -LiteralPath $VersionOutFile -Raw -ErrorAction SilentlyContinue
+    if ($null -eq $VersionOutput) { $VersionOutput = "" } else { $VersionOutput = $VersionOutput.Trim() }
+    $VersionError = Get-Content -LiteralPath $VersionErrFile -Raw -ErrorAction SilentlyContinue
+    if ($null -eq $VersionError) { $VersionError = "" } else { $VersionError = $VersionError.Trim() }
 } catch {
     Fail "Could not run $BinarySrc --version: $($_.Exception.Message)"
+} finally {
+    Remove-Item -LiteralPath $VersionOutFile, $VersionErrFile -Force -ErrorAction SilentlyContinue
 }
-if ($LASTEXITCODE -ne 0 -or $VersionOutput -notmatch '^wadlock .+') {
-    Fail "The selected file does not look like a WADlock binary (--version returned: $VersionOutput)."
+if ($VersionExitCode -ne 0 -or $VersionOutput -notmatch '^wadlock .+') {
+    $Detail = if ($VersionError) { " ($VersionError)" } else { "" }
+    Fail "The selected file does not look like a WADlock binary (--version returned: $VersionOutput$Detail)."
 }
 $DetectedVersion = $VersionOutput -replace '^wadlock\s+', ''
 
