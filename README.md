@@ -2,7 +2,7 @@
 
 **WADlock** is a native desktop library, mod manager and launcher for [UZDoom](https://github.com/UZDoom/UZDoom) on Linux and Windows. Each **profile** bundles an engine, a game IWAD, load-ordered mods, settings, key bindings, saves and artwork — so you can launch any Doom setup with one click from a library window or a desktop shortcut.
 
-![WADlock library showing profile cards, favourite/tag filters, quick launch and the sidebar with Library, Engine & IWADs, Mods Library, UZDoom Options and WADlock settings](docs/images/wadlock-library.png)
+![WADlock library showing profile cards, favourite/tag filters, quick launch and the sidebar with Library, Engine & IWADs, Mods Library, Map Library, UZDoom Options and WADlock settings](docs/images/wadlock-library.png)
 
 WADlock is written in Rust with `egui`/`eframe` as a single native app — no Electron, no web view, no account and no telemetry. The repository, Cargo packages, CLI command and support folders stay lowercase `wadlock`; **WADlock** is the application name.
 
@@ -19,6 +19,12 @@ WADlock is written in Rust with `egui`/`eframe` as a single native app — no El
 - **Automatic artwork** — generates a clean 8:5 banner and icon from your enabled mods and IWAD, lists every other discovered title screen, credit, backdrop or logo as a one-click banner option, and accepts custom images.
 - **Saves, snapshots and backups** — ZIP save backups, up to 8 automatic snapshots per profile, portable profile bundles (settings, keymaps, launch options, tags) and a separate backup/restore for Global defaults.
 - **Shortcuts and launch tools** — Linux `.desktop` entries or Windows Start Menu `.lnk` shortcuts with generated icons (plus an optional Desktop shortcut on Windows), a preview of the exact UZDoom launch command, playtime tracking and a responsive UI that fits down to 1060×680.
+
+### Map Library and playlists
+
+![WADlock Map Library showing gathered map packs and a named, ordered playlist](docs/images/wadlock-map-library.png)
+
+Map files stay where they are: WAD, PK3 and ZIP packs are registered with their detected map slots and game family, then grouped into named playlists in the order you want. Each profile's **Maps** tab collects the map controls — playlist and start-map selection, detected map slots with conflict warnings, one-click play from any slot, and a searchable Map Library file list for enabling or adding maps. Applying a playlist adds or enables its map files at the end of the load order so later files win shared slots, and sets its first map as the start map.
 
 ## How it works
 
@@ -42,28 +48,28 @@ WADlock is available as **prebuilt release zips** and as **source builds**. The 
 
 ### Download a release (beta)
 
-The latest release is **`0.1.0-beta.2` — an early beta that will have bugs**. There is no final or stable release yet; the GitHub Release is marked as a prerelease with this warning.
+The latest release is **`0.1.0-beta.3` — an early beta that will have bugs**. There is no final or stable release yet; the GitHub Release is marked as a prerelease with this warning.
 
 Download the zips (and their `.sha256` checksum files) from the repository's [GitHub Releases page](../../releases):
 
-- `wadlock-0.1.0-beta.2-linux-x86_64.zip`
-- `wadlock-0.1.0-beta.2-windows-x86_64.zip`
+- `wadlock-0.1.0-beta.3-linux-x86_64.zip`
+- `wadlock-0.1.0-beta.3-windows-x86_64.zip`
 
 Each zip contains the prebuilt binary, the installer script, icons, branding notice, README and LICENSE. The installers work entirely offline — they never download anything.
 
 **Linux:**
 
 ```bash
-unzip wadlock-0.1.0-beta.2-linux-x86_64.zip
-cd wadlock-0.1.0-beta.2-linux-x86_64
+unzip wadlock-0.1.0-beta.3-linux-x86_64.zip
+cd wadlock-0.1.0-beta.3-linux-x86_64
 ./install.sh
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-Expand-Archive .\wadlock-0.1.0-beta.2-windows-x86_64.zip -DestinationPath .
-cd .\wadlock-0.1.0-beta.2-windows-x86_64
+Expand-Archive .\wadlock-0.1.0-beta.3-windows-x86_64.zip -DestinationPath .
+cd .\wadlock-0.1.0-beta.3-windows-x86_64
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
