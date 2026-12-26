@@ -62,8 +62,8 @@ assets/BRANDING-NOTICE.md          branding notice: original icon, UZDoom non-af
                                    palette credit and bundled font licence
 docs/DESIGN.md                     architecture, data flow, modules, algorithms
 .github/workflows/release.yml      Release packages (only workflow; runs on manual dispatch or v* tag
-                                   pushes, never on ordinary branch pushes): builds Linux/Windows
-                                   zips (+sha256)
+                                   pushes, never on ordinary branch pushes): runs fmt, clippy,
+                                   tests then builds Linux/Windows zips (+sha256)
                                    on manual dispatch (artifacts) or v* tags (GitHub Release);
                                    prerelease tags get --prerelease + beta/bugs warning notes
 docs/SECURITY.md                   security model, verification, trust boundaries
@@ -264,7 +264,7 @@ crates/wadlock-app/                eframe/egui binary (`wadlock`)
 
 ## Verification playbook
 
-- **CI workflow policy:** the owner removed the automatic push/PR CI workflow (`.github/workflows/ci.yml`) so ordinary pushes do not queue GitHub Actions. `.github/workflows/release.yml` is the only workflow: it runs on manual dispatch or `v*` tag pushes only, builds the Linux/Windows release zips and `.sha256` sidecars, and attaches them to a GitHub Release for tags. Run the same checks locally before pushing: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace --locked` (149 Linux / 150 Windows tests), `cargo build --release --locked`, plus the Windows `install.ps1 -NoBuild -Prefix <temp>` / Start Menu shortcut / uninstall smoke test when touching Windows installer or shortcut code. Do not recreate a push-triggered CI workflow unless the owner asks.
+- **CI workflow policy:** the owner removed the automatic push/PR CI workflow (`.github/workflows/ci.yml`) so ordinary pushes do not queue GitHub Actions. `.github/workflows/release.yml` is the only workflow: it runs on manual dispatch or `v*` tag pushes only and, before packaging, runs `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace --locked` on both Linux and Windows jobs, then builds the Linux/Windows release zips and `.sha256` sidecars and attaches them to a GitHub Release for tags (the publish job is skipped if either build/check job fails). It does not run the Windows `install.ps1` smoke test, so run that locally when touching Windows installer or shortcut code (`install.ps1 -NoBuild -Prefix <temp>` / Start Menu shortcut / uninstall). Run the same checks locally before pushing. Do not recreate a push-triggered CI workflow unless the owner asks.
 
 - Always run `cargo fmt --all -- --check` (or `cargo fmt --all`) and `cargo test --workspace` before finishing.
 - Always finish with a real local reinstall (`./install.sh --no-build`, or `./install.sh` if the release binary needs rebuilding) and verify `wadlock --version` plus `desktop-file-validate ~/.local/share/applications/wadlock.desktop`; for UI/icon changes, launch the installed app and inspect it.
