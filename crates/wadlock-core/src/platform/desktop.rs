@@ -582,7 +582,7 @@ mod windows_tests {
 
         let profile = test_profile();
         let name = desktop_file_name(&profile);
-        assert_eq!(name, "wadlock-freedoom-phase-1-friends-100-12345678.lnk");
+        assert_eq!(name, "wadlock-Freedoom-Phase-1-Friends-100-12345678.lnk");
 
         let installed = install_desktop(&profile, &exe, &icon, &paths).unwrap();
         assert_eq!(installed, paths.desktop_dir.join(&name));

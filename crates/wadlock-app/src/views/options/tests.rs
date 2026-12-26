@@ -475,7 +475,7 @@ fn managed_fields_are_shared_with_the_browser() {
 
 #[test]
 fn resolution_is_edited_as_a_valid_pair() {
-    let mut global = GameSettings {
+    let global = GameSettings {
         width: Some(3840),
         height: Some(2160),
         ..Default::default()
@@ -493,8 +493,29 @@ fn resolution_is_edited_as_a_valid_pair() {
     g.edit.height = Some(1440);
     assert!(set_option_value(&mut g, "vid_defwidth", "2560"));
     assert_eq!((g.edit.width, g.edit.height), (Some(2560), Some(1440)));
-    global.height = Some(1440);
-    let _ = global;
+
+    // With no explicit values yet, editing one dimension must keep the other
+    // at its displayed engine baseline (640x480), not jump to a detected
+    // display size or arbitrary fallback.
+    let mut fresh = scope(None);
+    assert!(set_option_value(&mut fresh, "vid_defwidth", "2560"));
+    assert_eq!(
+        (fresh.edit.width, fresh.edit.height),
+        (Some(2560), Some(480))
+    );
+    assert!(set_option_value(&mut fresh, "vid_defheight", "1440"));
+    assert_eq!(
+        (fresh.edit.width, fresh.edit.height),
+        (Some(2560), Some(1440))
+    );
+
+    // Global scope keeps the engine default height too when only width is set.
+    let mut fresh_global = global_scope();
+    assert!(set_option_value(&mut fresh_global, "vid_defwidth", "1920"));
+    assert_eq!(
+        (fresh_global.edit.width, fresh_global.edit.height),
+        (Some(1920), Some(480))
+    );
 }
 
 #[test]

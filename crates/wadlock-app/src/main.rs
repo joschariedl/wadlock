@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 //! WADlock — a native Doom library and launcher for UZDoom.
 //!
 //! `wadlock` opens the library GUI. `.desktop` shortcuts created by WADlock

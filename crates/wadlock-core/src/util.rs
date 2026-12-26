@@ -109,6 +109,39 @@ pub fn slugify(input: &str) -> String {
     out
 }
 
+/// Case-preserving slug used for Windows shortcut file names: keeps each
+/// character's original case (so "FreeDoom" stays "FreeDoom") and turns runs
+/// of separators/punctuation into single dashes. Never empty or contains path
+/// separators, and bounded to 48 characters for safe file-name components.
+pub fn slugify_preserving_case(input: &str) -> String {
+    let mut out = String::with_capacity(input.len().min(48));
+    let mut last_dash = true;
+    let mut count = 0usize;
+
+    for ch in input.chars() {
+        if count >= 48 {
+            break;
+        }
+        if ch.is_alphanumeric() {
+            out.push(ch);
+            last_dash = false;
+            count += 1;
+        } else if !last_dash {
+            out.push('-');
+            last_dash = true;
+            count += 1;
+        }
+    }
+
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        out.push_str("profile");
+    }
+    out
+}
+
 /// Turn a file name into a passable initial title. Users can always edit it.
 pub fn title_from_path(path: &Path) -> String {
     let stem = path
@@ -373,6 +406,19 @@ mod tests {
         assert_eq!(slugify("!!!"), "profile");
         assert_eq!(slugify("Brutal DOOM v21!"), "brutal-doom-v21");
         assert!(!slugify(&"a".repeat(200)).contains('/'));
+    }
+
+    #[test]
+    fn case_preserving_slug_keeps_title_case() {
+        assert_eq!(slugify_preserving_case("FreeDoom"), "FreeDoom");
+        assert_eq!(
+            slugify_preserving_case("Freedoom: Phase 1 & \"Friends\" 100%"),
+            "Freedoom-Phase-1-Friends-100"
+        );
+        assert_eq!(slugify_preserving_case("../../etc/passwd"), "etc-passwd");
+        assert_eq!(slugify_preserving_case("!!!"), "profile");
+        assert!(!slugify_preserving_case(&"A".repeat(200)).contains('/'));
+        assert!(slugify_preserving_case(&"A".repeat(200)).chars().count() <= 48);
     }
 
     #[test]

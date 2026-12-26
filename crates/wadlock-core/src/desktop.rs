@@ -10,7 +10,11 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 
 use crate::model::{APP_NAME, Profile};
-use crate::util::{slugify, valid_id};
+#[cfg(not(target_os = "windows"))]
+use crate::util::slugify;
+#[cfg(target_os = "windows")]
+use crate::util::slugify_preserving_case;
+use crate::util::valid_id;
 
 pub use crate::platform::desktop::{
     InstalledDesktopShortcuts, install_desktop, install_desktop_shortcuts, remove_desktop,
@@ -18,6 +22,12 @@ pub use crate::platform::desktop::{
 };
 
 pub fn desktop_file_name(profile: &Profile) -> String {
+    // Windows shows the .lnk file name directly in the Start Menu/Desktop, so
+    // preserve the profile title's capitalization there (Linux .desktop names
+    // stay lowercase per XDG convention; the entry's Name= carries the title).
+    #[cfg(target_os = "windows")]
+    let slug = slugify_preserving_case(&profile.title);
+    #[cfg(not(target_os = "windows"))]
     let slug = slugify(&profile.title);
     let id_bit: String = profile
         .id

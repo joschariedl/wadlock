@@ -161,6 +161,20 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
+      - name: Verify Windows GUI subsystem
+        shell: pwsh
+        run: |
+          $bytes = [System.IO.File]::ReadAllBytes("target\release\wadlock.exe")
+          $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+          if (-not ($bytes[$pe] -eq 0x50 -and $bytes[$pe + 1] -eq 0x45 -and $bytes[$pe + 2] -eq 0 -and $bytes[$pe + 3] -eq 0)) {
+            throw "wadlock.exe is not a valid PE executable"
+          }
+          $subsystem = [BitConverter]::ToUInt16($bytes, $pe + 24 + 68)
+          if ($subsystem -ne 2) {
+            throw "wadlock.exe uses PE subsystem $subsystem (expected 2 = Windows GUI); launching it would open a console window"
+          }
+          Write-Host "wadlock.exe uses the Windows GUI subsystem (no console window)."
+
       - name: Package Windows zip
         shell: pwsh
         run: |

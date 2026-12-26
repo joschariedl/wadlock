@@ -3827,24 +3827,32 @@ fn reset_option(scope: &mut OptionsScope, cvar: &str) -> bool {
     changed
 }
 
-/// Keep the resolution width/height pair valid: setting one dimension picks a
-/// sensible companion from the existing value, inherited global value, the
-/// detected single display or 1920×1080.
+/// Keep the resolution width/height pair valid without changing the other
+/// dimension unexpectedly: setting one side keeps the value currently shown
+/// for the companion (explicit profile value, inherited Global value or the
+/// engine baseline — 640×480 by default). Do not substitute a detected display
+/// size here; that made the height jump when only the width was edited.
 fn resolution_pair(scope: &OptionsScope, field: ManagedField, num: u32) -> (u32, u32) {
-    let detected = wadlock_core::launch::detect_single_display_size();
-    let fallback_w = detected.map(|(w, _)| w).unwrap_or(1920);
-    let fallback_h = detected.map(|(_, h)| h).unwrap_or(1080);
-    let global = if scope.inherit_global {
-        scope.global.as_ref()
-    } else {
-        None
+    let effective_value = |cvar: &str, managed: ManagedField| -> Option<u32> {
+        let def = catalog::catalog().option(cvar);
+        effective_in_settings(&scope.edit, cvar, Some(managed))
+            .or_else(|| baseline_info(scope, cvar, def, None).0)
+            .and_then(|value| value.trim().parse::<u32>().ok())
     };
-    let current_w = scope.edit.width.or_else(|| global.and_then(|g| g.width));
-    let current_h = scope.edit.height.or_else(|| global.and_then(|g| g.height));
+    let default_value = |cvar: &str, fallback: u32| -> u32 {
+        catalog::catalog()
+            .option(cvar)
+            .and_then(|def| def.default.trim().parse::<u32>().ok())
+            .unwrap_or(fallback)
+    };
+    let current_w = effective_value("vid_defwidth", ManagedField::ResolutionWidth)
+        .unwrap_or_else(|| default_value("vid_defwidth", 640));
+    let current_h = effective_value("vid_defheight", ManagedField::ResolutionHeight)
+        .unwrap_or_else(|| default_value("vid_defheight", 480));
     match field {
-        ManagedField::ResolutionWidth => (num, current_h.unwrap_or(fallback_h)),
-        ManagedField::ResolutionHeight => (current_w.unwrap_or(fallback_w), num),
-        _ => (num, current_h.unwrap_or(fallback_h)),
+        ManagedField::ResolutionWidth => (num, current_h),
+        ManagedField::ResolutionHeight => (current_w, num),
+        _ => (num, current_h),
     }
 }
 
