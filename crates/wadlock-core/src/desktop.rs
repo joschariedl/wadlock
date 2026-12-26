@@ -12,9 +12,9 @@ use anyhow::{Context, Result, bail};
 use crate::model::{APP_NAME, Profile};
 #[cfg(not(target_os = "windows"))]
 use crate::util::slugify;
-#[cfg(target_os = "windows")]
-use crate::util::slugify_preserving_case;
 use crate::util::valid_id;
+#[cfg(target_os = "windows")]
+use crate::util::windows_file_stem;
 
 pub use crate::platform::desktop::{
     InstalledDesktopShortcuts, install_desktop, install_desktop_shortcuts, remove_desktop,
@@ -23,28 +23,29 @@ pub use crate::platform::desktop::{
 
 pub fn desktop_file_name(profile: &Profile) -> String {
     // Windows shows the .lnk file name directly in the Start Menu/Desktop, so
-    // preserve the profile title's capitalization there (Linux .desktop names
-    // stay lowercase per XDG convention; the entry's Name= carries the title).
+    // use the profile title 1:1 (e.g. "Project Brutality.lnk"), preserving its
+    // capitalization and spaces. Linux .desktop names stay lowercase per XDG
+    // convention; the entry's Name= carries the exact title.
     #[cfg(target_os = "windows")]
-    let slug = slugify_preserving_case(&profile.title);
+    {
+        format!("{}.lnk", windows_file_stem(&profile.title))
+    }
     #[cfg(not(target_os = "windows"))]
-    let slug = slugify(&profile.title);
-    let id_bit: String = profile
-        .id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .take(8)
-        .collect();
-    let id_bit = if id_bit.is_empty() {
-        "profile".to_string()
-    } else {
-        id_bit
-    };
-    #[cfg(target_os = "windows")]
-    let extension = "lnk";
-    #[cfg(not(target_os = "windows"))]
-    let extension = "desktop";
-    format!("wadlock-{slug}-{id_bit}.{extension}")
+    {
+        let slug = slugify(&profile.title);
+        let id_bit: String = profile
+            .id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(8)
+            .collect();
+        let id_bit = if id_bit.is_empty() {
+            "profile".to_string()
+        } else {
+            id_bit
+        };
+        format!("wadlock-{slug}-{id_bit}.desktop")
+    }
 }
 
 /// Quote one argument for the Exec key.
@@ -232,7 +233,7 @@ mod tests {
                 .desktop_dir
                 .join("wadlock-freedoom-phase-1-friends-100-12345678.desktop")
         );
-        assert!(remove_desktop(&paths, &installed).unwrap());
+        assert!(remove_desktop(&paths, &profile.id, &installed).unwrap());
         assert!(!installed.exists());
     }
 
@@ -247,9 +248,9 @@ mod tests {
         paths.ensure().unwrap();
         let foreign = dir.path().join("something.desktop");
         fs::write(&foreign, b"x").unwrap();
-        assert!(remove_desktop(&paths, &foreign).is_err());
+        assert!(remove_desktop(&paths, "12345678-aaaa-bbbb-cccc-1234567890ab", &foreign).is_err());
         let outside = dir.path().join("wadlock-evil.desktop");
         fs::write(&outside, b"x").unwrap();
-        assert!(remove_desktop(&paths, &outside).is_err());
+        assert!(remove_desktop(&paths, "12345678-aaaa-bbbb-cccc-1234567890ab", &outside).is_err());
     }
 }

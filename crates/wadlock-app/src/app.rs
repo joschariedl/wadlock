@@ -1566,7 +1566,30 @@ impl WadlockApp {
             .profile(profile_id)
             .cloned()
             .ok_or_else(|| anyhow::anyhow!("Profile not found."))?;
+        let old_primary = profile.desktop.desktop_file.clone();
+        let old_folder = profile.desktop.desktop_folder_file.clone();
         let installed = desktop::install_desktop_shortcuts(&profile, &exe, &icon, &self.paths)?;
+        // The shortcut is named after the profile title, so a rename leaves the
+        // previous shortcut at its old path; clean it up after the new one is in
+        // place.
+        if let Some(old) = old_primary.as_deref()
+            && old != installed.primary.as_path()
+            && let Err(err) = desktop::remove_desktop(&self.paths, profile_id, old)
+        {
+            eprintln!(
+                "WADlock: could not remove old shortcut {}: {err:#}",
+                old.display()
+            );
+        }
+        if let Some(old) = old_folder.as_deref()
+            && installed.desktop_folder.as_deref() != Some(old)
+            && let Err(err) = desktop::remove_desktop_folder_shortcut(&self.paths, profile_id, old)
+        {
+            eprintln!(
+                "WADlock: could not remove old Desktop shortcut {}: {err:#}",
+                old.display()
+            );
+        }
         let primary = installed.primary.clone();
         if let Some(p) = self.state.profile_mut(profile_id) {
             p.desktop.enabled = true;
@@ -1586,10 +1609,10 @@ impl WadlockApp {
     /// action can be retried.
     fn remove_profile_shortcuts(&self, profile: &Profile) -> anyhow::Result<()> {
         if let Some(file) = profile.desktop.desktop_file.as_ref() {
-            desktop::remove_desktop(&self.paths, file)?;
+            desktop::remove_desktop(&self.paths, &profile.id, file)?;
         }
         if let Some(file) = profile.desktop.desktop_folder_file.as_ref() {
-            desktop::remove_desktop_folder_shortcut(&self.paths, file)?;
+            desktop::remove_desktop_folder_shortcut(&self.paths, &profile.id, file)?;
         }
         Ok(())
     }
@@ -1700,7 +1723,8 @@ impl WadlockApp {
             }
         } else {
             if let Some(file) = profile.desktop.desktop_folder_file.clone()
-                && let Err(err) = desktop::remove_desktop_folder_shortcut(&self.paths, &file)
+                && let Err(err) =
+                    desktop::remove_desktop_folder_shortcut(&self.paths, profile_id, &file)
             {
                 self.alert("Couldn't remove the Desktop shortcut", format!("{err:#}"));
                 return;

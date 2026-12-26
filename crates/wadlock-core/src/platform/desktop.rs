@@ -91,7 +91,11 @@ pub fn install_desktop_shortcuts(
 }
 
 #[cfg(target_os = "linux")]
-pub fn remove_desktop_folder_shortcut(_paths: &AppPaths, _desktop_file: &Path) -> Result<bool> {
+pub fn remove_desktop_folder_shortcut(
+    _paths: &AppPaths,
+    _profile_id: &str,
+    _desktop_file: &Path,
+) -> Result<bool> {
     Ok(false)
 }
 
@@ -324,6 +328,80 @@ fn write_windows_shortcut(
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
+fn wide_buffer_to_string(buffer: &[u16]) -> String {
+    let len = buffer
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(buffer.len());
+    String::from_utf16_lossy(&buffer[..len])
+}
+
+/// Read a shortcut's target path and arguments through Shell COM so removal
+/// can verify a `.lnk` really belongs to this WADlock profile before deleting it.
+#[cfg(target_os = "windows")]
+fn read_windows_shortcut_target_arguments(lnk_path: &Path) -> Result<(String, String)> {
+    use windows::Win32::Storage::FileSystem::WIN32_FIND_DATAW;
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile, STGM_READ,
+    };
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::core::Interface;
+
+    // Reject non-shortcut files before handing them to the Shell parser: a
+    // foreign file in a Desktop/Start Menu folder must never be treated as ours
+    // (and malformed data should not reach the COM loader).
+    let mut header = [0u8; 20];
+    {
+        use std::io::Read;
+        let mut file = fs::File::open(lnk_path)
+            .with_context(|| format!("Could not open shortcut {}", lnk_path.display()))?;
+        file.read_exact(&mut header).with_context(|| {
+            format!("Refusing to read non-shortcut file {}", lnk_path.display())
+        })?;
+    }
+    const SHELL_LINK_HEADER: [u8; 20] = [
+        0x4C, 0x00, 0x00, 0x00, // HeaderSize = 0x4C
+        0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, // CLSID ShellLink
+        0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
+    ];
+    if header != SHELL_LINK_HEADER {
+        bail!(
+            "Refusing to read a file that is not a Windows shortcut: {}",
+            lnk_path.display()
+        );
+    }
+
+    let _guard = init_com()?;
+    // SAFETY: COM is initialized above; interface buffers are stack arrays and
+    // outlive each call.
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(
+            &ShellLink,
+            None::<&windows::core::IUnknown>,
+            CLSCTX_INPROC_SERVER,
+        )
+        .context("Could not open the Windows shortcut")?;
+        let persist: IPersistFile = link
+            .cast()
+            .context("Could not access the shortcut file reader")?;
+        persist
+            .Load(&wide_hstring(lnk_path.as_os_str()), STGM_READ)
+            .with_context(|| format!("Could not read shortcut {}", lnk_path.display()))?;
+        let mut target = [0u16; 2048];
+        let mut find: WIN32_FIND_DATAW = std::mem::zeroed();
+        link.GetPath(&mut target, &mut find, 0)
+            .context("Could not read the shortcut target")?;
+        let mut arguments = [0u16; 2048];
+        link.GetArguments(&mut arguments)
+            .context("Could not read the shortcut arguments")?;
+        Ok((
+            wide_buffer_to_string(&target),
+            wide_buffer_to_string(&arguments),
+        ))
+    }
+}
+
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 pub fn install_desktop(
     _profile: &Profile,
@@ -345,7 +423,11 @@ pub fn install_desktop_shortcuts(
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-pub fn remove_desktop_folder_shortcut(_paths: &AppPaths, _desktop_file: &Path) -> Result<bool> {
+pub fn remove_desktop_folder_shortcut(
+    _paths: &AppPaths,
+    _profile_id: &str,
+    _desktop_file: &Path,
+) -> Result<bool> {
     anyhow::bail!("Desktop shortcuts are only available on Linux and Windows.")
 }
 
@@ -397,7 +479,7 @@ fn find_tool(name: &str) -> Option<PathBuf> {
 
 /// Remove only files WADlock itself creates, and only inside its desktop dir.
 #[cfg(target_os = "linux")]
-pub fn remove_desktop(paths: &AppPaths, desktop_file: &Path) -> Result<bool> {
+pub fn remove_desktop(paths: &AppPaths, _profile_id: &str, desktop_file: &Path) -> Result<bool> {
     let Some(name) = desktop_file.file_name().and_then(|n| n.to_str()) else {
         return Ok(false);
     };
@@ -431,22 +513,29 @@ pub fn remove_desktop(paths: &AppPaths, desktop_file: &Path) -> Result<bool> {
 }
 
 #[cfg(target_os = "windows")]
-pub fn remove_desktop(paths: &AppPaths, desktop_file: &Path) -> Result<bool> {
-    remove_windows_shortcut_in(&paths.desktop_dir, desktop_file)
+pub fn remove_desktop(paths: &AppPaths, profile_id: &str, desktop_file: &Path) -> Result<bool> {
+    remove_windows_shortcut_in(&paths.desktop_dir, profile_id, desktop_file)
 }
 
 #[cfg(target_os = "windows")]
-pub fn remove_desktop_folder_shortcut(paths: &AppPaths, desktop_file: &Path) -> Result<bool> {
-    remove_windows_shortcut_in(&paths.desktop_folder_dir, desktop_file)
+pub fn remove_desktop_folder_shortcut(
+    paths: &AppPaths,
+    profile_id: &str,
+    desktop_file: &Path,
+) -> Result<bool> {
+    remove_windows_shortcut_in(&paths.desktop_folder_dir, profile_id, desktop_file)
 }
 
 #[cfg(target_os = "windows")]
-fn remove_windows_shortcut_in(expected_dir: &Path, desktop_file: &Path) -> Result<bool> {
+fn remove_windows_shortcut_in(
+    expected_dir: &Path,
+    profile_id: &str,
+    desktop_file: &Path,
+) -> Result<bool> {
     let Some(name) = desktop_file.file_name().and_then(|name| name.to_str()) else {
         return Ok(false);
     };
-    let lower = name.to_ascii_lowercase();
-    if !lower.starts_with("wadlock-") || !lower.ends_with(".lnk") {
+    if !name.to_ascii_lowercase().ends_with(".lnk") {
         bail!(
             "Refusing to remove a non-WADlock shortcut: {}",
             desktop_file.display()
@@ -465,6 +554,22 @@ fn remove_windows_shortcut_in(expected_dir: &Path, desktop_file: &Path) -> Resul
         );
     }
     if desktop_file.exists() {
+        // Shortcut names are the profile title (1:1), so verify the link itself
+        // belongs to this profile before deleting anything.
+        let expected_arguments = format!("--launch {profile_id}");
+        let (_, arguments) =
+            read_windows_shortcut_target_arguments(desktop_file).with_context(|| {
+                format!(
+                    "Refusing to remove shortcut not created by WADlock: {}",
+                    desktop_file.display()
+                )
+            })?;
+        if arguments != expected_arguments {
+            bail!(
+                "Refusing to remove a shortcut that does not launch this profile: {}",
+                desktop_file.display()
+            );
+        }
         fs::remove_file(desktop_file)
             .with_context(|| format!("Cannot remove {}", desktop_file.display()))?;
         Ok(true)
@@ -474,7 +579,7 @@ fn remove_windows_shortcut_in(expected_dir: &Path, desktop_file: &Path) -> Resul
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-pub fn remove_desktop(_paths: &AppPaths, _desktop_file: &Path) -> Result<bool> {
+pub fn remove_desktop(_paths: &AppPaths, _profile_id: &str, _desktop_file: &Path) -> Result<bool> {
     anyhow::bail!("Desktop shortcuts are only available on Linux and Windows.")
 }
 
@@ -582,7 +687,7 @@ mod windows_tests {
 
         let profile = test_profile();
         let name = desktop_file_name(&profile);
-        assert_eq!(name, "wadlock-Freedoom-Phase-1-Friends-100-12345678.lnk");
+        assert_eq!(name, "Freedoom- Phase 1 & -Friends- 100%.lnk");
 
         let installed = install_desktop(&profile, &exe, &icon, &paths).unwrap();
         assert_eq!(installed, paths.desktop_dir.join(&name));
@@ -615,16 +720,16 @@ mod windows_tests {
         // Foreign or outside files are never removed.
         let foreign = paths.desktop_dir.join("other.lnk");
         fs::write(&foreign, b"not ours").unwrap();
-        assert!(remove_desktop(&paths, &foreign).is_err());
+        assert!(remove_desktop(&paths, &profile.id, &foreign).is_err());
         assert!(foreign.is_file());
         let outside = dir.path().join("wadlock-evil.lnk");
         fs::write(&outside, b"outside").unwrap();
-        assert!(remove_desktop(&paths, &outside).is_err());
+        assert!(remove_desktop(&paths, &profile.id, &outside).is_err());
         assert!(outside.is_file());
 
-        assert!(remove_desktop(&paths, &installed).unwrap());
+        assert!(remove_desktop(&paths, &profile.id, &installed).unwrap());
         assert!(!installed.exists());
-        assert!(!remove_desktop(&paths, &installed).unwrap());
+        assert!(!remove_desktop(&paths, &profile.id, &installed).unwrap());
         assert!(foreign.is_file());
     }
     #[test]
@@ -663,17 +768,17 @@ mod windows_tests {
         // that are not in the configured Desktop shortcut folder.
         let outside = dir.path().join("wadlock-elsewhere.lnk");
         fs::write(&outside, b"outside").unwrap();
-        assert!(remove_desktop_folder_shortcut(&paths, &outside).is_err());
+        assert!(remove_desktop_folder_shortcut(&paths, &profile.id, &outside).is_err());
         assert!(outside.is_file());
         let foreign = paths.desktop_folder_dir.join("notes.lnk");
         fs::write(&foreign, b"foreign").unwrap();
-        assert!(remove_desktop_folder_shortcut(&paths, &foreign).is_err());
+        assert!(remove_desktop_folder_shortcut(&paths, &profile.id, &foreign).is_err());
         assert!(foreign.is_file());
 
-        assert!(remove_desktop_folder_shortcut(&paths, &folder_shortcut).unwrap());
+        assert!(remove_desktop_folder_shortcut(&paths, &profile.id, &folder_shortcut).unwrap());
         assert!(!folder_shortcut.exists());
         assert!(installed.primary.is_file());
-        assert!(remove_desktop(&paths, &installed.primary).unwrap());
+        assert!(remove_desktop(&paths, &profile.id, &installed.primary).unwrap());
         assert!(!installed.primary.exists());
     }
 }

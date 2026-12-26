@@ -509,6 +509,25 @@ fn resolution_is_edited_as_a_valid_pair() {
         (Some(2560), Some(1440))
     );
 
+    // Editing height first keeps the engine default width.
+    let mut height_first = scope(None);
+    assert!(set_option_value(&mut height_first, "vid_defheight", "1080"));
+    assert_eq!(
+        (height_first.edit.width, height_first.edit.height),
+        (Some(640), Some(1080))
+    );
+    // Each dimension clamps to its own catalog range (width 320.., height 240..).
+    assert!(set_option_value(&mut height_first, "vid_defheight", "100"));
+    assert_eq!(
+        (height_first.edit.width, height_first.edit.height),
+        (Some(640), Some(240))
+    );
+    assert!(set_option_value(&mut height_first, "vid_defwidth", "100"));
+    assert_eq!(
+        (height_first.edit.width, height_first.edit.height),
+        (Some(320), Some(240))
+    );
+
     // Global scope keeps the engine default height too when only width is set.
     let mut fresh_global = global_scope();
     assert!(set_option_value(&mut fresh_global, "vid_defwidth", "1920"));

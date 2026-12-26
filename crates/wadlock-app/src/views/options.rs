@@ -1748,6 +1748,7 @@ fn option_control(
                 DragValue::new(&mut val)
                     .range(min..=max)
                     .speed(speed)
+                    .update_while_editing(false)
                     .max_decimals(text_decimals as usize),
             );
             if drag.changed() {
@@ -2676,6 +2677,7 @@ fn mod_value_control(
                     DragValue::new(&mut val)
                         .range(min..=max)
                         .speed(speed)
+                        .update_while_editing(false)
                         .max_decimals(text_decimals as usize),
                 )
                 .changed()
@@ -3664,7 +3666,9 @@ fn set_option_value(scope: &mut OptionsScope, cvar: &str, value: &str) -> bool {
                 let Ok(num) = new_value.parse::<u32>() else {
                     return false;
                 };
-                let num = num.clamp(320, 16_384);
+                let min = def.map(|d| d.min.max(0.0) as u32).unwrap_or(320);
+                let max = def.map(|d| d.max.max(min as f64) as u32).unwrap_or(16_384);
+                let num = num.clamp(min, max);
                 let (w, h) = resolution_pair(scope, field, num);
                 scope.edit.overrides.remove("vid_defwidth");
                 scope.edit.overrides.remove("vid_defheight");

@@ -109,37 +109,40 @@ pub fn slugify(input: &str) -> String {
     out
 }
 
-/// Case-preserving slug used for Windows shortcut file names: keeps each
-/// character's original case (so "FreeDoom" stays "FreeDoom") and turns runs
-/// of separators/punctuation into single dashes. Never empty or contains path
-/// separators, and bounded to 48 characters for safe file-name components.
-pub fn slugify_preserving_case(input: &str) -> String {
-    let mut out = String::with_capacity(input.len().min(48));
-    let mut last_dash = true;
-    let mut count = 0usize;
-
-    for ch in input.chars() {
-        if count >= 48 {
-            break;
-        }
-        if ch.is_alphanumeric() {
-            out.push(ch);
-            last_dash = false;
-            count += 1;
-        } else if !last_dash {
+/// Turn a profile title into a Windows shortcut file stem while keeping it
+/// 1:1 for normal titles ("Project Brutality" stays "Project Brutality").
+/// Preserves case, spaces and valid Unicode; replaces Windows-forbidden
+/// characters/control characters with `-`, trims trailing dots/spaces, avoids
+/// reserved device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9) and caps the
+/// stem at 120 characters. Never returns an empty string or path separators.
+pub fn windows_file_stem(input: &str) -> String {
+    let mut out = String::with_capacity(input.len().min(120));
+    for ch in input.trim().chars() {
+        if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
             out.push('-');
-            last_dash = true;
-            count += 1;
+        } else {
+            out.push(ch);
         }
     }
-
-    while out.ends_with('-') {
+    while out.ends_with(' ') || out.ends_with('.') {
         out.pop();
     }
-    if out.is_empty() {
-        out.push_str("profile");
+    let mut stem: String = out.chars().take(120).collect();
+    while stem.ends_with(' ') || stem.ends_with('.') {
+        stem.pop();
     }
-    out
+    if stem.is_empty() {
+        stem.push_str("profile");
+    }
+    let upper = stem.to_ascii_uppercase();
+    let reserved = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (upper.len() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && matches!(upper.as_bytes()[3], b'1'..=b'9'));
+    if reserved {
+        stem.insert(0, '_');
+    }
+    stem
 }
 
 /// Turn a file name into a passable initial title. Users can always edit it.
@@ -409,16 +412,21 @@ mod tests {
     }
 
     #[test]
-    fn case_preserving_slug_keeps_title_case() {
-        assert_eq!(slugify_preserving_case("FreeDoom"), "FreeDoom");
+    fn windows_shortcut_stem_keeps_profile_title() {
+        assert_eq!(windows_file_stem("Project Brutality"), "Project Brutality");
+        assert_eq!(windows_file_stem("FreeDoom"), "FreeDoom");
         assert_eq!(
-            slugify_preserving_case("Freedoom: Phase 1 & \"Friends\" 100%"),
-            "Freedoom-Phase-1-Friends-100"
+            windows_file_stem("Freedoom: Phase 1 & \"Friends\" 100%"),
+            "Freedoom- Phase 1 & -Friends- 100%"
         );
-        assert_eq!(slugify_preserving_case("../../etc/passwd"), "etc-passwd");
-        assert_eq!(slugify_preserving_case("!!!"), "profile");
-        assert!(!slugify_preserving_case(&"A".repeat(200)).contains('/'));
-        assert!(slugify_preserving_case(&"A".repeat(200)).chars().count() <= 48);
+        assert_eq!(windows_file_stem("../../etc/passwd"), "..-..-etc-passwd");
+        assert_eq!(windows_file_stem("!!!"), "!!!");
+        assert_eq!(windows_file_stem("   "), "profile");
+        assert_eq!(windows_file_stem("CON"), "_CON");
+        assert_eq!(windows_file_stem("com1"), "_com1");
+        assert_eq!(windows_file_stem("Name. "), "Name");
+        assert_eq!(windows_file_stem(&"A".repeat(200)).chars().count(), 120);
+        assert!(!windows_file_stem("a/b\\c").contains(['/', '\\']));
     }
 
     #[test]
