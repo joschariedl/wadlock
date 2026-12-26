@@ -447,7 +447,7 @@ impl WadlockApp {
             });
             ui.add_space(1.0);
             ui.label(
-                RichText::new("Shown on library cards, the Spotlight and desktop shortcuts.")
+                RichText::new("Shown on library cards, the Spotlight and shortcut icons.")
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
             );
@@ -1523,9 +1523,13 @@ impl WadlockApp {
                 ui.add_space(3.0);
                 ui.add(
                     Label::new(
-                        RichText::new("Looking for Flatpak, AppImage and system UZDoom…")
-                            .font(theme::body(12.5))
-                            .color(TEXT_FAINT),
+                        RichText::new(if cfg!(windows) {
+                            "Looking for the official Windows build and system UZDoom…"
+                        } else {
+                            "Looking for Flatpak, AppImage and system UZDoom…"
+                        })
+                        .font(theme::body(12.5))
+                        .color(TEXT_FAINT),
                     )
                     .wrap(),
                 );
@@ -1905,7 +1909,7 @@ impl WadlockApp {
                 ui,
                 "Profile bundle",
                 "JSON  ·  exported and imported in this tab",
-                "This profile's configuration: UZDoom options, overrides, all keymaps, launch options, tags and desktop preference. Import applies it to an existing profile after confirmation; it never creates a profile or includes saves, game IWADs, mods or artwork.",
+                "This profile's configuration: UZDoom options, overrides, all keymaps, launch options, tags and shortcut preference. Import applies it to an existing profile after confirmation; it never creates a profile or includes saves, game IWADs, mods or artwork.",
             );
         });
     }
@@ -2129,8 +2133,12 @@ impl WadlockApp {
         } else {
             "Create desktop shortcut"
         };
-        let update_hover = if windows && desktop_folder {
-            "Recreate the Start Menu and Desktop shortcuts after changing the title, icon or description"
+        let update_hover = if windows {
+            if desktop_folder {
+                "Recreate the Start Menu and Desktop shortcuts after changing the title, icon or description"
+            } else {
+                "Recreate the Start Menu shortcut after changing the title, icon or description"
+            }
         } else {
             "Recreate the entry after changing the title, icon or description"
         };
@@ -2170,9 +2178,11 @@ impl WadlockApp {
             });
             ui.add_space(1.0);
             ui.label(
-                RichText::new(
-                    "Launches this exact profile — mods, settings and saves — straight from your app launcher.",
-                )
+                RichText::new(if windows {
+                    "Launches this exact profile — mods, settings and saves — straight from your Start Menu or Desktop."
+                } else {
+                    "Launches this exact profile — mods, settings and saves — straight from your app launcher."
+                })
                 .font(theme::body(12.5))
                 .color(TEXT_FAINT),
             );
@@ -2374,7 +2384,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Export bundle… saves this profile's configuration as JSON: UZDoom options, overrides and all keymaps (gameplay, automap and double-tap), launch options, tags and desktop preference. Import bundle… applies it to an existing profile after confirmation, replacing those fields.\nBundles never contain saves, game IWADs, mod files, artwork or Global defaults. Duplicate profile copies this profile with fresh saves and copied artwork.",
+                        "Export bundle… saves this profile's configuration as JSON: UZDoom options, overrides and all keymaps (gameplay, automap and double-tap), launch options, tags and shortcut preference. Import bundle… applies it to an existing profile after confirmation, replacing those fields.\nBundles never contain saves, game IWADs, mod files, artwork or Global defaults. Duplicate profile copies this profile with fresh saves and copied artwork.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -2391,7 +2401,7 @@ impl WadlockApp {
                             .small()
                             .height(32.0),
                     )
-                    .on_hover_text("Copy the IWAD, loadout, settings, launch options, tags and desktop preference with fresh saves")
+                    .on_hover_text("Copy the IWAD, loadout, settings, launch options, tags and shortcut preference with fresh saves")
                     .clicked()
                 {
                     duplicate = true;
@@ -2404,7 +2414,7 @@ impl WadlockApp {
                             .height(32.0),
                     )
                     .on_hover_text(
-                        "Save this profile's configuration (settings, launch options, tags, desktop preference) as JSON — no saves, WADs or artwork",
+                        "Save this profile's configuration (settings, launch options, tags, shortcut preference) as JSON — no saves, WADs or artwork",
                     )
                     .clicked()
                 {
@@ -2418,7 +2428,7 @@ impl WadlockApp {
                             .height(32.0),
                     )
                     .on_hover_text(
-                        "Apply a bundle's settings, launch options, tags and desktop preference after confirmation; WADs, mods, saves and artwork stay untouched",
+                        "Apply a bundle's settings, launch options, tags and shortcut preference after confirmation; WADs, mods, saves and artwork stay untouched",
                     )
                     .clicked()
                 {
@@ -2460,7 +2470,11 @@ impl WadlockApp {
             bullet(
                 ui,
                 Icon::Info,
-                "Auto strategy resolves engines in this order: System → AppImage → Flatpak. Pin one in Engine & IWADs.",
+                if cfg!(windows) {
+                    "Auto strategy resolves engines in this order: System → official Windows build. Pin one in Engine & IWADs."
+                } else {
+                    "Auto strategy resolves engines in this order: System → AppImage → Flatpak. Pin one in Engine & IWADs."
+                },
             );
             bullet(
                 ui,
@@ -2475,12 +2489,16 @@ impl WadlockApp {
             bullet(
                 ui,
                 Icon::Info,
-                "With the Flatpak engine, the sandbox gets read-only access to the needed game files and read-write access only to this profile's config and saves.",
+                if cfg!(windows) {
+                    "The official Windows build is downloaded from GitHub, checked against its published SHA-256 digest and stored in WADlock's engines folder."
+                } else {
+                    "With the Flatpak engine, the sandbox gets read-only access to the needed game files and read-write access only to this profile's config and saves."
+                },
             );
             bullet(
                 ui,
                 Icon::Info,
-                "Each launch appends its command and UZDoom output to WADlock's log — handy when a desktop shortcut misbehaves.",
+                "Each launch appends its command and UZDoom output to WADlock's log — handy when a shortcut misbehaves.",
             );
             ui.add_space(6.0);
             row_divider(ui);
@@ -2717,7 +2735,11 @@ impl WadlockApp {
                                 ui.add_space(1.0);
                                 ui.label(
                                     RichText::new(
-                                        "512 × 512 PNG shown beside the profile title and used as the desktop shortcut icon.",
+                                        if cfg!(windows) {
+                                            "512 × 512 PNG shown beside the profile title and used as the Start Menu shortcut icon."
+                                        } else {
+                                            "512 × 512 PNG shown beside the profile title and used as the desktop shortcut icon."
+                                        },
                                     )
                                     .font(theme::body(12.5))
                                     .color(TEXT_FAINT),

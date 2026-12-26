@@ -205,7 +205,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "WADlock turns UZDoom games, mods and settings into tidy, self-contained profiles — then launches them with one click, from here or from your desktop.",
+                            "WADlock turns UZDoom games, mods and settings into tidy, self-contained profiles — then launches them with one click, from here or from a shortcut.",
                         )
                         .font(theme::body(14.5))
                         .color(TEXT_MUTED),
@@ -226,7 +226,7 @@ impl WadlockApp {
                         ui,
                         Icon::Lock,
                         "Profiles keep saves, settings and keybinds separate",
-                        "Each profile gets its own saves folder, settings layer and keymaps, plus an optional desktop shortcut. Share Global defaults when you want them.",
+                        "Each profile gets its own saves folder, settings layer and keymaps, plus optional shortcuts. Share Global defaults when you want them.",
                     );
                     feature_row(
                         ui,
@@ -237,8 +237,8 @@ impl WadlockApp {
                     feature_row(
                         ui,
                         Icon::Desktop,
-                        "One click from your desktop to the game",
-                        "Create a validated desktop shortcut that launches this exact loadout — mods, settings and saves included.",
+                        "One-click shortcuts to the game",
+                        "Create a validated shortcut that launches this exact loadout — mods, settings and saves included.",
                     );
                     feature_row(
                         ui,
@@ -364,7 +364,11 @@ impl WadlockApp {
                             Err(_) => {
                                 ui.label(
                                     RichText::new(if probing {
-                                        "Looking for Flatpak, AppImage and system UZDoom…"
+                                        if cfg!(windows) {
+                                            "Looking for the official Windows build and system UZDoom…"
+                                        } else {
+                                            "Looking for Flatpak, AppImage and system UZDoom…"
+                                        }
                                     } else {
                                         "Pick an option below. Installing can take a few minutes on a slow connection."
                                     })

@@ -979,7 +979,12 @@ impl WadlockApp {
             d.tags = parsed_tags.join(", ");
         }
         if desktop_enabled && let Err(err) = self.refresh_desktop_entry(&id) {
-            self.toast_error(format!("Couldn't refresh the desktop shortcut: {err:#}"));
+            let label = if cfg!(windows) {
+                "Start Menu shortcut"
+            } else {
+                "desktop shortcut"
+            };
+            self.toast_error(format!("Couldn't refresh the {label}: {err:#}"));
         }
         self.dirty();
         self.save_now();
@@ -2638,7 +2643,12 @@ impl WadlockApp {
                 self.ui.launch_preview = None;
                 if desktop_enabled && let Err(err) = self.refresh_desktop_entry(&copy_id) {
                     self.toast_error(format!(
-                        "Duplicated profile, but couldn't create its desktop shortcut: {err:#}"
+                        "Duplicated profile, but couldn't create its {}: {err:#}",
+                        if cfg!(windows) {
+                            "Start Menu shortcut"
+                        } else {
+                            "desktop shortcut"
+                        }
                     ));
                 }
                 self.dirty();
@@ -2828,7 +2838,12 @@ impl WadlockApp {
                     "Imported profile bundle from {file} into \u{201c}{title}\u{201d}."
                 ));
                 if let Some(err) = desktop_error {
-                    self.alert("Bundle applied — desktop shortcut not updated", err);
+                    let label = if cfg!(windows) {
+                        "Start Menu shortcut"
+                    } else {
+                        "desktop shortcut"
+                    };
+                    self.alert(format!("Bundle applied — {label} not updated"), err);
                 }
             }
             Err(err) => self.toast_error(format!("Couldn't import profile bundle: {err:#}")),
@@ -3282,7 +3297,14 @@ impl WadlockApp {
                 });
                 if let Some(err) = desktop_error {
                     self.alert(
-                        "Bundle applied — desktop shortcut not created",
+                        format!(
+                            "Bundle applied — {} not created",
+                            if cfg!(windows) {
+                                "Start Menu shortcut"
+                            } else {
+                                "desktop shortcut"
+                            }
+                        ),
                         format!(
                             "{err}\n\nYou can create the shortcut later from the profile's Launch & desktop tab."
                         ),
@@ -4465,7 +4487,7 @@ impl WadlockApp {
                         ui.add_space(8.0);
                         ui.label(
                             RichText::new(format!(
-                                "\u{201c}{title}\u{201d} will be removed from your library, along with its desktop shortcut if it has one. Its saves folder and artwork stay on disk — nothing else is deleted."
+                                "\u{201c}{title}\u{201d} will be removed from your library, along with any shortcuts it has. Its saves folder and artwork stay on disk — nothing else is deleted."
                             ))
                             .font(theme::body(14.0))
                             .color(TEXT_MUTED),

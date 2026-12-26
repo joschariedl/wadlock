@@ -1,4 +1,5 @@
-//! WADlock settings: application-level preferences (the Wayland window fix),
+//! WADlock settings: application-level preferences (compatibility/update
+//! checks, including the Linux Wayland window fix),
 //! storage locations, portable Global-defaults backup & restore, pointers to
 //! the profile-level Backup/Restore tab (save games and profile bundles), and
 //! an about card. UZDoom engine options live in the UZDoom Options browser.
@@ -79,13 +80,16 @@ impl WadlockApp {
             );
             ui.add_space(1.0);
             ui.label(
-                RichText::new(
-                    "Workarounds for UZDoom's SDL window on modern Linux desktops.",
-                )
+                RichText::new(if cfg!(windows) {
+                    "Update checks and compatibility options."
+                } else {
+                    "Workarounds for UZDoom's SDL window on modern Linux desktops."
+                })
                 .font(theme::body(12.5))
                 .color(TEXT_FAINT),
             );
             ui.add_space(10.0);
+            if !cfg!(windows) {
             let fix_on = self.state.wayland_window_fix;
             let display = wadlock_core::launch::detect_single_display_size();
             let display_line = match display {
@@ -122,6 +126,7 @@ impl WadlockApp {
                 } else {
                     "Wayland window fix disabled. UZDoom will choose its own window size and position."
                 });
+            }
             }
             let auto_check = self.state.engine.auto_update_check;
             let mut new_auto_check = auto_check;
@@ -169,9 +174,11 @@ impl WadlockApp {
             );
             ui.add_space(1.0);
             ui.label(
-                RichText::new(
-                    "WADlock follows the Linux XDG base directories and keeps everything in plain files you can inspect or back up.",
-                )
+                RichText::new(if cfg!(windows) {
+                    "WADlock keeps its state under %APPDATA%\\wadlock and its library under %LOCALAPPDATA%\\wadlock in plain files you can inspect or back up."
+                } else {
+                    "WADlock follows the Linux XDG base directories and keeps everything in plain files you can inspect or back up."
+                })
                 .font(theme::body(12.5))
                 .color(TEXT_FAINT),
             );
@@ -235,7 +242,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Every launch appends its command line and UZDoom's output here — including launches started from desktop shortcuts.",
+                        "Every launch appends its command line and UZDoom's output here — including launches started from shortcuts.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -298,7 +305,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "WADlock is a local-first library and launcher for UZDoom: engines, IWADs, mods, per-profile settings, artwork and desktop shortcuts in one native window — no account, telemetry or web view.",
+                        "WADlock is a local-first library and launcher for UZDoom: engines, IWADs, mods, per-profile settings, artwork and shortcuts in one native window — no account, telemetry or web view.",
                     )
                     .font(theme::body(13.5))
                     .color(TEXT_MUTED),
@@ -309,12 +316,20 @@ impl WadlockApp {
             about_bullet(
                 ui,
                 "Verified downloads",
-                "The UZDoom AppImage is checked against GitHub's published SHA-256 digest, and Freedoom IWADs against the hashes published by the Freedoom project.",
+                if cfg!(windows) {
+                    "The official Windows UZDoom build is checked against GitHub's published SHA-256 digest, and Freedoom IWADs against the hashes published by the Freedoom project."
+                } else {
+                    "The UZDoom AppImage is checked against GitHub's published SHA-256 digest, and Freedoom IWADs against the hashes published by the Freedoom project."
+                },
             );
             about_bullet(
                 ui,
                 "No shell at launch",
-                "Engine and game arguments are passed as an argument vector, and desktop entries only call wadlock --launch <profile-id>.",
+                if cfg!(windows) {
+                    "Engine and game arguments are passed as an argument vector, and shortcuts only call wadlock.exe --launch <profile-id>."
+                } else {
+                    "Engine and game arguments are passed as an argument vector, and desktop entries only call wadlock --launch <profile-id>."
+                },
             );
             about_bullet(
                 ui,
@@ -356,7 +371,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Global UZDoom options, cvar/mod-option overrides and keybindings shared by profiles that inherit Global settings. Profiles, game IWADs, mods, saves, artwork, launch options, tags and desktop shortcuts are not included.",
+                        "Global UZDoom options, cvar/mod-option overrides and keybindings shared by profiles that inherit Global settings. Profiles, game IWADs, mods, saves, artwork, launch options, tags and shortcuts are not included.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -401,7 +416,7 @@ impl WadlockApp {
                 backup_annotation_row(
                     ui,
                     "Profile bundle (JSON)",
-                    "Profile → Backup/Restore → Profile bundle. Saves this profile's settings, keymaps, launch options, tags and desktop preference; no saves, IWADs, mods or artwork.",
+                    "Profile → Backup/Restore → Profile bundle. Saves this profile's settings, keymaps, launch options, tags and shortcut preference; no saves, IWADs, mods or artwork.",
                 );
             });
         });

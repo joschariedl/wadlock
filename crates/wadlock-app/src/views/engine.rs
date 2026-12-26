@@ -194,7 +194,11 @@ impl WadlockApp {
                                     ui.add(
                                         Label::new(
                                             RichText::new(if probing {
-                                                "Looking for Flatpak, AppImage and system UZDoom…"
+                                                if cfg!(windows) {
+                                                    "Looking for the official Windows build and system UZDoom…"
+                                                } else {
+                                                    "Looking for Flatpak, AppImage and system UZDoom…"
+                                                }
                                                     .to_string()
                                             } else {
                                                 err.clone()
@@ -1038,9 +1042,11 @@ impl WadlockApp {
 
     pub(crate) fn choose_system_engine(&mut self) {
         self.start_dialog(|| {
-            let file = rfd::FileDialog::new()
-                .set_title("Select the UZDoom executable")
-                .pick_file();
+            let mut dialog = rfd::FileDialog::new().set_title("Select the UZDoom executable");
+            if cfg!(windows) {
+                dialog = dialog.add_filter("UZDoom executable (*.exe)", &["exe"]);
+            }
+            let file = dialog.pick_file();
             move |app: &mut WadlockApp| {
                 if let Some(file) = file {
                     app.apply_system_engine_choice(file);

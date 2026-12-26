@@ -375,7 +375,7 @@ Usage:
   wadlock --version          Print the version
   wadlock --help             Show this help
 
-Desktop shortcuts created by WADlock use `wadlock --launch <profile-id>`.
+Shortcuts created by WADlock run it with `--launch <profile-id>`.
 ";
 
 #[cfg(test)]

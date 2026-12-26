@@ -99,10 +99,10 @@ impl WadlockApp {
                             Label::new(
                                 RichText::new(if let Some(name) = &loaded {
                                     format!(
-                                        "{name} is loaded. Its UZDoom options, overrides, keymaps, launch options, tags and desktop preference will be applied when the profile is created. Game IWADs, mod files, saves and artwork are not included — choose an IWAD and optional mods below."
+                                        "{name} is loaded. Its UZDoom options, overrides, keymaps, launch options, tags and shortcut preference will be applied when the profile is created. Game IWADs, mod files, saves and artwork are not included — choose an IWAD and optional mods below."
                                     )
                                 } else {
-                                    "Bringing a profile from another library? Load an exported bundle to prefill UZDoom options, keymaps, launch options, tags and desktop preference. Bundles never include game IWADs, mod files, saves or artwork — pick an IWAD and optional mods below."
+                                    "Bringing a profile from another library? Load an exported bundle to prefill UZDoom options, keymaps, launch options, tags and shortcut preference. Bundles never include game IWADs, mod files, saves or artwork — pick an IWAD and optional mods below."
                                         .to_string()
                                 })
                                 .font(theme::body(12.2))
@@ -227,7 +227,7 @@ impl WadlockApp {
             ui.label(RichText::new("Identity").font(theme::display(21.0)).color(TEXT));
             ui.add_space(1.0);
             ui.label(
-                RichText::new("Shown on library cards, the Spotlight and desktop shortcuts.")
+                RichText::new("Shown on library cards, the Spotlight and shortcut icons.")
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
             );

@@ -556,7 +556,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "A profile is one way to play: a game IWAD, an ordered mod list, its own settings, saves and an optional desktop shortcut.",
+                            "A profile is one way to play: a game IWAD, an ordered mod list, its own settings, saves and optional shortcuts.",
                         )
                         .font(theme::body(14.5))
                         .color(TEXT_MUTED),
