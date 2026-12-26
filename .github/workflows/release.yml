@@ -2,6 +2,11 @@ name: Release packages
 
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (must match Cargo.toml, e.g. v0.1.0-beta.2)"
+        required: true
+        type: string
   push:
     tags:
       - "v*"
@@ -10,8 +15,64 @@ permissions:
   contents: write
 
 jobs:
+  prepare:
+    name: Validate release tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Validate release tag
+        id: release
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_EVENT_NAME}" == "push" || "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            tag="${GITHUB_REF_NAME}"
+            if [[ -n "${INPUT_TAG}" && "${INPUT_TAG}" != "${tag}" ]]; then
+              echo "::error::Workflow is running from tag ${tag}, but input tag is ${INPUT_TAG}."
+              exit 1
+            fi
+          else
+            tag="${INPUT_TAG}"
+          fi
+          tag="$(printf '%s' "${tag}" | tr -d '[:space:]')"
+          if [[ -z "${tag}" ]]; then
+            echo "::error::No release tag provided. Enter a tag such as v0.1.0-beta.2."
+            exit 1
+          fi
+
+          version="$(grep -m1 '^version = "' Cargo.toml | sed -E 's/^version = "([^"]+)".*/\1/')"
+          if [[ -z "${version}" ]]; then
+            echo "::error::Could not read the workspace version from Cargo.toml."
+            exit 1
+          fi
+          expected="v${version}"
+          if [[ "${tag}" != "${expected}" ]]; then
+            echo "::error::Release tag '${tag}' must match the workspace version: expected '${expected}'. Bump Cargo.toml or correct the tag input."
+            exit 1
+          fi
+
+          peeled="$(git ls-remote --tags origin "refs/tags/${tag}^{}" | awk 'NR==1 {print $1}')"
+          direct="$(git ls-remote --tags origin "refs/tags/${tag}" | awk 'NR==1 {print $1}')"
+          tag_sha="${peeled:-${direct}}"
+          if [[ -n "${tag_sha}" && "${tag_sha}" != "${GITHUB_SHA}" ]]; then
+            echo "::error::Tag ${tag} already exists at ${tag_sha}, but this run is for ${GITHUB_SHA}. Delete/update the tag or bump the version in Cargo.toml first."
+            exit 1
+          fi
+
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "Release tag ${tag} matches workspace version ${version}."
+
   linux:
     name: Linux zip
+    needs: prepare
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -69,6 +130,7 @@ jobs:
 
   windows:
     name: Windows zip
+    needs: prepare
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -121,9 +183,8 @@ jobs:
             dist/*.zip.sha256
 
   publish:
-    name: Attach zips to GitHub release
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: [linux, windows]
+    name: Publish GitHub release
+    needs: [prepare, linux, windows]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -139,11 +200,13 @@ jobs:
       - name: Create or update release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
+          tag="${TAG}"
+          version="${VERSION}"
           if [[ "$tag" == *-* ]]; then
-            version="${tag#v}"
             cat > release-notes.md <<'NOTES'
           > **Beta release:** WADlock BETA_VERSION is an early beta and will have bugs. Please keep backups of your library and report issues on GitHub. There is no final/stable release yet.
 
@@ -159,13 +222,15 @@ jobs:
               gh release upload "$tag" dist/*.zip dist/*.zip.sha256 --clobber
             else
               gh release create "$tag" dist/*.zip dist/*.zip.sha256 \
-                --title "$title" --notes-file release-notes.md --prerelease
+                --title "$title" --notes-file release-notes.md --prerelease \
+                --target "$GITHUB_SHA"
             fi
           else
             if gh release view "$tag" >/dev/null 2>&1; then
               gh release upload "$tag" dist/*.zip dist/*.zip.sha256 --clobber
             else
               gh release create "$tag" dist/*.zip dist/*.zip.sha256 \
-                --title "WADlock ${tag#v}" --generate-notes
+                --title "WADlock ${version}" --generate-notes \
+                --target "$GITHUB_SHA"
             fi
           fi

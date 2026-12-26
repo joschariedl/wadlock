@@ -37,7 +37,7 @@ Options you edit in WADlock are written as launch-time `+cvar value` pairs, and 
 
 ## Install
 
-WADlock is available as **prebuilt release zips** and as **source builds**. The `Release packages` GitHub workflow runs formatting checks, Clippy and the test suite on Linux and Windows, then builds the zips and attaches them to GitHub Releases (manual runs also leave them as downloadable workflow artifacts). There is no MSI.
+WADlock is available as **prebuilt release zips** and as **source builds**. The `Release packages` GitHub workflow runs formatting checks, Clippy and the test suite on Linux and Windows, then builds the zips and publishes them to GitHub Releases. The maintainer can trigger it manually by entering the release tag (which must match `Cargo.toml`) or by pushing a `v*` tag; built zips are also kept as workflow artifacts. There is no MSI.
 
 ### Download a release (beta)
 
