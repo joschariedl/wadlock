@@ -300,7 +300,7 @@ App::logic (once per pass)                 App::ui
 └─ flush_save() after 220 ms idle          └─ if dirty: request repaint after 280 ms
 ```
 
-`logic()` requests repaints only while something is active: tracked game processes (350 ms, for exit/reaping), background artwork (80/120 ms), the single job (80 ms), a pending report (200 ms), an open dialog (250 ms), or visible toasts (250 ms). Once games exit and tasks finish the app is fully idle — no snapshot-existence polling and no 800 ms wakeups.
+`logic()` requests repaints only while something is active: tracked game processes (350 ms, for exit/reaping), background artwork (80/120 ms), the single job (80 ms), a pending report (200 ms), or visible toasts (250 ms). An open dialog needs no poll timer: its worker sends Done/Lost and wakes egui explicitly. Once games exit and tasks finish the app is fully idle — no snapshot-existence polling and no 800 ms wakeups.
 
 ### Launch lifecycle and background work
 
@@ -351,7 +351,7 @@ The window icon is the bundled 512×512 `assets/wadlock.png` (the same Pixel W m
 `rfd`'s synchronous picker API blocks its calling thread until the user chooses a file. Called from a view, that would stall the winit/egui event loop while the dialog is open, causing the compositor to mark WADlock as "not responding" (observed when the user used Locate executable to add an existing UZDoom AppImage). Every picker therefore runs asynchronously:
 
 - `dialogs::spawn_dialog(ctx, work)` starts a named `wadlock-dialog` thread running `work() -> A`, where `A: FnOnce(&mut WadlockApp) + Send + 'static` is an apply closure capturing the dialog result. The closure is sent over a one-shot mpsc channel and the worker calls `ctx.request_repaint()`.
-- `WadlockApp` keeps `ctx: egui::Context` and `dialog: Option<DialogHandle>`. `start_dialog(work)` refuses to open a second dialog while one is pending (info toast). `logic()` calls `poll_dialog()` before `poll_job()`; `DialogPoll::{Pending, Done, Lost}` behaves like the job poller (Lost → error toast). While a dialog is pending, a 250 ms repaint safety net is requested.
+- `WadlockApp` keeps `ctx: egui::Context` and `dialog: Option<DialogHandle>`. `start_dialog(work)` refuses to open a second dialog while one is pending (info toast). `logic()` calls `poll_dialog()` before `poll_job()`; `DialogPoll::{Pending, Done, Lost}` behaves like the job poller (Lost → error toast). The worker catches panics and sends an explicit Done/Lost result, waking egui with `request_repaint()`; no periodic repaint happens while the dialog is open, so WADlock stays idle behind the external file browser.
 - Current wrappers and their apply methods: `add_mods_dialog` → `apply_added_mods`; `choose_custom_art` → `apply_custom_art_file`; `start_backup_settings_dialog`/`start_restore_settings_dialog`; `import_iwads_dialog` → `import_iwad_paths`; `views/engine.rs::choose_system_engine` → `apply_system_engine_choice`; `views/create.rs::create_add_mods_dialog` appends to `ui.create.mod_paths`. Apply closures schedule heavy work (mod/IWAD inspection, custom art, launch prep) on the job worker/artwork thread when possible. The error-path `rfd::MessageDialog` in `main.rs` (startup failure before the eframe loop exists) is the single intentional synchronous exception.
 
 ### Overlays & modals

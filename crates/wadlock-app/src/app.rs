@@ -5033,11 +5033,6 @@ impl eframe::App for WadlockApp {
             // notices a worker that died without sending a result.
             ctx.request_repaint_after(Duration::from_millis(200));
         }
-        if self.dialog.is_some() {
-            // Safety net for a worker that dies before send()ing its result;
-            // normally the worker wakes us with request_repaint().
-            ctx.request_repaint_after(Duration::from_millis(250));
-        }
         if !self.toasts.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
