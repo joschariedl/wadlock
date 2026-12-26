@@ -8,23 +8,17 @@ WADlock is written in Rust with `egui`/`eframe` as a single native app — no El
 
 ## Features
 
-- **A Doom library that feels like a launcher** — profiles as full-cover cards with a spotlight hero, search, favourites and tags, plus quick launch in the sidebar.
+- **A Doom library that feels like a launcher** — profiles as full-cover cards with an album spotlight hero, search, favourites and tags, quick launch in the sidebar, and a guided first-run wizard for setting up your engine, installing Freedoom and creating your first profile.
 - **UZDoom engine management** — install, update and remove UZDoom per-user: Flathub or the official AppImage on Linux, the verified official Windows build on Windows, or use an existing UZDoom install. Downloads are SHA-256 verified.
-- **Game IWADs without the hassle** — install Freedoom (Phase 1, Phase 2 or FreeDM) with verified downloads, or import WADs you already own. WADlock never downloads commercial games.
-- **Mods stay where they are** — add WAD, PK3/ZIP and PK7 mods without moving or copying files. Drag the grip to reorder the load order with a clear insertion line, toggle mods on or off, and reuse mods across profiles from a shared library. (PK7 mods are scanned for custom options and key bindings; maps and artwork inside PK7 archives are skipped.)
-- **Map Library and playlists** — gather WAD, PK3 and ZIP map files in a dedicated Map Library, see their map slots and game family, and build named playlists in a chosen order. Each profile has a dedicated **Maps** tab with a start-map picker (detected slots plus a custom fallback), a playlist picker, detected map sources with slot conflicts, and a taller scrollable Map Library list to add or toggle map files; any detected slot can also be launched directly.
+- **Game IWADs without the hassle** — install Freedoom (Phase 1, Phase 2 or FreeDM) with verified downloads, or import WADs you already own, with automatic 8:5 IWAD artwork. WADlock never downloads commercial games.
+- **Mod Library — mods stay where they are** — add WAD, PK3/ZIP and PK7 mods plus DEH/BEX patches without moving or copying files. Drag mods to reorder the load order with a clear insertion line, toggle them on or off, inspect shared lump winners, and reuse SHA-256-cached entries across profiles from the shared **Mod Library**. (PK7 mods are scanned for custom options and key bindings; maps and artwork inside PK7 archives are skipped.)
+- **Map Library and playlists** — gather WAD, PK3 and ZIP map files, see each pack's map slots, game family and usage, and build named playlists in a chosen order. Each profile has a dedicated **Maps** tab with a start-map picker (detected slots plus a custom fallback), playlist selection, map sources with slot-conflict warnings, per-slot Play buttons and a searchable Map Library file list for adding or toggling maps.
 - **Mod options and key bindings** — automatically picks up custom options and key actions declared by mods like Project Brutality or Ashes 2063. Rebind keyboard, mouse and controller with live conflict notices, undo, and key labels that match your system keyboard layout.
 - **Every UZDoom option, explained** — edit all 538 bundled options with plain-language labels and baselines, layering **Global defaults**, profile overrides and in-game changes, with reset buttons that say exactly what they reset.
-- **Compatibility checks before launch** — background checks for missing files, mixed map families, mismatched IWADs and overlapping lumps. Scanning and artwork generation run off the UI thread so the app stays responsive.
+- **Compatibility checks before launch** — background checks for missing files, mixed map families, mismatched IWADs and overlapping lumps, plus load-order suggestions. Scanning and artwork generation run off the UI thread so the app stays responsive.
 - **Automatic artwork** — generates a clean 8:5 banner and icon from your enabled mods and IWAD, lists every other discovered title screen, credit, backdrop or logo as a one-click banner option, and accepts custom images.
 - **Saves, snapshots and backups** — ZIP save backups, up to 8 automatic snapshots per profile, portable profile bundles (settings, keymaps, launch options, tags) and a separate backup/restore for Global defaults.
-- **Shortcuts and launch tools** — Linux `.desktop` entries or Windows Start Menu `.lnk` shortcuts with generated icons (plus an optional Desktop shortcut on Windows), a preview of the exact UZDoom launch command, playtime tracking and a responsive UI that fits down to 1060×680.
-
-### Map Library and playlists
-
-![WADlock Map Library showing gathered map packs and a named, ordered playlist](docs/images/wadlock-map-library.png)
-
-Map files stay where they are: WAD, PK3 and ZIP packs are registered with their detected map slots and game family, then grouped into named playlists in the order you want. Each profile's **Maps** tab collects the map controls — playlist and start-map selection, detected map slots with conflict warnings, one-click play from any slot, and a searchable Map Library file list for enabling or adding maps. Applying a playlist adds or enables its map files at the end of the load order so later files win shared slots, and sets its first map as the start map.
+- **Shortcuts and launch tools** — Linux `.desktop` entries or Windows Start Menu `.lnk` shortcuts with generated icons (plus an optional Desktop shortcut on Windows), a preview of the exact UZDoom launch command, playtime tracking and a responsive UI that fits down to 1060×680. On Windows, release builds run as GUI binaries with no console window.
 
 ## How it works
 
@@ -139,7 +133,7 @@ wadlock --version          Print version
 wadlock --help             Show help
 ```
 
-On first run, the setup wizard can install an engine, install Freedoom and create your first profile. Afterwards, manage engines and game IWADs under **Engine & IWADs**, register reusable mods in **Mod Library**, gather map files and build named map playlists in **Map Library**, and create profiles from **Library → New profile**. Map selection, playlists and the start map live in a profile's **Maps** tab; options live in **UZDoom Options** or a profile's **All options** tab; controls live in a profile's **Keymap** tab or **UZDoom Options → Key bindings**.
+On first run, the setup wizard can install an engine, install Freedoom and create your first profile. Afterwards, manage engines and game IWADs under **Engine & IWADs**, register reusable mods in **Mod Library**, and create profiles from **Library → New profile**. Options live in **UZDoom Options** or a profile's **All options** tab; controls live in a profile's **Keymap** tab or **UZDoom Options → Key bindings**.
 
 ### Where WADlock keeps files
 
