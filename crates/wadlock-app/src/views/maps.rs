@@ -13,6 +13,7 @@ use wadlock_core::model::{GameFamily, MapPlaylist, ModEntry, Profile};
 use wadlock_core::util;
 
 use crate::app::{LoadoutAction, MapPlaylistDraft, ModalState, View, WadlockApp, page_scroll};
+use crate::options::{panel_card, row_divider, setting_row};
 use crate::theme::{self, *};
 use crate::widgets::{
     self, Btn, BtnKind, Icon, IconBtn, card_frame, h1, paint_icon, pill, pretty_path,
@@ -952,9 +953,9 @@ impl WadlockApp {
         }
     }
 
-    /// Per-profile map controls inside the Loadout tab: playlist selection,
-    /// Map Library assignment and detected map slots (play / set start map).
-    pub(crate) fn loadout_maps_card(
+    /// Per-profile Maps tab: start map, playlist selection, detected map
+    /// slots and Map Library files.
+    pub(crate) fn detail_maps(
         &mut self,
         ui: &mut Ui,
         profile: &Profile,
@@ -1015,12 +1016,245 @@ impl WadlockApp {
             .map(|(map, _)| map.clone())
             .collect();
 
+        // Start map and playlist card.
+        let mut launch = profile.launch.clone();
+        let mut launch_changed = false;
+        let mut explicit_custom = self.ui.launch_custom_map;
+        let mut custom_map = explicit_custom
+            || (!launch.map.trim().is_empty()
+                && !all_slots
+                    .iter()
+                    .any(|map| map.eq_ignore_ascii_case(launch.map.trim())));
+        let mut playlist_text = "Manual map selection".to_string();
+        if let Some(id) = selected_playlist.as_deref()
+            && let Some(playlist) = playlists.iter().find(|playlist| playlist.id == id)
+        {
+            playlist_text = format!("Playlist: {}", playlist.name);
+        }
+        panel_card(
+            ui,
+            "Start map & playlist",
+            "Pick a Map Library playlist or a single start map for this profile. Playlists also reorder and enable their map files in Loadout when applied.",
+            |ui| {
+                let mut chosen_playlist: Option<Option<String>> = None;
+                setting_row(
+                    ui,
+                    "Map playlist",
+                    "Applying a playlist enables its map files in order and sets the first map as the start map. Manual map selection keeps your current maps and start map.",
+                    |ui| {
+                        ComboBox::from_id_salt("profile-map-playlist")
+                            .selected_text(
+                                RichText::new(&playlist_text)
+                                    .font(theme::medium(13.5))
+                                    .color(TEXT),
+                            )
+                            .width(280.0)
+                            .show_ui(ui, |ui| {
+                                if ui
+                                    .selectable_label(
+                                        selected_playlist.is_none(),
+                                        "Manual map selection",
+                                    )
+                                    .clicked()
+                                    && selected_playlist.is_some()
+                                {
+                                    chosen_playlist = Some(None);
+                                }
+                                if !playlists.is_empty() {
+                                    ui.separator();
+                                }
+                                for playlist in &playlists {
+                                    let selected =
+                                        selected_playlist.as_deref() == Some(playlist.id.as_str());
+                                    if ui
+                                        .selectable_label(
+                                            selected,
+                                            format!(
+                                                "{}  ({} map{})",
+                                                playlist.name,
+                                                playlist.entries.len(),
+                                                if playlist.entries.len() == 1 { "" } else { "s" }
+                                            ),
+                                        )
+                                        .clicked()
+                                    {
+                                        chosen_playlist = Some(Some(playlist.id.clone()));
+                                    }
+                                }
+                            });
+                    },
+                );
+                if let Some(choice) = chosen_playlist {
+                    apply_playlist = Some(choice);
+                }
+                if playlists.is_empty() {
+                    ui.add(
+                        Label::new(
+                            RichText::new("No playlists yet — create one in the Map Library.")
+                                .font(theme::body(12.0))
+                                .color(TEXT_FAINT),
+                        )
+                        .wrap(),
+                    );
+                } else if let Some(id) = selected_playlist.as_deref()
+                    && let Some(playlist) = playlists.iter().find(|playlist| playlist.id == id)
+                {
+                    if playlist.entries.is_empty() {
+                        ui.add(
+                            Label::new(
+                                RichText::new(
+                                    "This playlist has no maps yet. Add map slots in the Map Library, then re-select it here.",
+                                )
+                                .font(theme::body(12.0))
+                                .color(WARNING),
+                            )
+                            .wrap(),
+                        );
+                    } else {
+                        let summary: Vec<String> = playlist
+                            .entries
+                            .iter()
+                            .take(6)
+                            .map(|entry| entry.map.clone())
+                            .collect();
+                        let mut text = format!(
+                            "{} · {} map{}{}",
+                            playlist.name,
+                            playlist.entries.len(),
+                            if playlist.entries.len() == 1 { "" } else { "s" },
+                            if !playlist.description.trim().is_empty() {
+                                format!(" · {}", playlist.description.trim())
+                            } else {
+                                String::new()
+                            }
+                        );
+                        if !summary.is_empty() {
+                            text.push_str(&format!(" — {}", summary.join(" → ")));
+                            if playlist.entries.len() > 6 {
+                                text.push_str(" → …");
+                            }
+                        }
+                        ui.add(
+                            Label::new(
+                                RichText::new(text)
+                                    .font(theme::body(12.0))
+                                    .color(TEXT_FAINT),
+                            )
+                            .wrap(),
+                        );
+                    }
+                }
+                row_divider(ui);
+                setting_row(
+                    ui,
+                    "Start map",
+                    "Optional map to jump straight into. Pick Default (menu), a slot detected in this profile's IWAD and enabled map files, or choose Custom map… for another map lump.",
+                    |ui| {
+                        let current = launch.map.trim().to_ascii_uppercase();
+                        let selected_text = if custom_map {
+                            if current.is_empty() {
+                                "Custom map…".to_string()
+                            } else {
+                                current.clone()
+                            }
+                        } else if current.is_empty() {
+                            "Default (menu)".to_string()
+                        } else {
+                            current.clone()
+                        };
+                        let mut choose_custom = false;
+                        let mut chosen: Option<Option<String>> = None;
+                        ComboBox::from_id_salt("profile-start-map")
+                            .selected_text(
+                                RichText::new(selected_text)
+                                    .font(theme::medium(13.5))
+                                    .color(TEXT),
+                            )
+                            .width(196.0)
+                            .show_ui(ui, |ui| {
+                                egui::ScrollArea::vertical()
+                                    .id_salt("profile-start-map-list")
+                                    .max_height(260.0)
+                                    .show(ui, |ui| {
+                                        if ui
+                                            .selectable_label(
+                                                !custom_map && current.is_empty(),
+                                                "Default (menu)",
+                                            )
+                                            .clicked()
+                                        {
+                                            chosen = Some(None);
+                                        }
+                                        for map in &all_slots {
+                                            let selected =
+                                                !custom_map && current.eq_ignore_ascii_case(map);
+                                            if ui.selectable_label(selected, map).clicked() {
+                                                chosen = Some(Some(map.clone()));
+                                            }
+                                        }
+                                        ui.separator();
+                                        if ui.selectable_label(custom_map, "Custom map…").clicked()
+                                        {
+                                            choose_custom = true;
+                                        }
+                                    });
+                            });
+                        if choose_custom {
+                            custom_map = true;
+                            explicit_custom = true;
+                        }
+                        if let Some(choice) = chosen {
+                            launch.map = choice.unwrap_or_default();
+                            launch.map_playlist_id = None;
+                            custom_map = false;
+                            explicit_custom = false;
+                            launch_changed = true;
+                        }
+                    },
+                );
+                if custom_map {
+                    setting_row(
+                        ui,
+                        "Custom map",
+                        "Map lump name such as MAP01 or E1M1. Letters, digits, '_' and '-' only.",
+                        |ui| {
+                            if ui
+                                .add(
+                                    TextEdit::singleline(&mut launch.map)
+                                        .align(egui::Align2::LEFT_CENTER)
+                                        .hint_text("MAP01")
+                                        .font(theme::mono(13.0))
+                                        .desired_width(116.0)
+                                        .char_limit(16)
+                                        .margin(egui::Margin::symmetric(8, 6)),
+                                )
+                                .changed()
+                            {
+                                launch.map_playlist_id = None;
+                                explicit_custom = true;
+                                custom_map = true;
+                                launch_changed = true;
+                            }
+                        },
+                    );
+                }
+                if !launch.map.trim().is_empty() && !util::valid_map_name(&launch.map) {
+                    ui.label(
+                        RichText::new("Map names may only contain letters, digits, '_' or '-'.")
+                            .font(theme::body(12.0))
+                            .color(WARNING),
+                    );
+                }
+            },
+        );
+
+        // Detected slots and Map Library files.
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
-                        RichText::new("Maps")
+                        RichText::new("Map slots & files")
                             .font(theme::display(21.0))
                             .color(TEXT),
                     );
@@ -1043,114 +1277,6 @@ impl WadlockApp {
                 });
             });
             ui.add_space(10.0);
-
-            // Playlist picker
-            let mut playlist_text = "Manual map selection".to_string();
-            if let Some(id) = selected_playlist.as_deref()
-                && let Some(playlist) = playlists.iter().find(|playlist| playlist.id == id)
-            {
-                playlist_text = format!("Playlist: {}", playlist.name);
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new("MAP PLAYLIST")
-                        .font(theme::semibold(10.5))
-                        .color(TEXT_FAINT),
-                );
-                let mut chosen: Option<Option<String>> = None;
-                ComboBox::from_id_salt("profile-map-playlist")
-                    .selected_text(
-                        RichText::new(playlist_text)
-                            .font(theme::medium(13.0))
-                            .color(TEXT),
-                    )
-                    .width(280.0)
-                    .show_ui(ui, |ui| {
-                        if ui
-                            .selectable_label(selected_playlist.is_none(), "Manual map selection")
-                            .clicked()
-                            && selected_playlist.is_some()
-                        {
-                            chosen = Some(None);
-                        }
-                        if !playlists.is_empty() {
-                            ui.separator();
-                        }
-                        for playlist in &playlists {
-                            let selected = selected_playlist.as_deref() == Some(playlist.id.as_str());
-                            if ui
-                                .selectable_label(
-                                    selected,
-                                    format!(
-                                        "{}  ({} map{})",
-                                        playlist.name,
-                                        playlist.entries.len(),
-                                        if playlist.entries.len() == 1 { "" } else { "s" }
-                                    ),
-                                )
-                                .clicked()
-                            {
-                                chosen = Some(Some(playlist.id.clone()));
-                            }
-                        }
-                    });
-                if playlists.is_empty() {
-                    ui.label(
-                        RichText::new("No playlists yet — create one in the Map Library.")
-                            .font(theme::body(12.0))
-                            .color(TEXT_FAINT),
-                    );
-                }
-                if let Some(choice) = chosen {
-                    apply_playlist = Some(choice);
-                }
-            });
-            if let Some(id) = selected_playlist.as_deref()
-                && let Some(playlist) = playlists.iter().find(|playlist| playlist.id == id)
-            {
-                ui.add_space(4.0);
-                if playlist.entries.is_empty() {
-                    ui.add(
-                        Label::new(
-                            RichText::new(
-                                "This playlist has no maps yet. Add map slots in the Map Library, then re-select it here.",
-                            )
-                            .font(theme::body(12.0))
-                            .color(WARNING),
-                        )
-                        .wrap(),
-                    );
-                } else {
-                    let summary: Vec<String> = playlist
-                        .entries
-                        .iter()
-                        .take(6)
-                        .map(|entry| entry.map.clone())
-                        .collect();
-                    let mut text = format!(
-                        "{} · {} map{}{}",
-                        playlist.name,
-                        playlist.entries.len(),
-                        if playlist.entries.len() == 1 { "" } else { "s" },
-                        if !playlist.description.trim().is_empty() {
-                            format!(" · {}", playlist.description.trim())
-                        } else {
-                            String::new()
-                        }
-                    );
-                    if !summary.is_empty() {
-                        text.push_str(&format!(" — {}", summary.join(" → ")));
-                        if playlist.entries.len() > 6 {
-                            text.push_str(" → …");
-                        }
-                    }
-                    ui.add(
-                        Label::new(RichText::new(text).font(theme::body(12.0)).color(TEXT_FAINT))
-                            .wrap(),
-                    );
-                }
-            }
-            ui.add_space(8.0);
             ui.columns(2, |columns| {
                 let ui = &mut columns[0];
                 // Detected slots in this profile.
@@ -1176,7 +1302,7 @@ impl WadlockApp {
                     ui.add(
                         Label::new(
                             RichText::new(
-                                "No map slots detected yet. Add a map file below, pick a map IWAD, or wait for the loadout check.",
+                                "No map slots detected yet. Add a map file, pick a map IWAD, or wait for the loadout check.",
                             )
                             .font(theme::body(12.5))
                             .color(TEXT_MUTED),
@@ -1200,7 +1326,7 @@ impl WadlockApp {
                         );
                         ui.add_space(5.0);
                     }
-                    let selected_start = profile.launch.map.trim().to_ascii_uppercase();
+                    let selected_start = launch.map.trim().to_ascii_uppercase();
                     for (source, maps) in &sources {
                         ui.add_space(4.0);
                         ui.label(
@@ -1294,7 +1420,7 @@ impl WadlockApp {
                 } else {
                     let search_id = egui::Id::unique("profile-map-add-search");
                     let focused = ui.memory(|memory| memory.has_focus(search_id));
-                    let search_w = ui.available_width().min(320.0);
+                    let search_w = ui.available_width().min(340.0);
                     egui::Frame::new()
                         .fill(if focused { alpha(ACCENT, 18) } else { INPUT })
                         .stroke(Stroke::new(
@@ -1342,7 +1468,7 @@ impl WadlockApp {
                     } else {
                         ScrollArea::vertical()
                             .id_salt("profile-map-library-list")
-                            .max_height(230.0)
+                            .max_height(520.0)
                             .show(ui, |ui| {
                                 for entry in visible {
                                     let in_profile = profile
@@ -1429,8 +1555,17 @@ impl WadlockApp {
         if open_library {
             self.go(View::Maps);
         }
+        self.ui.launch_custom_map = explicit_custom;
         if let Some(choice) = apply_playlist {
             self.apply_map_playlist_to_profile(&profile.id, choice.as_deref());
+        } else if launch_changed {
+            if let Some(profile_state) = self.state.profile_mut(&profile.id) {
+                profile_state.launch = launch;
+                profile_state.touch();
+            }
+            self.ui.launch_preview = None;
+            self.dirty();
+            self.save_now();
         }
         if let Some(map) = set_start {
             self.set_profile_start_map(&profile.id, &map);

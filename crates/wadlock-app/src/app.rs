@@ -89,6 +89,7 @@ pub enum View {
 pub enum DetailTab {
     Loadout,
     Launch,
+    Maps,
     Keymap,
     Options,
     Artwork,
@@ -96,9 +97,10 @@ pub enum DetailTab {
 }
 
 impl DetailTab {
-    pub const ALL: [DetailTab; 6] = [
+    pub const ALL: [DetailTab; 7] = [
         DetailTab::Loadout,
         DetailTab::Launch,
+        DetailTab::Maps,
         DetailTab::Keymap,
         DetailTab::Options,
         DetailTab::Artwork,
@@ -108,6 +110,7 @@ impl DetailTab {
         match self {
             Self::Loadout => "Loadout",
             Self::Launch => "Launch & desktop",
+            Self::Maps => "Maps",
             Self::Backups => "Backup/Restore",
             Self::Keymap => "Keymap",
             Self::Options => "All options",
@@ -118,6 +121,7 @@ impl DetailTab {
         match self {
             Self::Loadout => Icon::Library,
             Self::Launch => Icon::Desktop,
+            Self::Maps => Icon::Map,
             Self::Backups => Icon::Backup,
             Self::Keymap => Icon::Keyboard,
             Self::Options => Icon::Options,

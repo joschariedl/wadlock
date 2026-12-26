@@ -85,7 +85,8 @@ impl WadlockApp {
                     DetailTab::Loadout => {
                         self.detail_loadout(ui, &profile, &report, report_pending)
                     }
-                    DetailTab::Launch => self.detail_launch(ui, &profile, &report),
+                    DetailTab::Launch => self.detail_launch(ui, &profile),
+                    DetailTab::Maps => self.detail_maps(ui, &profile, &report, report_pending),
                     DetailTab::Backups => self.detail_backups(ui, &profile),
                     DetailTab::Keymap => self.detail_keymap(ui, &profile),
                     DetailTab::Options => self.detail_options(ui, &profile),
@@ -409,8 +410,6 @@ impl WadlockApp {
                 self.loadout_engine_card(ui);
             });
         });
-        ui.add_space(14.0);
-        self.loadout_maps_card(ui, profile, report, pending);
     }
 
     fn loadout_details_card(&mut self, ui: &mut Ui) {
@@ -1594,7 +1593,7 @@ impl WadlockApp {
 
     // ── Launch & desktop tab ───────────────────────────────────────────────
 
-    fn detail_launch(&mut self, ui: &mut Ui, profile: &Profile, report: &CompatibilityReport) {
+    fn detail_launch(&mut self, ui: &mut Ui, profile: &Profile) {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
             let avail = ui.available_width();
@@ -1602,7 +1601,7 @@ impl WadlockApp {
             let right_w = (avail - 16.0 - left_w).max(260.0);
             ui.allocate_ui_with_layout(vec2(left_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(left_w);
-                self.launch_options_card(ui, profile, report);
+                self.launch_options_card(ui, profile);
                 self.config_card(ui, profile);
             });
             ui.allocate_ui_with_layout(vec2(right_w, 0.0), Layout::top_down(Align::Min), |ui| {
@@ -1613,48 +1612,9 @@ impl WadlockApp {
         });
     }
 
-    fn launch_options_card(
-        &mut self,
-        ui: &mut Ui,
-        profile: &Profile,
-        report: &CompatibilityReport,
-    ) {
+    fn launch_options_card(&mut self, ui: &mut Ui, profile: &Profile) {
         let mut launch = profile.launch.clone();
         let mut changed = false;
-        let mut detected_maps: Vec<String> = report.iwad_maps.clone();
-        for checked in &report.checked {
-            if checked.enabled {
-                for map in checked.maps() {
-                    if !detected_maps
-                        .iter()
-                        .any(|known| known.eq_ignore_ascii_case(map))
-                    {
-                        detected_maps.push(map.clone());
-                    }
-                }
-            }
-        }
-        if detected_maps.is_empty() {
-            for entry in &profile.mods {
-                if entry.enabled {
-                    for map in &entry.maps {
-                        if !detected_maps
-                            .iter()
-                            .any(|known| known.eq_ignore_ascii_case(map))
-                        {
-                            detected_maps.push(map.clone());
-                        }
-                    }
-                }
-            }
-        }
-        detected_maps.sort();
-        let mut explicit_custom = self.ui.launch_custom_map;
-        let mut custom_map = explicit_custom
-            || (!launch.map.trim().is_empty()
-                && !detected_maps
-                    .iter()
-                    .any(|map| map.eq_ignore_ascii_case(launch.map.trim())));
         panel_card(
             ui,
             "Launch options",
@@ -1691,104 +1651,6 @@ impl WadlockApp {
                             });
                     },
                 );
-                row_divider(ui);
-                setting_row(
-                    ui,
-                    "Start map",
-                    "Optional map to jump straight into. Pick Default (menu), a slot detected in this profile's IWAD and enabled map files, or choose Custom map… for another map lump.",
-                    |ui| {
-                        let current = launch.map.trim().to_ascii_uppercase();
-                        let selected_text = if custom_map {
-                            if current.is_empty() {
-                                "Custom map…".to_string()
-                            } else {
-                                current.clone()
-                            }
-                        } else if current.is_empty() {
-                            "Default (menu)".to_string()
-                        } else {
-                            current.clone()
-                        };
-                        let mut choose_custom = false;
-                        let mut chosen: Option<Option<String>> = None;
-                        ComboBox::from_id_salt("launch-start-map")
-                            .selected_text(
-                                RichText::new(selected_text)
-                                    .font(theme::medium(13.5))
-                                    .color(TEXT),
-                            )
-                            .width(196.0)
-                            .show_ui(ui, |ui| {
-                                egui::ScrollArea::vertical()
-                                    .id_salt("launch-start-map-list")
-                                    .max_height(260.0)
-                                    .show(ui, |ui| {
-                                        if ui
-                                            .selectable_label(
-                                                !custom_map && current.is_empty(),
-                                                "Default (menu)",
-                                            )
-                                            .clicked()
-                                        {
-                                            chosen = Some(None);
-                                        }
-                                        for map in &detected_maps {
-                                            let selected =
-                                                !custom_map && current.eq_ignore_ascii_case(map);
-                                            if ui.selectable_label(selected, map).clicked()
-                                                && !selected
-                                            {
-                                                chosen = Some(Some(map.clone()));
-                                            }
-                                        }
-                                        ui.separator();
-                                        if ui.selectable_label(custom_map, "Custom map…").clicked()
-                                        {
-                                            choose_custom = true;
-                                        }
-                                    });
-                            });
-                        if choose_custom {
-                            custom_map = true;
-                            explicit_custom = true;
-                        }
-                        if let Some(choice) = chosen {
-                            launch.map = choice.unwrap_or_default();
-                            launch.map_playlist_id = None;
-                            custom_map = false;
-                            explicit_custom = false;
-                            changed = true;
-                        }
-                        if custom_map {
-                            ui.add_space(4.0);
-                            if ui
-                                .add(
-                                    TextEdit::singleline(&mut launch.map)
-                                        .align(egui::Align2::LEFT_CENTER)
-                                        .hint_text("MAP01")
-                                        .font(theme::mono(13.0))
-                                        .desired_width(116.0)
-                                        .char_limit(16)
-                                        .margin(egui::Margin::symmetric(8, 6)),
-                                )
-                                .changed()
-                            {
-                                launch.map_playlist_id = None;
-                                explicit_custom = true;
-                                custom_map = true;
-                                changed = true;
-                            }
-                        }
-                    },
-                );
-                if !launch.map.trim().is_empty() && !util::valid_map_name(&launch.map) {
-                    ui.label(
-                        RichText::new("Map names may only contain letters, digits, '_' or '-'.")
-                            .font(theme::body(12.0))
-                            .color(WARNING),
-                    );
-                    ui.add_space(4.0);
-                }
                 row_divider(ui);
                 ui.label(
                     RichText::new("Extra arguments")
@@ -1854,7 +1716,6 @@ impl WadlockApp {
                 );
             },
         );
-        self.ui.launch_custom_map = explicit_custom;
         if changed {
             if let Some(p) = self.state.profile_mut(&profile.id) {
                 p.launch = launch;
