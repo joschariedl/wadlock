@@ -13,6 +13,16 @@ This file is the quick-start guide for future coding agents (and humans) working
 - Repository root is the Cargo workspace; it is a git repo whose `origin` is the public GitHub repository `joschariedl/wadlock`. `main` is protected (PR required with one approving review, latest-push approval, stale approval dismissal, conversation resolution, linear history, no force pushes/deletions) while admins retain bypass so the owner keeps direct control; external contributors fork and open PRs, documented in `CONTRIBUTING.md`. Do not create tags or publish releases until the owner explicitly gives the go (first planned stable release: `0.1.0`, promoted from `0.1.0-beta.1`).
 - Default UI language is English. Copy tone is friendly, concise, and technically honest — show limits rather than hide them.
 
+## Bugfix log
+
+Track bugfix-only changes here instead of editing `README.md` (README is reserved for new/changed user-facing features; leave it untouched for bugfixes). Add new entries under the current unreleased version, newest first.
+
+### 0.1.0-beta.2 (in development)
+
+- **Windows console window:** release builds now use `windows_subsystem = "windows"` (`#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]` in `crates/wadlock-app/src/main.rs`), so launching the GUI or a profile shortcut shows only the app and no Command Prompt window. The release workflow's Windows job verifies the built PE subsystem is `2` (Windows GUI).
+- **Windows shortcut title case:** profile shortcut file names now preserve the profile title's capitalization via `util::slugify_preserving_case` (`wadlock-<Title-Case>-<id8>.lnk`, e.g. `wadlock-FreeDoom-<id8>.lnk`) instead of a lowercase slug, while keeping the `wadlock-*.lnk` removal guard.
+- **Resolution pair editing (Linux + Windows):** editing Resolution width or height in the options browser now keeps the companion dimension at its displayed value (explicit profile value, inherited Global value or engine baseline such as 480) instead of jumping to a detected display size/fallback. Regression test: `views/options/tests.rs::resolution_is_edited_as_a_valid_pair`.
+
 ## Quick commands
 
 ```bash
@@ -315,6 +325,7 @@ crates/wadlock-app/                eframe/egui binary (`wadlock`)
 ## Working agreements for agents
 
 - Read `AGENTS.md` (this file), `README.md`, and the relevant module before editing. Investigate unfamiliar code; do not delete user work or files you did not create.
+- Do not edit `README.md` for bugfixes or internal changes — record bugfixes in the Bugfix log above and update `AGENTS.md`/`docs/*` for architecture/behaviour. Only touch `README.md` when a new or changed user-facing feature genuinely needs it.
 - Keep changes scoped and consistent with existing style (module-level docs, `anyhow` contexts, `pub(crate)` for app helpers, no `unwrap` on user input paths — tests may unwrap).
 - When behaviour, architecture, storage, dependencies, commands, or known limitations change, update `README.md` and this file (and `docs/*` if relevant) in the same change.
 - Never weaken security invariants above (verification, shell-free launching, path validation, scoped Flatpak access). New download sources must be HTTPS + fixed allowlisted hosts + pinned/verified SHA-256 and must show progress/cancel.
