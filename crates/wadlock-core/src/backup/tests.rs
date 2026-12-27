@@ -284,6 +284,16 @@ fn profile_bundle_roundtrips_and_applies_configuration_only() {
     assert!(target.desktop.enabled);
     assert!(target.ingame_cvars.is_empty());
 
+    // A bundle from another library may reference a playlist that doesn't
+    // exist here; applying clears that link but keeps the rest of launch options.
+    let mut playlist_bundle = bundle.clone();
+    playlist_bundle.launch.map_playlist_id = Some("missing-playlist".into());
+    playlist_bundle.launch.map = "map02".into();
+    apply_profile_bundle(&mut state, &paths, "dst", &playlist_bundle).unwrap();
+    let target = state.profile("dst").unwrap();
+    assert!(target.launch.map_playlist_id.is_none());
+    assert_eq!(target.launch.map, "map02");
+
     let mut bad = bundle.clone();
     bad.format = "something-else".into();
     assert!(validate_profile_bundle(&bad).is_err());

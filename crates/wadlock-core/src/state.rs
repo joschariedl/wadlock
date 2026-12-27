@@ -130,6 +130,11 @@ fn normalize(state: &mut AppState, warnings: &mut Vec<String>) {
     }
     migrate_legacy_cvars(&mut state.global_settings);
     crate::library::populate_mod_library(state);
+    let playlist_ids: HashSet<String> = state
+        .map_playlists
+        .iter()
+        .map(|playlist| playlist.id.clone())
+        .collect();
     for profile in &mut state.profiles {
         migrate_legacy_cvars(&mut profile.settings);
         if profile.created_at == 0 {
@@ -137,6 +142,14 @@ fn normalize(state: &mut AppState, warnings: &mut Vec<String>) {
         }
         if profile.updated_at == 0 {
             profile.updated_at = profile.created_at;
+        }
+        if profile
+            .launch
+            .map_playlist_id
+            .as_ref()
+            .is_some_and(|id| !playlist_ids.contains(id))
+        {
+            profile.launch.map_playlist_id = None;
         }
     }
 }
@@ -352,7 +365,7 @@ mod tests {
                 "id": "p1",
                 "title": "Old library",
                 "mods": [{"path": "/tmp/old_maps.wad", "enabled": true, "kind": "wad"}],
-                "launch": {"map": "MAP01"},
+                "launch": {"map": "MAP01", "map_playlist_id": "unchanged-missing-playlist"},
                 "created_at": 1,
                 "updated_at": 1
             }],

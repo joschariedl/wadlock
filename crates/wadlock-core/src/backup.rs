@@ -474,10 +474,18 @@ pub fn apply_profile_bundle(
     let bundle = normalize_bundle(bundle.clone());
     validate_profile_bundle(&bundle)?;
     apply_profile_settings(state, paths, profile_id, bundle.settings.clone())?;
+    let playlist_known = bundle
+        .launch
+        .map_playlist_id
+        .as_deref()
+        .is_none_or(|id| state.map_playlists.iter().any(|playlist| playlist.id == id));
     let profile = state
         .profile_mut(profile_id)
         .with_context(|| "The selected profile no longer exists.")?;
     profile.launch = bundle.launch;
+    if !playlist_known {
+        profile.launch.map_playlist_id = None;
+    }
     profile.tags = bundle.tags;
     profile.desktop.enabled = bundle.desktop_enabled;
     profile.desktop.desktop_folder = bundle.desktop_folder;

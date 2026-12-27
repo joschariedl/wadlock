@@ -200,6 +200,12 @@ pub enum ModalState {
         path: PathBuf,
         name: String,
     },
+    DeleteMapPlaylist {
+        id: String,
+        name: String,
+        entry_count: usize,
+        linked_profiles: usize,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -4972,6 +4978,58 @@ impl WadlockApp {
                             }
                         });
                     }
+                    ModalState::DeleteMapPlaylist {
+                        name,
+                        entry_count,
+                        linked_profiles,
+                        ..
+                    } => {
+                        ui.label(
+                            RichText::new("Remove map playlist?")
+                                .font(theme::display(23.0))
+                                .color(TEXT),
+                        );
+                        ui.add_space(8.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!(
+                                    "\u{201c}{name}\u{201d} ({entry_count} map{}) will be removed from the Map Library. The map files stay in the library and in any profiles.",
+                                    if *entry_count == 1 { "" } else { "s" }
+                                ))
+                                .font(theme::body(14.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        if *linked_profiles > 0 {
+                            ui.add_space(6.0);
+                            ui.add(
+                                Label::new(
+                                    RichText::new(format!(
+                                        "{} profile{} currently link{} this playlist; the link will be cleared, but profile maps and start maps stay unchanged.",
+                                        linked_profiles,
+                                        if *linked_profiles == 1 { "" } else { "s" },
+                                        if *linked_profiles == 1 { "s" } else { "" },
+                                    ))
+                                    .font(theme::body(13.0))
+                                    .color(WARNING),
+                                )
+                                .wrap(),
+                            );
+                        }
+                        ui.add_space(18.0);
+                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(Btn::danger_solid("Remove playlist").icon(Icon::Trash))
+                                .clicked()
+                            {
+                                decision = Some(true);
+                            }
+                            if ui.add(Btn::new("Cancel")).clicked() {
+                                decision = Some(false);
+                            }
+                        });
+                    }
                     ModalState::ForgetLibraryMod { name, .. } => {
                         ui.label(
                             RichText::new("Forget mod from library?")
@@ -5188,6 +5246,9 @@ impl WadlockApp {
                         self.start_windows_uninstall(&path)
                     }
                     ModalState::ForgetLibraryMod { path, .. } => self.forget_library_mod(&path),
+                    ModalState::DeleteMapPlaylist { id, .. } => {
+                        self.remove_map_playlist(&id);
+                    }
                 }
             }
         }

@@ -1166,7 +1166,18 @@ impl WadlockApp {
             });
         }
         if delete {
-            self.remove_map_playlist(&playlist.id);
+            let linked_profiles = self
+                .state
+                .profiles
+                .iter()
+                .filter(|profile| profile.launch.map_playlist_id.as_deref() == Some(&playlist.id))
+                .count();
+            self.ui.modal = Some(ModalState::DeleteMapPlaylist {
+                id: playlist.id.clone(),
+                name: playlist.name.clone(),
+                entry_count: playlist.entries.len(),
+                linked_profiles,
+            });
         }
         if let Some((from, to)) = move_to_entry {
             self.map_playlist_move_to_entry(&playlist.id, from, to);
