@@ -5006,7 +5006,7 @@ impl WadlockApp {
                             ui.add(
                                 Label::new(
                                     RichText::new(format!(
-                                        "{} profile{} currently link{} this playlist; the link will be cleared, but profile maps and start maps stay unchanged.",
+                                        "{} profile{} currently link{} this playlist; playlist selection switches back to Manual map selection and the start map returns to Default (menu). Map files stay in the profile.",
                                         linked_profiles,
                                         if *linked_profiles == 1 { "" } else { "s" },
                                         if *linked_profiles == 1 { "s" } else { "" },

@@ -903,15 +903,10 @@ fn map_playlist_edit_apply_and_delete_clears_profile_link() {
             .map_playlist_id
             .is_none()
     );
-    // Existing maps and the start map stay selected after removing the playlist.
-    assert!(
-        state
-            .profile(&profile_id)
-            .unwrap()
-            .mods
-            .iter()
-            .any(|entry| entry.path == second)
-    );
+    // Map files stay in the profile, while the start map returns to Default (menu).
+    let profile = state.profile(&profile_id).unwrap();
+    assert!(profile.launch.map.is_empty());
+    assert!(profile.mods.iter().any(|entry| entry.path == second));
     assert!(remove_map_playlist(&mut state, &playlist_id).is_err());
     assert!(apply_map_playlist_to_profile(&mut state, &profile_id, Some("missing")).is_err());
 }

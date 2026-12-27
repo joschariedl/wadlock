@@ -1695,6 +1695,7 @@ pub fn remove_map_playlist(state: &mut AppState, playlist_id: &str) -> Result<()
     for profile in &mut state.profiles {
         if profile.launch.map_playlist_id.as_deref() == Some(playlist_id) {
             profile.launch.map_playlist_id = None;
+            profile.launch.map.clear();
             profile.touch();
         }
     }
