@@ -2,7 +2,7 @@
 
 **WADlock** is a native desktop library, mod manager and launcher for [UZDoom](https://github.com/UZDoom/UZDoom) on Linux and Windows. Each **profile** bundles an engine, a game IWAD, load-ordered mods, settings, key bindings, saves and artwork — so you can launch any Doom setup with one click from a library window or a desktop shortcut.
 
-![WADlock library showing profile cards, favourite/tag filters, quick launch and the sidebar with Library, Engine & IWADs, Mod Library, Map Library, UZDoom Options and WADlock settings](docs/images/wadlock-library.png)
+![WADlock Library showing the Album Spotlight for Ashes 2063, profile cards with search, favourites, tags, card-size and sort controls, the Quick Launch sidebar and links to the website and GitHub](docs/images/wadlock-library.png)
 
 WADlock is written in Rust with `egui`/`eframe` as a single native app — no Electron, no web view, no account and no telemetry. The repository, Cargo packages, CLI command and support folders stay lowercase `wadlock`; **WADlock** is the application name.
 
