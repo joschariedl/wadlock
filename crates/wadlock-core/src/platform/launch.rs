@@ -230,17 +230,17 @@ fn parse_wlr_randr(stdout: &str) -> Vec<RawDisplay> {
             let current = output.get("current_mode");
             let mut width = current.and_then(|mode| json_u32(mode, "width"));
             let mut height = current.and_then(|mode| json_u32(mode, "height"));
-            if width.is_none() || height.is_none() {
-                if let Some(serde_json::Value::Array(modes)) = output.get("modes") {
-                    let picked = modes
-                        .iter()
-                        .find(|mode| json_flag(mode, "current"))
-                        .or_else(|| modes.iter().find(|mode| json_flag(mode, "preferred")))
-                        .or_else(|| modes.first());
-                    if let Some(mode) = picked {
-                        width = width.or_else(|| json_u32(mode, "width"));
-                        height = height.or_else(|| json_u32(mode, "height"));
-                    }
+            if (width.is_none() || height.is_none())
+                && let Some(serde_json::Value::Array(modes)) = output.get("modes")
+            {
+                let picked = modes
+                    .iter()
+                    .find(|mode| json_flag(mode, "current"))
+                    .or_else(|| modes.iter().find(|mode| json_flag(mode, "preferred")))
+                    .or_else(|| modes.first());
+                if let Some(mode) = picked {
+                    width = width.or_else(|| json_u32(mode, "width"));
+                    height = height.or_else(|| json_u32(mode, "height"));
                 }
             }
             let width = width?;

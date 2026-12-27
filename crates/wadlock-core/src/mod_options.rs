@@ -171,23 +171,28 @@ fn empty_texts() -> ModTexts {
     }
 }
 
+fn decode_utf8_text(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    text.strip_prefix('\u{feff}').unwrap_or(&text).to_string()
+}
+
 fn read_wad_texts(path: &Path) -> Option<ModTexts> {
     let cvarinfo = read_lump_limited(path, "CVARINFO", MAX_CVARINFO_BYTES)
         .ok()
         .flatten()
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        .map(|bytes| decode_utf8_text(&bytes));
     let menudef = read_lump_limited(path, "MENUDEF", MAX_MENUDEF_BYTES)
         .ok()
         .flatten()
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        .map(|bytes| decode_utf8_text(&bytes));
     let language = read_lump_limited(path, "LANGUAGE", MAX_LANGUAGE_BYTES)
         .ok()
         .flatten()
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        .map(|bytes| decode_utf8_text(&bytes));
     let keyconf = read_lump_limited(path, "KEYCONF", MAX_KEYCONF_BYTES)
         .ok()
         .flatten()
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        .map(|bytes| decode_utf8_text(&bytes));
     if cvarinfo.is_none() && menudef.is_none() && language.is_none() && keyconf.is_none() {
         return None;
     }
@@ -281,7 +286,7 @@ fn read_zip_entry_text(
         .take(limit as u64)
         .read_to_end(&mut bytes)
         .ok()?;
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    Some(decode_utf8_text(&bytes))
 }
 
 fn read_pk7_texts(path: &Path) -> Option<ModTexts> {
@@ -333,7 +338,7 @@ fn read_pk7_texts(path: &Path) -> Option<ModTexts> {
         data.take(kind.limit() as u64)
             .read_to_end(&mut bytes)
             .map_err(sevenz_rust2::Error::from)?;
-        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let text = decode_utf8_text(&bytes);
         match kind {
             TextEntryKind::Cvarinfo => texts.cvarinfo.push(text),
             TextEntryKind::Menudef => texts.menudef.push(text),
@@ -790,7 +795,11 @@ fn build_menu_def(
                 kind = OptionKind::Enum;
                 choices = choice_name
                     .as_deref()
-                    .and_then(builtin_offon_choices)
+                    .and_then(|name| {
+                        lookup_choice_set(parsed, name).map(|raw| resolve_choices(raw, language))
+                    })
+                    .filter(|resolved| !resolved.is_empty())
+                    .or_else(|| choice_name.as_deref().and_then(builtin_offon_choices))
                     .unwrap_or_else(bool_choices);
             }
             "string" => {
@@ -899,14 +908,19 @@ fn resolve_choices(raw: &[RawChoice], language: &HashMap<String, String>) -> Vec
 }
 
 fn infer_decimals(step: f64) -> u8 {
-    if step >= 1.0 {
-        0
-    } else if step >= 0.1 {
-        1
-    } else if step >= 0.01 {
-        2
+    if !step.is_finite() || step <= 0.0 || step >= 1.0 {
+        return 0;
+    }
+    let mut scaled = step;
+    let mut decimals = 0u8;
+    while decimals < 4 && (scaled - scaled.round()).abs() > 1e-9 {
+        scaled *= 10.0;
+        decimals += 1;
+    }
+    if (scaled - scaled.round()).abs() > 1e-6 {
+        4
     } else {
-        3
+        decimals
     }
 }
 
@@ -1532,6 +1546,38 @@ fn parse_menudef(text: &str) -> ParsedMenuDef {
     parsed
 }
 
+fn split_menu_statements(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut in_string = false;
+    let mut escape = false;
+    for ch in line.chars() {
+        if in_string {
+            current.push(ch);
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => {
+                in_string = true;
+                current.push(ch);
+            }
+            ';' => out.push(std::mem::take(&mut current)),
+            _ => current.push(ch),
+        }
+    }
+    if !current.trim().is_empty() || out.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
 fn parse_menu_body(name: &str, body: &str) -> MenuBlock {
     let mut block = MenuBlock {
         name: name.to_string(),
@@ -1539,13 +1585,18 @@ fn parse_menu_body(name: &str, body: &str) -> MenuBlock {
         submenus: Vec::new(),
         items: Vec::new(),
     };
-    for raw_line in body.lines() {
+    let statements: Vec<String> = body.lines().flat_map(split_menu_statements).collect();
+    for raw_line in &statements {
         let line = raw_line.trim();
         if line.is_empty() || line == "{" || line == "}" {
             continue;
         }
         let (word, rest) = split_first_word(line);
-        match word.to_ascii_lowercase().as_str() {
+        let keyword = word.to_ascii_lowercase();
+        let slider_widget = matches!(keyword.as_str(), "slider" | "scaleslider")
+            || keyword.starts_with("slider_")
+            || (keyword.ends_with("slider") && keyword != "slider");
+        match keyword.as_str() {
             "title" => {
                 let args = parse_menu_args(rest);
                 if let Some(title) = args.first() {
@@ -1568,7 +1619,11 @@ fn parse_menu_body(name: &str, body: &str) -> MenuBlock {
                     });
                 }
             }
-            "slider" | "scaleslider" => {
+            _ if slider_widget => {
+                // Standard Slider/ScaleSlider plus mod-defined slider widgets
+                // such as Project Brutality's `Slider_PBVP` (which add extra
+                // trailing visibility-condition cvars after the standard
+                // label, cvar, min, max, step and optional decimals).
                 let args = parse_menu_args(rest);
                 if args.len() >= 5
                     && let (Ok(min), Ok(max), Ok(step)) = (
@@ -1970,8 +2025,18 @@ defaultbind P +pk7special
         let discovered = discover_mod_options(&mods);
         assert_eq!(discovered.len(), 1);
         assert_eq!(discovered[0].mod_name, "Cool Mod");
-        assert!(discovered[0].options.iter().any(|o| o.cvar == "cool_mode"));
-        assert!(discovered[0].options.iter().any(|o| o.cvar == "cool_level"));
+        assert!(
+            discovered[0]
+                .options
+                .iter()
+                .any(|o| o.cvar == "cool_mode" && o.label == "Cool Mode")
+        );
+        assert!(
+            discovered[0]
+                .options
+                .iter()
+                .any(|o| o.cvar == "cool_level" && o.label == "Cool Level")
+        );
     }
 
     #[test]
@@ -2030,6 +2095,91 @@ defaultbind P +pk7special
             .find(|a| a.command == "netevent EV_ClearGore")
             .unwrap();
         assert_eq!(clear.default_key.as_deref(), Some("l"));
+    }
+
+    #[test]
+    fn parses_custom_slider_widgets_custom_bool_choices_and_decimal_steps() {
+        let cvarinfo = r#"
+            user int custom_dist = 900;
+            user float custom_bob = 0.25;
+            user bool custom_bool = false;
+        "#;
+        let menudef = r#"
+OptionMenu "OptionsMenu" { Submenu "Mod", "ModMenu" }
+OptionMenu "ModMenu" {
+    Title "Mod Menu"
+    Slider_PBVP "Culling Distance", "custom_dist", 120, 1020, 60, 0, "V5_Models", "V5_Cull"
+    CustomSlider "Bob Amount", "custom_bob", 0, 1, 0.25
+    Option "Custom Bool", "custom_bool", "MyChoices"
+}
+OptionValue "MyChoices" {
+    0, "Disabled label"
+    1, "Enabled label"
+}
+"#;
+        let defs = parse_mod_texts("Mod", &[cvarinfo.to_string()], &[menudef.to_string()], &[]);
+        let dist = defs.iter().find(|d| d.cvar == "custom_dist").unwrap();
+        assert_eq!(dist.kind, OptionKind::Number);
+        assert_eq!(dist.label, "Culling Distance");
+        assert_eq!((dist.min, dist.max, dist.step), (120.0, 1020.0, 60.0));
+        assert_eq!(dist.group, "Mod Menu");
+        let bob = defs.iter().find(|d| d.cvar == "custom_bob").unwrap();
+        assert_eq!(bob.kind, OptionKind::Number);
+        assert_eq!(bob.step, 0.25);
+        assert_eq!(bob.decimals, 2);
+        let custom_bool = defs.iter().find(|d| d.cvar == "custom_bool").unwrap();
+        assert_eq!(custom_bool.kind, OptionKind::Enum);
+        assert_eq!(
+            custom_bool.choices,
+            vec![
+                ("0".to_string(), "Disabled label".to_string()),
+                ("1".to_string(), "Enabled label".to_string())
+            ]
+        );
+        assert_eq!(infer_decimals(0.125), 3);
+        assert_eq!(infer_decimals(0.5), 1);
+        assert_eq!(infer_decimals(2.0), 0);
+    }
+
+    #[test]
+    fn discovers_options_with_utf8_bom() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bom.wad");
+        let cvars = "\u{feff}user bool bom_mode = false;\n";
+        let menu = concat!(
+            "\u{feff}OptionMenu \"OptionsMenu\" {\n",
+            "    Submenu \"BOM\", \"BomMenu\"\n",
+            "}\n",
+            "OptionMenu \"BomMenu\" {\n",
+            "    Title \"BOM\"\n",
+            "    Option \"BOM Mode\", \"bom_mode\", \"YesNo\"\n",
+            "}\n",
+        );
+        let lumps: [(&str, &[u8]); 2] =
+            [("CVARINFO", cvars.as_bytes()), ("MENUDEF", menu.as_bytes())];
+        write_wad(&path, &lumps);
+        let mods = vec![ModEntry {
+            path,
+            enabled: true,
+            kind: ModKind::Wad,
+            title: Some("BOM Mod".into()),
+            sha256: None,
+            size: 0,
+            file_mtime: None,
+            file_ctime: None,
+            note: String::new(),
+            maps: Vec::new(),
+            map_family: Default::default(),
+            map_scan_version: 1,
+        }];
+        let discovered = discover_mod_options(&mods);
+        assert_eq!(discovered.len(), 1);
+        assert!(
+            discovered[0]
+                .options
+                .iter()
+                .any(|o| o.cvar == "bom_mode" && o.label == "BOM Mode")
+        );
     }
 
     fn write_wad(path: &Path, lumps: &[(&str, &[u8])]) {

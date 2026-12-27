@@ -622,8 +622,8 @@ mod tests {
 
         refresh_flatpak_overrides_in(
             "org.zdoom.UZDoom",
-            &[wad_a.clone()],
-            &[saves.clone()],
+            std::slice::from_ref(&wad_a),
+            std::slice::from_ref(&saves),
             &managed,
             &user_dir,
         )
@@ -655,8 +655,8 @@ mod tests {
         // the manual entry stays, and no duplicates accumulate.
         refresh_flatpak_overrides_in(
             "org.zdoom.UZDoom",
-            &[wad_b.clone()],
-            &[saves.clone()],
+            std::slice::from_ref(&wad_b),
+            std::slice::from_ref(&saves),
             &managed,
             &user_dir,
         )
@@ -715,7 +715,7 @@ mod tests {
         std::fs::write(&override_file, existing).unwrap();
         refresh_flatpak_overrides_in(
             "org.zdoom.UZDoom",
-            &[mod_file.clone()],
+            std::slice::from_ref(&mod_file),
             &[],
             &managed,
             &user_dir,
@@ -731,8 +731,8 @@ mod tests {
         std::fs::create_dir_all(&rw).unwrap();
         refresh_flatpak_overrides_in(
             "org.zdoom.UZDoom",
-            &[rw.clone()],
-            &[rw.clone()],
+            std::slice::from_ref(&rw),
+            std::slice::from_ref(&rw),
             &managed,
             &user_dir,
         )
