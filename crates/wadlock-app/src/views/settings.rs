@@ -93,15 +93,25 @@ impl WadlockApp {
             ui.add_space(10.0);
             if !cfg!(windows) {
             let fix_on = self.state.wayland_window_fix;
-            let display = wadlock_core::launch::detect_single_display_size();
+            let display = wadlock_core::launch::detect_display();
             let display_line = match display {
-                Some((w, h)) => format!(
-                    "Detected single display: {w} × {h} — fullscreen windows are also pinned to its top-left corner."
+                Some(display) if display.count <= 1 => format!(
+                    "Detected single display: {} × {} — fullscreen windows are also pinned to its top-left corner.",
+                    display.width, display.height
                 ),
-                None => "No single display detected (multi-monitor or unqueryable). Only an explicit Resolution sets the window size; no display position is pinned.".to_string(),
+                Some(display) => format!(
+                    "Detected {} displays; fullscreen windows use the {} ({} × {} at {}, {}) and are pinned to its top-left corner.",
+                    display.count,
+                    display.selection.label(),
+                    display.width,
+                    display.height,
+                    display.x,
+                    display.y,
+                ),
+                None => "No display detected (display query unavailable). Only an explicit Resolution sets the window size; no display position is pinned.".to_string(),
             };
             let help = format!(
-                "UZDoom opens its SDL window at 80% of the display. Fractional scaling on Wayland/XWayland can clip the game with black bars on the right and bottom.\nWhile this is on (default), WADlock sets win_w / win_h from the profile's Resolution — or the single detected display in fullscreen — and pins win_x / win_y to 0. {display_line}\nTurn off to let UZDoom size and position its own window."
+                "UZDoom opens its SDL window at 80% of the display. Fractional scaling on Wayland/XWayland can clip the game with black bars on the right and bottom.\nWhile this is on (default), WADlock sets win_w / win_h from the profile's Resolution — or the detected display in fullscreen — and pins win_x / win_y to that display's top-left corner. {display_line}\nTurn off to let UZDoom size and position its own window."
             );
             let mut new_value = fix_on;
             setting_row(

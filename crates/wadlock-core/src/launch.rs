@@ -181,7 +181,7 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
         .unwrap_or(true);
     let window_fix = crate::platform::launch::window_fix_supported() && state.wayland_window_fix;
     let display = if window_fix && effective_fullscreen {
-        detect_single_display_size()
+        detect_display()
     } else {
         None
     };
@@ -277,21 +277,21 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
 ///
 /// * An explicit Resolution always produces `win_w`/`win_h` (windowed size and
 ///   fullscreen initial window size) so the SDL window matches the chosen size.
-/// * With fullscreen on and exactly one detected display, the window position
-///   is pinned to that display's top-left (0, 0).
-/// * With fullscreen on, no explicit resolution, and a single detected display,
-///   the window is sized to that display. A fresh config (no resolution keys
-///   yet) also gets the native display resolution instead of UZDoom's 640x480
+/// * With fullscreen on and a detected display (single monitor, or the
+///   focused/primary monitor on a multi-monitor setup), the window position is
+///   pinned to that display's top-left origin (`x`/`y`).
+/// * With fullscreen on, no explicit resolution, and a detected display, the
+///   window is sized to that display. A fresh config (no resolution keys yet)
+///   also gets the native display resolution instead of UZDoom's 640x480
 ///   fallback.
-/// * Multi-monitor setups (no unambiguous single display) never get position
-///   or automatic size overrides; there an explicit resolution only sets the
-///   window size and lets UZDoom centre it on its adapter.
+/// * When no display can be detected, there are no automatic size/position
+///   overrides; an explicit resolution still sets the window size.
 fn window_fix_args(
     merged: &GameSettings,
     fix_enabled: bool,
     fullscreen: bool,
     ini_has_resolution: bool,
-    display: Option<(u32, u32)>,
+    display: Option<DetectedDisplay>,
 ) -> Vec<String> {
     let mut args: Vec<String> = Vec::new();
     if !fix_enabled {
@@ -309,20 +309,22 @@ fn window_fix_args(
     }
     if fullscreen {
         if explicit.is_none()
-            && let Some((w, h)) = display
+            && let Some(display) = display
         {
             if !ini_has_resolution {
-                push("vid_defwidth", w.to_string());
-                push("vid_defheight", h.to_string());
+                push("vid_defwidth", display.width.to_string());
+                push("vid_defheight", display.height.to_string());
             }
-            push("win_w", w.to_string());
-            push("win_h", h.to_string());
+            push("win_w", display.width.to_string());
+            push("win_h", display.height.to_string());
         }
-        if display.is_some() {
-            // A single display starts at (0, 0); pinning the position also
-            // overrides stale coordinates saved by older windowed sessions.
-            push("win_x", "0".to_string());
-            push("win_y", "0".to_string());
+        if let Some(display) = display {
+            // Pin the window to the chosen display's origin (0,0 for a single
+            // display; the focused/primary monitor's offset on multi-monitor
+            // setups); this also overrides stale coordinates saved by older
+            // windowed sessions.
+            push("win_x", display.x.to_string());
+            push("win_y", display.y.to_string());
         }
     }
     args
@@ -360,16 +362,59 @@ fn parse_ini_bool(value: &str) -> Option<bool> {
     }
 }
 
-/// Physical size of the only display on this machine, if it can be determined
-/// unambiguously. Used for the fullscreen window-size fix and shown in Global
-/// settings; multi-monitor setups return `None` so the user's explicit
-/// resolution setting (or the game's own handling) is left in charge.
+/// How a display was picked when more than one active display exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplaySelection {
+    /// Only one active display was found.
+    Single,
+    /// The compositor reported a focused output (Hyprland / sway).
+    Focused,
+    /// The output marked primary (sway / XRandR).
+    Primary,
+    /// The first active output positioned at (0, 0).
+    Origin,
+    /// No focus/primary/origin hint was available; the first active output.
+    First,
+}
+
+impl DisplaySelection {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Single => "single display",
+            Self::Focused => "focused display",
+            Self::Primary => "primary display",
+            Self::Origin => "display at (0, 0)",
+            Self::First => "first display",
+        }
+    }
+}
+
+/// A display targeted by the Wayland fractional-scaling window fix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DetectedDisplay {
+    /// Top-left position in the compositor layout; (0, 0) for a single display.
+    pub x: i32,
+    pub y: i32,
+    /// Display resolution in pixels (the mode size where available).
+    pub width: u32,
+    pub height: u32,
+    /// Number of active/connected displays found.
+    pub count: usize,
+    /// Why this display was selected.
+    pub selection: DisplaySelection,
+}
+
+/// Detect the display used for the fullscreen window-size fix and shown in
+/// Global settings. Linux queries Hyprland (`hyprctl`), sway/wlroots
+/// (`swaymsg`, `wlr-randr`) and X11/XWayland (`xrandr`); on multi-monitor
+/// setups it picks the focused/primary display, falling back to the display at
+/// (0, 0) or the first active one.
 ///
 /// The result is cached for the lifetime of the process because Linux
-/// detection spawns local helper commands (`hyprctl` / `xrandr`).
-pub fn detect_single_display_size() -> Option<(u32, u32)> {
-    static CACHE: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
-    *CACHE.get_or_init(crate::platform::launch::detect_single_display_size)
+/// detection spawns local helper commands.
+pub fn detect_display() -> Option<DetectedDisplay> {
+    static CACHE: std::sync::OnceLock<Option<DetectedDisplay>> = std::sync::OnceLock::new();
+    *CACHE.get_or_init(crate::platform::launch::detect_display)
 }
 
 /// Validate the free-form extra arguments field without building a plan.
@@ -607,13 +652,21 @@ mod tests {
     fn window_fix_args_covers_wayland_scaling_cases() {
         // Explicit resolution: win_w/win_h are added, plus position pinning
         // when fullscreen and a single display is detected.
+        let single = |width: u32, height: u32| DetectedDisplay {
+            x: 0,
+            y: 0,
+            width,
+            height,
+            count: 1,
+            selection: DisplaySelection::Single,
+        };
         let explicit = GameSettings {
             width: Some(3840),
             height: Some(2160),
             ..Default::default()
         };
         assert_eq!(
-            window_fix_args(&explicit, true, true, false, Some((3840, 2160))),
+            window_fix_args(&explicit, true, true, false, Some(single(3840, 2160))),
             vec![
                 "+win_w", "3840", "+win_h", "2160", "+win_x", "0", "+win_y", "0"
             ]
@@ -621,12 +674,14 @@ mod tests {
         // Windowed mode with an explicit resolution still sizes the window but
         // keeps its own position.
         assert_eq!(
-            window_fix_args(&explicit, true, false, false, Some((3840, 2160))),
+            window_fix_args(&explicit, true, false, false, Some(single(3840, 2160))),
             vec!["+win_w", "3840", "+win_h", "2160"]
         );
         // Disabled globally: no window cvars at all.
-        assert!(window_fix_args(&explicit, false, true, false, Some((3840, 2160))).is_empty());
-        // Multi-monitor / undetectable display: size only, no position pinning.
+        assert!(
+            window_fix_args(&explicit, false, true, false, Some(single(3840, 2160))).is_empty()
+        );
+        // Undetectable display: size only, no position pinning.
         assert_eq!(
             window_fix_args(&explicit, true, true, false, None),
             vec!["+win_w", "3840", "+win_h", "2160"]
@@ -636,7 +691,7 @@ mod tests {
         // a fresh config also gets the native internal resolution.
         let default = GameSettings::default();
         assert_eq!(
-            window_fix_args(&default, true, true, false, Some((2560, 1440))),
+            window_fix_args(&default, true, true, false, Some(single(2560, 1440))),
             vec![
                 "+vid_defwidth",
                 "2560",
@@ -654,10 +709,57 @@ mod tests {
         );
         // An existing config keeps its resolution; only the window is fitted.
         assert_eq!(
-            window_fix_args(&default, true, true, true, Some((2560, 1440))),
+            window_fix_args(&default, true, true, true, Some(single(2560, 1440))),
             vec![
                 "+win_w", "2560", "+win_h", "1440", "+win_x", "0", "+win_y", "0"
             ]
+        );
+        // Multi-monitor setup: the focused/primary display's origin is used
+        // for position and its mode size sizes a fullscreen window without an
+        // explicit resolution.
+        let second_monitor = DetectedDisplay {
+            x: 2560,
+            y: 0,
+            width: 3840,
+            height: 2160,
+            count: 2,
+            selection: DisplaySelection::Focused,
+        };
+        assert_eq!(
+            window_fix_args(&default, true, true, false, Some(second_monitor)),
+            vec![
+                "+vid_defwidth",
+                "3840",
+                "+vid_defheight",
+                "2160",
+                "+win_w",
+                "3840",
+                "+win_h",
+                "2160",
+                "+win_x",
+                "2560",
+                "+win_y",
+                "0",
+            ]
+        );
+        assert_eq!(
+            window_fix_args(&explicit, true, true, false, Some(second_monitor)),
+            vec![
+                "+win_w", "3840", "+win_h", "2160", "+win_x", "2560", "+win_y", "0"
+            ]
+        );
+        let left_monitor = DetectedDisplay {
+            x: -2560,
+            y: 0,
+            width: 2560,
+            height: 1440,
+            count: 2,
+            selection: DisplaySelection::Focused,
+        };
+        // Windowed explicit resolution still does not pin position.
+        assert_eq!(
+            window_fix_args(&explicit, true, false, false, Some(left_monitor)),
+            vec!["+win_w", "3840", "+win_h", "2160"]
         );
         // Nothing detectable and no explicit resolution -> no overrides.
         assert!(window_fix_args(&default, true, true, false, None).is_empty());
@@ -755,15 +857,15 @@ mod tests {
         profile.settings.height = Some(2160);
         state.wayland_window_fix = true;
         // Display detection varies by host (headless CI has no display), so
-        // only assert position pinning when a single display is detected.
+        // only assert position pinning when a display is detected.
         // `window_fix_args_covers_wayland_scaling_cases` covers both cases.
-        let single_display = detect_single_display_size().is_some();
+        let display_detected = detect_display().is_some();
         let args = args_strings(&build_plan(&state, &profile, &paths).unwrap());
         assert!(args.contains(&"+vid_defwidth".to_string()));
         assert!(args.contains(&"+win_w".to_string()));
         assert!(args.contains(&"+win_h".to_string()));
-        assert_eq!(args.contains(&"+win_x".to_string()), single_display);
-        assert_eq!(args.contains(&"+win_y".to_string()), single_display);
+        assert_eq!(args.contains(&"+win_x".to_string()), display_detected);
+        assert_eq!(args.contains(&"+win_y".to_string()), display_detected);
 
         state.wayland_window_fix = false;
         let args = args_strings(&build_plan(&state, &profile, &paths).unwrap());
