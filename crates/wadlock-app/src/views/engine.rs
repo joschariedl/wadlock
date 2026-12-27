@@ -398,7 +398,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Installs per-user from Flathub — no root password needed. At launch, the sandbox gets read-only access to the needed game files and read-write access only to this profile's config and saves; the Flathub remote is added if missing.",
+                        "Installs per-user from Flathub — no root password needed. At launch, the sandbox gets read-only access to the needed game files and read-write access only to this profile's config and saves; WADlock replaces its managed paths on each launch so access doesn't pile up across profiles, and unrelated overrides you added by hand are kept. The Flathub remote is added if missing.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),

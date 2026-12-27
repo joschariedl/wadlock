@@ -318,8 +318,9 @@ mod tests {
 
     #[test]
     fn flatpak_reset_and_uninstall_reject_option_like_ids() {
-        assert!(flatpak_reset_overrides("--reset").is_err());
-        assert!(flatpak_reset_overrides("org.zdoom.UZDoom --filesystem=host").is_err());
+        let managed = std::path::Path::new("/tmp/wadlock-flatpak-overrides-test.json");
+        assert!(flatpak_reset_overrides("--reset", managed).is_err());
+        assert!(flatpak_reset_overrides("org.zdoom.UZDoom --filesystem=host", managed).is_err());
         assert!(uninstall_flatpak("--uninstall").is_err());
         assert!(uninstall_flatpak("org.zdoom.UZDoom --system").is_err());
         assert!(uninstall_flatpak("").is_err());

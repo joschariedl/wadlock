@@ -4,18 +4,15 @@
 //! they are unsupported. The official Windows engine downloader will be added
 //! here alongside the Flatpak integration.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
 
 use crate::engine::valid_flatpak_id;
 
 #[cfg(target_os = "linux")]
-use std::collections::BTreeSet;
-#[cfg(target_os = "linux")]
-use std::ffi::OsString;
-#[cfg(target_os = "linux")]
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(target_os = "linux")]
 use std::process::Command;
 
@@ -240,9 +237,9 @@ fn validate_override_path(path: &Path) -> Result<String> {
     let text = path
         .to_str()
         .ok_or_else(|| anyhow::anyhow!("Path is not valid UTF-8: {}", path.display()))?;
-    if text.contains(':') || text.contains('\n') || text.contains('\r') {
+    if text.contains(':') || text.contains(';') || text.contains('\n') || text.contains('\r') {
         bail!(
-            "Flatpak cannot express a path containing ':' or newlines: {}",
+            "Flatpak cannot express a path containing ':', ';' or newlines: {}",
             path.display()
         );
     }
@@ -255,77 +252,309 @@ fn validate_override_path(path: &Path) -> Result<String> {
     Ok(text.to_string())
 }
 
-/// Remove every user-level filesystem override for this Flatpak app. The next
-/// launch grants the exact paths needed for the selected profile again.
+/// Managed Flatpak filesystem override paths recorded per app id. The record
+/// lets WADlock replace only the entries it added on the next launch without
+/// touching unrelated user overrides.
 #[cfg(target_os = "linux")]
-pub fn flatpak_reset_overrides(id: &str) -> Result<String> {
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct FlatpakManagedState {
+    #[serde(default)]
+    apps: BTreeMap<String, Vec<String>>,
+}
+
+#[cfg(target_os = "linux")]
+fn load_flatpak_managed_state(path: &Path) -> FlatpakManagedState {
+    let Ok(bytes) = std::fs::read(path) else {
+        return FlatpakManagedState::default();
+    };
+    if bytes.len() > 1024 * 1024 {
+        return FlatpakManagedState::default();
+    }
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+#[cfg(target_os = "linux")]
+fn save_flatpak_managed_state(path: &Path, state: &FlatpakManagedState) -> Result<()> {
+    if state.apps.is_empty() {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(err).with_context(|| format!("Cannot remove {}", path.display()));
+            }
+        }
+        return Ok(());
+    }
+    crate::util::atomic_write_json(path, state)
+}
+
+#[cfg(target_os = "linux")]
+fn flatpak_user_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("FLATPAK_USER_DIR").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    if let Some(dir) = std::env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(dir).join("flatpak"));
+    }
+    std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(|home| {
+            PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("flatpak")
+        })
+}
+
+#[cfg(target_os = "linux")]
+fn flatpak_override_file(user_dir: &Path, id: &str) -> PathBuf {
+    user_dir.join("overrides").join(id)
+}
+
+#[cfg(target_os = "linux")]
+fn normalize_override_path(entry: &str) -> &str {
+    let entry = entry.trim();
+    let entry = entry.strip_prefix('!').unwrap_or(entry);
+    entry
+        .strip_suffix(":ro")
+        .or_else(|| entry.strip_suffix(":rw"))
+        .unwrap_or(entry)
+}
+
+/// Rewrite only the `[Context] filesystems=` list of a Flatpak override file,
+/// preserving every other key/group and any unrelated user filesystem entries.
+/// Previous WADlock-managed entries are removed, desired entries are appended,
+/// and entries with the same root path as a desired entry are replaced.
+#[cfg(target_os = "linux")]
+fn rewrite_flatpak_filesystems(
+    existing: Option<&str>,
+    previously_managed: &[String],
+    desired: &[String],
+) -> String {
+    let existing = existing.unwrap_or("");
+    let old_managed: BTreeSet<&str> = previously_managed.iter().map(String::as_str).collect();
+    let desired_paths: BTreeSet<&str> = desired
+        .iter()
+        .map(|entry| normalize_override_path(entry))
+        .collect();
+    let lines: Vec<String> = existing
+        .lines()
+        .map(|line| line.trim_end_matches('\r').to_string())
+        .collect();
+
+    let mut in_context = false;
+    let mut filesystems_line: Option<usize> = None;
+    let mut existing_entries: Vec<String> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_context = trimmed == "[Context]";
+            continue;
+        }
+        if in_context
+            && let Some((key, value)) = trimmed.split_once('=')
+            && key.trim() == "filesystems"
+        {
+            filesystems_line = Some(index);
+            existing_entries = value
+                .split(';')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .map(str::to_string)
+                .collect();
+            break;
+        }
+    }
+
+    let mut final_entries: Vec<String> = existing_entries
+        .into_iter()
+        .filter(|entry| {
+            if old_managed.contains(entry.as_str()) {
+                return false;
+            }
+            !desired_paths.contains(normalize_override_path(entry))
+        })
+        .collect();
+    for entry in desired {
+        if !final_entries.iter().any(|kept| kept == entry) {
+            final_entries.push(entry.clone());
+        }
+    }
+    let new_filesystems = if final_entries.is_empty() {
+        None
+    } else {
+        Some(format!("filesystems={};", final_entries.join(";")))
+    };
+
+    let mut out_lines = lines;
+    match filesystems_line {
+        Some(index) => match new_filesystems {
+            Some(value) => out_lines[index] = value,
+            None => {
+                out_lines.remove(index);
+            }
+        },
+        None => {
+            if let Some(value) = new_filesystems {
+                if let Some(header) = out_lines.iter().position(|line| line.trim() == "[Context]") {
+                    out_lines.insert(header + 1, value);
+                } else {
+                    if out_lines.last().is_some_and(|line| !line.trim().is_empty()) {
+                        out_lines.push(String::new());
+                    }
+                    out_lines.push("[Context]".to_string());
+                    out_lines.push(value);
+                }
+            }
+        }
+    }
+    if out_lines.iter().all(|line| {
+        let trimmed = line.trim();
+        trimmed.is_empty() || trimmed == "[Context]"
+    }) {
+        return String::new();
+    }
+    let had_trailing_newline = existing.ends_with('\n');
+    let mut out = out_lines.join("\n");
+    if had_trailing_newline || !out.is_empty() {
+        out.push('\n');
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn refresh_flatpak_overrides_in(
+    id: &str,
+    read_only: &[PathBuf],
+    read_write: &[PathBuf],
+    managed_file: &Path,
+    user_dir: &Path,
+) -> Result<()> {
+    if !valid_flatpak_id(id) {
+        bail!("Invalid Flatpak application id");
+    }
+    // Collect desired entries: read-write wins if the same path appears in
+    // both lists; entries are sorted by path for stable override files.
+    let mut desired: BTreeMap<String, bool> = BTreeMap::new();
+    for path in read_only {
+        if !path.exists() {
+            continue;
+        }
+        let text = validate_override_path(path)?;
+        desired.entry(text).or_insert(true);
+    }
+    for path in read_write {
+        if !path.exists() {
+            std::fs::create_dir_all(path).with_context(|| {
+                format!(
+                    "Cannot create folder for Flatpak access: {}",
+                    path.display()
+                )
+            })?;
+        }
+        let text = validate_override_path(path)?;
+        desired.insert(text, false);
+    }
+    let desired_entries: Vec<String> = desired
+        .into_iter()
+        .map(|(path, read_only)| {
+            if read_only {
+                format!("{path}:ro")
+            } else {
+                path
+            }
+        })
+        .collect();
+
+    let mut state = load_flatpak_managed_state(managed_file);
+    let previously_managed = state.apps.remove(id).unwrap_or_default();
+    let override_file = flatpak_override_file(user_dir, id);
+    let existing = match std::fs::read_to_string(&override_file) {
+        Ok(text) => Some(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!("Cannot read Flatpak overrides {}", override_file.display())
+            });
+        }
+    };
+    if existing
+        .as_ref()
+        .is_some_and(|text| text.len() > 1024 * 1024)
+    {
+        bail!(
+            "Flatpak override file is unexpectedly large: {}",
+            override_file.display()
+        );
+    }
+    let updated =
+        rewrite_flatpak_filesystems(existing.as_deref(), &previously_managed, &desired_entries);
+    if updated.is_empty() {
+        match std::fs::remove_file(&override_file) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!(
+                        "Cannot update Flatpak overrides {}",
+                        override_file.display()
+                    )
+                });
+            }
+        }
+    } else if existing.as_deref() != Some(updated.as_str()) {
+        crate::util::atomic_write(&override_file, updated.as_bytes())?;
+    }
+    if !desired_entries.is_empty() {
+        state.apps.insert(id.to_string(), desired_entries);
+    }
+    save_flatpak_managed_state(managed_file, &state)
+}
+
+/// Remove every user-level filesystem override for this Flatpak app and forget
+/// the paths WADlock had managed. The next launch grants only the paths needed
+/// for the selected profile again.
+#[cfg(target_os = "linux")]
+pub fn flatpak_reset_overrides(id: &str, managed_file: &Path) -> Result<String> {
     if !valid_flatpak_id(id) {
         bail!("Invalid Flatpak application id");
     }
     if !flatpak_binary_available() {
         bail!("Flatpak is not installed on this system.");
     }
-    run_flatpak(&["override", "--user", "--reset", id])
+    let text = run_flatpak(&["override", "--user", "--reset", id])?;
+    let mut state = load_flatpak_managed_state(managed_file);
+    if state.apps.remove(id).is_some() {
+        save_flatpak_managed_state(managed_file, &state)?;
+    }
+    Ok(text)
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn flatpak_reset_overrides(id: &str) -> Result<String> {
+pub fn flatpak_reset_overrides(id: &str, _managed_file: &Path) -> Result<String> {
     reject_flatpak_id(id)
 }
 
-/// Grant the Flatpak app access to the exact files it needs for this launch:
-/// read-only to the WAD/mod folders, read-write to just the config/saves
-/// folders. Existing overrides are kept by `flatpak override` (it adds to the
-/// user's override list; it does not replace unrelated entries).
+/// Refresh the Flatpak app's WADlock-managed filesystem access for this
+/// launch: read-only to the WAD/mod files and read-write to the profile's
+/// config/saves folders. The previous WADlock-managed entries are replaced on
+/// every launch (tracked in `managed_file`) while unrelated user overrides in
+/// the Flatpak override file are preserved. Creates `managed_file`'s parent
+/// as needed.
 #[cfg(target_os = "linux")]
 pub fn flatpak_apply_overrides(
     id: &str,
     read_only: &[PathBuf],
     read_write: &[PathBuf],
+    managed_file: &Path,
 ) -> Result<()> {
     if !valid_flatpak_id(id) {
         bail!("Invalid Flatpak application id");
     }
-    let mut args: Vec<OsString> = vec!["override".into(), "--user".into()];
-    let mut seen = BTreeSet::new();
-    for path in read_only {
-        let key = path.clone();
-        if !key.exists() {
-            continue;
-        }
-        let text = validate_override_path(&key)?;
-        if seen.insert(format!("{text}:ro")) {
-            args.push(format!("--filesystem={text}:ro").into());
-        }
-    }
-    for path in read_write {
-        let key = path.clone();
-        if !key.exists() {
-            std::fs::create_dir_all(&key).with_context(|| {
-                format!("Cannot create folder for Flatpak access: {}", key.display())
-            })?;
-        }
-        let text = validate_override_path(&key)?;
-        if seen.insert(format!("{text}:rw")) {
-            args.push(format!("--filesystem={text}:rw").into());
-        }
-    }
-    if args.len() <= 2 {
-        return Ok(());
-    }
-    args.push(id.into());
-    let output = Command::new("flatpak")
-        .args(&args)
-        .output()
-        .context("Could not run flatpak override")?;
-    if !output.status.success() {
-        bail!(
-            "Could not grant the Flatpak sandbox access ({}): {}",
-            output.status,
-            tail_lines(&String::from_utf8_lossy(&output.stderr), 8)
-        );
-    }
-    Ok(())
+    let user_dir = flatpak_user_dir().context(
+        "Could not determine the Flatpak user data directory (FLATPAK_USER_DIR / XDG_DATA_HOME / HOME)",
+    )?;
+    refresh_flatpak_overrides_in(id, read_only, read_write, managed_file, &user_dir)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -333,6 +562,7 @@ pub fn flatpak_apply_overrides(
     id: &str,
     _read_only: &[PathBuf],
     _read_write: &[PathBuf],
+    _managed_file: &Path,
 ) -> Result<()> {
     reject_flatpak_id::<()>(id)
 }
@@ -353,6 +583,165 @@ mod tests {
     fn flatpak_override_paths_are_checked() {
         assert!(validate_override_path(Path::new("/home/user/My WADs")).is_ok());
         assert!(validate_override_path(Path::new("/home/user/a:b")).is_err());
+        assert!(validate_override_path(Path::new("/home/user/a;b")).is_err());
         assert!(validate_override_path(Path::new("relative/path")).is_err());
+    }
+
+    #[test]
+    fn flatpak_override_refresh_replaces_only_managed_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let user_dir = dir.path().join("flatpak-user");
+        let managed = dir.path().join("config/flatpak-overrides.json");
+        let wad_a = dir.path().join("mods/a.pk3");
+        let wad_b = dir.path().join("mods/b.pk3");
+        std::fs::create_dir_all(wad_a.parent().unwrap()).unwrap();
+        std::fs::write(&wad_a, b"a").unwrap();
+        std::fs::write(&wad_b, b"b").unwrap();
+        let profile = dir.path().join("profiles/p1");
+        let saves = profile.join("saves");
+
+        // Existing override file: one manual entry, one old WADlock entry, and
+        // unrelated keys/groups that must survive untouched.
+        std::fs::create_dir_all(user_dir.join("overrides")).unwrap();
+        let override_file = flatpak_override_file(&user_dir, "org.zdoom.UZDoom");
+        std::fs::write(
+            &override_file,
+            "[Context]\nfilesystems=/home/user/Manual:ro;/old/profile:ro;\nshared=network;\n\n[Environment]\nFOO=BAR\n",
+        )
+        .unwrap();
+        save_flatpak_managed_state(
+            &managed,
+            &FlatpakManagedState {
+                apps: BTreeMap::from([(
+                    "org.zdoom.UZDoom".to_string(),
+                    vec!["/old/profile:ro".to_string()],
+                )]),
+            },
+        )
+        .unwrap();
+
+        refresh_flatpak_overrides_in(
+            "org.zdoom.UZDoom",
+            &[wad_a.clone()],
+            &[saves.clone()],
+            &managed,
+            &user_dir,
+        )
+        .unwrap();
+        let first = std::fs::read_to_string(&override_file).unwrap();
+        assert!(first.contains("filesystems=/home/user/Manual:ro;"));
+        assert!(!first.contains("/old/profile:ro"));
+        let a_text = wad_a.to_string_lossy();
+        let saves_text = saves.to_string_lossy();
+        assert!(first.contains(&format!("{a_text}:ro;")));
+        assert!(first.contains(&format!("{saves_text};")));
+        assert!(first.contains("shared=network;"));
+        assert!(first.contains("[Environment]\nFOO=BAR\n"));
+        let state = load_flatpak_managed_state(&managed);
+        let recorded = state.apps.get("org.zdoom.UZDoom").unwrap();
+        assert_eq!(recorded.len(), 2);
+        assert!(
+            recorded
+                .iter()
+                .any(|entry| entry == &format!("{a_text}:ro"))
+        );
+        assert!(
+            recorded
+                .iter()
+                .any(|entry| entry == &saves_text.to_string())
+        );
+
+        // Next launch with a different mod: the previous mod entry is removed,
+        // the manual entry stays, and no duplicates accumulate.
+        refresh_flatpak_overrides_in(
+            "org.zdoom.UZDoom",
+            &[wad_b.clone()],
+            &[saves.clone()],
+            &managed,
+            &user_dir,
+        )
+        .unwrap();
+        let second = std::fs::read_to_string(&override_file).unwrap();
+        assert!(!second.contains(&format!("{a_text}:ro")));
+        assert!(second.contains(&format!("{}:ro;", wad_b.to_string_lossy())));
+        assert!(second.contains("/home/user/Manual:ro;"));
+        assert!(second.contains("shared=network;"));
+        assert_eq!(second.matches(&format!("{saves_text};")).count(), 1);
+
+        // Clearing the launch paths drops all managed entries and removes the
+        // empty filesystems key, leaving only the manual entry and other keys.
+        refresh_flatpak_overrides_in("org.zdoom.UZDoom", &[], &[], &managed, &user_dir).unwrap();
+        let third = std::fs::read_to_string(&override_file).unwrap();
+        assert!(third.contains("filesystems=/home/user/Manual:ro;\n"));
+        assert!(!third.contains(&format!("{}:ro", wad_b.to_string_lossy())));
+        assert!(
+            !load_flatpak_managed_state(&managed)
+                .apps
+                .contains_key("org.zdoom.UZDoom")
+        );
+
+        // With only managed entries, removing everything deletes the file.
+        save_flatpak_managed_state(
+            &managed,
+            &FlatpakManagedState {
+                apps: BTreeMap::from([(
+                    "org.zdoom.UZDoom".to_string(),
+                    vec!["/home/user/Manual:ro".to_string()],
+                )]),
+            },
+        )
+        .unwrap();
+        std::fs::write(
+            &override_file,
+            "[Context]\nfilesystems=/home/user/Manual:ro;\n",
+        )
+        .unwrap();
+        refresh_flatpak_overrides_in("org.zdoom.UZDoom", &[], &[], &managed, &user_dir).unwrap();
+        assert!(!override_file.exists());
+        assert!(!managed.exists());
+    }
+
+    #[test]
+    fn flatpak_override_refresh_creates_file_and_preserves_user_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let user_dir = dir.path().join("flatpak-user");
+        let managed = dir.path().join("config/flatpak-overrides.json");
+        let mod_file = dir.path().join("mods/My Mod.pk3");
+        std::fs::create_dir_all(mod_file.parent().unwrap()).unwrap();
+        std::fs::write(&mod_file, b"m").unwrap();
+        let existing = "[Context]\nshared=network;\n\n[Environment]\nFOO=BAR\n";
+        std::fs::create_dir_all(user_dir.join("overrides")).unwrap();
+        let override_file = flatpak_override_file(&user_dir, "org.zdoom.UZDoom");
+        std::fs::write(&override_file, existing).unwrap();
+        refresh_flatpak_overrides_in(
+            "org.zdoom.UZDoom",
+            &[mod_file.clone()],
+            &[],
+            &managed,
+            &user_dir,
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&override_file).unwrap();
+        assert!(text.contains("[Context]\nfilesystems="));
+        assert!(text.contains(&format!("{}:ro;", mod_file.to_string_lossy())));
+        assert!(text.contains("shared=network;"));
+        assert!(text.contains("[Environment]\nFOO=BAR\n"));
+        // A read-write path that also appears read-only collapses to rw.
+        let rw = dir.path().join("profiles/p1");
+        std::fs::create_dir_all(&rw).unwrap();
+        refresh_flatpak_overrides_in(
+            "org.zdoom.UZDoom",
+            &[rw.clone()],
+            &[rw.clone()],
+            &managed,
+            &user_dir,
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&override_file).unwrap();
+        assert!(
+            text.contains(&format!(";{};", rw.to_string_lossy()))
+                || text.contains(&format!("filesystems={};", rw.to_string_lossy()))
+        );
+        assert!(!text.contains(&format!("{}:ro", rw.to_string_lossy())));
     }
 }

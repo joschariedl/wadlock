@@ -123,4 +123,10 @@ impl AppPaths {
     pub fn profile_saves(&self, id: &str) -> PathBuf {
         self.profile_dir(id).join("saves")
     }
+
+    /// Small JSON record of the Flatpak filesystem entries WADlock manages,
+    /// so each launch can replace them instead of accumulating overrides.
+    pub fn flatpak_overrides_file(&self) -> PathBuf {
+        self.config_dir.join("flatpak-overrides.json")
+    }
 }

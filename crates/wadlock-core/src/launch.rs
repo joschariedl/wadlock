@@ -238,7 +238,9 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
 
     // Flatpak's sandbox only sees its own data folder by default. Expose the
     // exact files for this launch (read-only), plus the profile's config and
-    // saves folders (read-write). This is one `flatpak override --user` call.
+    // saves folders (read-write). WADlock rewrites only its own managed entries
+    // in the user's Flatpak override file, dropping previous launch entries
+    // while keeping unrelated user overrides.
     if let Some(flatpak_id) = resolved.flatpak_id.as_deref() {
         let mut read_only: Vec<PathBuf> = Vec::new();
         read_only.push(iwad.path.clone());
@@ -250,8 +252,13 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
         }
         read_write.push(saves_dir.clone());
 
-        flatpak_apply_overrides(flatpak_id, &read_only, &read_write)
-            .context("Could not prepare Flatpak sandbox access for this launch")?;
+        flatpak_apply_overrides(
+            flatpak_id,
+            &read_only,
+            &read_write,
+            &paths.flatpak_overrides_file(),
+        )
+        .context("Could not prepare Flatpak sandbox access for this launch")?;
     }
 
     let mut full_args: Vec<OsString> = resolved.prefix_args;

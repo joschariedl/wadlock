@@ -4417,13 +4417,15 @@ impl WadlockApp {
             return;
         }
         let id = id.to_owned();
+        let managed_file = self.paths.flatpak_overrides_file();
         let handle = jobs::spawn_job(
             &self.ctx,
             "Resetting UZDoom Flatpak access",
             false,
             move |progress, _cancel| {
                 progress.set_stage(format!("Resetting Flatpak overrides for {id}"));
-                let result = engine::flatpak_reset_overrides(&id).map_err(|err| format!("{err:#}"));
+                let result = engine::flatpak_reset_overrides(&id, &managed_file)
+                    .map_err(|err| format!("{err:#}"));
                 move |app: &mut WadlockApp| app.finish_flatpak_reset(result)
             },
         );
