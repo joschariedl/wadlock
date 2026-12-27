@@ -7,6 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
+#[cfg(target_os = "linux")]
 use serde::{Deserialize, Serialize};
 
 use crate::engine::valid_flatpak_id;

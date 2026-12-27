@@ -3,7 +3,9 @@
 
 use std::path::Path;
 
-use crate::launch::{DetectedDisplay, DisplaySelection};
+use crate::launch::DetectedDisplay;
+#[cfg(target_os = "linux")]
+use crate::launch::DisplaySelection;
 
 /// Detect the display the Wayland window fix should target. Linux queries
 /// Hyprland (`hyprctl`), sway/wlroots (`swaymsg` / `wlr-randr`) and then
@@ -64,6 +66,7 @@ pub(crate) fn detect_display() -> Option<DetectedDisplay> {
     None
 }
 
+#[cfg(target_os = "linux")]
 fn valid_size(width: u32, height: u32) -> bool {
     (320..=32_768).contains(&width) && (240..=32_768).contains(&height)
 }
