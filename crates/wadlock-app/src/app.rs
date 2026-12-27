@@ -654,6 +654,24 @@ enum LibraryAddTarget {
     Maps,
 }
 
+/// Refresh mod metadata and inspect the profile for a compatibility report.
+/// Unchanged files reuse the previous report's per-file inspection data, so
+/// reordering or toggling mods does not re-read whole WAD/PK3 archives.
+fn refresh_and_inspect_profile(
+    profile: &mut Profile,
+    previous: Option<&CompatibilityReport>,
+) -> (Vec<library::ModMetadataUpdate>, Vec<compat::CheckedMod>) {
+    let updates = library::refresh_changed_mod_metadata(profile);
+    let changed_paths: HashSet<PathBuf> =
+        updates.iter().map(|update| update.path.clone()).collect();
+    let checked = compat::inspect_profile_reusing(
+        profile,
+        previous.map(|report| report.checked.as_slice()),
+        &changed_paths,
+    );
+    (updates, checked)
+}
+
 impl WadlockApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
@@ -796,6 +814,10 @@ impl WadlockApp {
     pub(crate) fn dirty(&mut self) {
         self.dirty = true;
         self.dirty_at = Instant::now();
+        // State can change after a view was drawn (e.g. dropping a dragged mod).
+        // Wake the UI immediately so the next frame shows the new state instead
+        // of waiting for the debounced save timer or the next pointer event.
+        self.ctx.request_repaint();
     }
 
     /// Merge play timestamps/playtime written by a headless shortcut launch
@@ -954,7 +976,6 @@ impl WadlockApp {
             Ok(()) => {
                 if playlist_id.is_some() {
                     self.report_key_cache.remove(profile_id);
-                    self.invalidate_report();
                     self.schedule_artwork_refresh(profile_id, false);
                     self.dirty();
                     self.save_now();
@@ -1411,6 +1432,14 @@ impl WadlockApp {
         {
             return ReportState::Ready(cache.report.clone());
         }
+        // A matching background scan is already in flight; do not re-read and
+        // deserialize the (potentially multi-megabyte) report cache every frame.
+        if let Some(pending) = &self.pending_report
+            && pending.profile_id == profile.id
+            && pending.key == key
+        {
+            return ReportState::Pending;
+        }
         // Load the persisted result for this exact loadout fingerprint so a
         // profile is only rescanned when its IWAD/mods/files change or the
         // user presses Recheck.
@@ -1427,26 +1456,26 @@ impl WadlockApp {
             });
             return ReportState::Ready(report);
         }
-        if let Some(pending) = &self.pending_report
-            && pending.profile_id == profile.id
-            && pending.key == key
-        {
-            return ReportState::Pending;
-        }
 
         let mut profile_owned = profile.clone();
+        let previous_report = self
+            .report_cache
+            .as_ref()
+            .filter(|cache| cache.profile_id == profile.id)
+            .map(|cache| cache.report.clone());
         let iwad = profile
             .iwad_id
             .as_deref()
             .and_then(|id| self.state.iwad(id))
             .cloned();
         let ctx = self.ctx.clone();
+        let previous_for_worker = previous_report.clone();
         let (sender, receiver) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("wadlock-compat".into())
             .spawn(move || {
-                let mod_updates = library::refresh_changed_mod_metadata(&mut profile_owned);
-                let checked = compat::inspect_profile(&profile_owned);
+                let (mod_updates, checked) =
+                    refresh_and_inspect_profile(&mut profile_owned, previous_for_worker.as_deref());
                 let iwad_info = iwad.as_ref().map(|w| inspect_mod(&w.path));
                 let report = compat::check_profile(
                     &profile_owned,
@@ -1481,8 +1510,8 @@ impl WadlockApp {
                 // Thread creation failed (extremely rare): fall back to an
                 // inline scan rather than leaving the profile stuck checking.
                 let mut profile_owned = profile.clone();
-                let mod_updates = library::refresh_changed_mod_metadata(&mut profile_owned);
-                let checked = compat::inspect_profile(&profile_owned);
+                let (mod_updates, checked) =
+                    refresh_and_inspect_profile(&mut profile_owned, previous_report.as_deref());
                 let iwad = profile
                     .iwad_id
                     .as_deref()
@@ -1906,7 +1935,7 @@ impl WadlockApp {
                 Err(anyhow::anyhow!(err)),
             ),
         };
-        self.images.invalidate_profile(&profile_id);
+        self.images.refresh_profile(&profile_id);
         self.dirty();
         match outcome {
             Ok(()) => {
@@ -2744,7 +2773,7 @@ impl WadlockApp {
             icon_path,
         ) {
             Ok(()) => {
-                self.images.invalidate_profile(profile_id);
+                self.images.refresh_profile(profile_id);
                 self.dirty();
                 self.save_now();
                 self.toast_success(if banner {
@@ -2767,7 +2796,7 @@ impl WadlockApp {
         );
         match result {
             Ok(()) => {
-                self.images.invalidate_profile(profile_id);
+                self.images.refresh_profile(profile_id);
                 self.dirty();
                 self.save_now();
                 self.toast_success(if banner {

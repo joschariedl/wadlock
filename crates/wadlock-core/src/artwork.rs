@@ -565,6 +565,11 @@ fn write_png(path: &Path, image: &RgbaImage) -> Result<()> {
     image::DynamicImage::ImageRgba8(image.clone())
         .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
         .context("Cannot encode PNG")?;
+    // Reordering mods often regenerates identical auto artwork; leave the file
+    // untouched so image caches do not unnecessarily invalidate and re-decode.
+    if std::fs::read(path).is_ok_and(|existing| existing == bytes) {
+        return Ok(());
+    }
     atomic_write(path, &bytes)
 }
 
@@ -1311,6 +1316,20 @@ mod tests {
             title_img.get_pixel(BANNER_W - 1, BANNER_H - 1).0,
             [180, 40, 40, 255]
         );
+    }
+
+    #[test]
+    fn write_png_skips_identical_rewrites() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("same.png");
+        let image = RgbaImage::from_pixel(8, 8, Rgba([12, 34, 56, 255]));
+        write_png(&path, &image).unwrap();
+        let first = std::fs::metadata(&path).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write_png(&path, &image).unwrap();
+        let second = std::fs::metadata(&path).unwrap();
+        assert_eq!(first.len(), second.len());
+        assert_eq!(first.modified().unwrap(), second.modified().unwrap());
     }
 
     #[test]

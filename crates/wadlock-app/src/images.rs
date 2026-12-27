@@ -74,6 +74,9 @@ struct Slot {
     modified: Option<SystemTime>,
     len: u64,
     checked_at: Instant,
+    /// Set after WADlock replaces a profile's artwork files in place so the
+    /// next lookup revalidates them without dropping the current texture.
+    needs_reload: bool,
     last_used: u64,
     bytes: u64,
     texture: TextureHandle,
@@ -115,6 +118,10 @@ pub struct ImageCache {
     banner_placeholders: HashMap<String, TextureHandle>,
     background_placeholders: HashMap<String, TextureHandle>,
     icon_placeholders: HashMap<String, TextureHandle>,
+    /// Last successfully displayed banner/icon per seed, used to keep artwork
+    /// on screen while a newly referenced file is decoded in the background.
+    last_banners: HashMap<String, TextureHandle>,
+    last_icons: HashMap<String, TextureHandle>,
     worker: Option<Sender<ImageJob>>,
     done: Receiver<DecodedImage>,
     pending: HashSet<CacheKey>,
@@ -154,6 +161,8 @@ impl ImageCache {
             banner_placeholders: HashMap::new(),
             background_placeholders: HashMap::new(),
             icon_placeholders: HashMap::new(),
+            last_banners: HashMap::new(),
+            last_icons: HashMap::new(),
             worker,
             done: done_rx,
             pending: HashSet::new(),
@@ -172,10 +181,17 @@ impl ImageCache {
         scrim: f32,
     ) -> TextureHandle {
         let scrim_q = (scrim.clamp(0.0, 1.0) * 255.0).round() as u8;
-        if let Some(path) = path
-            && let Some(handle) = self.load_file(ctx, path, true, scrim_q)
-        {
-            return handle;
+        if let Some(path) = path {
+            if let Some(handle) = self.load_file(ctx, path, true, scrim_q) {
+                self.last_banners.insert(seed.to_owned(), handle.clone());
+                return handle;
+            }
+            let key = CacheKey::Banner(path.to_path_buf(), scrim_q);
+            if self.pending.contains(&key)
+                && let Some(handle) = self.last_banners.get(seed)
+            {
+                return handle.clone();
+            }
         }
         self.placeholder(ctx, seed, true)
     }
@@ -276,12 +292,35 @@ impl ImageCache {
     }
 
     pub fn icon(&mut self, ctx: &egui::Context, path: Option<&Path>, seed: &str) -> TextureHandle {
-        if let Some(path) = path
-            && let Some(handle) = self.load_file(ctx, path, false, 0)
-        {
-            return handle;
+        if let Some(path) = path {
+            if let Some(handle) = self.load_file(ctx, path, false, 0) {
+                self.last_icons.insert(seed.to_owned(), handle.clone());
+                return handle;
+            }
+            let key = CacheKey::Icon(path.to_path_buf());
+            if self.pending.contains(&key)
+                && let Some(handle) = self.last_icons.get(seed)
+            {
+                return handle.clone();
+            }
         }
         self.placeholder(ctx, seed, false)
+    }
+
+    /// Revalidate cached textures belonging to a profile whose artwork files
+    /// were just rewritten in place. The existing textures stay visible while
+    /// a changed file is decoded in the background, avoiding a placeholder
+    /// flash (for example after applying a playlist refreshes artwork).
+    pub fn refresh_profile(&mut self, profile_id: &str) {
+        let prefix = format!("profile-{profile_id}-");
+        let choice_dir = format!("profile-{profile_id}-banners");
+        for (key, slot) in &mut self.slots {
+            if path_matches_profile(key.path(), &prefix, &choice_dir) {
+                slot.needs_reload = true;
+            }
+        }
+        self.failed
+            .retain(|key, _| !path_matches_profile(key.path(), &prefix, &choice_dir));
     }
 
     /// Drop cached textures and placeholders belonging to a profile whose
@@ -307,6 +346,8 @@ impl ImageCache {
         self.banner_placeholders.remove(profile_id);
         self.background_placeholders.remove(profile_id);
         self.icon_placeholders.remove(profile_id);
+        self.last_banners.remove(profile_id);
+        self.last_icons.remove(profile_id);
     }
 
     fn placeholder(&mut self, ctx: &egui::Context, seed: &str, banner: bool) -> TextureHandle {
@@ -371,6 +412,7 @@ impl ImageCache {
         self.ingest_completed(ctx);
         let now = Instant::now();
         if let Some(slot) = self.slots.get(&key)
+            && !slot.needs_reload
             && now.duration_since(slot.checked_at) < REVALIDATE_AFTER
         {
             let tick = self.tick + 1;
@@ -395,19 +437,24 @@ impl ImageCache {
             && slot.len == len
         {
             slot.checked_at = now;
+            slot.needs_reload = false;
             let tick = self.tick + 1;
             self.tick = tick;
             slot.last_used = tick;
             return Some(slot.texture.clone());
         }
+        // Keep displaying the previous texture while a changed/revalidated file
+        // is decoded off the UI thread; returning `None` here would flash the
+        // caller's generated placeholder.
+        let stale_texture = self.slots.get(&key).map(|slot| slot.texture.clone());
         if let Some(failed) = self.failed.get(&key) {
             if failed.len == len && failed.modified == modified {
-                return None;
+                return stale_texture;
             }
             self.failed.remove(&key);
         }
         if self.pending.contains(&key) {
-            return None;
+            return stale_texture;
         }
 
         if let Some(worker) = self.worker.as_ref() {
@@ -423,14 +470,16 @@ impl ImageCache {
             };
             if worker.send(job).is_ok() {
                 self.pending.insert(key);
-                return None;
+                return stale_texture;
             }
             self.failed.insert(key, FailedImage { modified, len });
-            return None;
+            return stale_texture;
         }
 
         // Fallback when the worker thread could not be started.
-        let decoded = decode(path, max_width)?;
+        let Some(decoded) = decode(path, max_width) else {
+            return stale_texture;
+        };
         let transformed = transform(decoded);
         Some(self.store_texture(ctx, key, name_prefix, modified, len, transformed))
     }
@@ -494,6 +543,7 @@ impl ImageCache {
                 modified,
                 len,
                 checked_at: Instant::now(),
+                needs_reload: false,
                 last_used: tick,
                 bytes,
                 texture: texture.clone(),
@@ -648,6 +698,102 @@ mod tests {
             }
         }
         assert!(loaded, "background image decode should complete");
+    }
+
+    #[test]
+    fn refresh_profile_keeps_old_texture_while_a_changed_file_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile-test-icon-custom.png");
+        let first = RgbaImage::from_pixel(64, 64, image::Rgba([10, 20, 30, 255]));
+        DynamicImage::ImageRgba8(first).save(&path).unwrap();
+        let ctx = egui::Context::default();
+        let mut cache = ImageCache::new();
+        let placeholder_id = cache.icon(&ctx, Some(&path), "test").id();
+        let mut loaded_id = placeholder_id;
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(10));
+            let id = cache.icon(&ctx, Some(&path), "test").id();
+            if id != placeholder_id {
+                loaded_id = id;
+                break;
+            }
+        }
+        assert_ne!(loaded_id, placeholder_id, "initial image should load");
+
+        // Replace the file with a differently-sized image, then tell the cache
+        // the profile's artwork was refreshed in place.
+        let second = RgbaImage::from_pixel(80, 80, image::Rgba([200, 120, 40, 255]));
+        DynamicImage::ImageRgba8(second).save(&path).unwrap();
+        cache.refresh_profile("test");
+        let held_id = cache.icon(&ctx, Some(&path), "test").id();
+        assert_eq!(
+            held_id, loaded_id,
+            "the previous texture must remain visible while the new file decodes"
+        );
+
+        let mut swapped = false;
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(10));
+            if cache.icon(&ctx, Some(&path), "test").id() != loaded_id {
+                swapped = true;
+                break;
+            }
+        }
+        assert!(
+            swapped,
+            "the refreshed image should be swapped in when ready"
+        );
+    }
+
+    #[test]
+    fn new_artwork_path_keeps_previous_texture_while_decoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let first_path = dir.path().join("first.png");
+        let second_path = dir.path().join("second.png");
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(
+            64,
+            64,
+            image::Rgba([10, 20, 30, 255]),
+        ))
+        .save(&first_path)
+        .unwrap();
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(
+            72,
+            72,
+            image::Rgba([40, 90, 200, 255]),
+        ))
+        .save(&second_path)
+        .unwrap();
+        let ctx = egui::Context::default();
+        let mut cache = ImageCache::new();
+        let placeholder_id = cache.icon(&ctx, Some(&first_path), "profile").id();
+        let mut first_id = placeholder_id;
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(10));
+            let id = cache.icon(&ctx, Some(&first_path), "profile").id();
+            if id != placeholder_id {
+                first_id = id;
+                break;
+            }
+        }
+        assert_ne!(first_id, placeholder_id);
+
+        // Pointing at a different artwork file starts a background decode; the
+        // previously shown image stays visible in the meantime.
+        let held_id = cache.icon(&ctx, Some(&second_path), "profile").id();
+        assert_eq!(held_id, first_id);
+        let mut swapped = false;
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(10));
+            if cache.icon(&ctx, Some(&second_path), "profile").id() != first_id {
+                swapped = true;
+                break;
+            }
+        }
+        assert!(
+            swapped,
+            "new artwork should replace the old texture once decoded"
+        );
     }
 
     #[test]

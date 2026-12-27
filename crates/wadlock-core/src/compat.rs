@@ -15,7 +15,7 @@ use crate::keymap::ModKeybindSource;
 use crate::mod_options::ModOptionSource;
 use crate::model::{GameFamily, Iwad, ModKind, Profile};
 use crate::paths::AppPaths;
-use crate::util::{atomic_write_json, ensure_dir, valid_id};
+use crate::util::{atomic_write, atomic_write_json, ensure_dir, valid_id};
 use crate::wad::{ModInfo, inspect_mod};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -261,8 +261,28 @@ pub fn report_cache_path(paths: &AppPaths, profile_id: &str) -> Option<PathBuf> 
     )
 }
 
+fn report_cache_key_path(paths: &AppPaths, profile_id: &str) -> Option<PathBuf> {
+    if !valid_id(profile_id) {
+        return None;
+    }
+    Some(
+        paths
+            .cache_dir
+            .join("compat")
+            .join(format!("{profile_id}.key")),
+    )
+}
+
 pub fn load_cached_report(paths: &AppPaths, profile_id: &str, key: u64) -> Option<CachedReport> {
     let path = report_cache_path(paths, profile_id)?;
+    // The tiny sidecar lets loadouts with a different fingerprint reject a
+    // stale cache without deserializing the full (often multi-megabyte) report.
+    if let Some(key_path) = report_cache_key_path(paths, profile_id)
+        && let Ok(stored_key) = fs::read_to_string(key_path)
+        && stored_key.trim() != key.to_string()
+    {
+        return None;
+    }
     let text = fs::read_to_string(path).ok()?;
     let cached: CachedReport = serde_json::from_str(&text).ok()?;
     if cached.version != REPORT_CACHE_VERSION
@@ -280,18 +300,44 @@ pub fn save_cached_report(paths: &AppPaths, cached: &CachedReport) -> Result<()>
     if let Some(parent) = path.parent() {
         ensure_dir(parent)?;
     }
-    atomic_write_json(&path, cached)
+    atomic_write_json(&path, cached)?;
+    if let Some(key_path) = report_cache_key_path(paths, &cached.profile_id) {
+        atomic_write(&key_path, format!("{}\n", cached.key).as_bytes())?;
+    }
+    Ok(())
 }
 
 pub fn remove_cached_report(paths: &AppPaths, profile_id: &str) {
     if let Some(path) = report_cache_path(paths, profile_id) {
         let _ = fs::remove_file(path);
     }
+    if let Some(key_path) = report_cache_key_path(paths, profile_id) {
+        let _ = fs::remove_file(key_path);
+    }
 }
 
 /// Inspect every file in a profile. Disabled files are inspected too so the UI
 /// can show what they are, but they do not affect the verdict.
 pub fn inspect_profile(profile: &Profile) -> Vec<CheckedMod> {
+    inspect_profile_reusing(profile, None, &HashSet::new())
+}
+
+/// Like [`inspect_profile`], but reuse per-file inspection data from an earlier
+/// report for files whose metadata has not changed. Reordering mods or toggling
+/// them should only re-rank already inspected files and inspect new paths, not
+/// re-read every archive on disk. `changed_paths` must list files whose
+/// metadata changed (or was refreshed) before this call.
+pub fn inspect_profile_reusing(
+    profile: &Profile,
+    previous: Option<&[CheckedMod]>,
+    changed_paths: &HashSet<PathBuf>,
+) -> Vec<CheckedMod> {
+    let known: HashMap<&PathBuf, &CheckedMod> = previous
+        .unwrap_or(&[])
+        .iter()
+        .filter(|checked| !checked.missing && checked.info.is_some())
+        .map(|checked| (&checked.path, checked))
+        .collect();
     profile
         .mods
         .iter()
@@ -300,6 +346,10 @@ pub fn inspect_profile(profile: &Profile) -> Vec<CheckedMod> {
             let missing = !entry.path.is_file();
             let info = if missing {
                 None
+            } else if !changed_paths.contains(&entry.path)
+                && let Some(checked) = known.get(&entry.path)
+            {
+                checked.info.clone()
             } else {
                 Some(inspect_mod(&entry.path))
             };
@@ -821,6 +871,53 @@ mod tests {
         ];
         assert_eq!(suggested_order(&checked), vec![1, 0]);
     }
+    #[test]
+    fn inspect_profile_reuses_unchanged_file_info_and_reinspects_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mod.wad");
+        std::fs::write(&path, b"not a wad").unwrap();
+        let p = profile(vec![ModEntry {
+            path: path.clone(),
+            enabled: true,
+            kind: ModKind::Wad,
+            title: None,
+            sha256: None,
+            size: 9,
+            file_mtime: None,
+            file_ctime: None,
+            note: String::new(),
+            maps: Vec::new(),
+            map_family: Default::default(),
+            map_scan_version: 1,
+        }]);
+        let previous = vec![CheckedMod {
+            index: 0,
+            path: path.clone(),
+            name: "Old name".into(),
+            enabled: true,
+            missing: false,
+            info: Some(ModInfo {
+                kind: ModKind::Wad,
+                lumps: vec!["REUSED".into()],
+                ..Default::default()
+            }),
+            sha256: None,
+        }];
+
+        // Unchanged metadata: reuse the old inspection without re-reading disk,
+        // but refresh order-dependent fields from the current profile entry.
+        let reused = inspect_profile_reusing(&p, Some(&previous), &HashSet::new());
+        assert_eq!(reused[0].info.as_ref().unwrap().lumps, vec!["REUSED"]);
+        assert_eq!(reused[0].name, "mod.wad");
+
+        // Metadata changed: inspect the file again instead of reusing stale data.
+        let changed = HashSet::from([path]);
+        let fresh = inspect_profile_reusing(&p, Some(&previous), &changed);
+        let info = fresh[0].info.as_ref().unwrap();
+        assert!(!info.lumps.iter().any(|lump| lump == "REUSED"));
+        assert!(info.error.is_some());
+    }
+
     #[test]
     fn cached_report_roundtrips_and_rejects_stale_keys() {
         let dir = tempfile::tempdir().unwrap();
