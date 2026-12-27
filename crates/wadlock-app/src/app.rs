@@ -45,6 +45,7 @@ use crate::widgets::{
 };
 
 const REPO_URL: &str = "https://github.com/joschariedl/wadlock";
+const SITE_URL: &str = "https://joschariedl.de/wadlock";
 /// Automatic GitHub release metadata checks are reused for six hours.
 const RELEASE_CHECK_TTL_SECS: u64 = 6 * 60 * 60;
 
@@ -4951,48 +4952,14 @@ impl WadlockApp {
                         .color(TEXT_FAINT),
                 );
                 ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                    let icon_size = 13.0;
-                    let gap = 4.0;
-                    let galley = ui.painter().layout_no_wrap(
-                        "GitHub Repo".to_string(),
-                        theme::semibold(11.5),
-                        HIGHLIGHT,
-                    );
-                    let link_width = icon_size + gap + galley.size().x;
-                    let (rect, link) =
-                        ui.allocate_exact_size(vec2(link_width, 24.0), Sense::click());
-                    let hovered = link.hovered() || link.has_focus();
-                    let color = if hovered { ACCENT_HOVER } else { HIGHLIGHT };
-                    let icon_rect = egui::Rect::from_center_size(
-                        pos2(rect.min.x + icon_size / 2.0, rect.center().y),
-                        Vec2::splat(icon_size),
-                    );
-                    paint_icon(ui.painter(), icon_rect, Icon::Link, color);
-                    let text_pos = pos2(
-                        rect.min.x + icon_size + gap,
-                        rect.center().y - galley.size().y / 2.0,
-                    );
-                    let text_rect = egui::Rect::from_min_size(text_pos, galley.size());
-                    ui.painter().galley(text_pos, galley, color);
-                    if hovered {
-                        ui.painter().line_segment(
-                            [
-                                pos2(text_rect.left(), text_rect.bottom() - 1.0),
-                                pos2(text_rect.right(), text_rect.bottom() - 1.0),
-                            ],
-                            Stroke::new(1.0, color),
-                        );
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    if link.has_focus() {
-                        paint_focus_ring(ui.painter(), rect.shrink(1.0), 6);
-                    }
-                    link.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::Link, true, "GitHub repository")
-                    });
-                    let link = link.on_hover_text(format!("Open {REPO_URL}"));
-                    if link.clicked() {
+                    let github = sidebar_footer_link(ui, "GitHub", "GitHub repository", REPO_URL);
+                    if github.clicked() {
                         self.open_url_or_toast(REPO_URL);
+                    }
+                    ui.add_space(10.0);
+                    let website = sidebar_footer_link(ui, "Website", "WADlock website", SITE_URL);
+                    if website.clicked() {
+                        self.open_url_or_toast(SITE_URL);
                     }
                 });
             });
@@ -6048,6 +6015,45 @@ fn nav_item(
         );
     }
     response
+}
+
+/// Compact chain-icon link used by the sidebar footer.
+fn sidebar_footer_link(ui: &mut Ui, label: &str, accessible_label: &str, url: &str) -> Response {
+    let icon_size = 13.0;
+    let gap = 4.0;
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), theme::semibold(11.5), HIGHLIGHT);
+    let link_width = icon_size + gap + galley.size().x;
+    let (rect, link) = ui.allocate_exact_size(vec2(link_width, 24.0), Sense::click());
+    let hovered = link.hovered() || link.has_focus();
+    let color = if hovered { ACCENT_HOVER } else { HIGHLIGHT };
+    let icon_rect = egui::Rect::from_center_size(
+        pos2(rect.min.x + icon_size / 2.0, rect.center().y),
+        Vec2::splat(icon_size),
+    );
+    paint_icon(ui.painter(), icon_rect, Icon::Link, color);
+    let text_pos = pos2(
+        rect.min.x + icon_size + gap,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    let text_rect = egui::Rect::from_min_size(text_pos, galley.size());
+    ui.painter().galley(text_pos, galley, color);
+    if hovered {
+        ui.painter().line_segment(
+            [
+                pos2(text_rect.left(), text_rect.bottom() - 1.0),
+                pos2(text_rect.right(), text_rect.bottom() - 1.0),
+            ],
+            Stroke::new(1.0, color),
+        );
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if link.has_focus() {
+        paint_focus_ring(ui.painter(), rect.shrink(1.0), 6);
+    }
+    link.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, accessible_label));
+    link.on_hover_text(format!("Open {url}"))
 }
 
 /// Painted profile row. If a texture is available it is drawn as a 24px icon,
