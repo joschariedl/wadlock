@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    self, Align, Align2, ComboBox, CornerRadius, CursorIcon, Label, Layout, RichText, Sense,
-    Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2,
+    self, Align, Align2, Color32, ComboBox, CornerRadius, CursorIcon, Label, Layout, RichText,
+    Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 use wadlock_core::compat::{CheckedMod, CompatibilityReport, LaunchStatus, Severity};
 use wadlock_core::desktop;
@@ -317,6 +317,34 @@ impl WadlockApp {
                 .clicked()
             {
                 play_clicked = true;
+            }
+
+            // The palette strip is also baked into the hero PNG, but cover
+            // cropping at wide window sizes can crop its bottom-right corner.
+            // Draw it anchored to the live hero rect so it always stays visible.
+            if let Some(palette) =
+                wadlock_core::artwork::profile_hero_palette(&self.paths, &profile.id)
+            {
+                let scale = avail / 1440.0;
+                let bar_w = (32.0 * scale).max(16.0);
+                let bar_h = (8.0 * scale).max(4.0);
+                let gap = (8.0 * scale).max(4.0);
+                let margin = (24.0 * scale).max(12.0);
+                let total_w = bar_w * 5.0 + gap * 4.0;
+                let x0 = banner_rect.max.x - margin - total_w;
+                let y0 = banner_rect.max.y - margin - bar_h;
+                let radius = CornerRadius::same((bar_h / 2.0).round().max(1.0) as u8);
+                for (index, rgb) in palette.iter().enumerate() {
+                    let rect = egui::Rect::from_min_size(
+                        pos2(x0 + index as f32 * (bar_w + gap), y0),
+                        vec2(bar_w, bar_h),
+                    );
+                    ui.painter().rect_filled(
+                        rect,
+                        radius,
+                        Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+                    );
+                }
             }
         } else {
             // Legacy fallback for profiles whose auto hero PNG is not ready

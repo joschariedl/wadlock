@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use image::{ImageFormat, Rgba, RgbaImage, imageops};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::model::{BannerChoice, ModKind};
@@ -29,7 +30,7 @@ pub const BANNER_H: u32 = 800;
 const ICON_SIZE: u32 = 512;
 /// Bump when rendered banner/icon output changes so existing profiles are
 /// refreshed once on the next app start.
-pub const ARTWORK_VERSION: u32 = 3;
+pub const ARTWORK_VERSION: u32 = 4;
 /// Dedicated wide profile hero artwork dimensions (matches the ~3.72:1
 /// hero viewport at the default window width).
 pub const HERO_W: u32 = 1440;
@@ -52,6 +53,37 @@ pub struct ArtworkPaths {
 /// Deterministic path of a profile's dedicated wide hero artwork.
 pub fn profile_hero_path(paths: &AppPaths, id: &str) -> PathBuf {
     paths.artwork_dir.join(format!("profile-{id}-hero.png"))
+}
+
+fn profile_hero_palette_path(paths: &AppPaths, id: &str) -> PathBuf {
+    paths.artwork_dir.join(format!("profile-{id}-hero.json"))
+}
+
+#[derive(Serialize, Deserialize)]
+struct HeroPaletteFile {
+    strip: Vec<[u8; 3]>,
+}
+
+fn write_profile_hero_palette(paths: &AppPaths, id: &str, strip: &[[u8; 3]; 5]) -> Result<()> {
+    crate::util::atomic_write_json(
+        &profile_hero_palette_path(paths, id),
+        &HeroPaletteFile {
+            strip: strip.to_vec(),
+        },
+    )
+}
+
+/// Read the five palette-strip colours generated alongside a profile hero.
+/// Used by the app to draw the strip as an overlay anchored to the hero's
+/// bottom-right corner so cover-cropping at wide window sizes never hides it.
+pub fn profile_hero_palette(paths: &AppPaths, id: &str) -> Option<[[u8; 3]; 5]> {
+    let bytes = std::fs::read(profile_hero_palette_path(paths, id)).ok()?;
+    if bytes.len() > 64 * 1024 {
+        return None;
+    }
+    let file = serde_json::from_slice::<HeroPaletteFile>(&bytes).ok()?;
+    let strip: [[u8; 3]; 5] = file.strip.try_into().ok()?;
+    Some(strip)
 }
 
 pub fn auto_art_for_iwad(paths: &AppPaths, id: &str, iwad_path: &Path) -> Result<ArtworkPaths> {
@@ -580,13 +612,14 @@ pub fn auto_art_for_profile(
         .map(|c| &c.image)
         .or(placeholder_panorama.as_ref())
         .expect("placeholder panorama exists when no candidate was found");
-    let hero = render_hero_composite(
+    let (hero, hero_strip) = render_hero_composite(
         panorama,
         logo_candidate.map(|c| &c.image),
         &icon_image,
         palette_source,
     );
     write_png(&profile_hero_path(paths, id), &hero)?;
+    write_profile_hero_palette(paths, id, &hero_strip)?;
 
     Ok(ProfileArtwork {
         banner: banner_path,
@@ -662,8 +695,9 @@ pub fn refresh_custom_profile_hero(
     let icon_image = icon
         .and_then(|path| load_image(path).ok())
         .unwrap_or_else(|| placeholder_icon(&format!("{profile_id}:hero")));
-    let hero = render_hero_composite(&panorama, None, &icon_image, &panorama);
-    write_png(&profile_hero_path(paths, profile_id), &hero)
+    let (hero, hero_strip) = render_hero_composite(&panorama, None, &icon_image, &panorama);
+    write_png(&profile_hero_path(paths, profile_id), &hero)?;
+    write_profile_hero_palette(paths, profile_id, &hero_strip)
 }
 
 fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
@@ -884,15 +918,27 @@ fn apply_rounded_mask(image: &mut RgbaImage, radius: u32) {
     }
 }
 
+fn hero_strip_colors(pal: &HeroPalette) -> [[u8; 3]; 5] {
+    [
+        pal.light,
+        pal.warm,
+        pal.mid,
+        mix_rgb(pal.dark, pal.warm, 0.45),
+        [46, 237, 252],
+    ]
+}
+
 /// Compose the dedicated profile hero: dominant-colour spectrum base, the
 /// logo/icon on a palette-lit left panel fading into a darkened panorama, plus
-/// a compact palette strip in the lower-right corner.
+/// a compact palette strip in the lower-right corner. Also returns the strip
+/// colours so the app can keep the strip visible when cover-cropping at wide
+/// window sizes.
 fn render_hero_composite(
     panorama: &RgbaImage,
     logo: Option<&RgbaImage>,
     icon_fallback: &RgbaImage,
     palette_source: &RgbaImage,
-) -> RgbaImage {
+) -> (RgbaImage, [[u8; 3]; 5]) {
     let pal = hero_palette(palette_source);
     let w = HERO_W;
     let h = HERO_H;
@@ -1051,13 +1097,7 @@ fn render_hero_composite(
     }
 
     // Compact palette strip in the lower-right corner.
-    let strip = [
-        pal.light,
-        pal.warm,
-        pal.mid,
-        mix_rgb(pal.dark, pal.warm, 0.45),
-        [46, 237, 252],
-    ];
+    let strip = hero_strip_colors(&pal);
     let bar_w = 32i32;
     let bar_h = 8i32;
     let gap = 8i32;
@@ -1070,7 +1110,7 @@ fn render_hero_composite(
         fill_rounded_rect(&mut canvas, x, strip_y, bar_w, bar_h, 4, rgba, rgba, 1);
     }
 
-    canvas
+    (canvas, strip)
 }
 
 fn extract_titlepic(source: &Path, palette_path: &Path) -> Option<RgbaImage> {
@@ -1971,6 +2011,9 @@ mod tests {
         assert_ne!((left[0], left[1], left[2]), (right[0], right[1], right[2]));
         let swatch = hero.get_pixel(HERO_W - 24 - 8, HERO_H - 24 - 4).0;
         assert!(swatch[3] == 255);
+        let strip = profile_hero_palette(&paths, "hero").expect("hero palette sidecar");
+        assert_eq!(strip.len(), 5);
+        assert_eq!(strip[4], [46, 237, 252]);
     }
 
     #[test]
@@ -2030,6 +2073,9 @@ mod tests {
         let hero_path = profile_hero_path(&paths, "custom");
         let hero = image::open(&hero_path).unwrap();
         assert_eq!((hero.width(), hero.height()), (HERO_W, HERO_H));
+        let strip = profile_hero_palette(&paths, "custom").expect("custom hero palette sidecar");
+        assert_eq!(strip.len(), 5);
+        assert_eq!(strip[4], [46, 237, 252]);
     }
 
     #[test]
