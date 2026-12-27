@@ -348,6 +348,7 @@ mod tests {
         let loaded = load_state(&paths).unwrap();
         assert_eq!(loaded.state.version, 2);
         assert!(loaded.state.auto_save_snapshots);
+        assert!(!loaded.state.auto_refresh_library);
         let saved: serde_json::Value =
             serde_json::from_slice(&fs::read(&paths.state_file).unwrap()).unwrap();
         assert_eq!(saved["version"], serde_json::json!(2));

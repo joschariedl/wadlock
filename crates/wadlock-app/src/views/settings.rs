@@ -215,6 +215,8 @@ impl WadlockApp {
         let mut open_target: Option<PathBuf> = None;
         let auto_saves = self.state.auto_save_snapshots;
         let mut auto_saves_changed = false;
+        let auto_refresh = self.state.auto_refresh_library;
+        let mut new_auto_refresh = auto_refresh;
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
@@ -273,6 +275,24 @@ impl WadlockApp {
             );
             auto_saves_changed = selected_auto != auto_saves;
             row_divider(ui);
+            setting_row(
+                ui,
+                "Auto-refresh changed files",
+                "Rehash changed mod and map files in the background once they stop changing.",
+                |ui| {
+                    if widgets::toggle_labeled(ui, auto_refresh, "Auto-refresh changed files")
+                        .clicked()
+                    {
+                        new_auto_refresh = !auto_refresh;
+                    }
+                    ui.label(
+                        RichText::new(if auto_refresh { "On" } else { "Off" })
+                            .font(theme::medium(13.0))
+                            .color(if auto_refresh { SUCCESS } else { TEXT_FAINT }),
+                    );
+                },
+            );
+            row_divider(ui);
             ui.add_space(8.0);
             ui.label(
                 RichText::new("WADLOCK LOG")
@@ -323,6 +343,18 @@ impl WadlockApp {
                 "Automatic save-game snapshots enabled."
             } else {
                 "Automatic save-game snapshots disabled. Manual backups, restores and pre-restore safety snapshots still work."
+            });
+        }
+        if new_auto_refresh != auto_refresh {
+            self.state.auto_refresh_library = new_auto_refresh;
+            if !new_auto_refresh {
+                self.cancel_auto_refresh();
+            }
+            self.dirty();
+            self.toast_info(if new_auto_refresh {
+                "Auto-refresh enabled for changed library files."
+            } else {
+                "Auto-refresh disabled. Changed files wait for Refresh changed."
             });
         }
     }

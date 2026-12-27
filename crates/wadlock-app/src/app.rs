@@ -2,7 +2,7 @@
 //! top-level eframe wiring. Individual screens live in `crate::views`.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -624,6 +624,52 @@ impl FileCheckCache {
     }
 }
 
+/// Quiet-period debounce queue for opt-in automatic library refreshes.
+const AUTO_REFRESH_QUIET: Duration = Duration::from_millis(1500);
+
+#[derive(Default)]
+struct AutoRefreshQueue {
+    paths: BTreeSet<PathBuf>,
+    ready_at: Option<Instant>,
+}
+
+impl AutoRefreshQueue {
+    fn queue(&mut self, paths: impl IntoIterator<Item = PathBuf>, now: Instant) {
+        let mut added = false;
+        for path in paths {
+            self.paths.insert(path);
+            added = true;
+        }
+        if added {
+            self.ready_at = Some(now + AUTO_REFRESH_QUIET);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.paths.clear();
+        self.ready_at = None;
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.ready_at
+    }
+
+    fn take_if_due(&mut self, now: Instant) -> Vec<PathBuf> {
+        if self.ready_at.is_some_and(|deadline| now >= deadline) {
+            self.ready_at = None;
+            std::mem::take(&mut self.paths).into_iter().collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn defer(&mut self, now: Instant, delay: Duration) {
+        if !self.paths.is_empty() {
+            self.ready_at = Some(now + delay);
+        }
+    }
+}
+
 /// Last parsed options INI and its WAD-section cvars. Revalidated by path,
 /// size and mtime (a single stat) instead of reparsing/dumping every frame.
 struct CachedIni {
@@ -723,6 +769,7 @@ pub struct WadlockApp {
     report_key_cache: HashMap<String, CachedReportKey>,
     file_checks: FileCheckCache,
     file_watcher: crate::watcher::FileWatcher,
+    auto_refresh: AutoRefreshQueue,
     ini_cache: Option<CachedIni>,
     runtime_seen: HashMap<String, Option<u64>>,
     window_focused: bool,
@@ -837,6 +884,7 @@ impl WadlockApp {
             report_key_cache: HashMap::new(),
             file_checks: FileCheckCache::default(),
             file_watcher: crate::watcher::FileWatcher::new(&cc.egui_ctx),
+            auto_refresh: AutoRefreshQueue::default(),
             ini_cache: None,
             runtime_seen: HashMap::new(),
             window_focused: cc.egui_ctx.input(|i| i.focused),
@@ -1479,6 +1527,61 @@ impl WadlockApp {
             {
                 self.report_key_cache.remove(&profile.id);
             }
+        }
+        if self.state.auto_refresh_library && !changed.is_empty() {
+            self.auto_refresh.queue(changed, Instant::now());
+        }
+    }
+
+    /// Cancel any queued opt-in auto refresh (setting turned off).
+    pub(crate) fn cancel_auto_refresh(&mut self) {
+        self.auto_refresh.clear();
+    }
+
+    /// Optional background refresh after watcher events have been quiet for a
+    /// moment. Runs only with the setting enabled, when no other job/game is
+    /// using the slot, and only for files that still exist and differ from
+    /// their stored metadata.
+    fn poll_auto_refresh(&mut self) {
+        if !self.state.auto_refresh_library {
+            if self.auto_refresh.deadline().is_some() {
+                self.auto_refresh.clear();
+            }
+            return;
+        }
+        let Some(deadline) = self.auto_refresh.deadline() else {
+            return;
+        };
+        let now = Instant::now();
+        if now < deadline {
+            self.ctx.request_repaint_after(deadline - now);
+            return;
+        }
+        if self.job.is_some() || !self.active_games.is_empty() {
+            let delay = Duration::from_millis(500);
+            self.auto_refresh.defer(now, delay);
+            self.ctx.request_repaint_after(delay);
+            return;
+        }
+        let pending = self.auto_refresh.take_if_due(now);
+        let mut targets = HashSet::new();
+        for path in pending {
+            let Some(entry) = self
+                .state
+                .mod_library
+                .iter()
+                .find(|entry| entry.path == path)
+                .cloned()
+            else {
+                continue;
+            };
+            let check = self.file_check(&path);
+            if check.present() && check.needs_refresh(&entry) {
+                targets.insert(path);
+            }
+        }
+        if !targets.is_empty() {
+            self.start_library_refresh_many(targets);
         }
     }
 
@@ -2577,14 +2680,22 @@ impl WadlockApp {
     /// Rehash changed library entries (or one specific entry) on a background
     /// job and sync the refreshed metadata into profiles that use the same file.
     pub(crate) fn start_library_refresh(&mut self, only: Option<PathBuf>) {
+        self.start_library_refresh_filtered(only.map(|path| HashSet::from([path])));
+    }
+
+    fn start_library_refresh_many(&mut self, paths: HashSet<PathBuf>) {
+        self.start_library_refresh_filtered(Some(paths));
+    }
+
+    fn start_library_refresh_filtered(&mut self, only: Option<HashSet<PathBuf>>) {
         let targets: Vec<ModEntry> = self
             .state
             .mod_library
             .iter()
             .filter(|entry| {
                 entry.path.is_file()
-                    && if let Some(path) = &only {
-                        &entry.path == path
+                    && if let Some(paths) = &only {
+                        paths.contains(&entry.path)
                     } else {
                         library::library_entry_needs_refresh(entry)
                             || library::map_entry_needs_scan(entry)
@@ -5782,6 +5893,7 @@ impl eframe::App for WadlockApp {
         self.poll_job();
         self.poll_games();
         self.poll_file_watcher();
+        self.poll_auto_refresh();
         self.poll_artwork_job();
         self.maybe_start_artwork_job();
         self.expire_toasts();
@@ -6139,6 +6251,26 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .expect("wait thread should report exit");
         assert!(secs <= 10);
+    }
+
+    #[test]
+    fn auto_refresh_queue_debounces_and_resets_quiet_window() {
+        let t0 = Instant::now();
+        let mut queue = AutoRefreshQueue::default();
+        let a = PathBuf::from("/tmp/a.pk3");
+        let b = PathBuf::from("/tmp/b.pk3");
+        queue.queue([a.clone()], t0);
+        assert_eq!(queue.deadline(), Some(t0 + AUTO_REFRESH_QUIET));
+        queue.queue([b.clone()], t0 + Duration::from_millis(500));
+        assert_eq!(
+            queue.deadline(),
+            Some(t0 + Duration::from_millis(500) + AUTO_REFRESH_QUIET)
+        );
+        assert!(queue.take_if_due(t0 + AUTO_REFRESH_QUIET).is_empty());
+        let due = queue.take_if_due(t0 + Duration::from_millis(500) + AUTO_REFRESH_QUIET);
+        assert_eq!(due, vec![a, b]);
+        assert!(queue.deadline().is_none());
+        assert!(queue.take_if_due(t0 + Duration::from_secs(60)).is_empty());
     }
 
     #[test]

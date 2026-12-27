@@ -85,6 +85,11 @@ pub struct AppState {
     /// loadout (mods/IWAD) changes. Manual save backup/restore is always available.
     #[serde(default = "default_true")]
     pub auto_save_snapshots: bool,
+    /// Rehash changed Mod/Map Library files automatically after a quiet period.
+    /// Off by default so large archives are only rehashed on request or when a
+    /// profile is opened.
+    #[serde(default)]
+    pub auto_refresh_library: bool,
     /// Shared metadata library of known mod files. Profile mod entries reuse
     /// this metadata/hash when the same file is added again and refresh it
     /// together when an external edit is detected.
@@ -112,6 +117,7 @@ impl Default for AppState {
             wayland_window_fix: true,
             sdl_video_driver: SdlVideoDriver::Auto,
             auto_save_snapshots: true,
+            auto_refresh_library: false,
             mod_library: Vec::new(),
             ui: UiPrefs::default(),
             created_at: now,
