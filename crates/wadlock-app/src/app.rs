@@ -654,6 +654,15 @@ enum LibraryAddTarget {
     Maps,
 }
 
+/// Fingerprint for the profile as it currently exists in `state`. Views hold a
+/// per-frame profile snapshot while an action may already have mutated the
+/// loadout; always fingerprint the authoritative state entry so that stale
+/// snapshots cannot poison the key cache with the previous load order.
+fn authoritative_report_key(state: &AppState, profile: &Profile) -> u64 {
+    let current = state.profile(&profile.id).unwrap_or(profile);
+    WadlockApp::compute_report_key(state, current)
+}
+
 /// Refresh mod metadata and inspect the profile for a compatibility report.
 /// Unchanged files reuse the previous report's per-file inspection data, so
 /// reordering or toggling mods does not re-read whole WAD/PK3 archives.
@@ -1294,7 +1303,7 @@ impl WadlockApp {
         {
             return cached.key;
         }
-        let key = Self::compute_report_key(&self.state, profile);
+        let key = authoritative_report_key(&self.state, profile);
         self.report_key_cache.insert(
             profile.id.clone(),
             CachedReportKey {
@@ -5873,6 +5882,30 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .expect("wait thread should report exit");
         assert!(secs <= 10);
+    }
+
+    #[test]
+    fn report_key_uses_current_state_order_not_stale_snapshot() {
+        let mod_a = PathBuf::from("/tmp/wadlock-key-test-a.pk3");
+        let mod_b = PathBuf::from("/tmp/wadlock-key-test-b.pk3");
+        let profile_json = |mods: serde_json::Value| {
+            serde_json::from_value::<Profile>(serde_json::json!({
+                "id": "p",
+                "title": "P",
+                "created_at": 0,
+                "updated_at": 0,
+                "mods": mods,
+            }))
+            .unwrap()
+        };
+        let stale = profile_json(serde_json::json!([{"path": mod_a}, {"path": mod_b}]));
+        let current = profile_json(serde_json::json!([{"path": mod_b}, {"path": mod_a}]));
+        let mut state = AppState::default();
+        state.profiles.push(current.clone());
+
+        let key = authoritative_report_key(&state, &stale);
+        assert_eq!(key, WadlockApp::compute_report_key(&state, &current));
+        assert_ne!(key, WadlockApp::compute_report_key(&state, &stale));
     }
 
     #[test]
