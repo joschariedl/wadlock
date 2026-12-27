@@ -140,6 +140,11 @@ pub fn inspect_mod(path: &Path) -> ModInfo {
                 info.lumps = pk7.lumps;
                 info.maps = pk7.maps;
                 info.game = pk7.game;
+                info.has_titlepic = pk7.has_titlepic;
+                info.has_m_doom = pk7.has_m_doom;
+                info.gameinfo_iwad = pk7.gameinfo_iwad;
+                info.gameinfo_name = pk7.gameinfo_name;
+                info.actors = pk7.actors;
             }
             Err(err) => info.error = Some(format!("Could not read PK7 archive: {err:#}")),
         },
@@ -293,16 +298,17 @@ pub struct ZipInfo {
     pub actors: Vec<String>,
 }
 
-/// Read only the PK7 (7z) entry directory to discover map slots. This uses the
-/// same bounded read-only 7z reader as mod option discovery; encrypted or
-/// malformed archives produce an error instead of being extracted.
-fn read_pk7_info(path: &Path) -> Result<ModInfo> {
+/// Open a PK7 (7z) archive with WADlock's bounded read-only settings: single
+/// decoder thread, bounded decoder memory, entry count and declared total size.
+fn pk7_open(path: &Path) -> Result<sevenz_rust2::ArchiveReader<File>> {
     use sevenz_rust2::{ArchiveReader, Password};
 
     let file =
         File::open(path).with_context(|| format!("Cannot open PK7 archive {}", path.display()))?;
-    let reader = ArchiveReader::new_with_memory_limit(file, Password::empty(), MAX_PK7_MEMORY_KB)
-        .map_err(|err| anyhow::anyhow!("Not a readable 7z archive: {err}"))?;
+    let mut reader =
+        ArchiveReader::new_with_memory_limit(file, Password::empty(), MAX_PK7_MEMORY_KB)
+            .map_err(|err| anyhow::anyhow!("Not a readable 7z archive: {err}"))?;
+    reader.set_thread_count(1);
     let archive = reader.archive();
     if archive.files.len() > MAX_ZIP_ENTRIES {
         bail!("PK7 archive contains too many entries");
@@ -315,23 +321,155 @@ fn read_pk7_info(path: &Path) -> Result<ModInfo> {
     if total_size > MAX_PK7_TOTAL_BYTES {
         bail!("PK7 archive is too large");
     }
+    Ok(reader)
+}
 
-    let mut lumps = Vec::with_capacity(archive.files.len());
-    for entry in &archive.files {
-        if entry.is_directory() || entry.is_anti_item() {
-            continue;
+fn archive_has_titlepic(lumps: &[String]) -> bool {
+    lumps.iter().any(|n| {
+        n == "titlepic"
+            || n.ends_with("/titlepic")
+            || n.ends_with("/titlepic.png")
+            || n.ends_with("/titlepic.jpg")
+            || n.ends_with("/titlepic.jpeg")
+            || n.ends_with("/titlepic.webp")
+            || n == "titlepic.png"
+            || n == "titlepic.jpg"
+            || n == "titlepic.jpeg"
+            || n == "titlepic.webp"
+    })
+}
+
+fn archive_has_m_doom(lumps: &[String]) -> bool {
+    lumps.iter().any(|n| {
+        n == "m_doom"
+            || n.ends_with("/m_doom")
+            || n.ends_with("/m_doom.png")
+            || n.ends_with("/m_doom.jpg")
+            || n.ends_with("/m_doom.jpeg")
+            || n.ends_with("/m_doom.webp")
+            || n == "m_doom.png"
+            || n == "m_doom.jpg"
+            || n == "m_doom.jpeg"
+            || n == "m_doom.webp"
+    })
+}
+
+fn archive_script_entry(lower: &str) -> bool {
+    lower.ends_with(".zc")
+        || lower.ends_with(".zs")
+        || lower.ends_with(".dec")
+        || lower.ends_with(".decorate")
+        || lower == "decorate"
+        || lower == "zscript"
+}
+
+/// Inspect a PK7 (7z) archive using the same bounded, read-only rules as a
+/// zip-based PK3: entry list for maps/lump names, bounded reads for GAMEINFO
+/// and actor scripts, and bounded streaming for artwork/options elsewhere.
+fn read_pk7_info(path: &Path) -> Result<ModInfo> {
+    use std::io::Read as _;
+
+    use sevenz_rust2::EntryDecision;
+
+    let mut reader = pk7_open(path)?;
+    let (lumps, solid, has_gameinfo_entry, script_entries) = {
+        let archive = reader.archive();
+        let mut lumps = Vec::with_capacity(archive.files.len());
+        let mut has_gameinfo_entry = false;
+        let mut script_entries = 0usize;
+        for entry in &archive.files {
+            if entry.is_directory() || entry.is_anti_item() || !entry.has_stream() {
+                continue;
+            }
+            let lower = entry.name().replace('\\', "/").to_ascii_lowercase();
+            if lower == "gameinfo" || lower.ends_with("/gameinfo") {
+                has_gameinfo_entry = true;
+            }
+            if entry.size <= MAX_SCRIPT_READ as u64 && archive_script_entry(&lower) {
+                script_entries += 1;
+            }
+            lumps.push(lower);
         }
-        lumps.push(entry.name().replace('\\', "/").to_ascii_lowercase());
-    }
+        (lumps, archive.is_solid, has_gameinfo_entry, script_entries)
+    };
     let maps = find_maps(&lumps);
+    let has_titlepic = archive_has_titlepic(&lumps);
+    let has_m_doom = archive_has_m_doom(&lumps);
     let game = game_for(&lumps, &maps, path);
+
+    let mut gameinfo_text = String::new();
+    let mut gameinfo_seen = !has_gameinfo_entry;
+    let mut script = String::new();
+    let mut script_budget = MAX_SCRIPT_READ;
+    let mut scripts_remaining = script_entries;
+
+    if has_gameinfo_entry || scripts_remaining > 0 {
+        let result = reader.for_each_entries_with_decision(|entry, data| {
+            let skip = if solid {
+                EntryDecision::Continue
+            } else {
+                EntryDecision::SkipBlock
+            };
+            if entry.is_directory() || entry.is_anti_item() || !entry.has_stream() {
+                return Ok(skip);
+            }
+            let lower = entry.name().replace('\\', "/").to_ascii_lowercase();
+            let want_gameinfo =
+                !gameinfo_seen && (lower == "gameinfo" || lower.ends_with("/gameinfo"));
+            let want_script = scripts_remaining > 0
+                && script_budget > 0
+                && entry.size <= MAX_SCRIPT_READ as u64
+                && archive_script_entry(&lower);
+            if !want_gameinfo && !want_script {
+                if !solid && gameinfo_seen && scripts_remaining == 0 {
+                    return Ok(EntryDecision::Stop);
+                }
+                return Ok(skip);
+            }
+            if want_gameinfo {
+                let mut text = String::new();
+                let _ = data.take(256 * 1024).read_to_string(&mut text);
+                gameinfo_text = text;
+                gameinfo_seen = true;
+            }
+            if want_script {
+                let take = script_budget.min(entry.size.min(MAX_SCRIPT_READ as u64) as usize);
+                let mut bytes = Vec::with_capacity(take);
+                data.take(take as u64)
+                    .read_to_end(&mut bytes)
+                    .map_err(sevenz_rust2::Error::from)?;
+                script_budget = script_budget.saturating_sub(bytes.len());
+                script.push_str(&String::from_utf8_lossy(&bytes));
+                script.push('\n');
+                scripts_remaining = scripts_remaining.saturating_sub(1);
+            }
+            if gameinfo_seen && (scripts_remaining == 0 || script_budget == 0) {
+                Ok(EntryDecision::Stop)
+            } else if solid {
+                Ok(EntryDecision::Continue)
+            } else {
+                Ok(EntryDecision::SkipBlock)
+            }
+        });
+        if let Err(err) = result {
+            bail!("Could not read PK7 entries: {err}");
+        }
+    }
+    let (gameinfo_iwad, gameinfo_name) = parse_gameinfo(&gameinfo_text);
+    let actors = scan_actor_names(&script);
     Ok(ModInfo {
         kind: ModKind::Pk7,
+        header: None,
         size: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
         lumps,
         maps,
         game,
-        ..Default::default()
+        has_titlepic,
+        has_m_doom,
+        gameinfo_iwad,
+        gameinfo_name,
+        actors,
+        error: None,
     })
 }
 
@@ -360,37 +498,14 @@ pub fn read_zip_info(path: &Path) -> Result<ZipInfo> {
         if lower == "playpal" || lower == "playpal.lmp" {
             palette_idx = Some(i);
         }
-        if (lower.ends_with(".zc")
-            || lower.ends_with(".zs")
-            || lower.ends_with(".dec")
-            || lower.ends_with(".decorate")
-            || lower == "decorate"
-            || lower == "zscript")
-            && entry.size() <= MAX_SCRIPT_READ as u64
-        {
+        if archive_script_entry(&lower) && entry.size() <= MAX_SCRIPT_READ as u64 {
             script_indices.push(i);
         }
     }
 
     let maps = find_maps(&lumps);
-    let has_titlepic = lumps.iter().any(|n| {
-        n == "titlepic"
-            || n.ends_with("/titlepic")
-            || n.ends_with("/titlepic.png")
-            || n.ends_with("/titlepic.jpg")
-            || n.ends_with("/titlepic.jpeg")
-            || n.ends_with("/titlepic.webp")
-            || n == "titlepic.png"
-            || n == "titlepic.jpg"
-            || n == "titlepic.webp"
-    });
-    let has_m_doom = lumps.iter().any(|n| {
-        n == "m_doom"
-            || n.ends_with("/m_doom")
-            || n.ends_with("/m_doom.png")
-            || n.ends_with("/m_doom.jpg")
-            || n == "m_doom.png"
-    });
+    let has_titlepic = archive_has_titlepic(&lumps);
+    let has_m_doom = archive_has_m_doom(&lumps);
     let game = game_for(&lumps, &maps, path);
 
     let mut gameinfo_iwad = None;
@@ -661,6 +776,129 @@ pub fn read_zip_entries_matching(
 
 pub fn read_zip_palette(path: &Path) -> Result<Option<[[u8; 3]; 256]>> {
     let Some(bytes) = read_zip_entry(path, &["playpal", "playpal.lmp"])? else {
+        return Ok(None);
+    };
+    if bytes.len() < 768 {
+        return Ok(None);
+    }
+    let mut palette = [[0u8; 3]; 256];
+    for (i, rgb) in palette.iter_mut().enumerate() {
+        rgb.copy_from_slice(&bytes[i * 3..i * 3 + 3]);
+    }
+    Ok(Some(palette))
+}
+
+/// Read one matching PK7 (7z) entry as bounded raw bytes without extracting
+/// the archive to disk. Entries are ordered by `(score, lower_name_len,
+/// archive_index)` like the zip equivalent.
+pub fn read_pk7_entry_matching(
+    path: &Path,
+    limit: usize,
+    score: impl FnMut(&str) -> Option<u32>,
+) -> Result<Option<Vec<u8>>> {
+    let mut entries = read_pk7_entries_matching(path, limit, 1, score)?;
+    Ok(entries.pop().map(|(_, bytes)| bytes))
+}
+
+/// Read multiple matching PK7 (7z) entries with bounded memory. Candidates are
+/// scored by the caller (`None` = ignore), ordered by `(score, lower_name_len,
+/// archive_index)` and capped by `max_entries`; every read is limited to
+/// `limit` bytes. Returned names use `/` separators for display.
+pub fn read_pk7_entries_matching(
+    path: &Path,
+    limit: usize,
+    max_entries: usize,
+    mut score: impl FnMut(&str) -> Option<u32>,
+) -> Result<Vec<(String, Vec<u8>)>> {
+    use std::collections::{HashMap, VecDeque};
+    use std::io::Read as _;
+
+    use sevenz_rust2::EntryDecision;
+
+    if max_entries == 0 {
+        return Ok(Vec::new());
+    }
+    let mut reader = pk7_open(path)?;
+    let (candidates, solid) = {
+        let archive = reader.archive();
+        let mut candidates: Vec<(u32, usize, usize, String, String)> = Vec::new();
+        for (index, entry) in archive.files.iter().enumerate() {
+            if entry.is_directory()
+                || entry.is_anti_item()
+                || !entry.has_stream()
+                || entry.size == 0
+                || entry.size > limit as u64
+            {
+                continue;
+            }
+            let raw = entry.name().replace('\\', "/");
+            let lower = raw.to_ascii_lowercase();
+            let Some(entry_score) = score(&lower) else {
+                continue;
+            };
+            candidates.push((entry_score, lower.len(), index, raw, lower));
+        }
+        candidates.sort_by_key(|a| (a.0, a.1, a.2));
+        candidates.truncate(max_entries);
+        (candidates, archive.is_solid)
+    };
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut slots_by_name: HashMap<String, VecDeque<usize>> = HashMap::new();
+    for (slot, (_, _, _, raw, _)) in candidates.iter().enumerate() {
+        slots_by_name
+            .entry(raw.clone())
+            .or_default()
+            .push_back(slot);
+    }
+    let mut out: Vec<Option<Vec<u8>>> = vec![None; candidates.len()];
+    let mut remaining = candidates.len();
+    let result = reader.for_each_entries_with_decision(|entry, data| {
+        let skip = if solid {
+            EntryDecision::Continue
+        } else {
+            EntryDecision::SkipBlock
+        };
+        if entry.is_directory() || entry.is_anti_item() || !entry.has_stream() {
+            return Ok(skip);
+        }
+        let raw = entry.name().replace('\\', "/");
+        let Some(slot) = slots_by_name
+            .get_mut(&raw)
+            .and_then(|queue| queue.pop_front())
+        else {
+            return Ok(skip);
+        };
+        let take = entry.size.min(limit as u64) as usize;
+        let mut bytes = Vec::with_capacity(take);
+        data.take(take as u64)
+            .read_to_end(&mut bytes)
+            .map_err(sevenz_rust2::Error::from)?;
+        out[slot] = Some(bytes);
+        remaining = remaining.saturating_sub(1);
+        if remaining == 0 {
+            Ok(EntryDecision::Stop)
+        } else if solid {
+            Ok(EntryDecision::Continue)
+        } else {
+            Ok(EntryDecision::SkipBlock)
+        }
+    });
+    result.map_err(|err| anyhow::anyhow!("Could not read PK7 entries: {err}"))?;
+    Ok(candidates
+        .into_iter()
+        .zip(out)
+        .filter_map(|((_, _, _, raw, _), data)| data.map(|bytes| (raw, bytes)))
+        .collect())
+}
+
+pub fn read_pk7_palette(path: &Path) -> Result<Option<[[u8; 3]; 256]>> {
+    let Some(bytes) = read_pk7_entry_matching(path, 64 * 1024, |lower| {
+        (lower == "playpal" || lower == "playpal.lmp").then_some(0)
+    })?
+    else {
         return Ok(None);
     };
     if bytes.len() < 768 {
@@ -998,5 +1236,46 @@ mod tests {
         assert_eq!(info.maps, vec!["MAP01".to_string(), "MAP02".to_string()]);
         assert_eq!(info.map_family(), GameFamily::Doom2);
         assert!(info.error.is_none());
+    }
+
+    #[test]
+    fn inspects_pk7_actors_gameinfo_and_art_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("pk7full");
+        fs::create_dir_all(src.join("zscript")).unwrap();
+        fs::create_dir_all(src.join("graphics")).unwrap();
+        fs::write(
+            src.join("GAMEINFO"),
+            "IWAD = \"doom2.wad\"\nGAMENAME = \"PK7 Full Mod\"\n",
+        )
+        .unwrap();
+        fs::write(
+            src.join("zscript/actors.zc"),
+            "class PK7Thing : Actor {}\nversion \"4.0\"\n",
+        )
+        .unwrap();
+        fs::write(src.join("decorate.txt"), "actor PK7Imp : DoomImp {}\n").unwrap();
+        // DECORATE only matches the exact basename; put it where the archive
+        // scan expects it (`decorate` / `decorate.dec`).
+        fs::write(src.join("DECORATE.dec"), "actor PK7Zombie : Zombieman {}\n").unwrap();
+        fs::write(src.join("graphics/TITLEPIC.png"), b"not-decoded-here").unwrap();
+        fs::write(src.join("graphics/M_DOOM.png"), b"logo").unwrap();
+        let archive = dir.path().join("full.pk7");
+        sevenz_rust2::compress_to_path(&src, &archive).unwrap();
+
+        let info = inspect_mod(&archive);
+        assert_eq!(info.kind, ModKind::Pk7);
+        assert!(info.error.is_none(), "error: {:?}", info.error);
+        assert_eq!(info.gameinfo_iwad.as_deref(), Some("doom2.wad"));
+        assert_eq!(info.gameinfo_name.as_deref(), Some("PK7 Full Mod"));
+        assert!(info.has_titlepic);
+        assert!(info.has_m_doom);
+        assert!(info.actors.contains(&"pk7thing".to_string()));
+        assert!(info.actors.contains(&"pk7zombie".to_string()));
+        assert!(
+            info.lumps
+                .iter()
+                .any(|lump| lump.ends_with("graphics/titlepic.png"))
+        );
     }
 }

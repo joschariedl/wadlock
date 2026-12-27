@@ -19,8 +19,9 @@ use crate::model::{BannerChoice, ModKind};
 use crate::paths::AppPaths;
 use crate::util::{atomic_write, ensure_dir};
 use crate::wad::{
-    decode_picture, list_wad_lump_names, read_lump_limited, read_wad_palette,
-    read_zip_entries_matching, read_zip_entry_matching, read_zip_palette,
+    decode_picture, list_wad_lump_names, read_lump_limited, read_pk7_entries_matching,
+    read_pk7_entry_matching, read_pk7_palette, read_wad_palette, read_zip_entries_matching,
+    read_zip_entry_matching, read_zip_palette,
 };
 
 pub const BANNER_W: u32 = 1280;
@@ -346,13 +347,22 @@ fn candidates_from_source(source: &ArtSource, palette_path: &Path) -> Vec<Candid
                 }
             }
         }
-        ModKind::Archive => {
-            let entries = read_zip_entries_matching(
-                &source.path,
-                MAX_ART_ENTRY_BYTES,
-                MAX_CHOICES_PER_SOURCE,
-                banner_archive_score,
-            )
+        ModKind::Archive | ModKind::Pk7 => {
+            let entries = if kind == ModKind::Pk7 {
+                read_pk7_entries_matching(
+                    &source.path,
+                    MAX_ART_ENTRY_BYTES,
+                    MAX_CHOICES_PER_SOURCE,
+                    banner_archive_score,
+                )
+            } else {
+                read_zip_entries_matching(
+                    &source.path,
+                    MAX_ART_ENTRY_BYTES,
+                    MAX_CHOICES_PER_SOURCE,
+                    banner_archive_score,
+                )
+            }
             .unwrap_or_default();
             for (raw_name, bytes) in entries {
                 let lower = raw_name.replace('\\', "/").to_ascii_lowercase();
@@ -602,10 +612,16 @@ fn extract_from_source(
             }
             None
         }
-        ModKind::Archive => {
-            let bytes = read_zip_entry_matching(source, 32 * 1024 * 1024, |lower| {
-                archive_art_score(lower, names)
-            })
+        ModKind::Archive | ModKind::Pk7 => {
+            let bytes = if kind == ModKind::Pk7 {
+                read_pk7_entry_matching(source, 32 * 1024 * 1024, |lower| {
+                    archive_art_score(lower, names)
+                })
+            } else {
+                read_zip_entry_matching(source, 32 * 1024 * 1024, |lower| {
+                    archive_art_score(lower, names)
+                })
+            }
             .ok()
             .flatten()?;
             decode_art_bytes(&bytes, palette_path)
@@ -623,6 +639,7 @@ fn palette_for(path: &Path) -> Option<[[u8; 3]; 256]> {
     match ModKind::from_path(path) {
         ModKind::Wad => read_wad_palette(path).ok().flatten(),
         ModKind::Archive => read_zip_palette(path).ok().flatten(),
+        ModKind::Pk7 => read_pk7_palette(path).ok().flatten(),
         _ => None,
     }
 }
@@ -1315,6 +1332,68 @@ mod tests {
         assert_eq!(
             title_img.get_pixel(BANNER_W - 1, BANNER_H - 1).0,
             [180, 40, 40, 255]
+        );
+    }
+
+    #[test]
+    fn extracts_banner_choices_and_palette_from_pk7() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("artpk7");
+        fs::create_dir_all(src.join("graphics")).unwrap();
+        // 768-byte PLAYPAL; index 1 is a distinctive red and index 2 a green.
+        let mut pal = vec![0u8; 768];
+        pal[3..6].copy_from_slice(&[200, 10, 20]);
+        pal[6..9].copy_from_slice(&[10, 180, 30]);
+        fs::write(src.join("PLAYPAL"), &pal).unwrap();
+        // Tiny 8×8 Doom picture (column post filled with one palette index).
+        let picture = |color_index: u8| {
+            let mut picture = Vec::new();
+            picture.extend_from_slice(&8u16.to_le_bytes()); // width
+            picture.extend_from_slice(&8u16.to_le_bytes()); // height
+            picture.extend_from_slice(&0u16.to_le_bytes()); // left
+            picture.extend_from_slice(&0u16.to_le_bytes()); // top
+            for column in 0..8u32 {
+                let offset = 8 + 8 * 4 + column * (1 + 1 + 1 + 8 + 1 + 1);
+                picture.extend_from_slice(&offset.to_le_bytes());
+            }
+            for _ in 0..8 {
+                picture.extend_from_slice(&[0, 8, 0]);
+                picture.extend_from_slice(&[color_index; 8]);
+                picture.push(0);
+                picture.push(0xFF);
+            }
+            picture
+        };
+        fs::write(src.join("graphics/TITLEPIC"), picture(1)).unwrap();
+        fs::write(src.join("graphics/M_DOOM"), picture(2)).unwrap();
+        let archive = dir.path().join("art.pk7");
+        sevenz_rust2::compress_to_path(&src, &archive).unwrap();
+
+        let data_root = dir.path().join("data");
+        let paths = AppPaths::with_root(&data_root);
+        paths.ensure().unwrap();
+        let mods = [ArtSource {
+            name: "PK7 Art Mod".into(),
+            path: archive,
+        }];
+        let art = auto_art_for_profile(&paths, "pk7art", None, &mods, None).unwrap();
+        assert_eq!(art.choices.len(), 2);
+        assert_eq!(art.choices[0].asset, "TITLEPIC");
+        assert_eq!(art.choices[0].source, "PK7 Art Mod");
+        assert_eq!(art.choices[0].label, "Title screen");
+        assert!(art.choices.iter().any(|choice| choice.label == "Logo"));
+        assert!(art.banner.is_file());
+        assert!(art.icon.is_file());
+        let title = art
+            .choices
+            .iter()
+            .find(|choice| choice.asset == "TITLEPIC")
+            .unwrap();
+        let rendered = image::open(&title.path).unwrap().to_rgba8();
+        // Palette decoding came from the PK7 PLAYPAL entry.
+        assert_eq!(
+            rendered.get_pixel(BANNER_W / 2, BANNER_H / 2).0,
+            [200, 10, 20, 255]
         );
     }
 

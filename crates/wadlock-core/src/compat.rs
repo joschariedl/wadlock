@@ -160,7 +160,7 @@ impl CompatibilityReport {
 
 /// Version of the on-disk compatibility/mod-options cache. Bump when the
 /// inspection or option-discovery format/logic changes so old caches refetch.
-pub const REPORT_CACHE_VERSION: u32 = 5;
+pub const REPORT_CACHE_VERSION: u32 = 6;
 pub const MAX_LUMP_OVERLAPS: usize = 300;
 
 /// One lump name contained in multiple enabled mods; the last mod in load
@@ -444,9 +444,7 @@ pub fn check_profile(
             continue;
         }
         if let Some(info) = &m.info {
-            if let Some(error) = &info.error
-                && !matches!(info.kind, ModKind::Pk7)
-            {
+            if let Some(error) = &info.error {
                 report.issues.push(Issue::new(
                     Severity::Error,
                     "mod-invalid",
@@ -460,14 +458,6 @@ pub fn check_profile(
                     "iwad-in-mods",
                     format!("IWAD in the mod list: {}", m.name),
                     "An IWAD must not be loaded as a mod. Move it to the IWAD slot.",
-                ));
-            }
-            if info.kind == ModKind::Pk7 {
-                report.issues.push(Issue::new(
-                    Severity::Info,
-                    "pk7-uninspected",
-                    format!("PK7 archive: {}", m.name),
-                    "PK7 map slots are discovered from its 7z entry list and options/key actions are inspected, but actors, artwork and lump-overlap checks are skipped for PK7. UZDoom can still load it.",
                 ));
             }
         }
@@ -636,7 +626,7 @@ pub fn check_profile(
         .filter(|m| {
             m.info
                 .as_ref()
-                .map(|i| !i.lumps.is_empty() && !matches!(i.kind, ModKind::Pk7 | ModKind::Dehacked))
+                .map(|i| !i.lumps.is_empty() && i.kind != ModKind::Dehacked)
                 .unwrap_or(false)
         })
         .collect();
@@ -1019,5 +1009,67 @@ mod tests {
                 .all(|o| !o.owners.iter().any(|(_, name)| name == "Disabled"))
         );
         assert_eq!(loadout_lump_overlaps(&checked, 1).0.len(), 1);
+    }
+
+    #[test]
+    fn pk7_mods_participate_in_actor_and_resource_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let iwad_path = dir.path().join("doom2.wad");
+        std::fs::write(&iwad_path, b"IWAD").unwrap();
+        let make =
+            |index: usize, path: &str, kind: ModKind, actors: Vec<&str>, lumps: Vec<&str>| {
+                CheckedMod {
+                    index,
+                    path: PathBuf::from(path),
+                    name: path.rsplit('/').next().unwrap().to_string(),
+                    enabled: true,
+                    missing: false,
+                    info: Some(ModInfo {
+                        kind,
+                        actors: actors.into_iter().map(str::to_string).collect(),
+                        lumps: lumps.into_iter().map(str::to_string).collect(),
+                        game: GameFamily::Doom2,
+                        ..Default::default()
+                    }),
+                    sha256: None,
+                }
+            };
+        let shared: Vec<&str> = (0..12)
+            .map(|i| match i {
+                0 => "graphics/particle1",
+                1 => "graphics/particle2",
+                2 => "graphics/particle3",
+                3 => "sprites/thinga0",
+                4 => "sprites/thingb0",
+                5 => "sprites/thingc0",
+                6 => "flats/water1",
+                7 => "flats/water2",
+                8 => "flats/water3",
+                9 => "sounds/boom",
+                10 => "music/song",
+                _ => "textures/wall1",
+            })
+            .collect();
+        let checked = vec![
+            make(
+                0,
+                "/tmp/a.pk3",
+                ModKind::Archive,
+                vec!["imp"],
+                shared.clone(),
+            ),
+            make(1, "/tmp/b.pk7", ModKind::Pk7, vec!["imp"], shared),
+        ];
+        let mut iw = iwad(GameFamily::Doom2);
+        iw.path = iwad_path;
+        let report = check_profile(
+            &profile(vec![]),
+            Some(&iw),
+            Some(&ModInfo::default()),
+            &checked,
+        );
+        assert!(!report.issues.iter().any(|i| i.code == "pk7-uninspected"));
+        assert!(report.issues.iter().any(|i| i.code == "actor-collision"));
+        assert!(report.issues.iter().any(|i| i.code == "resource-overlap"));
     }
 }
