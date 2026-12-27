@@ -60,7 +60,10 @@ impl WadlockApp {
                 .count();
             let changed_total = entries
                 .iter()
-                .filter(|entry| entry.path.is_file() && library::library_entry_needs_refresh(entry))
+                .filter(|entry| {
+                    let check = self.file_check(&entry.path);
+                    check.present() && check.needs_refresh(entry)
+                })
                 .count();
             let total_bytes: u64 = entries.iter().map(|entry| entry.size).sum();
 
@@ -253,8 +256,9 @@ impl WadlockApp {
             self.mods_row_edit(ui, entry);
             return;
         }
-        let missing = !entry.path.is_file();
-        let changed = !missing && library::library_entry_needs_refresh(entry);
+        let check = self.file_check(&entry.path);
+        let missing = !check.present();
+        let changed = !missing && check.needs_refresh(entry);
         let usage: Vec<(String, bool)> = self
             .state
             .profiles
@@ -476,7 +480,7 @@ impl WadlockApp {
                         {
                             forget_clicked = true;
                         }
-                        let can_refresh = !missing && library::library_entry_needs_refresh(entry);
+                        let can_refresh = changed;
                         if ui
                             .add_enabled(can_refresh, IconBtn::ghost(Icon::Refresh).size(32.0))
                             .on_hover_text("Rehash this file now and refresh its metadata")
@@ -489,7 +493,7 @@ impl WadlockApp {
                         {
                             refresh_clicked = true;
                         }
-                        let parent_ok = entry.path.parent().is_some_and(|parent| parent.is_dir());
+                        let parent_ok = check.parent_exists();
                         if ui
                             .add_enabled(parent_ok, IconBtn::ghost(Icon::Folder).size(32.0))
                             .on_hover_text("Open containing folder")

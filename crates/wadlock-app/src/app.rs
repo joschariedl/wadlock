@@ -543,6 +543,87 @@ struct CachedReportKey {
     checked_at: Instant,
 }
 
+/// How long per-path filesystem checks (existence, change stamp and parent
+/// directory) are cached before re-statting. Long enough to avoid syscalls on
+/// every frame; short enough that external edits surface on the next repaint.
+const FILE_CHECK_TTL: Duration = Duration::from_millis(1500);
+
+/// Snapshot of one library file used by the Mod/Map Library views.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CachedFileCheck {
+    stamp: Option<util::FileStamp>,
+    parent_exists: bool,
+}
+
+impl CachedFileCheck {
+    pub(crate) fn present(self) -> bool {
+        self.stamp.is_some()
+    }
+
+    pub(crate) fn parent_exists(self) -> bool {
+        self.parent_exists
+    }
+
+    /// Matches `library::mod_changed_on_disk` semantics without touching disk.
+    pub(crate) fn changed(self, entry: &ModEntry) -> bool {
+        let Some(stamp) = self.stamp else {
+            return false;
+        };
+        entry.size != stamp.len
+            || entry
+                .file_mtime
+                .is_some_and(|mtime| Some(mtime) != stamp.modified)
+            || entry
+                .file_ctime
+                .is_some_and(|ctime| Some(ctime) != stamp.changed)
+    }
+
+    /// Matches `library::library_entry_needs_refresh` semantics without touching disk.
+    pub(crate) fn needs_refresh(self, entry: &ModEntry) -> bool {
+        entry.sha256.is_none() || self.changed(entry)
+    }
+}
+
+/// Per-path cache for the stat calls used by Mod Library, Map Library and
+/// profile map/loadout rows. Keeps the last file stamp and parent-directory
+/// state for `FILE_CHECK_TTL`; mutations and focus return clear affected paths.
+#[derive(Default)]
+struct FileCheckCache {
+    entries: HashMap<PathBuf, (CachedFileCheck, Instant)>,
+}
+
+impl FileCheckCache {
+    fn get(&mut self, path: &Path) -> CachedFileCheck {
+        self.get_at(path, Instant::now())
+    }
+
+    fn get_at(&mut self, path: &Path, now: Instant) -> CachedFileCheck {
+        if let Some((check, checked_at)) = self.entries.get(path)
+            && now.saturating_duration_since(*checked_at) < FILE_CHECK_TTL
+        {
+            return *check;
+        }
+        let stamp = util::file_stamp(path);
+        // A readable regular file implies its parent directory exists; only a
+        // missing path needs the extra directory stat for the Open folder button.
+        let parent_exists = stamp.is_some() || path.parent().is_some_and(|parent| parent.is_dir());
+        let check = CachedFileCheck {
+            stamp,
+            parent_exists,
+        };
+        self.entries.insert(path.to_path_buf(), (check, now));
+        check
+    }
+
+    fn remove(&mut self, path: &Path) {
+        self.entries.remove(path);
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
 /// Last parsed options INI and its WAD-section cvars. Revalidated by path,
 /// size and mtime (a single stat) instead of reparsing/dumping every frame.
 struct CachedIni {
@@ -640,6 +721,7 @@ pub struct WadlockApp {
     pending_artwork: BTreeMap<String, bool>,
     artwork_ready_at: Option<Instant>,
     report_key_cache: HashMap<String, CachedReportKey>,
+    file_checks: FileCheckCache,
     ini_cache: Option<CachedIni>,
     runtime_seen: HashMap<String, Option<u64>>,
     window_focused: bool,
@@ -718,6 +800,7 @@ impl WadlockApp {
             pending_artwork: BTreeMap::new(),
             artwork_ready_at: None,
             report_key_cache: HashMap::new(),
+            file_checks: FileCheckCache::default(),
             ini_cache: None,
             runtime_seen: HashMap::new(),
             window_focused: cc.egui_ctx.input(|i| i.focused),
@@ -1272,6 +1355,20 @@ impl WadlockApp {
         self.report_key_cache.clear();
     }
 
+    /// Cached filesystem check for a Mod/Map Library path; avoids statting
+    /// every entry on every frame.
+    pub(crate) fn file_check(&mut self, path: &Path) -> CachedFileCheck {
+        self.file_checks.get(path)
+    }
+
+    pub(crate) fn invalidate_file_check(&mut self, path: &Path) {
+        self.file_checks.remove(path);
+    }
+
+    pub(crate) fn invalidate_file_checks(&mut self) {
+        self.file_checks.clear();
+    }
+
     fn compute_report_key(state: &AppState, profile: &Profile) -> u64 {
         let mut hasher = DefaultHasher::new();
         profile.iwad_id.hash(&mut hasher);
@@ -1354,6 +1451,9 @@ impl WadlockApp {
         &mut self,
         updates: &[library::ModMetadataUpdate],
     ) -> Vec<String> {
+        for update in updates {
+            self.invalidate_file_check(&update.path);
+        }
         library::apply_mod_metadata_updates(&mut self.state, updates)
     }
 
@@ -2320,6 +2420,7 @@ impl WadlockApp {
             }
         }
         if added > 0 || refreshed > 0 {
+            self.invalidate_file_checks();
             self.dirty();
             self.save_now();
             let mut parts = Vec::new();
@@ -2428,6 +2529,7 @@ impl WadlockApp {
         updates: Vec<library::ModMetadataUpdate>,
         errors: Vec<String>,
     ) {
+        self.invalidate_file_checks();
         if updates.is_empty() && errors.is_empty() {
             self.toast_info("The Mod Library is already up to date.");
             return;
@@ -2437,7 +2539,7 @@ impl WadlockApp {
             .filter(|update| update.content_changed)
             .map(|update| update.path.clone())
             .collect();
-        let touched_profiles = library::apply_mod_metadata_updates(&mut self.state, &updates);
+        let touched_profiles = self.apply_mod_metadata_updates(&updates);
         let mut art_profiles = 0usize;
         for id in &touched_profiles {
             self.report_key_cache.remove(id);
@@ -2498,6 +2600,7 @@ impl WadlockApp {
             .unwrap_or_else(|| "mod".into());
         match library::remove_library_mod(&mut self.state, path) {
             Ok(()) => {
+                self.invalidate_file_check(path);
                 self.dirty();
                 self.save_now();
                 self.toast_info(format!(
@@ -2595,6 +2698,7 @@ impl WadlockApp {
         }
         if added > 0 {
             self.report_key_cache.remove(profile_id);
+            self.invalidate_file_checks();
             self.ui.launch_preview = None;
             self.schedule_artwork_refresh(profile_id, false);
             self.dirty();
@@ -5560,6 +5664,7 @@ impl eframe::App for WadlockApp {
         let focused = ctx.input(|i| i.focused);
         if focused && !self.window_focused {
             self.window_focused = true;
+            self.invalidate_file_checks();
             self.sync_runtime_changes();
             if self.merge_external_play_stats() {
                 self.dirty();
@@ -5883,6 +5988,51 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .expect("wait thread should report exit");
         assert!(secs <= 10);
+    }
+
+    #[test]
+    fn file_check_cache_reuses_fresh_checks_until_ttl_and_revalidates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mod.pk3");
+        std::fs::write(&path, b"abc").unwrap();
+        let stamp = util::file_stamp(&path).unwrap();
+        let entry: ModEntry = serde_json::from_value(serde_json::json!({
+            "path": path,
+            "size": stamp.len,
+            "file_mtime": stamp.modified,
+            "file_ctime": stamp.changed,
+            "sha256": "abc123",
+        }))
+        .unwrap();
+        let mut cache = FileCheckCache::default();
+        let t0 = Instant::now();
+        let first = cache.get_at(&path, t0);
+        assert!(first.present());
+        assert!(first.parent_exists());
+        assert!(!first.needs_refresh(&entry));
+
+        // The file changes, but a check inside the TTL reuses the cached stamp.
+        std::fs::write(&path, b"abcdef").unwrap();
+        let cached = cache.get_at(&path, t0 + Duration::from_millis(500));
+        assert!(!cached.needs_refresh(&entry));
+
+        // After the TTL the cached entry is re-stat'ed and sees the new size.
+        let fresh = cache.get_at(&path, t0 + FILE_CHECK_TTL + Duration::from_millis(1));
+        assert!(fresh.present());
+        assert!(fresh.needs_refresh(&entry));
+        assert_eq!(fresh.stamp.unwrap().len, 6);
+
+        // Explicit invalidation (used by add/forget/refresh/focus events)
+        // re-stats immediately instead of waiting for the TTL.
+        std::fs::write(&path, b"abcdefghi").unwrap();
+        cache.remove(&path);
+        let invalidated = cache.get_at(&path, t0 + FILE_CHECK_TTL + Duration::from_millis(2));
+        assert_eq!(invalidated.stamp.unwrap().len, 9);
+
+        let missing_path = dir.path().join("gone.pk3");
+        let missing = cache.get_at(&missing_path, t0);
+        assert!(!missing.present());
+        assert!(missing.parent_exists());
     }
 
     #[test]

@@ -815,7 +815,7 @@ impl WadlockApp {
                 let Some(entry) = profile.mods.get(m.index) else {
                     continue;
                 };
-                let changed_on_disk = !m.missing && library::mod_changed_on_disk(entry);
+                let changed_on_disk = !m.missing && self.file_check(&entry.path).changed(entry);
                 let dragged_index = egui::DragAndDrop::payload::<usize>(ui.ctx())
                     .map(|payload| *payload);
                 let being_dragged = dragged_index == Some(m.index);

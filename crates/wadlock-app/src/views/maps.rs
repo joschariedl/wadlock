@@ -1,6 +1,6 @@
 //! Map Library and per-profile map selection/playlists.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use eframe::egui::{
@@ -61,36 +61,36 @@ fn map_slots_text(entry: &ModEntry) -> String {
 
 impl WadlockApp {
     pub(crate) fn maps_view(&mut self, ui: &mut Ui) {
+        let library_entries = self.state.mod_library.clone();
         // First open of the Map Library this session: pick up legacy Mod
         // Library entries that have not been inspected for map slots yet.
-        if !self.ui.map_library_auto_scan_attempted
-            && self.job.is_none()
-            && self
-                .state
-                .mod_library
-                .iter()
-                .any(|entry| entry.path.is_file() && library::map_entry_needs_scan(entry))
-        {
-            self.ui.map_library_auto_scan_attempted = true;
-            self.start_library_refresh(None);
+        if !self.ui.map_library_auto_scan_attempted && self.job.is_none() {
+            let needs_auto_scan = library_entries.iter().any(|entry| {
+                let check = self.file_check(&entry.path);
+                check.present() && library::map_entry_needs_scan(entry)
+            });
+            if needs_auto_scan {
+                self.ui.map_library_auto_scan_attempted = true;
+                self.start_library_refresh(None);
+            }
         }
         page_scroll(ui, "maps-scroll", |ui| {
             let entries = library::map_library_entries(&self.state);
             let playlist_count = self.state.map_playlists.len();
             let total_slots: usize = entries.iter().map(|entry| entry.maps.len()).sum();
-            let unscanned = self
-                .state
-                .mod_library
-                .iter()
-                .filter(|entry| entry.path.is_file() && library::map_entry_needs_scan(entry))
-                .count();
-            let changed_on_disk = self
-                .state
-                .mod_library
+            let unscanned = library_entries
                 .iter()
                 .filter(|entry| {
-                    entry.path.is_file()
-                        && library::library_entry_needs_refresh(entry)
+                    let check = self.file_check(&entry.path);
+                    check.present() && library::map_entry_needs_scan(entry)
+                })
+                .count();
+            let changed_on_disk = library_entries
+                .iter()
+                .filter(|entry| {
+                    let check = self.file_check(&entry.path);
+                    check.present()
+                        && check.needs_refresh(entry)
                         && !library::map_entry_needs_scan(entry)
                 })
                 .count();
@@ -422,8 +422,9 @@ impl WadlockApp {
     fn map_entry_card(&mut self, ui: &mut Ui, entry: &ModEntry) -> MapEntryAction {
         let usage = library::library_mod_usage(&self.state, &entry.path);
         let playlist_uses = library::map_playlist_usage(&self.state, &entry.path);
-        let missing = !entry.path.is_file();
-        let changed = !missing && library::library_entry_needs_refresh(entry);
+        let check = self.file_check(&entry.path);
+        let missing = !check.present();
+        let changed = !missing && check.needs_refresh(entry);
         let mut action = MapEntryAction::None;
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -514,7 +515,7 @@ impl WadlockApp {
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
-                    let parent_ok = entry.path.parent().is_some_and(|p| p.is_dir());
+                    let parent_ok = check.parent_exists();
                     if ui
                         .add_enabled(parent_ok, IconBtn::ghost(Icon::Folder).size(30.0))
                         .on_hover_text("Open containing folder")
@@ -522,7 +523,7 @@ impl WadlockApp {
                     {
                         action = MapEntryAction::Open;
                     }
-                    let can_refresh = !missing && library::library_entry_needs_refresh(entry);
+                    let can_refresh = changed;
                     if ui
                         .add_enabled(can_refresh, IconBtn::ghost(Icon::Refresh).size(30.0))
                         .on_hover_text("Rehash this file and refresh its map slots")
@@ -757,6 +758,11 @@ impl WadlockApp {
         let mut add_entry: Option<(PathBuf, String)> = None;
         let selected_path = self.ui.map_playlist_add_path.clone();
         let selected_slot = self.ui.map_playlist_add_slot.clone();
+        let entry_present: Vec<bool> = playlist
+            .entries
+            .iter()
+            .map(|entry| self.file_check(&entry.path).present())
+            .collect();
 
         egui::Frame::new()
             .fill(INPUT)
@@ -886,7 +892,7 @@ impl WadlockApp {
                                         .color(TEXT_FAINT),
                                 );
                                 pill(ui, &entry.map, HIGHLIGHT, alpha(ACCENT, 26));
-                                let missing = !entry.path.is_file()
+                                let missing = !entry_present.get(index).copied().unwrap_or(false)
                                     || !map_names.contains_key(&entry.path);
                                 let name_response = ui.add(
                                     Label::new(
@@ -1205,12 +1211,21 @@ impl WadlockApp {
         let map_entries = library::map_library_entries(&self.state);
         let playlists = self.state.map_playlists.clone();
         let selected_playlist = profile.launch.map_playlist_id.clone();
+        let mut playlist_present: HashMap<PathBuf, bool> = HashMap::new();
+        for playlist in &playlists {
+            for entry in &playlist.entries {
+                if !playlist_present.contains_key(&entry.path) {
+                    let present = self.file_check(&entry.path).present();
+                    playlist_present.insert(entry.path.clone(), present);
+                }
+            }
+        }
         let playlist_missing_count = |playlist: &MapPlaylist| {
             playlist
                 .entries
                 .iter()
                 .filter(|entry| {
-                    !entry.path.is_file()
+                    !playlist_present.get(&entry.path).copied().unwrap_or(false)
                         || !map_entries.iter().any(|known| known.path == entry.path)
                 })
                 .count()
