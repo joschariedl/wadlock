@@ -133,7 +133,7 @@ wadlock --version          Print version
 wadlock --help             Show help
 ```
 
-On first run, the setup wizard can install an engine, install Freedoom and create your first profile. Afterwards, manage engines and game IWADs under **Engine & IWADs**, register reusable mods in **Mod Library**, and create profiles from **Library → New profile**. Options live in **UZDoom Options** or a profile's **All options** tab; controls live in a profile's **Keymap** tab or **UZDoom Options → Key bindings**.
+On first run, the setup wizard can install an engine, install Freedoom and create your first profile. Afterwards, manage engines and game IWADs under **Engine & IWADs**, register reusable mods in **Mod Library**, and create profiles from **Library → New profile**. Options live in **UZDoom Options** or a profile's **All options** tab; controls live in a profile's **Keymap** tab or **UZDoom Options → Key bindings**. On Linux, **WADlock settings → Compatibility** also offers the Wayland window fix and a **UZDoom SDL video backend** selector (Auto / Wayland / X11 / XWayland).
 
 ### Where WADlock keeps files
 

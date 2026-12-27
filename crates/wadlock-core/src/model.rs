@@ -13,6 +13,41 @@ pub const STATE_VERSION: u32 = 2;
 pub const FLATPAK_APP_ID: &str = "org.zdoom.UZDoom";
 pub const APP_NAME: &str = "WADlock";
 
+/// SDL video driver forced for UZDoom launches on Linux. `Auto` inherits the
+/// normal SDL selection (or an inherited SDL_VIDEODRIVER environment value).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SdlVideoDriver {
+    #[default]
+    Auto,
+    Wayland,
+    X11,
+}
+
+impl SdlVideoDriver {
+    pub const ALL: [SdlVideoDriver; 3] = [
+        SdlVideoDriver::Auto,
+        SdlVideoDriver::Wayland,
+        SdlVideoDriver::X11,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Auto (default)",
+            Self::Wayland => "Wayland",
+            Self::X11 => "X11 / XWayland",
+        }
+    }
+
+    pub fn env_value(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Wayland => Some("wayland"),
+            Self::X11 => Some("x11"),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppState {
     pub version: u32,
@@ -42,6 +77,10 @@ pub struct AppState {
     /// single display. Can be turned off in Global settings.
     #[serde(default = "default_true")]
     pub wayland_window_fix: bool,
+    /// Optional Linux SDL video driver override for launching UZDoom
+    /// (`SDL_VIDEODRIVER=wayland|x11`); Auto leaves SDL's choice untouched.
+    #[serde(default)]
+    pub sdl_video_driver: SdlVideoDriver,
     /// Automatically save a timestamped zip of a profile's saves before its
     /// loadout (mods/IWAD) changes. Manual save backup/restore is always available.
     #[serde(default = "default_true")]
@@ -71,6 +110,7 @@ impl Default for AppState {
             map_playlists: Vec::new(),
             layered_configs_migrated: false,
             wayland_window_fix: true,
+            sdl_video_driver: SdlVideoDriver::Auto,
             auto_save_snapshots: true,
             mod_library: Vec::new(),
             ui: UiPrefs::default(),

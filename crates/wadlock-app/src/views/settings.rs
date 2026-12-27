@@ -10,6 +10,8 @@ use eframe::egui::{
     self, Align, CornerRadius, Label, Layout, RichText, Sense, Stroke, Ui, Vec2, vec2,
 };
 
+use wadlock_core::model::SdlVideoDriver;
+
 use crate::app::{WadlockApp, page_scroll};
 use crate::options::{row_divider, setting_row};
 use crate::theme::{self, *};
@@ -127,6 +129,50 @@ impl WadlockApp {
                     "Wayland window fix disabled. UZDoom will choose its own window size and position."
                 });
             }
+            }
+            if cfg!(target_os = "linux") {
+                let current_driver = self.state.sdl_video_driver;
+                let mut new_driver = current_driver;
+                ui.add_space(4.0);
+                setting_row(
+                    ui,
+                    "UZDoom SDL video backend",
+                    "Choose the SDL video driver UZDoom uses on Linux. Auto lets SDL pick (usually Wayland when available); Wayland forces SDL_VIDEODRIVER=wayland; X11 / XWayland forces SDL_VIDEODRIVER=x11. Applies on the next launch; WADlock's own window is unaffected.",
+                    |ui| {
+                        egui::ComboBox::from_id_salt("sdl-video-driver")
+                            .selected_text(
+                                RichText::new(current_driver.label())
+                                    .font(theme::medium(13.0))
+                                    .color(TEXT),
+                            )
+                            .width(196.0)
+                            .show_ui(ui, |ui| {
+                                for driver in SdlVideoDriver::ALL {
+                                    let selected = new_driver == driver;
+                                    if ui.selectable_label(selected, driver.label()).clicked()
+                                        && !selected
+                                    {
+                                        new_driver = driver;
+                                    }
+                                }
+                            });
+                    },
+                );
+                if new_driver != current_driver {
+                    self.state.sdl_video_driver = new_driver;
+                    self.dirty();
+                    self.toast_info(match new_driver {
+                        SdlVideoDriver::Auto => {
+                            "UZDoom video backend set to Auto for future launches."
+                        }
+                        SdlVideoDriver::Wayland => {
+                            "UZDoom video backend set to Wayland (SDL_VIDEODRIVER=wayland) for future launches."
+                        }
+                        SdlVideoDriver::X11 => {
+                            "UZDoom video backend set to X11 / XWayland (SDL_VIDEODRIVER=x11) for future launches."
+                        }
+                    });
+                }
             }
             let auto_check = self.state.engine.auto_update_check;
             let mut new_auto_check = auto_check;

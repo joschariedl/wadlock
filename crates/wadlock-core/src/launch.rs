@@ -231,6 +231,10 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
     if crate::platform::launch::appimage_extract_and_run_needed(&resolved.program) {
         env.push(("APPIMAGE_EXTRACT_AND_RUN".into(), "1".into()));
     }
+    #[cfg(target_os = "linux")]
+    if let Some(driver) = state.sdl_video_driver.env_value() {
+        env.push(("SDL_VIDEODRIVER".into(), driver.into()));
+    }
 
     // Flatpak's sandbox only sees its own data folder by default. Expose the
     // exact files for this launch (read-only), plus the profile's config and
@@ -704,6 +708,42 @@ mod tests {
         assert!(plan.config_path.exists());
         assert!(paths.profile_snapshot(&profile.id).exists());
         assert!(plan.saves_dir.is_dir());
+
+        // SDL video driver override: Auto adds no env; Linux passes the chosen
+        // driver through SDL_VIDEODRIVER and shows it in the launch preview.
+        let mut state = state;
+        state.sdl_video_driver = crate::model::SdlVideoDriver::Auto;
+        let auto_plan = build_plan(&state, &profile, &paths).unwrap();
+        assert!(!auto_plan.env.iter().any(|(k, _)| k == "SDL_VIDEODRIVER"));
+        state.sdl_video_driver = crate::model::SdlVideoDriver::Wayland;
+        let wayland_plan = build_plan(&state, &profile, &paths).unwrap();
+        let wayland_env = wayland_plan
+            .env
+            .iter()
+            .find(|(k, _)| k == "SDL_VIDEODRIVER")
+            .map(|(_, v)| v.to_string_lossy().into_owned());
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(wayland_env.as_deref(), Some("wayland"));
+            assert!(
+                wayland_plan
+                    .display_command()
+                    .contains("SDL_VIDEODRIVER=wayland")
+            );
+        }
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(wayland_env, None);
+        state.sdl_video_driver = crate::model::SdlVideoDriver::X11;
+        let x11_plan = build_plan(&state, &profile, &paths).unwrap();
+        let x11_env = x11_plan
+            .env
+            .iter()
+            .find(|(k, _)| k == "SDL_VIDEODRIVER")
+            .map(|(_, v)| v.to_string_lossy().into_owned());
+        #[cfg(target_os = "linux")]
+        assert_eq!(x11_env.as_deref(), Some("x11"));
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(x11_env, None);
     }
 
     #[cfg(target_os = "linux")]

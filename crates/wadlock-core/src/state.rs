@@ -233,6 +233,10 @@ mod tests {
         fs::write(&paths.state_file, serde_json::to_vec(&legacy).unwrap()).unwrap();
         let loaded = load_state(&paths).unwrap();
         assert!(loaded.state.wayland_window_fix);
+        assert_eq!(
+            loaded.state.sdl_video_driver,
+            crate::model::SdlVideoDriver::Auto
+        );
         assert!(loaded.state.global_settings.extra_cvars.is_empty());
         assert_eq!(
             loaded
@@ -256,14 +260,20 @@ mod tests {
 
         let mut state = loaded.state;
         state.wayland_window_fix = false;
+        state.sdl_video_driver = crate::model::SdlVideoDriver::Wayland;
         save_state(&paths, &mut state).unwrap();
         let saved: serde_json::Value =
             serde_json::from_slice(&fs::read(&paths.state_file).unwrap()).unwrap();
         assert_eq!(saved["wayland_window_fix"], serde_json::json!(false));
+        assert_eq!(saved["sdl_video_driver"], serde_json::json!("wayland"));
         assert!(saved.get("extra_cvars").is_none());
         assert!(saved["global_settings"].get("extra_cvars").is_none());
         let reloaded = load_state(&paths).unwrap();
         assert!(!reloaded.state.wayland_window_fix);
+        assert_eq!(
+            reloaded.state.sdl_video_driver,
+            crate::model::SdlVideoDriver::Wayland
+        );
         assert_eq!(
             reloaded
                 .state
