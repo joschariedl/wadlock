@@ -2700,6 +2700,7 @@ impl WadlockApp {
     pub(crate) fn select_profile_banner(&mut self, profile_id: &str, choice_id: &str) {
         match library::select_profile_banner(&mut self.state, &self.paths, profile_id, choice_id) {
             Ok(()) => {
+                self.images.refresh_profile(profile_id);
                 self.dirty();
                 self.save_now();
                 self.toast_success("Profile banner updated from WAD artwork.");

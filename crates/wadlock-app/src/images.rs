@@ -118,9 +118,11 @@ pub struct ImageCache {
     banner_placeholders: HashMap<String, TextureHandle>,
     background_placeholders: HashMap<String, TextureHandle>,
     icon_placeholders: HashMap<String, TextureHandle>,
-    /// Last successfully displayed banner/icon per seed, used to keep artwork
-    /// on screen while a newly referenced file is decoded in the background.
+    /// Last successfully displayed artwork per seed, used to keep artwork on
+    /// screen while a newly referenced file is decoded in the background.
     last_banners: HashMap<String, TextureHandle>,
+    last_album_backdrops: HashMap<String, TextureHandle>,
+    last_backgrounds: HashMap<String, TextureHandle>,
     last_icons: HashMap<String, TextureHandle>,
     worker: Option<Sender<ImageJob>>,
     done: Receiver<DecodedImage>,
@@ -162,6 +164,8 @@ impl ImageCache {
             background_placeholders: HashMap::new(),
             icon_placeholders: HashMap::new(),
             last_banners: HashMap::new(),
+            last_album_backdrops: HashMap::new(),
+            last_backgrounds: HashMap::new(),
             last_icons: HashMap::new(),
             worker,
             done: done_rx,
@@ -228,8 +232,8 @@ impl ImageCache {
         path: Option<&Path>,
         seed: &str,
     ) -> TextureHandle {
-        if let Some(path) = path
-            && let Some(handle) = self.load_texture(
+        if let Some(path) = path {
+            if let Some(handle) = self.load_texture(
                 ctx,
                 CacheKey::AlbumBackdrop(path.to_path_buf()),
                 path,
@@ -245,9 +249,17 @@ impl ImageCache {
                     rgba = blurred;
                     rgba
                 },
-            )
-        {
-            return handle;
+            ) {
+                self.last_album_backdrops
+                    .insert(seed.to_owned(), handle.clone());
+                return handle;
+            }
+            let key = CacheKey::AlbumBackdrop(path.to_path_buf());
+            if self.pending.contains(&key)
+                && let Some(handle) = self.last_album_backdrops.get(seed)
+            {
+                return handle.clone();
+            }
         }
         self.placeholder(ctx, seed, true)
     }
@@ -260,8 +272,8 @@ impl ImageCache {
         path: Option<&Path>,
         seed: &str,
     ) -> TextureHandle {
-        if let Some(path) = path
-            && let Some(handle) = self.load_texture(
+        if let Some(path) = path {
+            if let Some(handle) = self.load_texture(
                 ctx,
                 CacheKey::BackgroundBanner(path.to_path_buf()),
                 path,
@@ -271,9 +283,17 @@ impl ImageCache {
                     to_monochrome(&mut rgba);
                     blur_background(rgba)
                 },
-            )
-        {
-            return handle;
+            ) {
+                self.last_backgrounds
+                    .insert(seed.to_owned(), handle.clone());
+                return handle;
+            }
+            let key = CacheKey::BackgroundBanner(path.to_path_buf());
+            if self.pending.contains(&key)
+                && let Some(handle) = self.last_backgrounds.get(seed)
+            {
+                return handle.clone();
+            }
         }
         if let Some(handle) = self.background_placeholders.get(seed) {
             return handle.clone();
@@ -347,6 +367,8 @@ impl ImageCache {
         self.background_placeholders.remove(profile_id);
         self.icon_placeholders.remove(profile_id);
         self.last_banners.remove(profile_id);
+        self.last_album_backdrops.remove(profile_id);
+        self.last_backgrounds.remove(profile_id);
         self.last_icons.remove(profile_id);
     }
 
@@ -743,6 +765,71 @@ mod tests {
             swapped,
             "the refreshed image should be swapped in when ready"
         );
+    }
+
+    #[test]
+    fn new_artwork_path_keeps_previous_backdrops_while_decoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let first_path = dir.path().join("first.png");
+        let second_path = dir.path().join("second.png");
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(
+            64,
+            64,
+            image::Rgba([10, 20, 30, 255]),
+        ))
+        .save(&first_path)
+        .unwrap();
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(
+            72,
+            72,
+            image::Rgba([40, 90, 200, 255]),
+        ))
+        .save(&second_path)
+        .unwrap();
+        let ctx = egui::Context::default();
+        let mut cache = ImageCache::new();
+
+        let mut first_album = cache.album_backdrop(&ctx, Some(&first_path), "alb").id();
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(10));
+            let id = cache.album_backdrop(&ctx, Some(&first_path), "alb").id();
+            if id != first_album {
+                first_album = id;
+                break;
+            }
+        }
+        let held_album = cache.album_backdrop(&ctx, Some(&second_path), "alb").id();
+        assert_eq!(held_album, first_album);
+        let mut album_swapped = false;
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(10));
+            if cache.album_backdrop(&ctx, Some(&second_path), "alb").id() != first_album {
+                album_swapped = true;
+                break;
+            }
+        }
+        assert!(album_swapped, "album backdrop should decode the new banner");
+
+        let mut first_bg = cache.background_banner(&ctx, Some(&first_path), "bg").id();
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(10));
+            let id = cache.background_banner(&ctx, Some(&first_path), "bg").id();
+            if id != first_bg {
+                first_bg = id;
+                break;
+            }
+        }
+        let held_bg = cache.background_banner(&ctx, Some(&second_path), "bg").id();
+        assert_eq!(held_bg, first_bg);
+        let mut bg_swapped = false;
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(10));
+            if cache.background_banner(&ctx, Some(&second_path), "bg").id() != first_bg {
+                bg_swapped = true;
+                break;
+            }
+        }
+        assert!(bg_swapped, "page background should decode the new banner");
     }
 
     #[test]
