@@ -736,8 +736,8 @@ fn blend_rgb_over(dst: &mut Rgba<u8>, color: [u8; 3], alpha: f32) {
     if alpha <= 0.0 {
         return;
     }
-    for i in 0..3 {
-        dst.0[i] = (dst.0[i] as f32 * (1.0 - alpha) + color[i] as f32 * alpha)
+    for (channel, source) in dst.0.iter_mut().take(3).zip(color) {
+        *channel = (*channel as f32 * (1.0 - alpha) + source as f32 * alpha)
             .round()
             .clamp(0.0, 255.0) as u8;
     }
