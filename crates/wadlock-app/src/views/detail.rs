@@ -101,21 +101,28 @@ impl WadlockApp {
     fn detail_hero(&mut self, ui: &mut Ui, profile: &Profile) {
         let running = self.is_profile_running(&profile.id);
         let ctx = ui.ctx().clone();
-        let banner_tex = self
-            .images
-            .banner(&ctx, profile.banner.as_deref(), &profile.id, 1.0);
-        let icon_tex = self.images.icon(&ctx, profile.icon.as_deref(), &profile.id);
-
         let avail = ui.available_width();
         let height = (avail * 0.285).clamp(228.0, 310.0);
+        let hero_path = wadlock_core::artwork::profile_hero_path(&self.paths, &profile.id);
+        let dedicated = hero_path.is_file();
+        let hero_tex = dedicated.then(|| self.images.hero(&ctx, Some(&hero_path), &profile.id));
+        let banner_tex = (!dedicated).then(|| {
+            self.images
+                .banner(&ctx, profile.banner.as_deref(), &profile.id, 1.0)
+        });
+
         let (banner_rect, _) = ui.allocate_exact_size(vec2(avail, height), Sense::hover());
-        paint_cover(ui, banner_rect, &banner_tex, 18);
-        // Faint the banner behind the hero so bright artwork (for example a
-        // pale title screen) never matches the white hero text's brightness.
-        // The lower strip is darkened further behind the title and meta line.
-        ui.painter()
-            .rect_filled(banner_rect, CornerRadius::same(18), scrim(96));
-        paint_bottom_scrim(ui.painter(), banner_rect, 18, 0.16, 170);
+        if let Some(hero_tex) = &hero_tex {
+            paint_cover(ui, banner_rect, hero_tex, 18);
+        } else if let Some(banner_tex) = &banner_tex {
+            paint_cover(ui, banner_rect, banner_tex, 18);
+            // Faint the banner behind the hero so bright artwork never matches
+            // the white hero text's brightness (legacy fallback when the
+            // dedicated composed hero file does not exist yet).
+            ui.painter()
+                .rect_filled(banner_rect, CornerRadius::same(18), scrim(96));
+            paint_bottom_scrim(ui.painter(), banner_rect, 18, 0.16, 170);
+        }
 
         // Top strip: back button + favourite toggle (absolute overlay; does
         // not take part in the page's vertical flow).
@@ -220,38 +227,6 @@ impl WadlockApp {
             });
         }
 
-        // Icon tile over the banner's lower-left.
-        let icon_rect = egui::Rect::from_min_size(
-            pos2(banner_rect.min.x + 20.0, banner_rect.max.y - 88.0),
-            Vec2::splat(68.0),
-        );
-        paint_cover(ui, icon_rect, &icon_tex, 15);
-        ui.painter().rect_stroke(
-            icon_rect,
-            CornerRadius::same(15),
-            Stroke::new(1.2, alpha(TEXT, 85)),
-            StrokeKind::Inside,
-        );
-
-        let play_w = 166.0;
-        let play_rect = egui::Rect::from_min_size(
-            pos2(
-                banner_rect.max.x - 20.0 - play_w,
-                banner_rect.max.y - 20.0 - 46.0,
-            ),
-            vec2(play_w, 46.0),
-        );
-        let text_x = icon_rect.max.x + 16.0;
-        let text_w = (play_rect.min.x - 16.0 - text_x).max(150.0);
-
-        let title = util::truncate_chars(&profile.title, ((text_w / 17.5).floor() as usize).max(8));
-        ui.painter().text(
-            pos2(text_x, banner_rect.max.y - 86.0),
-            Align2::LEFT_TOP,
-            title,
-            theme::display_bold(38.0),
-            TEXT,
-        );
         let iwad_name = profile
             .iwad_id
             .as_deref()
@@ -275,16 +250,118 @@ impl WadlockApp {
             util::relative_time(profile.last_played),
             played
         );
-        ui.painter().text(
-            pos2(text_x, banner_rect.max.y - 40.0),
-            Align2::LEFT_TOP,
-            util::truncate_chars(&meta, ((text_w / 6.6).floor() as usize).max(10)),
-            theme::body(13.5),
-            alpha(TEXT, 220),
-        );
 
         let mut play_clicked = false;
-        {
+        if dedicated {
+            // Dedicated hero layout: left logo panel + right panorama/info
+            // column (matches the selected logo-panorama palette mockup).
+            let info_x = banner_rect.min.x + avail * 0.395;
+            let info_w = (banner_rect.max.x - 24.0 - info_x).max(150.0);
+            let compact = height < 268.0;
+            let title_size = if compact { 31.0 } else { 42.0 };
+            let body_size = if compact { 12.0 } else { 13.0 };
+            let mut y = banner_rect.min.y + if compact { 46.0 } else { 68.0 };
+
+            let title_chars = ((info_w / (title_size * 0.46)).floor() as usize).max(8);
+            ui.painter().text(
+                pos2(info_x, y),
+                Align2::LEFT_TOP,
+                util::truncate_chars(&profile.title, title_chars),
+                theme::display_bold(title_size),
+                TEXT,
+            );
+            y += title_size * 1.02 + if compact { 3.0 } else { 5.0 };
+
+            let meta_chars = ((info_w / 6.5).floor() as usize).max(10);
+            ui.painter().text(
+                pos2(info_x, y),
+                Align2::LEFT_TOP,
+                util::truncate_chars(&meta, meta_chars),
+                theme::body(body_size),
+                alpha(TEXT, 215),
+            );
+            y += if compact { 19.0 } else { 24.0 };
+
+            let desc = profile.description.trim();
+            if !desc.is_empty() {
+                let desc_chars = ((info_w / 6.6).floor() as usize).max(10);
+                ui.painter().text(
+                    pos2(info_x, y),
+                    Align2::LEFT_TOP,
+                    util::truncate_chars(desc, desc_chars),
+                    theme::body(if compact { 12.5 } else { 13.5 }),
+                    alpha(TEXT, 185),
+                );
+                y += if compact { 21.0 } else { 28.0 };
+            }
+
+            let play_w = 166.0;
+            let play_y = (y + if compact { 8.0 } else { 14.0 })
+                .min(banner_rect.max.y - 18.0 - 46.0)
+                .max(y + 4.0);
+            let play_rect = egui::Rect::from_min_size(pos2(info_x, play_y), vec2(play_w, 46.0));
+            let mut play_ui = ui.new_child(
+                UiBuilder::new()
+                    .id_salt("hero-play")
+                    .max_rect(play_rect)
+                    .layout(Layout::left_to_right(Align::Center)),
+            );
+            play_ui.set_clip_rect(banner_rect);
+            let label = if running { "Running" } else { "Play" };
+            let icon = if running { Icon::Check } else { Icon::Play };
+            if play_ui
+                .add_enabled(
+                    !running,
+                    Btn::primary(label).icon(icon).large().width(play_w),
+                )
+                .clicked()
+            {
+                play_clicked = true;
+            }
+        } else {
+            // Legacy fallback for profiles whose auto hero PNG is not ready
+            // yet: the original 8:5 banner crop with icon tile + bottom strip.
+            let icon_tex = self.images.icon(&ctx, profile.icon.as_deref(), &profile.id);
+            let icon_rect = egui::Rect::from_min_size(
+                pos2(banner_rect.min.x + 20.0, banner_rect.max.y - 88.0),
+                Vec2::splat(68.0),
+            );
+            paint_cover(ui, icon_rect, &icon_tex, 15);
+            ui.painter().rect_stroke(
+                icon_rect,
+                CornerRadius::same(15),
+                Stroke::new(1.2, alpha(TEXT, 85)),
+                StrokeKind::Inside,
+            );
+
+            let play_w = 166.0;
+            let play_rect = egui::Rect::from_min_size(
+                pos2(
+                    banner_rect.max.x - 20.0 - play_w,
+                    banner_rect.max.y - 20.0 - 46.0,
+                ),
+                vec2(play_w, 46.0),
+            );
+            let text_x = icon_rect.max.x + 16.0;
+            let text_w = (play_rect.min.x - 16.0 - text_x).max(150.0);
+
+            let title =
+                util::truncate_chars(&profile.title, ((text_w / 17.5).floor() as usize).max(8));
+            ui.painter().text(
+                pos2(text_x, banner_rect.max.y - 86.0),
+                Align2::LEFT_TOP,
+                title,
+                theme::display_bold(38.0),
+                TEXT,
+            );
+            ui.painter().text(
+                pos2(text_x, banner_rect.max.y - 40.0),
+                Align2::LEFT_TOP,
+                util::truncate_chars(&meta, ((text_w / 6.6).floor() as usize).max(10)),
+                theme::body(13.5),
+                alpha(TEXT, 220),
+            );
+
             let mut play_ui = ui.new_child(
                 UiBuilder::new()
                     .id_salt("hero-play")

@@ -3111,6 +3111,7 @@ impl WadlockApp {
         };
         match library::apply_prepared_custom_art(
             &mut self.state,
+            &self.paths,
             profile_id,
             banner_path,
             icon_path,

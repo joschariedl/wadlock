@@ -6,7 +6,7 @@
 //! banner and a square launcher icon. Missing art gets a deterministic,
 //! generated fallback instead of a network request.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -29,7 +29,11 @@ pub const BANNER_H: u32 = 800;
 const ICON_SIZE: u32 = 512;
 /// Bump when rendered banner/icon output changes so existing profiles are
 /// refreshed once on the next app start.
-pub const ARTWORK_VERSION: u32 = 2;
+pub const ARTWORK_VERSION: u32 = 3;
+/// Dedicated wide profile hero artwork dimensions (matches the ~3.72:1
+/// hero viewport at the default window width).
+pub const HERO_W: u32 = 1440;
+pub const HERO_H: u32 = 387;
 const MAX_BANNER_CHOICES: usize = 24;
 const MAX_CHOICES_PER_SOURCE: usize = 12;
 const MAX_MOD_BANNER_CHOICES: usize = 18;
@@ -43,6 +47,11 @@ const HIGHLIGHT: Rgba<u8> = Rgba([168, 248, 255, 255]);
 pub struct ArtworkPaths {
     pub banner: PathBuf,
     pub icon: PathBuf,
+}
+
+/// Deterministic path of a profile's dedicated wide hero artwork.
+pub fn profile_hero_path(paths: &AppPaths, id: &str) -> PathBuf {
+    paths.artwork_dir.join(format!("profile-{id}-hero.png"))
 }
 
 pub fn auto_art_for_iwad(paths: &AppPaths, id: &str, iwad_path: &Path) -> Result<ArtworkPaths> {
@@ -523,6 +532,62 @@ pub fn auto_art_for_profile(
         .join(format!("profile-{id}-icon-auto.png"));
     write_png(&icon_path, &icon_image)?;
 
+    // Dedicated hero composite: dominant-colour spectrum background, the
+    // extracted mod/game logo on a palette-lit left panel, and the best title
+    // art as a panorama on the right (the old 8:5 banner crop is avoided).
+    let panorama_candidate = mod_candidates
+        .iter()
+        .find(|c| c.category == BannerCategory::Title)
+        .or_else(|| {
+            iwad_candidates
+                .iter()
+                .find(|c| c.category == BannerCategory::Title)
+        })
+        .or_else(|| {
+            chosen.and_then(|choice| {
+                mod_candidates
+                    .iter()
+                    .chain(iwad_candidates.iter())
+                    .find(|c| c.id == choice.id && c.category != BannerCategory::Logo)
+            })
+        })
+        .or_else(|| mod_candidates.first())
+        .or_else(|| iwad_candidates.first());
+    let logo_candidate = mod_candidates
+        .iter()
+        .find(|c| c.category == BannerCategory::Logo)
+        .or_else(|| {
+            iwad_candidates
+                .iter()
+                .find(|c| c.category == BannerCategory::Logo)
+        });
+    let selected_candidate = chosen.and_then(|choice| {
+        mod_candidates
+            .iter()
+            .chain(iwad_candidates.iter())
+            .find(|c| c.id == choice.id)
+    });
+    let palette_source = selected_candidate
+        .filter(|c| c.category != BannerCategory::Logo)
+        .map(|c| &c.image)
+        .or_else(|| panorama_candidate.map(|c| &c.image))
+        .or_else(|| logo_candidate.map(|c| &c.image))
+        .unwrap_or(&icon_image);
+    let placeholder_panorama = panorama_candidate
+        .is_none()
+        .then(|| placeholder_banner(&seed));
+    let panorama = panorama_candidate
+        .map(|c| &c.image)
+        .or(placeholder_panorama.as_ref())
+        .expect("placeholder panorama exists when no candidate was found");
+    let hero = render_hero_composite(
+        panorama,
+        logo_candidate.map(|c| &c.image),
+        &icon_image,
+        palette_source,
+    );
+    write_png(&profile_hero_path(paths, id), &hero)?;
+
     Ok(ProfileArtwork {
         banner: banner_path,
         icon: icon_path,
@@ -581,6 +646,431 @@ fn write_png(path: &Path, image: &RgbaImage) -> Result<()> {
         return Ok(());
     }
     atomic_write(path, &bytes)
+}
+
+/// Re-render a profile's dedicated hero after custom artwork is applied: the
+/// custom banner becomes the panorama and palette source, while the current
+/// profile icon (custom or auto) provides the left-panel emblem.
+pub fn refresh_custom_profile_hero(
+    paths: &AppPaths,
+    profile_id: &str,
+    banner: &Path,
+    icon: Option<&Path>,
+) -> Result<()> {
+    let panorama = load_image(banner)
+        .with_context(|| format!("Cannot read profile banner {}", banner.display()))?;
+    let icon_image = icon
+        .and_then(|path| load_image(path).ok())
+        .unwrap_or_else(|| placeholder_icon(&format!("{profile_id}:hero")));
+    let hero = render_hero_composite(&panorama, None, &icon_image, &panorama);
+    write_png(&profile_hero_path(paths, profile_id), &hero)
+}
+
+fn mix_rgb(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    [
+        (a[0] as f32 + (b[0] as f32 - a[0] as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        (a[1] as f32 + (b[1] as f32 - a[1] as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        (a[2] as f32 + (b[2] as f32 - a[2] as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+    ]
+}
+
+fn scale_rgb(color: [u8; 3], factor: f32) -> [u8; 3] {
+    [
+        (color[0] as f32 * factor).round().clamp(0.0, 255.0) as u8,
+        (color[1] as f32 * factor).round().clamp(0.0, 255.0) as u8,
+        (color[2] as f32 * factor).round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+fn rgb_luminance(color: [u8; 3]) -> f32 {
+    0.2126 * color[0] as f32 + 0.7152 * color[1] as f32 + 0.0722 * color[2] as f32
+}
+
+fn rgb_warmth(color: [u8; 3]) -> f32 {
+    (color[0] as f32 - color[2] as f32) + 0.35 * (color[0] as f32 - color[1] as f32)
+}
+
+fn blend_rgb_over(dst: &mut Rgba<u8>, color: [u8; 3], alpha: f32) {
+    let alpha = alpha.clamp(0.0, 1.0);
+    if alpha <= 0.0 {
+        return;
+    }
+    for i in 0..3 {
+        dst.0[i] = (dst.0[i] as f32 * (1.0 - alpha) + color[i] as f32 * alpha)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+    }
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Extract up to five visually distinct dominant colours from an artwork
+/// image (weighted greedy selection over a coarse RGB histogram).
+fn extract_dominant_palette(image: &RgbaImage) -> Vec<[u8; 3]> {
+    let small = imageops::resize(image, 96, 54, imageops::FilterType::Triangle);
+    let total_pixels = (small.width() * small.height()).max(1) as u64;
+    let mut buckets: BTreeMap<u32, (u64, u64, u64, u64)> = BTreeMap::new();
+    for pixel in small.pixels() {
+        let [r, g, b, a] = pixel.0;
+        if a < 32 {
+            continue;
+        }
+        let key = ((r >> 4) as u32) << 8 | ((g >> 4) as u32) << 4 | (b >> 4) as u32;
+        let entry = buckets.entry(key).or_insert((0, 0, 0, 0));
+        entry.0 += u64::from(r);
+        entry.1 += u64::from(g);
+        entry.2 += u64::from(b);
+        entry.3 += 1;
+    }
+    let mut candidates: Vec<(u64, [u8; 3])> = buckets
+        .values()
+        .filter(|(_, _, _, count)| *count >= 4 && count * 500 >= total_pixels)
+        .map(|(sr, sg, sb, count)| {
+            (
+                *count,
+                [
+                    (*sr as f32 / *count as f32).round() as u8,
+                    (*sg as f32 / *count as f32).round() as u8,
+                    (*sb as f32 / *count as f32).round() as u8,
+                ],
+            )
+        })
+        .collect();
+    if candidates.is_empty() {
+        let fallback =
+            buckets
+                .values()
+                .max_by_key(|(_, _, _, count)| *count)
+                .map(|(sr, sg, sb, count)| {
+                    [
+                        (*sr as f32 / *count as f32).round() as u8,
+                        (*sg as f32 / *count as f32).round() as u8,
+                        (*sb as f32 / *count as f32).round() as u8,
+                    ]
+                });
+        return fallback.into_iter().collect();
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut chosen = vec![candidates.remove(0)];
+    while chosen.len() < 5 && !candidates.is_empty() {
+        let mut best_index = 0usize;
+        let mut best_score = -1.0f32;
+        for (index, (count, rgb)) in candidates.iter().enumerate() {
+            let min_dist = chosen
+                .iter()
+                .map(|(_, other)| {
+                    let dr = rgb[0] as f32 - other[0] as f32;
+                    let dg = rgb[1] as f32 - other[1] as f32;
+                    let db = rgb[2] as f32 - other[2] as f32;
+                    dr * dr + dg * dg + db * db
+                })
+                .fold(f32::INFINITY, f32::min);
+            let score = *count as f32 * min_dist.max(1.0).powf(0.65);
+            if score > best_score {
+                best_score = score;
+                best_index = index;
+            }
+        }
+        chosen.push(candidates.remove(best_index));
+    }
+    chosen.into_iter().map(|(_, rgb)| rgb).collect()
+}
+
+#[derive(Clone, Copy)]
+struct HeroPalette {
+    dark: [u8; 3],
+    deep: [u8; 3],
+    warm: [u8; 3],
+    mid: [u8; 3],
+    light: [u8; 3],
+}
+
+fn hero_palette(image: &RgbaImage) -> HeroPalette {
+    let mut colors = extract_dominant_palette(image);
+    if colors.is_empty() {
+        colors.push([150, 105, 65]);
+    }
+    colors.sort_by(|a, b| {
+        rgb_luminance(*a)
+            .partial_cmp(&rgb_luminance(*b))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let raw_dark = colors[0];
+    let light = *colors.last().unwrap_or(&[168, 248, 255]);
+    let deep = [6, 27, 36];
+    let dark = mix_rgb(raw_dark, deep, 0.62);
+    let warm = colors
+        .iter()
+        .copied()
+        .filter(|color| rgb_luminance(*color) > 35.0)
+        .max_by(|a, b| {
+            rgb_warmth(*a)
+                .partial_cmp(&rgb_warmth(*b))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .unwrap_or_else(|| mix_rgb(raw_dark, [196, 116, 64], 0.65));
+    let mid = colors.get(colors.len() / 2).copied().unwrap_or(warm);
+    HeroPalette {
+        dark,
+        deep,
+        warm,
+        mid,
+        light,
+    }
+}
+
+fn gradient_at(stops: &[(f32, [u8; 3])], t: f32) -> [u8; 3] {
+    let t = t.clamp(0.0, 1.0);
+    let mut previous = stops[0];
+    if t <= previous.0 {
+        return previous.1;
+    }
+    for &(pos, color) in &stops[1..] {
+        if t <= pos {
+            let span = (pos - previous.0).max(1e-5);
+            return mix_rgb(previous.1, color, (t - previous.0) / span);
+        }
+        previous = (pos, color);
+    }
+    stops.last().map(|stop| stop.1).unwrap_or([0, 0, 0])
+}
+
+fn flatten_panorama(image: &RgbaImage) -> RgbaImage {
+    if !has_alpha(image) {
+        return image.clone();
+    }
+    let mut canvas = RgbaImage::from_pixel(image.width(), image.height(), Rgba([6, 11, 15, 255]));
+    imageops::overlay(&mut canvas, image, 0, 0);
+    canvas
+}
+
+fn apply_rounded_mask(image: &mut RgbaImage, radius: u32) {
+    let w = image.width() as i32;
+    let h = image.height() as i32;
+    let r = radius as i32;
+    if r <= 0 || w <= 0 || h <= 0 {
+        return;
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let dx = if x < r {
+                r - x
+            } else if x >= w - r {
+                x - (w - r - 1)
+            } else {
+                0
+            };
+            let dy = if y < r {
+                r - y
+            } else if y >= h - r {
+                y - (h - r - 1)
+            } else {
+                0
+            };
+            if dx * dx + dy * dy > r * r {
+                image.get_pixel_mut(x as u32, y as u32).0[3] = 0;
+            }
+        }
+    }
+}
+
+/// Compose the dedicated profile hero: dominant-colour spectrum base, the
+/// logo/icon on a palette-lit left panel fading into a darkened panorama, plus
+/// a compact palette strip in the lower-right corner.
+fn render_hero_composite(
+    panorama: &RgbaImage,
+    logo: Option<&RgbaImage>,
+    icon_fallback: &RgbaImage,
+    palette_source: &RgbaImage,
+) -> RgbaImage {
+    let pal = hero_palette(palette_source);
+    let w = HERO_W;
+    let h = HERO_H;
+    let flattened = flatten_panorama(panorama);
+    let pano = cover_crop(&flattened, w, h);
+    let mut canvas = RgbaImage::new(w, h);
+
+    // Dominant-colour spectrum gradient (echoes the spectrum-band concept),
+    // blended with the darkened panorama on the right.
+    let stops = [
+        (0.0f32, mix_rgb(pal.dark, pal.warm, 0.35)),
+        (0.32, mix_rgb(pal.warm, pal.mid, 0.20)),
+        (0.62, mix_rgb(pal.deep, pal.mid, 0.38)),
+        (1.0, mix_rgb(pal.dark, pal.deep, 0.80)),
+    ];
+    let shade_color = mix_rgb([7, 18, 22], pal.dark, 0.35);
+    for y in 0..h {
+        let fy = y as f32 / (h - 1).max(1) as f32;
+        let bottom = {
+            let t = ((fy - 0.56) / 0.44).clamp(0.0, 1.0);
+            t * t * 0.56
+        };
+        let top = {
+            let t = ((0.16 - fy) / 0.16).clamp(0.0, 1.0);
+            t * t * 0.22
+        };
+        for x in 0..w {
+            let fx = x as f32 / (w - 1).max(1) as f32;
+            let base = gradient_at(&stops, fx);
+            let pixel = pano.get_pixel(x, y).0;
+            let pano_dark = [
+                pixel[0] as f32 * 0.62,
+                pixel[1] as f32 * 0.62,
+                pixel[2] as f32 * 0.62,
+            ];
+            let visibility = smoothstep(0.24, 0.42, fx) * 0.90;
+            let mut color = [
+                (base[0] as f32 + (pano_dark[0] - base[0] as f32) * visibility)
+                    .round()
+                    .clamp(0.0, 255.0) as u8,
+                (base[1] as f32 + (pano_dark[1] - base[1] as f32) * visibility)
+                    .round()
+                    .clamp(0.0, 255.0) as u8,
+                (base[2] as f32 + (pano_dark[2] - base[2] as f32) * visibility)
+                    .round()
+                    .clamp(0.0, 255.0) as u8,
+            ];
+            let wash = 0.10 + 0.06 * (1.0 - fy);
+            color = mix_rgb(color, base, wash);
+            let shade = if fx <= 0.27 {
+                0.92
+            } else if fx <= 0.65 {
+                let t = (fx - 0.27) / 0.38;
+                0.92 + (0.28 - 0.92) * t
+            } else {
+                0.28 + (0.38 - 0.28) * ((fx - 0.65) / 0.35)
+            };
+            color = mix_rgb(color, shade_color, shade);
+            // Subtle teal radial glow in the lower-right corner echoes the
+            // palette spectrum concept and frames the palette strip.
+            let teal_x = (fx - 0.90) / 0.55;
+            let teal_y = (fy - 0.82) / 0.75;
+            let teal_d = (teal_x * teal_x + teal_y * teal_y).sqrt().clamp(0.0, 1.0);
+            let teal_glow = (1.0 - teal_d).powi(2) * 0.30;
+            color = mix_rgb(color, mix_rgb(pal.deep, [10, 95, 118], 0.30), teal_glow);
+            let factor = (1.0 - bottom - top).clamp(0.0, 1.0);
+            color = scale_rgb(color, factor);
+            if y % 4 == 0 {
+                color = scale_rgb(color, 0.985);
+            }
+            canvas.put_pixel(x, y, Rgba([color[0], color[1], color[2], 255]));
+        }
+    }
+
+    // Left logo panel with palette radial glow and a soft fade into the pano.
+    let panel_w = (w as f32 * 0.365) as u32;
+    let fade_start = (w as f32 * 0.260) as u32;
+    let fade_end = (w as f32 * 0.372) as u32;
+    let mut panel = RgbaImage::new(fade_end.max(1), h);
+    let cx = panel_w as f32 * 0.50;
+    let cy = h as f32 * 0.52;
+    let outer = mix_rgb(pal.dark, pal.deep, 0.58);
+    let inner = mix_rgb(pal.warm, pal.light, 0.38);
+    for y in 0..h {
+        let fy = y as f32 / h.max(1) as f32;
+        for x in 0..fade_end {
+            let fx = x as f32 / panel_w.max(1) as f32;
+            let dx = (x as f32 - cx) / (panel_w as f32 * 0.55);
+            let dy = (y as f32 - cy) / (h as f32 * 0.72);
+            let d = (dx * dx + dy * dy).sqrt().clamp(0.0, 1.4);
+            let glow = (1.0 - d).max(0.0).powf(2.0);
+            let mut color = mix_rgb(outer, inner, glow * 0.68);
+            let wash = (1.0 - fx).max(0.0) * (1.0 - fy).max(0.0) * 0.20;
+            color = mix_rgb(color, pal.warm, wash);
+            if y % 4 == 0 {
+                color = scale_rgb(color, 0.985);
+            }
+            panel.put_pixel(x, y, Rgba([color[0], color[1], color[2], 255]));
+        }
+    }
+    let ring_a = mix_rgb(pal.light, [168, 248, 255], 0.45);
+    draw_circle_outline(
+        &mut panel,
+        cx as i32,
+        cy as i32,
+        (h as f32 * 0.44) as i32,
+        3,
+        Rgba([ring_a[0], ring_a[1], ring_a[2], 48]),
+    );
+    draw_circle_outline(
+        &mut panel,
+        cx as i32,
+        cy as i32,
+        (h as f32 * 0.34) as i32,
+        2,
+        Rgba([ring_a[0], ring_a[1], ring_a[2], 30]),
+    );
+    let logo_fg = match logo {
+        Some(image) => fit_into(
+            image,
+            (panel_w as f32 * 0.64) as u32,
+            (h as f32 * 0.68) as u32,
+            2.8,
+        ),
+        None => {
+            let box_side = (h as f32 * 0.66) as u32;
+            let mut icon = fit_into(icon_fallback, box_side, box_side, 1.0);
+            let radius = (icon.width() as f32 * 0.14) as u32;
+            apply_rounded_mask(&mut icon, radius);
+            icon
+        }
+    };
+    let logo_x = cx - logo_fg.width() as f32 / 2.0;
+    let logo_y = cy - logo_fg.height() as f32 / 2.0;
+    imageops::overlay(
+        &mut panel,
+        &logo_fg,
+        logo_x.round() as i64,
+        logo_y.round() as i64,
+    );
+    for y in 0..h {
+        for x in 0..fade_end.min(w) {
+            let pixel = *panel.get_pixel(x, y);
+            let mut alpha = pixel.0[3] as f32 / 255.0;
+            if x >= fade_start && x < fade_end {
+                alpha *= (fade_end - 1 - x) as f32 / (fade_end - fade_start) as f32;
+            }
+            if alpha > 0.0 {
+                blend_rgb_over(
+                    canvas.get_pixel_mut(x, y),
+                    [pixel.0[0], pixel.0[1], pixel.0[2]],
+                    alpha,
+                );
+            }
+        }
+    }
+
+    // Compact palette strip in the lower-right corner.
+    let strip = [
+        pal.light,
+        pal.warm,
+        pal.mid,
+        mix_rgb(pal.dark, pal.warm, 0.45),
+        [46, 237, 252],
+    ];
+    let bar_w = 32i32;
+    let bar_h = 8i32;
+    let gap = 8i32;
+    let total = bar_w * strip.len() as i32 + gap * (strip.len() as i32 - 1);
+    let strip_x = w as i32 - 24 - total;
+    let strip_y = h as i32 - 24 - bar_h;
+    for (index, color) in strip.iter().enumerate() {
+        let x = strip_x + index as i32 * (bar_w + gap);
+        let rgba = Rgba([color[0], color[1], color[2], 255]);
+        fill_rounded_rect(&mut canvas, x, strip_y, bar_w, bar_h, 4, rgba, rgba, 1);
+    }
+
+    canvas
 }
 
 fn extract_titlepic(source: &Path, palette_path: &Path) -> Option<RgbaImage> {
@@ -1395,6 +1885,151 @@ mod tests {
             rendered.get_pixel(BANNER_W / 2, BANNER_H / 2).0,
             [200, 10, 20, 255]
         );
+    }
+
+    #[test]
+    fn hero_palette_extracts_distinct_dominant_colours() {
+        let image = RgbaImage::from_fn(120, 80, |_x, y| {
+            if y < 27 {
+                Rgba([220, 80, 30, 255]) // warm orange
+            } else if y < 54 {
+                Rgba([20, 80, 120, 255]) // blue/teal
+            } else {
+                Rgba([12, 10, 10, 255]) // dark
+            }
+        });
+        let palette = extract_dominant_palette(&image);
+        assert!(palette.len() >= 3, "palette: {palette:?}");
+        assert!(palette.iter().any(|c| c[0] > 170 && c[1] < 130));
+        assert!(palette.iter().any(|c| c[2] > 80));
+        let hero_palette = hero_palette(&image);
+        assert!(hero_palette.warm[0] > hero_palette.warm[2]);
+        // Luminance roles stay ordered.
+        assert!(rgb_luminance(hero_palette.dark) <= rgb_luminance(hero_palette.mid));
+        assert!(rgb_luminance(hero_palette.mid) <= rgb_luminance(hero_palette.light));
+    }
+
+    #[test]
+    fn auto_art_generates_dedicated_palette_hero_with_logo_and_panorama() {
+        use std::io::Write;
+
+        fn png_bytes(image: &RgbaImage) -> Vec<u8> {
+            let mut png = Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(image.clone())
+                .write_to(&mut png, ImageFormat::Png)
+                .unwrap();
+            png.into_inner()
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let zip_path = dir.path().join("hero-mod.pk3");
+        let title = RgbaImage::from_pixel(160, 100, Rgba([190, 70, 30, 255]));
+        let inter = RgbaImage::from_pixel(160, 100, Rgba([40, 100, 180, 255]));
+        let logo = RgbaImage::from_fn(64, 48, |x, y| {
+            if x > 8 && x < 56 && y > 8 && y < 40 {
+                Rgba([255, 240, 200, 255])
+            } else {
+                Rgba([0, 0, 0, 0])
+            }
+        });
+        let file = std::fs::File::create(&zip_path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, image) in [
+            ("Graphics/TITLEPIC.png", &title),
+            ("Graphics/INTERPIC.png", &inter),
+            ("Graphics/M_DOOM.png", &logo),
+        ] {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(&png_bytes(image)).unwrap();
+        }
+        writer.finish().unwrap();
+
+        let data_root = dir.path().join("data");
+        let paths = AppPaths::with_root(&data_root);
+        paths.ensure().unwrap();
+        let mods = [ArtSource {
+            name: "Hero Mod".into(),
+            path: zip_path.clone(),
+        }];
+        // Select the intermission banner: the hero panorama still uses the
+        // title art, while the palette is sampled from the selected inter art.
+        let inter_id = candidate_id(&png_bytes(&inter));
+        let art = auto_art_for_profile(&paths, "hero", None, &mods, Some(&inter_id)).unwrap();
+        assert_eq!(art.selected_banner.as_deref(), Some(inter_id.as_str()));
+        assert!(art.banner.is_file());
+        assert!(art.icon.is_file());
+        let hero_path = profile_hero_path(&paths, "hero");
+        assert!(hero_path.is_file(), "hero PNG should be generated");
+        let hero = image::open(&hero_path).unwrap().to_rgba8();
+        assert_eq!((hero.width(), hero.height()), (HERO_W, HERO_H));
+        // The image is not a flat placeholder: the left logo panel and right
+        // panorama differ materially, and a palette strip sits lower-right.
+        let left = hero.get_pixel(40, HERO_H / 2).0;
+        let right = hero.get_pixel(HERO_W - 80, HERO_H / 2).0;
+        assert_ne!((left[0], left[1], left[2]), (right[0], right[1], right[2]));
+        let swatch = hero.get_pixel(HERO_W - 24 - 8, HERO_H - 24 - 4).0;
+        assert!(swatch[3] == 255);
+    }
+
+    #[test]
+    fn auto_art_hero_falls_back_to_icon_when_no_logo_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip_path = dir.path().join("title-only.pk3");
+        let title = RgbaImage::from_pixel(160, 100, Rgba([80, 140, 60, 255]));
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(title.clone())
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        let file = std::fs::File::create(&zip_path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        writer
+            .start_file(
+                "TITLEPIC.png",
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Stored),
+            )
+            .unwrap();
+        std::io::Write::write_all(&mut writer, png.get_ref()).unwrap();
+        writer.finish().unwrap();
+        let paths = AppPaths::with_root(&dir.path().join("data"));
+        paths.ensure().unwrap();
+        let art = auto_art_for_profile(
+            &paths,
+            "nologo",
+            None,
+            &[ArtSource {
+                name: "Title Only".into(),
+                path: zip_path,
+            }],
+            None,
+        )
+        .unwrap();
+        assert!(art.icon.is_file());
+        let hero_path = profile_hero_path(&paths, "nologo");
+        let hero = image::open(&hero_path).unwrap();
+        assert_eq!((hero.width(), hero.height()), (HERO_W, HERO_H));
+    }
+
+    #[test]
+    fn refresh_custom_profile_hero_uses_custom_banner() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(&dir.path().join("data"));
+        paths.ensure().unwrap();
+        let banner_path = paths.artwork_dir.join("profile-custom-banner-custom.png");
+        let banner = RgbaImage::from_fn(160, 100, |x, _| {
+            if x < 80 {
+                Rgba([220, 120, 40, 255])
+            } else {
+                Rgba([30, 80, 130, 255])
+            }
+        });
+        write_png(&banner_path, &banner).unwrap();
+        refresh_custom_profile_hero(&paths, "custom", &banner_path, None).unwrap();
+        let hero_path = profile_hero_path(&paths, "custom");
+        let hero = image::open(&hero_path).unwrap();
+        assert_eq!((hero.width(), hero.height()), (HERO_W, HERO_H));
     }
 
     #[test]

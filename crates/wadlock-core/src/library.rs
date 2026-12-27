@@ -950,18 +950,31 @@ pub fn ensure_profile_banner_choices(
         iwad.as_ref(),
         paths,
     )?;
-    let profile = state.profile_mut(profile_id).context("Profile not found")?;
-    profile.banner_choices = art.choices;
-    profile.selected_banner = art.selected_banner;
-    if profile.banner.as_ref().is_none_or(|path| !path.is_file()) {
-        profile.banner = Some(art.banner);
+    let (custom_banner, custom_icon) = {
+        let profile = state.profile_mut(profile_id).context("Profile not found")?;
+        profile.banner_choices = art.choices;
+        profile.selected_banner = art.selected_banner;
+        if profile.banner.as_ref().is_none_or(|path| !path.is_file()) {
+            profile.banner = Some(art.banner);
+        }
+        if profile.icon.as_ref().is_none_or(|path| !path.is_file()) {
+            profile.icon = Some(art.icon);
+        }
+        profile.banner_choices_scanned = true;
+        profile.artwork_version = ARTWORK_VERSION;
+        profile.touch();
+        (profile.banner.clone(), profile.icon.clone())
+    };
+    if let Some(banner) = custom_banner
+        && let Err(err) = crate::artwork::refresh_custom_profile_hero(
+            paths,
+            profile_id,
+            &banner,
+            custom_icon.as_deref(),
+        )
+    {
+        warn!("Could not render custom hero artwork for '{profile_id}': {err:#}");
     }
-    if profile.icon.as_ref().is_none_or(|path| !path.is_file()) {
-        profile.icon = Some(art.icon);
-    }
-    profile.banner_choices_scanned = true;
-    profile.artwork_version = ARTWORK_VERSION;
-    profile.touch();
     Ok(())
 }
 
@@ -1411,21 +1424,35 @@ pub fn prepare_custom_art(
 /// Apply files already written by [`prepare_custom_art`].
 pub fn apply_prepared_custom_art(
     state: &mut AppState,
+    paths: &AppPaths,
     profile_id: &str,
     banner: Option<PathBuf>,
     icon: Option<PathBuf>,
 ) -> Result<()> {
-    let profile = state.profile_mut(profile_id).context("Profile not found")?;
-    if let Some(dest) = banner {
-        profile.banner = Some(dest);
-        profile.selected_banner = None;
+    let (hero_banner, hero_icon) = {
+        let profile = state.profile_mut(profile_id).context("Profile not found")?;
+        if let Some(dest) = banner {
+            profile.banner = Some(dest);
+            profile.selected_banner = None;
+        }
+        if let Some(dest) = icon {
+            profile.icon = Some(dest);
+        }
+        profile.artwork_auto = false;
+        profile.artwork_version = ARTWORK_VERSION;
+        profile.touch();
+        (profile.banner.clone(), profile.icon.clone())
+    };
+    if let Some(banner) = hero_banner
+        && let Err(err) = crate::artwork::refresh_custom_profile_hero(
+            paths,
+            profile_id,
+            &banner,
+            hero_icon.as_deref(),
+        )
+    {
+        warn!("Could not render custom hero artwork for '{profile_id}': {err:#}");
     }
-    if let Some(dest) = icon {
-        profile.icon = Some(dest);
-    }
-    profile.artwork_auto = false;
-    profile.artwork_version = ARTWORK_VERSION;
-    profile.touch();
     Ok(())
 }
 
@@ -1439,7 +1466,7 @@ pub fn apply_custom_art(
     icon_src: Option<&Path>,
 ) -> Result<()> {
     let (banner, icon) = prepare_custom_art(paths, profile_id, banner_src, icon_src)?;
-    apply_prepared_custom_art(state, profile_id, banner, icon)
+    apply_prepared_custom_art(state, paths, profile_id, banner, icon)
 }
 
 /// Parse comma/newline separated editable tags: trimmed, case-insensitively

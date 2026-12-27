@@ -55,6 +55,8 @@ enum CacheKey {
     BackgroundBanner(PathBuf),
     /// Blurred, darkened colour banner for the Library hero album backdrop.
     AlbumBackdrop(PathBuf),
+    /// Dedicated composed wide profile hero artwork.
+    Hero(PathBuf),
     Icon(PathBuf),
 }
 
@@ -65,6 +67,7 @@ impl CacheKey {
             | Self::BannerThumb(path)
             | Self::BackgroundBanner(path)
             | Self::AlbumBackdrop(path)
+            | Self::Hero(path)
             | Self::Icon(path) => path,
         }
     }
@@ -123,6 +126,7 @@ pub struct ImageCache {
     last_banners: HashMap<String, TextureHandle>,
     last_album_backdrops: HashMap<String, TextureHandle>,
     last_backgrounds: HashMap<String, TextureHandle>,
+    last_heroes: HashMap<String, TextureHandle>,
     last_icons: HashMap<String, TextureHandle>,
     worker: Option<Sender<ImageJob>>,
     done: Receiver<DecodedImage>,
@@ -166,6 +170,7 @@ impl ImageCache {
             last_banners: HashMap::new(),
             last_album_backdrops: HashMap::new(),
             last_backgrounds: HashMap::new(),
+            last_heroes: HashMap::new(),
             last_icons: HashMap::new(),
             worker,
             done: done_rx,
@@ -311,6 +316,33 @@ impl ImageCache {
         handle
     }
 
+    /// Dedicated composed profile hero texture (spectrum backdrop + logo
+    /// panel + panorama + palette strip). Missing files fall back to the
+    /// banner placeholder; previous textures stay visible while a rewritten
+    /// hero PNG decodes in the background.
+    pub fn hero(&mut self, ctx: &egui::Context, path: Option<&Path>, seed: &str) -> TextureHandle {
+        if let Some(path) = path {
+            if let Some(handle) = self.load_texture(
+                ctx,
+                CacheKey::Hero(path.to_path_buf()),
+                path,
+                BANNER_MAX_W,
+                "hero",
+                |rgba| rgba,
+            ) {
+                self.last_heroes.insert(seed.to_owned(), handle.clone());
+                return handle;
+            }
+            let key = CacheKey::Hero(path.to_path_buf());
+            if self.pending.contains(&key)
+                && let Some(handle) = self.last_heroes.get(seed)
+            {
+                return handle.clone();
+            }
+        }
+        self.placeholder(ctx, seed, true)
+    }
+
     pub fn icon(&mut self, ctx: &egui::Context, path: Option<&Path>, seed: &str) -> TextureHandle {
         if let Some(path) = path {
             if let Some(handle) = self.load_file(ctx, path, false, 0) {
@@ -369,6 +401,7 @@ impl ImageCache {
         self.last_banners.remove(profile_id);
         self.last_album_backdrops.remove(profile_id);
         self.last_backgrounds.remove(profile_id);
+        self.last_heroes.remove(profile_id);
         self.last_icons.remove(profile_id);
     }
 
@@ -889,6 +922,11 @@ mod tests {
         let choice_dir = "profile-abc-banners";
         assert!(path_matches_profile(
             Path::new("/data/artwork/profile-abc-banner-auto.png"),
+            prefix,
+            choice_dir
+        ));
+        assert!(path_matches_profile(
+            Path::new("/data/artwork/profile-abc-hero.png"),
             prefix,
             choice_dir
         ));
