@@ -109,7 +109,11 @@ impl WadlockApp {
                 "Wayland / fractional-scaling window fix",
                 &help,
                 |ui| {
-                    let resp = widgets::toggle(ui, fix_on);
+                    let resp = widgets::toggle_labeled(
+                        ui,
+                        fix_on,
+                        "Wayland / fractional-scaling window fix",
+                    );
                     if resp.clicked() {
                         new_value = !fix_on;
                     }
@@ -182,7 +186,7 @@ impl WadlockApp {
                 "Check GitHub for UZDoom updates",
                 "Opening Engine & IWADs checks GitHub for the latest UZDoom release and reuses the answer for six hours. Turn off to skip the automatic check; Check now / Retry still work.",
                 |ui| {
-                    if widgets::toggle(ui, auto_check).clicked() {
+                    if widgets::toggle_labeled(ui, auto_check, "Check GitHub for UZDoom updates").clicked() {
                         new_auto_check = !auto_check;
                     }
                     ui.label(
@@ -257,7 +261,7 @@ impl WadlockApp {
                 "Save-game snapshots",
                 "Keep up to 8 automatic ZIP snapshots per profile before loadout changes and restore replacements. Manual backups and the safety snapshot before restores still work when off.",
                 |ui| {
-                    if widgets::toggle(ui, auto_saves).clicked() {
+                    if widgets::toggle_labeled(ui, auto_saves, "Save-game snapshots").clicked() {
                         selected_auto = !auto_saves;
                     }
                     ui.label(

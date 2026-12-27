@@ -722,6 +722,7 @@ pub struct WadlockApp {
     artwork_ready_at: Option<Instant>,
     report_key_cache: HashMap<String, CachedReportKey>,
     file_checks: FileCheckCache,
+    file_watcher: crate::watcher::FileWatcher,
     ini_cache: Option<CachedIni>,
     runtime_seen: HashMap<String, Option<u64>>,
     window_focused: bool,
@@ -763,6 +764,40 @@ fn refresh_and_inspect_profile(
     (updates, checked)
 }
 
+/// Shared modal action row: primary action on the right, Cancel on the left.
+/// On the first frame the dialog opens, move keyboard focus to Cancel (or OK
+/// for an alert) so Tab/Space/Enter stay inside the modal and the dialog is
+/// immediately usable from the keyboard.
+fn modal_actions(
+    ui: &mut Ui,
+    fresh_modal: bool,
+    decision: &mut Option<bool>,
+    primary: Btn<'_>,
+    primary_value: bool,
+    show_cancel: bool,
+) {
+    ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+        let primary_response = ui.add(primary);
+        let cancel_response = show_cancel.then(|| ui.add(Btn::new("Cancel")));
+        if primary_response.clicked() {
+            *decision = Some(primary_value);
+        }
+        if let Some(cancel_response) = &cancel_response
+            && cancel_response.clicked()
+        {
+            *decision = Some(false);
+        }
+        if fresh_modal {
+            if let Some(cancel_response) = cancel_response {
+                cancel_response.request_focus();
+            } else {
+                primary_response.request_focus();
+            }
+            ui.ctx().request_repaint();
+        }
+    });
+}
+
 impl WadlockApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
@@ -801,6 +836,7 @@ impl WadlockApp {
             artwork_ready_at: None,
             report_key_cache: HashMap::new(),
             file_checks: FileCheckCache::default(),
+            file_watcher: crate::watcher::FileWatcher::new(&cc.egui_ctx),
             ini_cache: None,
             runtime_seen: HashMap::new(),
             window_focused: cc.egui_ctx.input(|i| i.focused),
@@ -822,6 +858,7 @@ impl WadlockApp {
         }
         app.sync_runtime_changes();
         app.start_engine_probe();
+        app.sync_file_watches();
         app
     }
 
@@ -1367,6 +1404,82 @@ impl WadlockApp {
 
     pub(crate) fn invalidate_file_checks(&mut self) {
         self.file_checks.clear();
+    }
+
+    /// Every file path the Mod/Map Library and profile views care about.
+    fn watchable_paths(&self) -> HashSet<PathBuf> {
+        let mut paths = HashSet::new();
+        for entry in &self.state.mod_library {
+            paths.insert(entry.path.clone());
+        }
+        for playlist in &self.state.map_playlists {
+            for entry in &playlist.entries {
+                paths.insert(entry.path.clone());
+            }
+        }
+        for profile in &self.state.profiles {
+            for entry in &profile.mods {
+                paths.insert(entry.path.clone());
+            }
+        }
+        paths
+    }
+
+    /// Keep the filesystem watcher in sync with the currently tracked paths'
+    /// parent directories. Called on startup, after library mutations and when
+    /// window focus returns (so temporarily missing folders get retried).
+    pub(crate) fn sync_file_watches(&mut self) {
+        let paths = self.watchable_paths();
+        let dirs = crate::watcher::parent_dirs(paths.iter().map(PathBuf::as_path));
+        self.file_watcher.sync(dirs);
+    }
+
+    /// Drain debounced watcher events, invalidate affected cached checks/report
+    /// keys and let the next frame repaint the badges.
+    fn poll_file_watcher(&mut self) {
+        let batch = self.file_watcher.drain();
+        if batch.paths.is_empty() && !batch.rescan {
+            return;
+        }
+        let tracked = self.watchable_paths();
+        let tracked_dirs: HashSet<PathBuf> = tracked
+            .iter()
+            .filter_map(|path| path.parent().map(Path::to_path_buf))
+            .collect();
+        let mut changed = HashSet::new();
+        let mut directory_event = false;
+        for path in batch.paths {
+            if tracked.contains(&path) {
+                changed.insert(path);
+            } else if tracked_dirs.contains(&path) {
+                directory_event = true;
+            } else if let Ok(canonical) = std::fs::canonicalize(&path)
+                && tracked.contains(&canonical)
+            {
+                changed.insert(canonical);
+            }
+        }
+        if batch.rescan || directory_event {
+            self.invalidate_file_checks();
+            self.report_key_cache.clear();
+            self.sync_file_watches();
+            return;
+        }
+        if changed.is_empty() {
+            return;
+        }
+        for path in &changed {
+            self.invalidate_file_check(path);
+        }
+        for profile in &self.state.profiles {
+            if profile
+                .mods
+                .iter()
+                .any(|entry| changed.contains(&entry.path))
+            {
+                self.report_key_cache.remove(&profile.id);
+            }
+        }
     }
 
     fn compute_report_key(state: &AppState, profile: &Profile) -> u64 {
@@ -2421,6 +2534,7 @@ impl WadlockApp {
         }
         if added > 0 || refreshed > 0 {
             self.invalidate_file_checks();
+            self.sync_file_watches();
             self.dirty();
             self.save_now();
             let mut parts = Vec::new();
@@ -2530,6 +2644,7 @@ impl WadlockApp {
         errors: Vec<String>,
     ) {
         self.invalidate_file_checks();
+        self.sync_file_watches();
         if updates.is_empty() && errors.is_empty() {
             self.toast_info("The Mod Library is already up to date.");
             return;
@@ -2601,6 +2716,7 @@ impl WadlockApp {
         match library::remove_library_mod(&mut self.state, path) {
             Ok(()) => {
                 self.invalidate_file_check(path);
+                self.sync_file_watches();
                 self.dirty();
                 self.save_now();
                 self.toast_info(format!(
@@ -2699,6 +2815,7 @@ impl WadlockApp {
         if added > 0 {
             self.report_key_cache.remove(profile_id);
             self.invalidate_file_checks();
+            self.sync_file_watches();
             self.ui.launch_preview = None;
             self.schedule_artwork_refresh(profile_id, false);
             self.dirty();
@@ -3099,6 +3216,7 @@ impl WadlockApp {
                 }
                 self.dirty();
                 self.save_now();
+                self.sync_file_watches();
                 self.schedule_artwork_refresh(&copy_id, false);
                 self.go_profile(&copy_id);
                 self.toast_success(format!(
@@ -3727,6 +3845,7 @@ impl WadlockApp {
                 self.ui.detail_tab = DetailTab::Loadout;
                 self.ui.onboarding.step = OnboardingStep::Welcome;
                 self.invalidate_report();
+                self.sync_file_watches();
                 self.view = View::Profile(id);
                 self.dirty();
                 self.save_now();
@@ -4527,6 +4646,12 @@ impl WadlockApp {
         if brand_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
+        brand_resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, "WADlock — open Library")
+        });
+        if brand_resp.has_focus() {
+            paint_focus_ring(ui.painter(), brand_rect.shrink(1.0), 10);
+        }
         let logo_size = 48.0;
         let logo_rect = egui::Rect::from_min_size(
             pos2(brand_rect.min.x, brand_rect.center().y - logo_size / 2.0),
@@ -4725,7 +4850,7 @@ impl WadlockApp {
                     let link_width = icon_size + gap + galley.size().x;
                     let (rect, link) =
                         ui.allocate_exact_size(vec2(link_width, 24.0), Sense::click());
-                    let hovered = link.hovered();
+                    let hovered = link.hovered() || link.has_focus();
                     let color = if hovered { ACCENT_HOVER } else { HIGHLIGHT };
                     let icon_rect = egui::Rect::from_center_size(
                         pos2(rect.min.x + icon_size / 2.0, rect.center().y),
@@ -4748,6 +4873,12 @@ impl WadlockApp {
                         );
                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     }
+                    if link.has_focus() {
+                        paint_focus_ring(ui.painter(), rect.shrink(1.0), 6);
+                    }
+                    link.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Link, true, "GitHub repository")
+                    });
                     let link = link.on_hover_text(format!("Open {REPO_URL}"));
                     if link.clicked() {
                         self.open_url_or_toast(REPO_URL);
@@ -4764,14 +4895,21 @@ impl WadlockApp {
             } else {
                 WARNING
             };
-            let summary = util::truncate_chars(&self.engine.summary, 24);
             let (rect, resp) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
-            let hovered = resp.hovered();
-            if hovered {
+            let focused = resp.has_focus();
+            let hovered = resp.hovered() || focused;
+            if resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             let painter = ui.painter();
+            let summary = widgets::truncate_to_width(
+                painter,
+                &self.engine.summary,
+                theme::medium(13.5),
+                (rect.width() - 36.0 - 30.0).max(40.0),
+            );
+            let summary_truncated = summary != self.engine.summary;
             let corner = CornerRadius::same(12);
             painter.rect_filled(rect, corner, if hovered { CARD_HOVER } else { CARD });
             painter.rect_stroke(
@@ -4808,6 +4946,19 @@ impl WadlockApp {
                 Icon::ArrowRight,
                 TEXT_FAINT,
             );
+            if focused {
+                paint_focus_ring(painter, rect, 12);
+            }
+            let accessible = format!("Engine: {}", self.engine.summary);
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &accessible));
+            let resp = resp.on_hover_text(if summary_truncated {
+                format!(
+                    "Engine: {}\nClick to open Engine & IWADs",
+                    self.engine.summary
+                )
+            } else {
+                "Open Engine & IWADs".to_string()
+            });
             if resp.clicked() {
                 self.go(View::Engine);
             }
@@ -4851,11 +5002,14 @@ impl WadlockApp {
                             RichText::new(body).font(theme::body(14.0)).color(TEXT_MUTED),
                         );
                         ui.add_space(16.0);
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(Btn::primary("OK").width(96.0)).clicked() {
-                                decision = Some(false);
-                            }
-                        });
+                        modal_actions(
+                            ui,
+                            fresh_modal,
+                            &mut decision,
+                            Btn::primary("OK").width(96.0),
+                            false,
+                            false,
+                        );
                     }
                     ModalState::RestoreSettings { backup, path } => {
                         let source = backup::source_label(backup.source.as_ref());
@@ -4910,20 +5064,14 @@ impl WadlockApp {
                             .wrap(),
                         );
                         ui.add_space(16.0);
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    Btn::primary("Restore Global defaults")
-                                        .icon(Icon::Restore),
-                                )
-                                .clicked()
-                            {
-                                decision = Some(true);
-                            }
-                            if ui.add(Btn::new("Cancel")).clicked() {
-                                decision = Some(false);
-                            }
-                        });
+                        modal_actions(
+                            ui,
+                            fresh_modal,
+                            &mut decision,
+                            Btn::primary("Restore Global defaults").icon(Icon::Restore),
+                            true,
+                            true,
+                        );
                     }
                     ModalState::DeleteProfile { title, .. } => {
                         ui.label(RichText::new("Delete profile?").font(theme::display(23.0)).color(TEXT));
@@ -4936,14 +5084,14 @@ impl WadlockApp {
                             .color(TEXT_MUTED),
                         );
                         ui.add_space(18.0);
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(Btn::danger_solid("Delete profile").icon(Icon::Trash)).clicked() {
-                                decision = Some(true);
-                            }
-                            if ui.add(Btn::new("Cancel")).clicked() {
-                                decision = Some(false);
-                            }
-                        });
+                        modal_actions(
+                            ui,
+                            fresh_modal,
+                            &mut decision,
+                            Btn::danger_solid("Delete profile").icon(Icon::Trash),
+                            true,
+                            true,
+                        );
                     }
                     ModalState::RemoveIwad { name, .. } => {
                         ui.label(RichText::new("Remove game IWAD?").font(theme::display(23.0)).color(TEXT));
@@ -4956,14 +5104,14 @@ impl WadlockApp {
                             .color(TEXT_MUTED),
                         );
                         ui.add_space(18.0);
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(Btn::danger_solid("Remove").icon(Icon::Trash)).clicked() {
-                                decision = Some(true);
-                            }
-                            if ui.add(Btn::new("Cancel")).clicked() {
-                                decision = Some(false);
-                            }
-                        });
+                        modal_actions(
+                            ui,
+                            fresh_modal,
+                            &mut decision,
+                            Btn::danger_solid("Remove").icon(Icon::Trash),
+                            true,
+                            true,
+                        );
                     }
                     ModalState::RemoveFreedoomFile { name, path, .. } => {
                         ui.label(RichText::new("Delete downloaded IWAD?").font(theme::display(23.0)).color(TEXT));
@@ -4977,14 +5125,14 @@ impl WadlockApp {
                             .color(TEXT_MUTED),
                         );
                         ui.add_space(18.0);
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(Btn::danger_solid("Delete file").icon(Icon::Trash)).clicked() {
-                                decision = Some(true);
-                            }
-                            if ui.add(Btn::new("Cancel")).clicked() {
-                                decision = Some(false);
-                            }
-                        });
+                        modal_actions(
+                            ui,
+                            fresh_modal,
+                            &mut decision,
+                            Btn::danger_solid("Delete file").icon(Icon::Trash),
+                            true,
+                            true,
+                        );
                     }
                     ModalState::RestoreSaves {
                         profile_title,
@@ -5033,17 +5181,14 @@ impl WadlockApp {
                             .wrap(),
                         );
                         ui.add_space(16.0);
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(Btn::primary("Restore saves").icon(Icon::Restore))
-                                .clicked()
-                            {
-                                decision = Some(true);
-                            }
-                            if ui.add(Btn::new("Cancel")).clicked() {
-                                decision = Some(false);
-                            }
-                        });
+                        modal_actions(
+                            ui,
+                            fresh_modal,
+                            &mut decision,
+                            Btn::primary("Restore saves").icon(Icon::Restore),
+                            true,
+                            true,
+                        );
                     }
                     ModalState::ImportProfileBundle {
                         profile_title,
@@ -5109,17 +5254,14 @@ impl WadlockApp {
                             );
                         }
                         ui.add_space(16.0);
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(Btn::primary("Import bundle").icon(Icon::Restore))
-                                .clicked()
-                            {
-                                decision = Some(true);
-                            }
-                            if ui.add(Btn::new("Cancel")).clicked() {
-                                decision = Some(false);
-                            }
-                        });
+                        modal_actions(
+                            ui,
+                            fresh_modal,
+                            &mut decision,
+                            Btn::primary("Import bundle").icon(Icon::Restore),
+                            true,
+                            true,
+                        );
                     }
                     ModalState::DeleteMapPlaylist {
                         name,
@@ -5161,17 +5303,14 @@ impl WadlockApp {
                             );
                         }
                         ui.add_space(18.0);
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(Btn::danger_solid("Remove playlist").icon(Icon::Trash))
-                                .clicked()
-                            {
-                                decision = Some(true);
-                            }
-                            if ui.add(Btn::new("Cancel")).clicked() {
-                                decision = Some(false);
-                            }
-                        });
+                        modal_actions(
+                            ui,
+                            fresh_modal,
+                            &mut decision,
+                            Btn::danger_solid("Remove playlist").icon(Icon::Trash),
+                            true,
+                            true,
+                        );
                     }
                     ModalState::ForgetLibraryMod { name, .. } => {
                         ui.label(
@@ -5191,17 +5330,14 @@ impl WadlockApp {
                             .wrap(),
                         );
                         ui.add_space(18.0);
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(Btn::danger_solid("Forget mod").icon(Icon::Trash))
-                                .clicked()
-                            {
-                                decision = Some(true);
-                            }
-                            if ui.add(Btn::new("Cancel")).clicked() {
-                                decision = Some(false);
-                            }
-                        });
+                        modal_actions(
+                            ui,
+                            fresh_modal,
+                            &mut decision,
+                            Btn::danger_solid("Forget mod").icon(Icon::Trash),
+                            true,
+                            true,
+                        );
                     }
                     ModalState::UninstallFlatpak { id } => {
                         ui.label(
@@ -5221,17 +5357,14 @@ impl WadlockApp {
                             .wrap(),
                         );
                         ui.add_space(18.0);
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(Btn::danger_solid("Uninstall Flatpak").icon(Icon::Trash))
-                                .clicked()
-                            {
-                                decision = Some(true);
-                            }
-                            if ui.add(Btn::new("Cancel")).clicked() {
-                                decision = Some(false);
-                            }
-                        });
+                        modal_actions(
+                            ui,
+                            fresh_modal,
+                            &mut decision,
+                            Btn::danger_solid("Uninstall Flatpak").icon(Icon::Trash),
+                            true,
+                            true,
+                        );
                     }
                     ModalState::UninstallAppImage { path, version } => {
                         let file = path
@@ -5263,17 +5396,14 @@ impl WadlockApp {
                             .wrap(),
                         );
                         ui.add_space(18.0);
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(Btn::danger_solid("Uninstall AppImage").icon(Icon::Trash))
-                                .clicked()
-                            {
-                                decision = Some(true);
-                            }
-                            if ui.add(Btn::new("Cancel")).clicked() {
-                                decision = Some(false);
-                            }
-                        });
+                        modal_actions(
+                            ui,
+                            fresh_modal,
+                            &mut decision,
+                            Btn::danger_solid("Uninstall AppImage").icon(Icon::Trash),
+                            true,
+                            true,
+                        );
                     }
                     ModalState::UninstallWindowsBuild { path, version } => {
                         let shown = path.parent().unwrap_or(path.as_path());
@@ -5302,20 +5432,14 @@ impl WadlockApp {
                             .wrap(),
                         );
                         ui.add_space(18.0);
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(
-                                    Btn::danger_solid("Uninstall Windows build")
-                                        .icon(Icon::Trash),
-                                )
-                                .clicked()
-                            {
-                                decision = Some(true);
-                            }
-                            if ui.add(Btn::new("Cancel")).clicked() {
-                                decision = Some(false);
-                            }
-                        });
+                        modal_actions(
+                            ui,
+                            fresh_modal,
+                            &mut decision,
+                            Btn::danger_solid("Uninstall Windows build").icon(Icon::Trash),
+                            true,
+                            true,
+                        );
                     }
                     ModalState::ResetFlatpakOverrides { id } => {
                         ui.label(RichText::new("Reset Flatpak sandbox access?").font(theme::display(23.0)).color(TEXT));
@@ -5331,14 +5455,14 @@ impl WadlockApp {
                             .wrap(),
                         );
                         ui.add_space(18.0);
-                        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(Btn::danger_solid("Reset access").icon(Icon::Refresh)).clicked() {
-                                decision = Some(true);
-                            }
-                            if ui.add(Btn::new("Cancel")).clicked() {
-                                decision = Some(false);
-                            }
-                        });
+                        modal_actions(
+                            ui,
+                            fresh_modal,
+                            &mut decision,
+                            Btn::danger_solid("Reset access").icon(Icon::Refresh),
+                            true,
+                            true,
+                        );
                     }
                 }
             });
@@ -5657,6 +5781,7 @@ impl eframe::App for WadlockApp {
         self.poll_report();
         self.poll_job();
         self.poll_games();
+        self.poll_file_watcher();
         self.poll_artwork_job();
         self.maybe_start_artwork_job();
         self.expire_toasts();
@@ -5665,6 +5790,7 @@ impl eframe::App for WadlockApp {
         if focused && !self.window_focused {
             self.window_focused = true;
             self.invalidate_file_checks();
+            self.sync_file_watches();
             self.sync_runtime_changes();
             if self.merge_external_play_stats() {
                 self.dirty();
@@ -5742,6 +5868,13 @@ fn nav_item(
     badge: Option<String>,
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+    let accessible = match &badge {
+        Some(badge) => format!("{label} ({badge})"),
+        None => label.to_owned(),
+    };
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, selected, &accessible)
+    });
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -5814,14 +5947,18 @@ fn sidebar_profile_row(
     texture: Option<&eframe::egui::TextureHandle>,
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    let full_title = title;
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, full_title));
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
+    let hovered = response.hovered() || response.has_focus();
     let painter = ui.painter();
     let corner = CornerRadius::same(9);
     if selected {
         painter.rect_filled(rect, corner, CARD);
-    } else if response.hovered() {
+    } else if hovered {
         painter.rect_filled(rect, corner, alpha(TEXT, 10));
     }
     let icon_rect = egui::Rect::from_min_size(
@@ -5840,23 +5977,37 @@ fn sidebar_profile_row(
             );
         }
     }
-    let title = util::truncate_chars(title, 23);
+    let title_font = if selected {
+        theme::semibold(13.5)
+    } else {
+        theme::medium(13.5)
+    };
+    let title = widgets::truncate_to_width(
+        painter,
+        full_title,
+        title_font.clone(),
+        (rect.width() - 34.0 - 8.0).max(24.0),
+    );
+    let truncated = title != full_title;
     painter.text(
         pos2(rect.min.x + 34.0, rect.center().y),
         Align2::LEFT_CENTER,
-        title,
-        if selected {
-            theme::semibold(13.5)
-        } else {
-            theme::medium(13.5)
-        },
-        if selected || response.hovered() {
+        &title,
+        title_font,
+        if selected || hovered {
             TEXT
         } else {
             TEXT_MUTED
         },
     );
-    response
+    if response.has_focus() {
+        paint_focus_ring(painter, rect, 9);
+    }
+    if truncated {
+        response.on_hover_text(full_title)
+    } else {
+        response
+    }
 }
 
 /// Scrollable, padded page wrapper used by every full-screen view.
@@ -6057,6 +6208,72 @@ mod tests {
         let key = authoritative_report_key(&state, &stale);
         assert_eq!(key, WadlockApp::compute_report_key(&state, &current));
         assert_ne!(key, WadlockApp::compute_report_key(&state, &stale));
+    }
+
+    #[test]
+    fn modal_actions_focus_cancel_and_keyboard_activates_it() {
+        let ctx = egui::Context::default();
+        let mut decision: Option<bool> = None;
+        let mut run = |fresh: bool, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::Modal::new(egui::Id::unique("modal-actions-test")).show(ui.ctx(), |ui| {
+                    modal_actions(
+                        ui,
+                        fresh,
+                        &mut decision,
+                        Btn::primary("Confirm"),
+                        true,
+                        true,
+                    );
+                });
+            });
+            output.textures_delta.clear();
+        };
+        run(true, Vec::new());
+        // Initial focus moved to Cancel; Enter/Space then activate it rather
+        // than triggering the primary action.
+        run(
+            false,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(decision, Some(false));
+
+        // Without Cancel (e.g. an alert), initial focus goes to the primary OK.
+        decision = None;
+        let mut run_alert = |fresh: bool, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                egui::Modal::new(egui::Id::unique("modal-alert-test")).show(ui.ctx(), |ui| {
+                    modal_actions(ui, fresh, &mut decision, Btn::primary("OK"), false, false);
+                });
+            });
+            output.textures_delta.clear();
+        };
+        run_alert(true, Vec::new());
+        run_alert(
+            false,
+            vec![egui::Event::Key {
+                key: egui::Key::Space,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(decision, Some(false));
     }
 
     #[test]

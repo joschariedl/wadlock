@@ -96,44 +96,37 @@ impl WadlockApp {
                 .count();
             let pending_scan = unscanned + changed_on_disk;
 
+            let stats = {
+                let mut parts = vec![
+                    format!(
+                        "{} map file{}",
+                        entries.len(),
+                        if entries.len() == 1 { "" } else { "s" }
+                    ),
+                    format!(
+                        "{} map slot{}",
+                        total_slots,
+                        if total_slots == 1 { "" } else { "s" }
+                    ),
+                    format!(
+                        "{} playlist{}",
+                        playlist_count,
+                        if playlist_count == 1 { "" } else { "s" }
+                    ),
+                ];
+                if changed_on_disk > 0 {
+                    parts.push(format!("{changed_on_disk} changed on disk"));
+                }
+                if unscanned > 0 {
+                    parts.push(format!("{unscanned} to scan for maps"));
+                }
+                parts.join("  ·  ")
+            };
             let mut add_clicked = false;
             let mut refresh_clicked = false;
             let mut clear_search = false;
-
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    h1(ui, "Map Library");
-                    ui.add_space(-2.0);
-                    let mut parts = vec![
-                        format!(
-                            "{} map file{}",
-                            entries.len(),
-                            if entries.len() == 1 { "" } else { "s" }
-                        ),
-                        format!(
-                            "{} map slot{}",
-                            total_slots,
-                            if total_slots == 1 { "" } else { "s" }
-                        ),
-                        format!(
-                            "{} playlist{}",
-                            playlist_count,
-                            if playlist_count == 1 { "" } else { "s" }
-                        ),
-                    ];
-                    if changed_on_disk > 0 {
-                        parts.push(format!("{changed_on_disk} changed on disk"));
-                    }
-                    if unscanned > 0 {
-                        parts.push(format!("{unscanned} to scan for maps"));
-                    }
-                    ui.label(
-                        RichText::new(parts.join("  ·  "))
-                            .font(theme::body(13.0))
-                            .color(TEXT_FAINT),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            {
+                let mut controls = |ui: &mut Ui| {
                     if ui
                         .add(
                             Btn::primary("Add maps…")
@@ -211,7 +204,10 @@ impl WadlockApp {
                                 if !self.ui.maps_search.is_empty()
                                     && ui
                                         .add(
-                                            IconBtn::ghost(Icon::Close).size(24.0).icon_scale(0.38),
+                                            IconBtn::ghost(Icon::Close)
+                                                .size(24.0)
+                                                .icon_scale(0.38)
+                                                .label("Clear search"),
                                         )
                                         .on_hover_text("Clear search (Esc)")
                                         .clicked()
@@ -220,8 +216,39 @@ impl WadlockApp {
                                 }
                             });
                         });
-                });
-            });
+                };
+                if ui.available_width() < 1120.0 {
+                    h1(ui, "Map Library");
+                    ui.add_space(-2.0);
+                    ui.add(
+                        Label::new(
+                            RichText::new(&stats)
+                                .font(theme::body(13.0))
+                                .color(TEXT_FAINT),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(8.0);
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 40.0),
+                        Layout::right_to_left(Align::Center),
+                        |ui| controls(ui),
+                    );
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            h1(ui, "Map Library");
+                            ui.add_space(-2.0);
+                            ui.label(
+                                RichText::new(&stats)
+                                    .font(theme::body(13.0))
+                                    .color(TEXT_FAINT),
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| controls(ui));
+                    });
+                }
+            }
             if clear_search {
                 self.ui.maps_search.clear();
             }
@@ -517,7 +544,12 @@ impl WadlockApp {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     let parent_ok = check.parent_exists();
                     if ui
-                        .add_enabled(parent_ok, IconBtn::ghost(Icon::Folder).size(30.0))
+                        .add_enabled(
+                            parent_ok,
+                            IconBtn::ghost(Icon::Folder)
+                                .size(30.0)
+                                .label("Open containing folder"),
+                        )
                         .on_hover_text("Open containing folder")
                         .clicked()
                     {
@@ -525,14 +557,23 @@ impl WadlockApp {
                     }
                     let can_refresh = changed;
                     if ui
-                        .add_enabled(can_refresh, IconBtn::ghost(Icon::Refresh).size(30.0))
+                        .add_enabled(
+                            can_refresh,
+                            IconBtn::ghost(Icon::Refresh)
+                                .size(30.0)
+                                .label("Refresh map metadata"),
+                        )
                         .on_hover_text("Rehash this file and refresh its map slots")
                         .clicked()
                     {
                         action = MapEntryAction::Refresh;
                     }
                     if ui
-                        .add(IconBtn::ghost(Icon::Edit).size(30.0))
+                        .add(
+                            IconBtn::ghost(Icon::Edit)
+                                .size(30.0)
+                                .label("Edit title and note"),
+                        )
                         .on_hover_text("Edit title and note")
                         .clicked()
                     {
@@ -540,7 +581,12 @@ impl WadlockApp {
                     }
                     let can_forget = usage == 0 && playlist_uses == 0;
                     if ui
-                        .add_enabled(can_forget, IconBtn::ghost(Icon::Trash).size(30.0))
+                        .add_enabled(
+                            can_forget,
+                            IconBtn::ghost(Icon::Trash)
+                                .size(30.0)
+                                .label("Forget map from library"),
+                        )
                         .on_hover_text(if can_forget {
                             "Forget this file from the Map Library (the file stays on disk)"
                         } else {
@@ -913,7 +959,8 @@ impl WadlockApp {
                                         .add(
                                             IconBtn::ghost(Icon::Trash)
                                                 .size(26.0)
-                                                .icon_scale(0.45),
+                                                .icon_scale(0.45)
+                                                .label("Remove from playlist"),
                                         )
                                         .on_hover_text("Remove from playlist")
                                         .clicked()
@@ -925,7 +972,8 @@ impl WadlockApp {
                                             .add(
                                                 IconBtn::ghost(Icon::ArrowDown)
                                                     .size(26.0)
-                                                    .icon_scale(0.45),
+                                                    .icon_scale(0.45)
+                                                    .label("Move down"),
                                             )
                                             .on_hover_text("Move down")
                                             .clicked()
@@ -937,7 +985,8 @@ impl WadlockApp {
                                             .add(
                                                 IconBtn::ghost(Icon::ArrowUp)
                                                     .size(26.0)
-                                                    .icon_scale(0.45),
+                                                    .icon_scale(0.45)
+                                                    .label("Move up"),
                                             )
                                             .on_hover_text("Move up")
                                             .clicked()
@@ -1661,7 +1710,8 @@ impl WadlockApp {
                                     .add(
                                         IconBtn::ghost(Icon::Play)
                                             .size(26.0)
-                                            .icon_scale(0.45),
+                                            .icon_scale(0.45)
+                                            .label(format!("Play {map} now")),
                                     )
                                     .on_hover_text(format!("Play {} now", map))
                                     .clicked()

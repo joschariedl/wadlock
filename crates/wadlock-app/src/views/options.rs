@@ -740,7 +740,12 @@ fn search_field(ui: &mut Ui, text: &mut String, width: f32) {
                 }
                 if !text.is_empty()
                     && ui
-                        .add(IconBtn::ghost(Icon::Close).size(24.0).icon_scale(0.38))
+                        .add(
+                            IconBtn::ghost(Icon::Close)
+                                .size(24.0)
+                                .icon_scale(0.38)
+                                .label("Clear search"),
+                        )
                         .on_hover_text("Clear search (Esc)")
                         .clicked()
                 {
@@ -838,18 +843,24 @@ fn category_rail(ui: &mut Ui, scope: &OptionsScope, selected: &mut String) {
 fn category_rail_item(ui: &mut Ui, entry: &CategoryEntry, selected: bool) -> egui::Response {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, 34.0), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, true, selected, &entry.name)
+    });
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let fill = if selected {
         alpha(ACCENT, 28)
-    } else if response.hovered() {
+    } else if response.hovered() || response.has_focus() {
         alpha(TEXT, 14)
     } else {
         egui::Color32::TRANSPARENT
     };
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(9), fill);
+    if response.has_focus() {
+        crate::widgets::paint_focus_ring(painter, rect, 9);
+    }
     if selected {
         let bar = egui::Rect::from_min_size(
             pos2(rect.min.x + 3.0, rect.min.y + 7.0),
@@ -914,12 +925,13 @@ fn category_chip(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
     let size = vec2(galley.size().x + 22.0, 30.0);
     let sense = Sense::click();
     let (rect, response) = ui.allocate_exact_size(size, sense);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let (fill, stroke, fg) = if selected {
         (ACCENT, Stroke::NONE, ON_ACCENT)
-    } else if response.hovered() {
+    } else if response.hovered() || response.has_focus() {
         (CARD_HOVER, Stroke::new(1.0, BORDER_STRONG), TEXT)
     } else {
         (ELEVATED, Stroke::new(1.0, BORDER), TEXT_MUTED)
@@ -928,6 +940,9 @@ fn category_chip(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
     painter.rect_filled(rect, CornerRadius::same(9), fill);
     if stroke.width > 0.0 {
         painter.rect_stroke(rect, CornerRadius::same(9), stroke, StrokeKind::Inside);
+    }
+    if response.has_focus() {
+        crate::widgets::paint_focus_ring(painter, rect, 9);
     }
     painter.text(
         rect.center(),
@@ -1498,9 +1513,14 @@ fn reset_button(ui: &mut Ui, scope: &OptionsScope, tooltip: &str) -> bool {
             .on_hover_text(tooltip)
             .clicked();
     }
-    ui.add(IconBtn::ghost(Icon::Close).size(28.0).icon_scale(0.42))
-        .on_hover_text(tooltip)
-        .clicked()
+    ui.add(
+        IconBtn::ghost(Icon::Close)
+            .size(28.0)
+            .icon_scale(0.42)
+            .label(tooltip.to_owned()),
+    )
+    .on_hover_text(tooltip)
+    .clicked()
 }
 
 fn option_text_block(
@@ -3302,7 +3322,11 @@ fn custom_override_row(ui: &mut Ui, scope: &mut OptionsScope, key: &str, value: 
         };
         let mut control_block = |ui: &mut Ui| {
             if ui
-                .add(IconBtn::ghost(Icon::Trash).size(28.0))
+                .add(
+                    IconBtn::ghost(Icon::Trash)
+                        .size(28.0)
+                        .label("Remove custom override"),
+                )
                 .on_hover_text("Remove this custom override")
                 .clicked()
             {
@@ -4850,7 +4874,12 @@ fn keymap_row_controls(
         // chip so the visual pair reads [Key] [×]. All controls are direct
         // children of the fixed-height RTL row, so their centres align exactly.
         if ui
-            .add(IconBtn::ghost(Icon::Close).size(22.0).icon_scale(0.34))
+            .add(
+                IconBtn::ghost(Icon::Close)
+                    .size(22.0)
+                    .icon_scale(0.34)
+                    .label("Unbind key"),
+            )
             .on_hover_text("Unbind this key")
             .clicked()
         {

@@ -16,8 +16,8 @@ use wadlock_core::util;
 use crate::app::{OnboardingStep, View, WadlockApp, page_scroll};
 use crate::theme::{self, *};
 use crate::widgets::{
-    Btn, BtnKind, Icon, IconBtn, R_LG, callout, card_frame, h1, paint_bottom_scrim, paint_cover,
-    paint_icon, paint_play_triangle,
+    self, Btn, BtnKind, Icon, IconBtn, R_LG, callout, card_frame, h1, paint_bottom_scrim,
+    paint_cover, paint_icon, paint_play_triangle,
 };
 
 const SORTS: [(LibrarySort, &str); 3] = [
@@ -328,11 +328,17 @@ impl WadlockApp {
             for (sort, label) in SORTS.iter().rev() {
                 let selected = current == *sort;
                 if ui
-                    .add(Btn::new(*label).small().height(28.0).kind(if selected {
-                        BtnKind::Primary
-                    } else {
-                        BtnKind::Secondary
-                    }))
+                    .add(
+                        Btn::new(*label)
+                            .small()
+                            .height(28.0)
+                            .selected(selected)
+                            .kind(if selected {
+                                BtnKind::Primary
+                            } else {
+                                BtnKind::Secondary
+                            }),
+                    )
                     .clicked()
                     && !selected
                 {
@@ -366,6 +372,7 @@ impl WadlockApp {
                     })
                     .small()
                     .height(28.0)
+                    .selected(favorites_selected)
                     .kind(if favorites_selected {
                         BtnKind::Primary
                     } else {
@@ -465,30 +472,23 @@ impl WadlockApp {
     }
 
     fn library_header(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                h1(ui, "Library");
-                ui.add_space(-2.0);
-                let mods: usize = self.state.profiles.iter().map(|p| p.mods.len()).sum();
-                ui.label(
-                    RichText::new(format!(
-                        "{} profile{}  ·  {} game IWAD{}  ·  {} mod file{} in profiles",
-                        self.state.profiles.len(),
-                        if self.state.profiles.len() == 1 {
-                            ""
-                        } else {
-                            "s"
-                        },
-                        self.state.iwads.len(),
-                        if self.state.iwads.len() == 1 { "" } else { "s" },
-                        mods,
-                        if mods == 1 { "" } else { "s" }
-                    ))
-                    .font(theme::body(13.0))
-                    .color(TEXT_FAINT),
-                );
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let mods: usize = self.state.profiles.iter().map(|p| p.mods.len()).sum();
+        let stats = format!(
+            "{} profile{}  ·  {} game IWAD{}  ·  {} mod file{} in profiles",
+            self.state.profiles.len(),
+            if self.state.profiles.len() == 1 {
+                ""
+            } else {
+                "s"
+            },
+            self.state.iwads.len(),
+            if self.state.iwads.len() == 1 { "" } else { "s" },
+            mods,
+            if mods == 1 { "" } else { "s" }
+        );
+        let mut new_profile = false;
+        {
+            let mut controls = |ui: &mut Ui| {
                 if ui
                     .add(
                         Btn::primary("New profile")
@@ -498,7 +498,7 @@ impl WadlockApp {
                     )
                     .clicked()
                 {
-                    self.start_new_profile();
+                    new_profile = true;
                 }
                 ui.add_space(4.0);
                 let search_id = egui::Id::unique("wadlock-library-search");
@@ -540,7 +540,12 @@ impl WadlockApp {
                             }
                             if !self.ui.search.is_empty()
                                 && ui
-                                    .add(IconBtn::ghost(Icon::Close).size(24.0).icon_scale(0.38))
+                                    .add(
+                                        IconBtn::ghost(Icon::Close)
+                                            .size(24.0)
+                                            .icon_scale(0.38)
+                                            .label("Clear search"),
+                                    )
                                     .on_hover_text("Clear search (Esc)")
                                     .clicked()
                             {
@@ -548,8 +553,42 @@ impl WadlockApp {
                             }
                         });
                     });
-            });
-        });
+            };
+            if ui.available_width() < 900.0 {
+                h1(ui, "Library");
+                ui.add_space(-2.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(&stats)
+                            .font(theme::body(13.0))
+                            .color(TEXT_FAINT),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(8.0);
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), 40.0),
+                    Layout::right_to_left(Align::Center),
+                    |ui| controls(ui),
+                );
+            } else {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        h1(ui, "Library");
+                        ui.add_space(-2.0);
+                        ui.label(
+                            RichText::new(&stats)
+                                .font(theme::body(13.0))
+                                .color(TEXT_FAINT),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| controls(ui));
+                });
+            }
+        }
+        if new_profile {
+            self.start_new_profile();
+        }
     }
 
     fn library_empty(&mut self, ui: &mut Ui) {
@@ -678,6 +717,13 @@ impl WadlockApp {
             ui.make_persistent_id(("library-hero-art", profile.id.as_str())),
             Sense::click(),
         );
+        art_resp.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                true,
+                format!("Open profile details for {}", profile.title),
+            )
+        });
         let art_hovered = art_resp.hovered() || art_resp.has_focus();
         if art_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -800,7 +846,12 @@ impl WadlockApp {
                 Icon::Star
             };
             fav_clicked = fav_ui
-                .add(IconBtn::new(fav_icon).size(42.0).icon_scale(0.5))
+                .add(
+                    IconBtn::new(fav_icon)
+                        .size(42.0)
+                        .icon_scale(0.5)
+                        .label("Favourite"),
+                )
                 .on_hover_text(if profile.favorite {
                     "Remove from favourites"
                 } else {
@@ -982,13 +1033,6 @@ impl WadlockApp {
             ui.make_persistent_id(("profile-card", profile.id.as_str())),
             Sense::click(),
         );
-        let play_resp = ui
-            .interact(
-                play_rect,
-                ui.make_persistent_id(("profile-play", profile.id.as_str())),
-                Sense::click(),
-            )
-            .on_hover_text("Launch this profile now");
         let star_resp = ui
             .interact(
                 star_rect,
@@ -1000,10 +1044,42 @@ impl WadlockApp {
             } else {
                 "Mark as favourite"
             });
+        let play_resp = ui
+            .interact(
+                play_rect,
+                ui.make_persistent_id(("profile-play", profile.id.as_str())),
+                Sense::click(),
+            )
+            .on_hover_text("Launch this profile now");
+        card_resp.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                true,
+                format!("Open profile {}", profile.title),
+            )
+        });
+        play_resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Play {}", profile.title))
+        });
+        star_resp.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::Role::CheckBox,
+                true,
+                profile.favorite,
+                format!("Favourite {}", profile.title),
+            )
+        });
 
         let play_hovered = play_resp.hovered();
         let star_hovered = star_resp.hovered();
-        let hovered = card_resp.hovered() || play_hovered || star_hovered || card_resp.has_focus();
+        let play_focused = play_resp.has_focus();
+        let star_focused = star_resp.has_focus();
+        let hovered = card_resp.hovered()
+            || play_hovered
+            || star_hovered
+            || card_resp.has_focus()
+            || play_focused
+            || star_focused;
         if hovered {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -1080,17 +1156,18 @@ impl WadlockApp {
         );
 
         // Favourite glass button.
+        let star_active = star_hovered || star_focused;
         painter.circle_filled(
             star_center,
             star_r,
-            scrim(if star_hovered { 215 } else { 155 }),
+            scrim(if star_active { 215 } else { 155 }),
         );
         painter.circle_stroke(
             star_center,
             star_r - 0.5,
             Stroke::new(
                 1.0,
-                if star_hovered {
+                if star_active {
                     alpha(HIGHLIGHT, 185)
                 } else {
                     alpha(TEXT, 34)
@@ -1125,42 +1202,48 @@ impl WadlockApp {
         let text_right = play_center.x - play_r - 7.0;
         let text_w = (text_right - text_x).max(36.0);
         let title_y = icon_rect.min.y - 0.5;
-        let max_chars = ((text_w / (title_size * 0.51)).floor() as usize).max(6);
-        let title = util::truncate_chars(&profile.title, max_chars);
+        let title_font = theme::semibold(title_size);
+        let title =
+            widgets::truncate_to_width(&painter, &profile.title, title_font.clone(), text_w);
         painter.text(
             pos2(text_x, title_y),
             Align2::LEFT_TOP,
             title,
-            theme::semibold(title_size),
+            title_font,
             TEXT,
         );
-        let meta_max = ((text_w / (meta_size * 0.48)).floor() as usize).max(6);
-        let meta = util::truncate_chars(
-            &format!(
-                "{}  ·  {} mod{}",
-                profile.iwad_name,
-                profile.enabled_mods,
-                if profile.enabled_mods == 1 { "" } else { "s" }
-            ),
-            meta_max,
+        let meta_font = theme::body(meta_size);
+        let meta_text = format!(
+            "{}  ·  {} mod{}",
+            profile.iwad_name,
+            profile.enabled_mods,
+            if profile.enabled_mods == 1 { "" } else { "s" }
         );
+        let meta = widgets::truncate_to_width(&painter, &meta_text, meta_font.clone(), text_w);
         painter.text(
             pos2(text_x, title_y + title_size * 1.28),
             Align2::LEFT_TOP,
             meta,
-            theme::body(meta_size),
+            meta_font,
             TEXT_MUTED,
         );
 
         // Cyan Play button with a standard, optically centred triangle.
-        let draw_r = if play_hovered { play_r + 1.0 } else { play_r };
+        let play_active = play_hovered || play_focused;
+        let draw_r = if play_active { play_r + 1.0 } else { play_r };
         painter.circle_filled(play_center, draw_r + 1.2, scrim(110));
         painter.circle_filled(
             play_center,
             draw_r,
-            if play_hovered { ACCENT_HOVER } else { ACCENT },
+            if play_active { ACCENT_HOVER } else { ACCENT },
         );
         paint_play_triangle(&painter, play_center, draw_r, ON_ACCENT);
+        if play_focused {
+            painter.circle_stroke(play_center, draw_r + 3.0, Stroke::new(2.0, HIGHLIGHT));
+        }
+        if star_focused {
+            painter.circle_stroke(star_center, star_r + 3.0, Stroke::new(2.0, HIGHLIGHT));
+        }
 
         if star_resp.clicked() {
             self.toggle_favorite(&profile.id);
@@ -1196,6 +1279,9 @@ fn action_tile(
         ui.make_persistent_id(("action-tile", salt)),
         Sense::click(),
     );
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{title} — {subtitle}"))
+    });
     let hovered = resp.hovered() || resp.has_focus();
     if hovered {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);

@@ -22,7 +22,7 @@ use crate::options::{panel_card, row_divider, setting_row};
 use crate::theme::{self, *};
 use crate::widgets::{
     self, Btn, BtnKind, Icon, IconBtn, R_MD, callout, card_frame, paint_bottom_scrim, paint_cover,
-    paint_icon, pretty_path, status_badge, status_dot,
+    paint_focus_ring, paint_icon, pretty_path, status_badge, status_dot,
 };
 
 /// Lightweight report used while the background scan inspects mod archives:
@@ -882,7 +882,8 @@ impl WadlockApp {
                                         m.index > 0,
                                         IconBtn::ghost(Icon::ArrowUp)
                                             .size(26.0)
-                                            .icon_scale(0.42),
+                                            .icon_scale(0.42)
+                                            .label("Move earlier in the load order"),
                                     )
                                     .on_hover_text("Move earlier in the load order")
                                     .clicked()
@@ -894,7 +895,8 @@ impl WadlockApp {
                                         m.index + 1 < total,
                                         IconBtn::ghost(Icon::ArrowDown)
                                             .size(26.0)
-                                            .icon_scale(0.42),
+                                            .icon_scale(0.42)
+                                            .label("Move later in the load order"),
                                     )
                                     .on_hover_text("Move later in the load order")
                                     .clicked()
@@ -904,7 +906,7 @@ impl WadlockApp {
                             });
                             // Enable toggle.
                             let enabled = m.enabled;
-                            if widgets::toggle(ui, enabled)
+                            if widgets::toggle_labeled(ui, enabled, format!("Enable {}", m.name))
                                 .on_hover_text(if enabled {
                                     "Enabled — click to keep it out of the launch"
                                 } else {
@@ -987,7 +989,7 @@ impl WadlockApp {
                                 },
                             );
                             if ui
-                                .add(IconBtn::ghost(Icon::Trash).size(30.0))
+                                .add(IconBtn::ghost(Icon::Trash).size(30.0).label("Remove from this profile"))
                                 .on_hover_text("Remove from this profile (the file is kept)")
                                 .clicked()
                             {
@@ -1695,7 +1697,7 @@ impl WadlockApp {
                     "Silence music for this profile at launch, overriding the volume setting.",
                     |ui| {
                         let value = launch.no_music;
-                        if widgets::toggle(ui, value).clicked() {
+                        if widgets::toggle_labeled(ui, value, "Mute music").clicked() {
                             launch.no_music = !value;
                             changed = true;
                         }
@@ -1708,7 +1710,7 @@ impl WadlockApp {
                     "Silence weapons, monsters and ambience for this profile at launch.",
                     |ui| {
                         let value = launch.no_sfx;
-                        if widgets::toggle(ui, value).clicked() {
+                        if widgets::toggle_labeled(ui, value, "Mute sound effects").clicked() {
                             launch.no_sfx = !value;
                             changed = true;
                         }
@@ -2193,7 +2195,7 @@ impl WadlockApp {
                         },
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::toggle(ui, desktop_folder).clicked() {
+                        if widgets::toggle_labeled(ui, desktop_folder, "Also add a shortcut on my Desktop").clicked() {
                             toggle_desktop_folder = Some(!desktop_folder);
                         }
                         ui.label(
@@ -2927,10 +2929,22 @@ impl WadlockApp {
                                     ui.set_width(tile_w);
                                     let (rect, response) = ui
                                         .allocate_exact_size(vec2(tile_w, thumb_h), Sense::click());
+                                    response.widget_info(|| {
+                                        egui::WidgetInfo::selected(
+                                            egui::Role::Button,
+                                            true,
+                                            active,
+                                            format!(
+                                                "Use {} from {} ({})",
+                                                choice.label, choice.source, choice.asset
+                                            ),
+                                        )
+                                    });
                                     if response.hovered() {
                                         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                                     }
-                                    let hovered = response.hovered();
+                                    let focused = response.has_focus();
+                                    let hovered = response.hovered() || focused;
                                     ui.painter().rect_filled(
                                         rect.expand(3.0),
                                         CornerRadius::same(R_MD + 3),
@@ -2950,6 +2964,9 @@ impl WadlockApp {
                                         border,
                                         StrokeKind::Inside,
                                     );
+                                    if focused {
+                                        paint_focus_ring(ui.painter(), rect, R_MD);
+                                    }
                                     if active {
                                         let font = theme::semibold(10.0);
                                         let galley = ui.painter().layout_no_wrap(
@@ -3029,6 +3046,7 @@ fn detail_tab_button(ui: &mut Ui, tab: DetailTab, selected: bool) -> egui::Respo
         Btn::new(tab.label())
             .icon(tab.icon())
             .height(36.0)
+            .selected(selected)
             .kind(if selected {
                 BtnKind::Primary
             } else {

@@ -417,7 +417,7 @@ impl WadlockApp {
                                 let _ = name_resp.on_hover_text(path.display().to_string());
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if ui
-                                        .add(IconBtn::ghost(Icon::Trash).size(28.0))
+                                        .add(IconBtn::ghost(Icon::Trash).size(28.0).label("Remove from this profile"))
                                         .on_hover_text("Remove from this profile")
                                         .clicked()
                                     {

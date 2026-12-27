@@ -1338,21 +1338,33 @@ impl WadlockApp {
                                 },
                             );
                             if ui
-                                .add(IconBtn::ghost(Icon::Refresh).size(32.0))
+                                .add(
+                                    IconBtn::ghost(Icon::Refresh)
+                                        .size(32.0)
+                                        .label("Regenerate artwork from this WAD"),
+                                )
                                 .on_hover_text("Regenerate artwork from this WAD")
                                 .clicked()
                             {
                                 regenerate = true;
                             }
                             if ui
-                                .add(IconBtn::ghost(Icon::Folder).size(32.0))
+                                .add(
+                                    IconBtn::ghost(Icon::Folder)
+                                        .size(32.0)
+                                        .label("Open containing folder"),
+                                )
                                 .on_hover_text("Open containing folder")
                                 .clicked()
                             {
                                 open_folder = true;
                             }
                             if ui
-                                .add(IconBtn::ghost(Icon::Trash).size(32.0))
+                                .add(
+                                    IconBtn::ghost(Icon::Trash)
+                                        .size(32.0)
+                                        .label("Remove game IWAD"),
+                                )
                                 .on_hover_text(if downloaded {
                                     "Delete the downloaded IWAD from disk and unregister it"
                                 } else {

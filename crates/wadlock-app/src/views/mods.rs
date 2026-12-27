@@ -67,32 +67,26 @@ impl WadlockApp {
                 .count();
             let total_bytes: u64 = entries.iter().map(|entry| entry.size).sum();
 
+            let stats = {
+                let mut parts = vec![
+                    format!(
+                        "{} mod{}",
+                        entries.len(),
+                        if entries.len() == 1 { "" } else { "s" }
+                    ),
+                    format!("{used_total} in profiles"),
+                    util::human_size(total_bytes),
+                ];
+                if changed_total > 0 {
+                    parts.push(format!("{changed_total} changed on disk"));
+                }
+                parts.join("  ·  ")
+            };
             let mut add_clicked = false;
             let mut refresh_clicked = false;
             let mut clear_search = false;
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    h1(ui, "Mod Library");
-                    ui.add_space(-2.0);
-                    let mut parts = vec![
-                        format!(
-                            "{} mod{}",
-                            entries.len(),
-                            if entries.len() == 1 { "" } else { "s" }
-                        ),
-                        format!("{used_total} in profiles"),
-                        util::human_size(total_bytes),
-                    ];
-                    if changed_total > 0 {
-                        parts.push(format!("{changed_total} changed on disk"));
-                    }
-                    ui.label(
-                        RichText::new(parts.join("  ·  "))
-                            .font(theme::body(13.0))
-                            .color(TEXT_FAINT),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            {
+                let mut controls = |ui: &mut Ui| {
                     if ui
                         .add(
                             Btn::primary("Add mods…")
@@ -167,7 +161,8 @@ impl WadlockApp {
                                         .add(
                                             IconBtn::ghost(Icon::Close)
                                                 .size(24.0)
-                                                .icon_scale(0.38),
+                                                .icon_scale(0.38)
+                                                .label("Clear search"),
                                         )
                                         .on_hover_text("Clear search (Esc)")
                                         .clicked()
@@ -176,8 +171,39 @@ impl WadlockApp {
                                 }
                             });
                         });
-                });
-            });
+                };
+                if ui.available_width() < 1020.0 {
+                    h1(ui, "Mod Library");
+                    ui.add_space(-2.0);
+                    ui.add(
+                        Label::new(
+                            RichText::new(&stats)
+                                .font(theme::body(13.0))
+                                .color(TEXT_FAINT),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(8.0);
+                    ui.allocate_ui_with_layout(
+                        vec2(ui.available_width(), 40.0),
+                        Layout::right_to_left(Align::Center),
+                        |ui| controls(ui),
+                    );
+                } else {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            h1(ui, "Mod Library");
+                            ui.add_space(-2.0);
+                            ui.label(
+                                RichText::new(&stats)
+                                    .font(theme::body(13.0))
+                                    .color(TEXT_FAINT),
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| controls(ui));
+                    });
+                }
+            }
             if clear_search {
                 self.ui.mods_search.clear();
             }
@@ -459,7 +485,11 @@ impl WadlockApp {
                             },
                         );
                         if ui
-                            .add(IconBtn::ghost(Icon::Edit).size(32.0))
+                            .add(
+                                IconBtn::ghost(Icon::Edit)
+                                    .size(32.0)
+                                    .label("Edit title and note"),
+                            )
                             .on_hover_text("Edit title and note")
                             .clicked()
                         {
@@ -467,7 +497,12 @@ impl WadlockApp {
                         }
                         let can_forget = usage.is_empty();
                         if ui
-                            .add_enabled(can_forget, IconBtn::ghost(Icon::Trash).size(32.0))
+                            .add_enabled(
+                                can_forget,
+                                IconBtn::ghost(Icon::Trash)
+                                    .size(32.0)
+                                    .label("Forget mod from library"),
+                            )
                             .on_hover_text(if can_forget {
                                 "Forget this entry from the Mod Library (the file stays on disk)"
                             } else {
@@ -482,7 +517,12 @@ impl WadlockApp {
                         }
                         let can_refresh = changed;
                         if ui
-                            .add_enabled(can_refresh, IconBtn::ghost(Icon::Refresh).size(32.0))
+                            .add_enabled(
+                                can_refresh,
+                                IconBtn::ghost(Icon::Refresh)
+                                    .size(32.0)
+                                    .label("Refresh mod metadata"),
+                            )
                             .on_hover_text("Rehash this file now and refresh its metadata")
                             .on_disabled_hover_text(if missing {
                                 "The mod file is missing from disk"
@@ -495,7 +535,12 @@ impl WadlockApp {
                         }
                         let parent_ok = check.parent_exists();
                         if ui
-                            .add_enabled(parent_ok, IconBtn::ghost(Icon::Folder).size(32.0))
+                            .add_enabled(
+                                parent_ok,
+                                IconBtn::ghost(Icon::Folder)
+                                    .size(32.0)
+                                    .label("Open containing folder"),
+                            )
                             .on_hover_text("Open containing folder")
                             .on_disabled_hover_text("The containing folder no longer exists")
                             .clicked()

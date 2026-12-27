@@ -596,6 +596,7 @@ pub struct Btn<'a> {
     font_size: f32,
     padding_x: f32,
     corner: u8,
+    selected: Option<bool>,
 }
 
 impl<'a> Btn<'a> {
@@ -609,6 +610,7 @@ impl<'a> Btn<'a> {
             font_size: 14.5,
             padding_x: 14.0,
             corner: 10,
+            selected: None,
         }
     }
     pub fn primary(text: impl Into<Cow<'a, str>>) -> Self {
@@ -662,6 +664,11 @@ impl<'a> Btn<'a> {
         self.font_size = size;
         self
     }
+    /// Expose selected/tab state to assistive technology without changing paint.
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = Some(selected);
+        self
+    }
 }
 
 impl Widget for Btn<'_> {
@@ -706,7 +713,13 @@ impl Widget for Btn<'_> {
             Sense::hover()
         };
         let (rect, response) = ui.allocate_exact_size(vec2(width, self.height), sense);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text_str));
+        let selected = self.selected;
+        response.widget_info(|| match selected {
+            Some(selected) => {
+                egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, text_str)
+            }
+            None => egui::WidgetInfo::labeled(egui::Role::Button, enabled, text_str),
+        });
         if enabled && response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -795,6 +808,7 @@ pub struct IconBtn {
     kind: BtnKind,
     size: f32,
     icon_scale: f32,
+    label: Option<Cow<'static, str>>,
 }
 
 impl IconBtn {
@@ -804,6 +818,7 @@ impl IconBtn {
             kind: BtnKind::Secondary,
             size: 34.0,
             icon_scale: 0.5,
+            label: None,
         }
     }
     pub fn ghost(icon: Icon) -> Self {
@@ -821,6 +836,11 @@ impl IconBtn {
         self.icon_scale = scale;
         self
     }
+    /// Accessible name for an icon-only action (also used by screen readers).
+    pub fn label(mut self, label: impl Into<Cow<'static, str>>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
 }
 
 impl Widget for IconBtn {
@@ -833,6 +853,9 @@ impl Widget for IconBtn {
             Sense::hover()
         };
         let (rect, response) = ui.allocate_exact_size(Vec2::splat(self.size), sense);
+        if let Some(label) = self.label.as_deref() {
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+        }
         if enabled && response.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -1129,8 +1152,13 @@ pub fn lead_note(ui: &mut Ui, lead: &str, body: &str) -> Response {
 }
 
 /// A painted switch. The caller flips its bool when the response is clicked.
-pub fn toggle(ui: &mut Ui, on: bool) -> Response {
+/// `label` provides the accessible name for assistive technology.
+pub fn toggle_labeled(ui: &mut Ui, on: bool, label: impl Into<String>) -> Response {
+    let label = label.into();
     let (rect, response) = ui.allocate_exact_size(vec2(44.0, 24.0), Sense::click());
+    let enabled = ui.is_enabled();
+    response
+        .widget_info(move || egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, on, &label));
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -1182,6 +1210,10 @@ pub fn toggle(ui: &mut Ui, on: bool) -> Response {
 /// Round star toggle for favourite state; designed to sit over artwork.
 pub fn favorite_button(ui: &mut Ui, favorite: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, favorite, "Favourite")
+    });
     if response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -1228,6 +1260,38 @@ pub fn favorite_button(ui: &mut Ui, favorite: bool) -> Response {
     response
 }
 
+/// Truncate painted text to fit `max_width`, adding an ellipsis when needed.
+/// Uses the actual font metrics instead of character-count guesses so
+/// proportional and condensed text never spills out of cards or sidebars.
+pub fn truncate_to_width(
+    painter: &Painter,
+    text: &str,
+    font: egui::FontId,
+    max_width: f32,
+) -> String {
+    if max_width <= 0.0 {
+        return "…".to_string();
+    }
+    let full = painter.layout_no_wrap(text.to_owned(), font.clone(), TEXT);
+    if full.size().x <= max_width {
+        return text.to_owned();
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while chars.len() > 1 {
+        chars.pop();
+        let candidate = format!("{}…", chars.iter().collect::<String>());
+        if painter
+            .layout_no_wrap(candidate.clone(), font.clone(), TEXT)
+            .size()
+            .x
+            <= max_width
+        {
+            return candidate;
+        }
+    }
+    "…".to_string()
+}
+
 /// Render a path for display, replacing the user's home directory with `~`.
 pub fn pretty_path(path: &std::path::Path) -> String {
     let text = path.display().to_string();
@@ -1244,4 +1308,31 @@ pub fn pretty_path(path: &std::path::Path) -> String {
 
 pub fn h1(ui: &mut Ui, text: &str) -> Response {
     ui.label(RichText::new(text).font(theme::display(28.0)).color(TEXT))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_to_width_uses_measured_font_width() {
+        let ctx = egui::Context::default();
+        let font = theme::body(14.0);
+        let long = "A very long profile title that should be shortened with an ellipsis";
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            assert_eq!(
+                truncate_to_width(ui.painter(), "Short", font.clone(), 240.0),
+                "Short"
+            );
+            let truncated = truncate_to_width(ui.painter(), long, font.clone(), 90.0);
+            assert!(truncated.ends_with('…'));
+            let measured = ui
+                .painter()
+                .layout_no_wrap(truncated, font.clone(), TEXT)
+                .size()
+                .x;
+            assert!(measured <= 90.0, "truncated text measured {measured}px");
+        });
+        output.textures_delta.clear();
+    }
 }

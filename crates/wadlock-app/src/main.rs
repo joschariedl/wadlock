@@ -19,6 +19,7 @@ mod keylayout;
 mod options;
 mod theme;
 mod views;
+mod watcher;
 mod widgets;
 
 use std::io::Write;
