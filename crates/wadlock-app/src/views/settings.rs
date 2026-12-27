@@ -278,7 +278,7 @@ impl WadlockApp {
             setting_row(
                 ui,
                 "Auto-refresh changed files",
-                "Rehash changed mod and map files in the background once they stop changing.",
+                "Rehashes changed mod and map files after they stop changing. Convenient for active mod folders, but large archives can cost extra disk/CPU — leave off to keep refreshes manual.",
                 |ui| {
                     if widgets::toggle_labeled(ui, auto_refresh, "Auto-refresh changed files")
                         .clicked()
