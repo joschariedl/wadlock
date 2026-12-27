@@ -160,7 +160,7 @@ impl CompatibilityReport {
 
 /// Version of the on-disk compatibility/mod-options cache. Bump when the
 /// inspection or option-discovery format/logic changes so old caches refetch.
-pub const REPORT_CACHE_VERSION: u32 = 6;
+pub const REPORT_CACHE_VERSION: u32 = 7;
 pub const MAX_LUMP_OVERLAPS: usize = 300;
 
 /// One lump name contained in multiple enabled mods; the last mod in load

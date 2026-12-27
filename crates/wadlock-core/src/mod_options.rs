@@ -1339,10 +1339,12 @@ fn parse_cvarinfo(text: &str) -> Vec<CvarDecl> {
         };
         let lhs = remove_parenthesized(&stmt[..eq]);
         let words: Vec<&str> = lhs.split_whitespace().collect();
-        let Some(type_idx) = words
-            .iter()
-            .position(|word| matches!(*word, "bool" | "int" | "float" | "string" | "color"))
-        else {
+        let Some(type_idx) = words.iter().position(|word| {
+            matches!(
+                word.to_ascii_lowercase().as_str(),
+                "bool" | "int" | "float" | "string" | "color"
+            )
+        }) else {
             continue;
         };
         let Some(name) = words.get(type_idx + 1) else {
@@ -1351,7 +1353,7 @@ fn parse_cvarinfo(text: &str) -> Vec<CvarDecl> {
         if !validate_cvar_name(name) {
             continue;
         }
-        let ty = words[type_idx].to_string();
+        let ty = words[type_idx].to_ascii_lowercase();
         let flags = words[..type_idx].join(" ").to_ascii_lowercase();
         let mut default = unquote_simple(stmt[eq + 1..].trim());
         if ty == "bool" {
@@ -1789,6 +1791,13 @@ TIP_PB_SIMPLE = "Simplify the monster behaviours.";
             &[menudef.to_string()],
             &[language.to_string()],
         );
+        let mixed_case = parse_cvarinfo("Server Int v5_dist = 900;\nUser Bool v5_flag = true;\n");
+        assert_eq!(mixed_case.len(), 2);
+        assert_eq!(mixed_case[0].name, "v5_dist");
+        assert_eq!(mixed_case[0].ty, "int");
+        assert_eq!(mixed_case[0].default, "900");
+        assert_eq!(mixed_case[1].ty, "bool");
+        assert_eq!(mixed_case[1].default, "true");
         assert!(defs.iter().any(|d| d.cvar == "pb_simple"
             && d.label == "Simplify Monsters"
             && d.kind == OptionKind::Enum
