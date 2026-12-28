@@ -51,6 +51,21 @@ struct ProfileViewData {
     running: bool,
 }
 
+/// Index of the most recently played profile in the already-sorted library
+/// views, using the same tie-break as the sidebar Quick Launch pin.
+fn latest_played_view_index(views: &[ProfileViewData]) -> Option<usize> {
+    views
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| {
+            a.last_played
+                .cmp(&b.last_played)
+                .then_with(|| b.id.cmp(&a.id))
+        })
+        .filter(|(_, view)| view.last_played.is_some())
+        .map(|(index, _)| index)
+}
+
 impl ProfileViewData {
     fn new(profile: &Profile, state: &AppState, running: bool) -> Self {
         let iwad_name = profile
@@ -204,9 +219,12 @@ impl WadlockApp {
             let hero: Option<ProfileViewData> = if filtering || views.is_empty() {
                 None
             } else {
-                let index = selected_id
-                    .as_deref()
-                    .and_then(|id| views.iter().position(|profile| profile.id == id))
+                let index = latest_played_view_index(&views)
+                    .or_else(|| {
+                        selected_id
+                            .as_deref()
+                            .and_then(|id| views.iter().position(|profile| profile.id == id))
+                    })
                     .unwrap_or(0);
                 Some(views.remove(index))
             };
@@ -1361,4 +1379,41 @@ fn empty_hint(ui: &mut Ui, icon: Icon, title: &str, body: &str) {
             ui.add_space(26.0);
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(id: &str, last_played: Option<u64>) -> ProfileViewData {
+        ProfileViewData {
+            id: id.to_string(),
+            title: id.to_string(),
+            title_lower: id.to_lowercase(),
+            description: String::new(),
+            description_lower: String::new(),
+            tags: Vec::new(),
+            tags_lower: Vec::new(),
+            banner: None,
+            icon: None,
+            favorite: false,
+            last_played,
+            created_at: 0,
+            enabled_mods: 0,
+            iwad_name: String::new(),
+            playtime_secs: 0,
+            running: false,
+        }
+    }
+
+    #[test]
+    fn library_spotlight_keeps_the_last_played_profile() {
+        let views = vec![
+            view("selected", Some(10)),
+            view("never", None),
+            view("last-played", Some(50)),
+        ];
+        assert_eq!(latest_played_view_index(&views), Some(2));
+        assert_eq!(latest_played_view_index(&[view("never", None)]), None);
+    }
 }

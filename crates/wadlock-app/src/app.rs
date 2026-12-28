@@ -4626,16 +4626,19 @@ impl WadlockApp {
         }
     }
 
-    /// Banner path + seed for the Library hero profile (selected profile, or
-    /// the first one in the active sort order) without cloning all profiles.
+    /// Banner path + seed for the Library hero profile (last played profile,
+    /// then selected profile, then the first one in the active sort order)
+    /// without cloning all profiles.
     pub(crate) fn hero_banner(&self) -> Option<(Option<PathBuf>, String)> {
+        let played =
+            latest_played_index(&self.state.profiles).map(|index| &self.state.profiles[index]);
         let selected = self
             .state
             .ui
             .selected_profile
             .as_deref()
             .and_then(|id| self.state.profile(id));
-        let profile = selected.or_else(|| {
+        let profile = played.or(selected).or_else(|| {
             self.state
                 .profiles
                 .iter()
@@ -4898,18 +4901,7 @@ impl WadlockApp {
                 ui.available_height(),
                 ui.spacing().item_spacing.y,
             );
-            let mut order: Vec<usize> = (0..self.state.profiles.len()).collect();
-            {
-                let profiles = &self.state.profiles;
-                order.sort_by(|&a, &b| {
-                    let (a, b) = (&profiles[a], &profiles[b]);
-                    b.favorite
-                        .cmp(&a.favorite)
-                        .then_with(|| b.last_played.unwrap_or(0).cmp(&a.last_played.unwrap_or(0)))
-                        .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-                });
-            }
-            order.truncate(visible);
+            let order = quick_launch_order(&self.state.profiles, visible);
             let rows: Vec<(String, String, Option<PathBuf>)> = order
                 .into_iter()
                 .map(|index| {
@@ -6170,6 +6162,48 @@ pub fn page_scroll_opts<R>(
     })
 }
 
+/// Index of the most recently played profile, if any profile has been played.
+/// Ties fall back to the profile id so the Library and Quick Launch always
+/// agree on which profile is the last played one.
+pub(crate) fn latest_played_index(profiles: &[Profile]) -> Option<usize> {
+    profiles
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| {
+            a.last_played
+                .cmp(&b.last_played)
+                .then_with(|| b.id.cmp(&a.id))
+        })
+        .filter(|(_, profile)| profile.last_played.is_some())
+        .map(|(index, _)| index)
+}
+
+/// Sidebar Quick Launch row limits. The last played profile is always pinned
+/// to the first visible row (even when favourites fill the sidebar or the
+/// window is short), then the remaining slots follow favourites, recency and
+/// title.
+fn quick_launch_order(profiles: &[Profile], visible: usize) -> Vec<usize> {
+    if visible == 0 || profiles.is_empty() {
+        return Vec::new();
+    }
+    let pinned = latest_played_index(profiles);
+    let mut order: Vec<usize> = (0..profiles.len())
+        .filter(|&index| Some(index) != pinned)
+        .collect();
+    order.sort_by(|&a, &b| {
+        let (a, b) = (&profiles[a], &profiles[b]);
+        b.favorite
+            .cmp(&a.favorite)
+            .then_with(|| b.last_played.unwrap_or(0).cmp(&a.last_played.unwrap_or(0)))
+            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+    });
+    if let Some(pinned) = pinned {
+        order.insert(0, pinned);
+    }
+    order.truncate(visible);
+    order
+}
+
 /// Stable comparator for all library sorts (shared by sorting and hero lookup).
 pub(crate) fn compare_profiles(a: &Profile, b: &Profile, sort: LibrarySort) -> std::cmp::Ordering {
     match sort {
@@ -6215,6 +6249,42 @@ fn modal_keyboard_decision(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_profile(id: &str, title: &str, favorite: bool, last_played: Option<u64>) -> Profile {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "title": title,
+            "favorite": favorite,
+            "last_played": last_played,
+            "created_at": 0,
+            "updated_at": 0,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn quick_launch_keeps_the_last_played_profile_visible() {
+        let profiles = vec![
+            test_profile("fav-a", "Favourite A", true, None),
+            test_profile("fav-b", "Favourite B", true, Some(10)),
+            test_profile("recent", "Last Played", false, Some(50)),
+            test_profile("older", "Older", false, Some(20)),
+        ];
+
+        assert_eq!(latest_played_index(&profiles), Some(2));
+        // The last played profile stays first even though there are favourites
+        // and only one sidebar row fits.
+        assert_eq!(quick_launch_order(&profiles, 1), vec![2]);
+        assert_eq!(quick_launch_order(&profiles, 3), vec![2, 1, 0]);
+        assert!(quick_launch_order(&profiles, 0).is_empty());
+
+        let unplayed = vec![
+            test_profile("b", "Bravo", false, None),
+            test_profile("a", "Alpha", true, None),
+        ];
+        assert_eq!(latest_played_index(&unplayed), None);
+        assert_eq!(quick_launch_order(&unplayed, 2), vec![1, 0]);
+    }
 
     #[test]
     fn quick_launch_grows_to_fit_sidebar_height() {
