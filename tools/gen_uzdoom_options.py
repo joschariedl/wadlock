@@ -864,7 +864,7 @@ def generate(menudef_path, lang_path, cvarsearch_path, version):
                     "max": 32.0,
                     "step": 1.0,
                     "decimals": 0,
-                    "tooltip": "Selects which display UZDoom opens on. 0 uses UZDoom's default/first monitor; other values select a monitor from UZDoom's display list. WADlock's monitor picker in setup and WADlock settings updates this automatically.",
+                    "tooltip": "Selects which display UZDoom opens on. 0 uses UZDoom's default/first monitor; other values select a monitor from UZDoom's display list. WADlock's monitor picker in setup and WADlock Settings updates this automatically.",
                 },
             ] + direct
         for gname, gtarget in EXTRA_GROUPS.get(target, []):

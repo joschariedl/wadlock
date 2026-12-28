@@ -168,7 +168,7 @@ pub fn create_backup(state: &AppState) -> Result<SettingsBackup> {
 /// Validate format metadata and settings before applying a backup.
 pub fn validate_backup(backup: &SettingsBackup) -> Result<()> {
     if backup.format != BACKUP_FORMAT {
-        bail!("This file is not a WADlock settings backup.");
+        bail!("This file is not a WADlock Settings backup.");
     }
     if backup.format_version != BACKUP_VERSION {
         bail!(
@@ -222,7 +222,7 @@ pub fn read_backup(path: &Path) -> Result<SettingsBackup> {
         bail!("The backup file is larger than 16 MB and was not opened.");
     }
     let mut backup: SettingsBackup = serde_json::from_slice(&bytes)
-        .with_context(|| format!("{} is not a valid WADlock settings backup", path.display()))?;
+        .with_context(|| format!("{} is not a valid WADlock Settings backup", path.display()))?;
     backup.settings = normalize_settings(backup.settings);
     validate_backup(&backup)?;
     Ok(backup)

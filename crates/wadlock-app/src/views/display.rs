@@ -1,4 +1,4 @@
-//! Shared monitor-choice UI used by onboarding and WADlock settings.
+//! Shared monitor-choice UI used by onboarding and WADlock Settings.
 
 use eframe::egui::{RichText, Ui};
 use wadlock_core::launch::DisplayInfo;
@@ -28,7 +28,7 @@ pub(crate) fn monitor_choice_list(
     if displays.is_empty() {
         ui.label(
             RichText::new(
-                "No monitor list is available right now. UZDoom will use its default monitor; you can choose one later in WADlock settings.",
+                "No monitor list is available right now. UZDoom will use its default monitor; you can choose one later in WADlock Settings.",
             )
             .font(theme::body(13.0))
             .color(TEXT_FAINT),

@@ -1,7 +1,7 @@
 {
   "vid_defwidth": "Native display width in pixels (vid_defwidth). WADlock's Resolution setting writes both width and height. On a Wayland desktop with fractional scaling, use your monitor's native resolution to avoid a clipped fullscreen window.",
   "vid_defheight": "Native display height in pixels (vid_defheight). WADlock's Resolution setting writes both width and height. On a Wayland desktop with fractional scaling, use your monitor's native resolution to avoid a clipped fullscreen window.",
-  "vid_adapter": "Selects which display UZDoom opens on. 0 uses UZDoom's default/first monitor; other values select a monitor from UZDoom's display list. WADlock's monitor picker in setup and WADlock settings updates this automatically.",
+  "vid_adapter": "Selects which display UZDoom opens on. 0 uses UZDoom's default/first monitor; other values select a monitor from UZDoom's display list. WADlock's monitor picker in setup and WADlock Settings updates this automatically.",
   "vid_preferbackend": "Selects the API for compositing the scene (world geometry + weapon sprites + menu).",
   "vid_rendermode": "Selects the UZDoom renderer: the classic Doom software renderer, the True Color software renderer, or the hardware-accelerated renderer.",
   "vid_fullscreen": "Starts UZDoom in fullscreen mode when on, or in a window when off.",

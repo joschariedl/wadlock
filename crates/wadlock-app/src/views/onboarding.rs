@@ -807,7 +807,7 @@ impl WadlockApp {
         ui.add_space(2.0);
         ui.label(
             RichText::new(
-                "Pick which monitor UZDoom should open on. WADlock detects the available displays and remembers this choice for every launch; you can change it later in WADlock settings.",
+                "Pick which monitor UZDoom should open on. WADlock detects the available displays and remembers this choice for every launch; you can change it later in WADlock Settings.",
             )
             .font(theme::body(14.0))
             .color(TEXT_FAINT),
@@ -827,7 +827,7 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.label(
                 RichText::new(if displays.is_empty() {
-                    "No monitors were reported by the system. You can pick one later in WADlock settings."
+                    "No monitors were reported by the system. You can pick one later in WADlock Settings."
                 } else if displays.len() == 1 {
                     "1 monitor detected"
                 } else {

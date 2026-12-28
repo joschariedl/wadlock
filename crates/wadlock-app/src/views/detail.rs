@@ -1986,7 +1986,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Each backup covers a different slice of your setup. Save games and configuration live here; Global defaults live in WADlock settings.",
+                        "Each backup covers a different slice of your setup. Save games and configuration live here; Global defaults live in WADlock Settings.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -1997,7 +1997,7 @@ impl WadlockApp {
             backup_summary_row(
                 ui,
                 "Global defaults settings",
-                "JSON  ·  WADlock settings → Backup & restore Global defaults",
+                "JSON  ·  WADlock Settings → Backup & restore Global defaults",
                 "UZDoom options, overrides and keybindings shared by profiles that inherit Global settings. Restore replaces only Global defaults after confirmation; profiles keep their own files and overrides.",
             );
             ui.add_space(8.0);
@@ -2100,7 +2100,7 @@ impl WadlockApp {
                 ui.add_space(2.0);
                 ui.label(
                     RichText::new(format!(
-                        "Auto-snapshot before loadout changes and restores: {} (WADlock settings → Storage & logs · keeps up to 8).",
+                        "Auto-snapshot before loadout changes and restores: {} (WADlock Settings → Storage & logs · keeps up to 8).",
                         if auto_snapshots { "On" } else { "Off" }
                     ))
                     .font(theme::body(11.8))
@@ -2110,7 +2110,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "Only this profile's saves folder is backed up. Archives reject unsafe paths, symlinks, encrypted entries and oversized payloads; restores snapshot current saves first. For configuration, use Profile bundle or WADlock settings.",
+                            "Only this profile's saves folder is backed up. Archives reject unsafe paths, symlinks, encrypted entries and oversized payloads; restores snapshot current saves first. For configuration, use Profile bundle or WADlock Settings.",
                         )
                         .font(theme::body(11.8))
                         .color(TEXT_FAINT),

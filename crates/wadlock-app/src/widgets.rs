@@ -61,7 +61,7 @@ pub enum Icon {
 const PIXEL_W_ROWS: [u16; 9] = [1571, 1651, 1911, 886, 990, 990, 990, 396, 396];
 
 /// Paint the WADlock logo's pixel-W braille dots fitted inside `rect` in a
-/// single colour, for use as a UI glyph (the WADlock settings nav icon). A 7×5
+/// single colour, for use as a UI glyph (the WADlock Settings nav icon). A 7×5
 /// dot-matrix reduction of the 11×9 logo W keeps the dots legible at 17 px.
 fn paint_pixel_w_dots(painter: &Painter, rect: Rect, color: Color32) {
     const ROWS: [u16; 5] = [
@@ -208,7 +208,7 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             seg(0.64, 0.24, 0.64, 0.88);
         }
         Icon::Settings => {
-            // WADlock settings uses the WADlock logo's pixel-W braille dots.
+            // WADlock Settings uses the WADlock logo's pixel-W braille dots.
             paint_pixel_w_dots(painter, rect, color);
         }
         Icon::Plus => {

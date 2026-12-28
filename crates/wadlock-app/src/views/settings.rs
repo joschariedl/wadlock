@@ -1,4 +1,4 @@
-//! WADlock settings: application-level preferences (compatibility/update
+//! WADlock Settings: application-level preferences (compatibility/update
 //! checks, including the Linux Wayland window fix),
 //! storage locations, portable Global-defaults backup & restore, pointers to
 //! the profile-level Backup/Restore tab (save games and profile bundles), and
@@ -22,7 +22,7 @@ impl WadlockApp {
         page_scroll(ui, "settings-scroll", |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    h1(ui, "WADlock settings");
+                    h1(ui, "WADlock Settings");
                     ui.add_space(-2.0);
                     ui.label(
                         RichText::new(
@@ -527,7 +527,7 @@ impl WadlockApp {
         });
     }
 
-    /// WADlock settings → **Backup & restore Global defaults** (Split Actions
+    /// WADlock Settings → **Backup & restore Global defaults** (Split Actions
     /// layout): backs up and restores only Global defaults. Per-profile save
     /// games and configuration live on the profile's Backup/Restore tab.
     fn backup_restore_card(&mut self, ui: &mut Ui) {
