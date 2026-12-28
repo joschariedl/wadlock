@@ -32,6 +32,7 @@ const CARD_WIDTH_MAX: f32 = 460.0;
 
 /// Small owned view model for library/sidebar rows. Avoids deep-cloning full
 /// profiles (mods, banner choices, keymaps, overrides) on every frame.
+#[derive(Clone)]
 struct ProfileViewData {
     id: String,
     title: String,
@@ -226,7 +227,10 @@ impl WadlockApp {
                             .and_then(|id| views.iter().position(|profile| profile.id == id))
                     })
                     .unwrap_or(0);
-                Some(views.remove(index))
+                // Keep the spotlight profile in the "All profiles" grid too,
+                // so the last played game is listed in the library rather than
+                // living only in the spotlight card.
+                views.get(index).cloned()
             };
 
             if let Some(hero) = &hero {
@@ -314,14 +318,14 @@ impl WadlockApp {
                 return;
             }
 
-            // All profiles except the spotlight one, plus quick-action tiles.
-            let rest_empty = views.is_empty();
+            // All profiles (including the spotlight profile) plus quick-action tiles.
+            let only_spotlight = views.len() <= 1;
             let mut items: Vec<GridItem> = views
                 .into_iter()
                 .map(|view| GridItem::Profile(Box::new(view)))
                 .collect();
             items.push(GridItem::NewProfile);
-            if rest_empty {
+            if only_spotlight {
                 items.push(GridItem::EngineSetup);
             }
             self.render_grid(ui, &items);
