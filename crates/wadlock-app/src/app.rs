@@ -45,7 +45,7 @@ use crate::widgets::{
 };
 
 const REPO_URL: &str = "https://github.com/joschariedl/wadlock";
-const SITE_URL: &str = "https://joschariedl.de/wadlock";
+const SITE_URL: &str = "https://wadlock.de";
 /// Automatic GitHub release metadata checks are reused for six hours.
 const RELEASE_CHECK_TTL_SECS: u64 = 6 * 60 * 60;
 
