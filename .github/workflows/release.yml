@@ -131,8 +131,45 @@ jobs:
         with:
           name: wadlock-linux-x86_64
           path: |
-            dist/*.tar.gz
-            dist/*.tar.gz.sha256
+            dist/wadlock-*-linux-x86_64.tar.gz
+            dist/wadlock-*-linux-x86_64.tar.gz.sha256
+
+      - name: Install screenshot capture tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends sway grim
+
+      - name: Capture website screenshots
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          tools/capture_screenshots.sh \
+            --binary target/release/wadlock \
+            --out dist/screenshots \
+            --guide screenshots/SCREENSHOTS.md \
+            --version "${VERSION}"
+
+      - name: Package website screenshots
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          version="${VERSION}"
+          name="wadlock-${version}-screenshots"
+          stage="dist/${name}"
+          mkdir -p "${stage}"
+          cp dist/screenshots/*.png dist/screenshots/SCREENSHOTS.md "${stage}/"
+          tar -czf "dist/${name}.tar.gz" -C dist "${name}"
+          (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")
+
+      - name: Upload website screenshots artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: wadlock-screenshots
+          path: |
+            dist/wadlock-*-screenshots.tar.gz
+            dist/wadlock-*-screenshots.tar.gz.sha256
 
   windows:
     name: Windows zip
@@ -256,11 +293,12 @@ jobs:
               fi
               cat <<'TEMPLATE'
 
-          Prebuilt Linux tarball and Windows zip are attached below; verify the `.sha256` sidecars if you like. Both versions remain buildable from source with Cargo.
+          Prebuilt Linux tarball, Windows zip and a website screenshots tarball are attached below; verify the `.sha256` sidecars if you like. All builds and the screenshots were produced from source by this workflow.
 
           TEMPLATE
               printf -- '- **Linux:** extract the tarball (`tar -xzf wadlock-%s-linux-x86_64.tar.gz`), then run `./install.sh` inside the extracted folder.\n' "$version"
               printf '%s\n' '- **Windows:** extract the zip, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` inside the extracted folder.'
+              printf -- '- **Website screenshots:** extract `wadlock-%s-screenshots.tar.gz` for the 1920 × 1200 PNGs and `SCREENSHOTS.md` descriptions.\n' "$version"
             } > release-notes.md
             title="WADlock ${version} — Beta"
             if gh release view "$tag" >/dev/null 2>&1; then

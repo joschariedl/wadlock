@@ -1,0 +1,1692 @@
+{
+  "version": 2,
+  "engine": {
+    "kind": "app_image",
+    "flatpak_id": "org.zdoom.UZDoom",
+    "appimage_path": "@ROOT@/data/engines/UZDoom-5.0.4-x86_64.AppImage",
+    "appimage_version": "5.0.4",
+    "windows_path": null,
+    "windows_version": null,
+    "system_path": null,
+    "last_update_check": 1798480103,
+    "latest_uzdoom_version": "5.0.5",
+    "auto_update_check": true
+  },
+  "iwads": [
+    {
+      "id": "ab7376e8-574d-42a3-916e-d0a505be2ac2",
+      "name": "Freedoom: Phase 2",
+      "path": "@ROOT@/data/wads/freedoom2.wad",
+      "game": "doom2",
+      "source": "freedoom",
+      "version": "0.13.0",
+      "size": 28787748,
+      "sha256": "a8772e088847032510d97ba2312406a6998f21cbab44d4ff10696faa9c0ecd4b",
+      "banner": "@ROOT@/data/artwork/iwad-ab7376e8-574d-42a3-916e-d0a505be2ac2-banner.png",
+      "icon": "@ROOT@/data/artwork/iwad-ab7376e8-574d-42a3-916e-d0a505be2ac2-icon.png",
+      "artwork_version": 4,
+      "added_at": 1797583006
+    },
+    {
+      "id": "4c1f420c-5e2e-4dbb-9618-fba0e482fa93",
+      "name": "Freedoom: Phase 1",
+      "path": "@ROOT@/data/wads/freedoom1.wad",
+      "game": "doom1",
+      "source": "freedoom",
+      "version": "0.13.0",
+      "size": 28795076,
+      "sha256": "7323bcc168c5a45ff10749b339960e98314740a734c30d4b9f3337001f9e703d",
+      "banner": "@ROOT@/data/artwork/iwad-4c1f420c-5e2e-4dbb-9618-fba0e482fa93-banner.png",
+      "icon": "@ROOT@/data/artwork/iwad-4c1f420c-5e2e-4dbb-9618-fba0e482fa93-icon.png",
+      "artwork_version": 4,
+      "added_at": 1798059078
+    },
+    {
+      "id": "3e106872-9afc-4c8b-981d-90061d8444e1",
+      "name": "FreeDM",
+      "path": "@ROOT@/data/wads/freedm.wad",
+      "game": "doom2",
+      "source": "freedoom",
+      "version": "0.13.0",
+      "size": 22218796,
+      "sha256": "d9adc4d792627e7fc47b09067b15486da724010c71dd12831e1cf8e0755b68ad",
+      "banner": "@ROOT@/data/artwork/iwad-3e106872-9afc-4c8b-981d-90061d8444e1-banner.png",
+      "icon": "@ROOT@/data/artwork/iwad-3e106872-9afc-4c8b-981d-90061d8444e1-icon.png",
+      "artwork_version": 4,
+      "added_at": 1798059082
+    },
+    {
+      "id": "9013977b-8fe0-421d-b3ba-0979cbc98b8b",
+      "name": "DOOM II",
+      "path": "@ROOT@/data/wads/DOOM2.WAD",
+      "game": "doom2",
+      "source": "imported",
+      "version": null,
+      "size": 14604584,
+      "sha256": "10d67824b11025ddd9198e8cfc87ca335ee6e2d3e63af4180fa9b8a471893255",
+      "banner": "@ROOT@/data/artwork/iwad-9013977b-8fe0-421d-b3ba-0979cbc98b8b-banner.png",
+      "icon": "@ROOT@/data/artwork/iwad-9013977b-8fe0-421d-b3ba-0979cbc98b8b-icon.png",
+      "artwork_version": 4,
+      "added_at": 1798059584
+    },
+    {
+      "id": "19e7bf7b-8e62-4d9b-9b1d-072369a20061",
+      "name": "DOOM64",
+      "path": "@ROOT@/data/wads/DOOM64.WAD",
+      "game": "doom2",
+      "source": "imported",
+      "version": null,
+      "size": 15103212,
+      "sha256": "05ec0118cc130036d04bf6e6f7fe4792dfafc2d4bd98de349dd63e2022925365",
+      "banner": "@ROOT@/data/artwork/iwad-19e7bf7b-8e62-4d9b-9b1d-072369a20061-banner.png",
+      "icon": "@ROOT@/data/artwork/iwad-19e7bf7b-8e62-4d9b-9b1d-072369a20061-icon.png",
+      "artwork_version": 4,
+      "added_at": 1798059600
+    },
+    {
+      "id": "18c541d4-077d-409c-b13c-02e856fe2f30",
+      "name": "Final Doom: The Plutonia Experiment",
+      "path": "@ROOT@/data/wads/PLUTONIA.WAD",
+      "game": "doom2",
+      "source": "imported",
+      "version": null,
+      "size": 17420824,
+      "sha256": "a83b00c636fa3308286e76b1b3153fc14507caf994b0450770421260b08efed8",
+      "banner": "@ROOT@/data/artwork/iwad-18c541d4-077d-409c-b13c-02e856fe2f30-banner.png",
+      "icon": "@ROOT@/data/artwork/iwad-18c541d4-077d-409c-b13c-02e856fe2f30-icon.png",
+      "artwork_version": 4,
+      "added_at": 1798059610
+    },
+    {
+      "id": "fcc1c501-0080-44fa-983b-3d8c1c06a311",
+      "name": "Final Doom: TNT: Evilution",
+      "path": "@ROOT@/data/wads/TNT.WAD",
+      "game": "doom2",
+      "source": "imported",
+      "version": null,
+      "size": 18195736,
+      "sha256": "c0a9c29d023af2737953663d0e03177d9b7b7b64146c158dcc2a07f9ec18f353",
+      "banner": "@ROOT@/data/artwork/iwad-fcc1c501-0080-44fa-983b-3d8c1c06a311-banner.png",
+      "icon": "@ROOT@/data/artwork/iwad-fcc1c501-0080-44fa-983b-3d8c1c06a311-icon.png",
+      "artwork_version": 4,
+      "added_at": 1798059619
+    },
+    {
+      "id": "984fccb5-a6d1-48d3-8f96-c5e24d372c61",
+      "name": "DOOM",
+      "path": "@ROOT@/data/wads/DOOM.WAD",
+      "game": "doom1",
+      "source": "imported",
+      "version": null,
+      "size": 12408292,
+      "sha256": "6fdf361847b46228cfebd9f3af09cd844282ac75f3edbb61ca4cb27103ce2e7f",
+      "banner": "@ROOT@/data/artwork/iwad-984fccb5-a6d1-48d3-8f96-c5e24d372c61-banner.png",
+      "icon": "@ROOT@/data/artwork/iwad-984fccb5-a6d1-48d3-8f96-c5e24d372c61-icon.png",
+      "artwork_version": 4,
+      "added_at": 1798231199
+    }
+  ],
+  "profiles": [
+    {
+      "id": "e2e0c133-5739-4688-9f96-c5334f65f8f0",
+      "title": "Freedoom: Phase 1",
+      "description": "Freedoom: Phase 1 running on UZDoom.",
+      "iwad_id": "4c1f420c-5e2e-4dbb-9618-fba0e482fa93",
+      "mods": [],
+      "banner": "@ROOT@/data/artwork/profile-e2e0c133-5739-4688-9f96-c5334f65f8f0-banners/57791265988f6cdc.png",
+      "icon": "@ROOT@/data/artwork/profile-e2e0c133-5739-4688-9f96-c5334f65f8f0-icon-auto.png",
+      "artwork_auto": true,
+      "banner_choices": [
+        {
+          "id": "57791265988f6cdc",
+          "label": "Title screen",
+          "asset": "TITLEPIC",
+          "source": "Freedoom: Phase 1",
+          "path": "@ROOT@/data/artwork/profile-e2e0c133-5739-4688-9f96-c5334f65f8f0-banners/57791265988f6cdc.png"
+        },
+        {
+          "id": "da9d16a271b7f39d",
+          "label": "Intermission screen",
+          "asset": "INTERPIC",
+          "source": "Freedoom: Phase 1",
+          "path": "@ROOT@/data/artwork/profile-e2e0c133-5739-4688-9f96-c5334f65f8f0-banners/da9d16a271b7f39d.png"
+        },
+        {
+          "id": "73d4aab101d9ef05",
+          "label": "Logo",
+          "asset": "M_DOOM",
+          "source": "Freedoom: Phase 1",
+          "path": "@ROOT@/data/artwork/profile-e2e0c133-5739-4688-9f96-c5334f65f8f0-banners/73d4aab101d9ef05.png"
+        },
+        {
+          "id": "eb32477466125c1c",
+          "label": "Boss backdrop",
+          "asset": "BOSSBACK",
+          "source": "Freedoom: Phase 1",
+          "path": "@ROOT@/data/artwork/profile-e2e0c133-5739-4688-9f96-c5334f65f8f0-banners/eb32477466125c1c.png"
+        },
+        {
+          "id": "b42f86a73049c221",
+          "label": "Credits screen",
+          "asset": "CREDIT",
+          "source": "Freedoom: Phase 1",
+          "path": "@ROOT@/data/artwork/profile-e2e0c133-5739-4688-9f96-c5334f65f8f0-banners/b42f86a73049c221.png"
+        },
+        {
+          "id": "05c779b330ee2701",
+          "label": "Help screen",
+          "asset": "HELP1",
+          "source": "Freedoom: Phase 1",
+          "path": "@ROOT@/data/artwork/profile-e2e0c133-5739-4688-9f96-c5334f65f8f0-banners/05c779b330ee2701.png"
+        },
+        {
+          "id": "5dd4d5ca61215489",
+          "label": "Victory screen",
+          "asset": "VICTORY2",
+          "source": "Freedoom: Phase 1",
+          "path": "@ROOT@/data/artwork/profile-e2e0c133-5739-4688-9f96-c5334f65f8f0-banners/5dd4d5ca61215489.png"
+        },
+        {
+          "id": "c020402660cb2b13",
+          "label": "Ending screen",
+          "asset": "ENDPIC",
+          "source": "Freedoom: Phase 1",
+          "path": "@ROOT@/data/artwork/profile-e2e0c133-5739-4688-9f96-c5334f65f8f0-banners/c020402660cb2b13.png"
+        },
+        {
+          "id": "510c21cd5a7042e5",
+          "label": "Ending screen",
+          "asset": "PFUB1",
+          "source": "Freedoom: Phase 1",
+          "path": "@ROOT@/data/artwork/profile-e2e0c133-5739-4688-9f96-c5334f65f8f0-banners/510c21cd5a7042e5.png"
+        },
+        {
+          "id": "817d3bbf953329d7",
+          "label": "Ending screen",
+          "asset": "PFUB2",
+          "source": "Freedoom: Phase 1",
+          "path": "@ROOT@/data/artwork/profile-e2e0c133-5739-4688-9f96-c5334f65f8f0-banners/817d3bbf953329d7.png"
+        }
+      ],
+      "selected_banner": "57791265988f6cdc",
+      "banner_choices_scanned": true,
+      "artwork_version": 4,
+      "inherit_global_settings": true,
+      "settings": {
+        "fullscreen": null,
+        "video_adapter": null,
+        "width": null,
+        "height": null,
+        "vsync": null,
+        "max_fps": null,
+        "music_volume": null,
+        "sfx_volume": null,
+        "mouse_sensitivity": null,
+        "always_run": null,
+        "crosshair": null,
+        "dynamic_lights": null,
+        "texture_filter": null,
+        "overrides": {},
+        "keymap": {
+          "sections": {}
+        }
+      },
+      "launch": {
+        "skill": null,
+        "map": "",
+        "extra_args": "",
+        "no_music": false,
+        "no_sfx": false,
+        "map_playlist_id": null
+      },
+      "desktop": {
+        "enabled": false,
+        "desktop_file": null,
+        "icon_file": null,
+        "desktop_folder": false,
+        "desktop_folder_file": null
+      },
+      "favorite": false,
+      "tags": [
+        "Doom 1"
+      ],
+      "source": "iwad_only",
+      "created_at": 1798060612,
+      "updated_at": 1798387247,
+      "last_played": null,
+      "playtime_secs": 0,
+      "ingame_cvars": [],
+      "ingame_bindings": []
+    },
+    {
+      "id": "31aa2dc2-a911-4d37-a5fc-cb117cad8109",
+      "title": "Freedoom: Phase 2",
+      "description": "Freedoom: Phase 2 running on UZDoom.",
+      "iwad_id": "ab7376e8-574d-42a3-916e-d0a505be2ac2",
+      "mods": [],
+      "banner": "@ROOT@/data/artwork/profile-31aa2dc2-a911-4d37-a5fc-cb117cad8109-banners/40278970d52df34a.png",
+      "icon": "@ROOT@/data/artwork/profile-31aa2dc2-a911-4d37-a5fc-cb117cad8109-icon-auto.png",
+      "artwork_auto": true,
+      "banner_choices": [
+        {
+          "id": "40278970d52df34a",
+          "label": "Title screen",
+          "asset": "TITLEPIC",
+          "source": "Freedoom: Phase 2",
+          "path": "@ROOT@/data/artwork/profile-31aa2dc2-a911-4d37-a5fc-cb117cad8109-banners/40278970d52df34a.png"
+        },
+        {
+          "id": "da9d16a271b7f39d",
+          "label": "Intermission screen",
+          "asset": "INTERPIC",
+          "source": "Freedoom: Phase 2",
+          "path": "@ROOT@/data/artwork/profile-31aa2dc2-a911-4d37-a5fc-cb117cad8109-banners/da9d16a271b7f39d.png"
+        },
+        {
+          "id": "73d4aab101d9ef05",
+          "label": "Logo",
+          "asset": "M_DOOM",
+          "source": "Freedoom: Phase 2",
+          "path": "@ROOT@/data/artwork/profile-31aa2dc2-a911-4d37-a5fc-cb117cad8109-banners/73d4aab101d9ef05.png"
+        },
+        {
+          "id": "eb32477466125c1c",
+          "label": "Boss backdrop",
+          "asset": "BOSSBACK",
+          "source": "Freedoom: Phase 2",
+          "path": "@ROOT@/data/artwork/profile-31aa2dc2-a911-4d37-a5fc-cb117cad8109-banners/eb32477466125c1c.png"
+        },
+        {
+          "id": "b42f86a73049c221",
+          "label": "Credits screen",
+          "asset": "CREDIT",
+          "source": "Freedoom: Phase 2",
+          "path": "@ROOT@/data/artwork/profile-31aa2dc2-a911-4d37-a5fc-cb117cad8109-banners/b42f86a73049c221.png"
+        },
+        {
+          "id": "05c779b330ee2701",
+          "label": "Help screen",
+          "asset": "HELP",
+          "source": "Freedoom: Phase 2",
+          "path": "@ROOT@/data/artwork/profile-31aa2dc2-a911-4d37-a5fc-cb117cad8109-banners/05c779b330ee2701.png"
+        }
+      ],
+      "selected_banner": null,
+      "banner_choices_scanned": true,
+      "artwork_version": 4,
+      "inherit_global_settings": true,
+      "settings": {
+        "fullscreen": null,
+        "video_adapter": null,
+        "width": null,
+        "height": null,
+        "vsync": null,
+        "max_fps": null,
+        "music_volume": null,
+        "sfx_volume": null,
+        "mouse_sensitivity": null,
+        "always_run": null,
+        "crosshair": null,
+        "dynamic_lights": null,
+        "texture_filter": null,
+        "overrides": {},
+        "keymap": {
+          "sections": {}
+        }
+      },
+      "launch": {
+        "skill": null,
+        "map": "",
+        "extra_args": "",
+        "no_music": false,
+        "no_sfx": false,
+        "map_playlist_id": null
+      },
+      "desktop": {
+        "enabled": false,
+        "desktop_file": null,
+        "icon_file": null,
+        "desktop_folder": false,
+        "desktop_folder_file": null
+      },
+      "favorite": false,
+      "tags": [
+        "Doom 2"
+      ],
+      "source": "iwad_only",
+      "created_at": 1798060625,
+      "updated_at": 1798387248,
+      "last_played": null,
+      "playtime_secs": 0,
+      "ingame_cvars": [],
+      "ingame_bindings": []
+    },
+    {
+      "id": "660812ad-e3d8-42fa-850d-4facbf2f76df",
+      "title": "FreeDM",
+      "description": "FreeDM running on UZDoom.",
+      "iwad_id": "3e106872-9afc-4c8b-981d-90061d8444e1",
+      "mods": [],
+      "banner": "@ROOT@/data/artwork/profile-660812ad-e3d8-42fa-850d-4facbf2f76df-banners/1c8b8b9d33851008.png",
+      "icon": "@ROOT@/data/artwork/profile-660812ad-e3d8-42fa-850d-4facbf2f76df-icon-auto.png",
+      "artwork_auto": true,
+      "banner_choices": [
+        {
+          "id": "1c8b8b9d33851008",
+          "label": "Title screen",
+          "asset": "TITLEPIC",
+          "source": "FreeDM",
+          "path": "@ROOT@/data/artwork/profile-660812ad-e3d8-42fa-850d-4facbf2f76df-banners/1c8b8b9d33851008.png"
+        },
+        {
+          "id": "da9d16a271b7f39d",
+          "label": "Intermission screen",
+          "asset": "INTERPIC",
+          "source": "FreeDM",
+          "path": "@ROOT@/data/artwork/profile-660812ad-e3d8-42fa-850d-4facbf2f76df-banners/da9d16a271b7f39d.png"
+        },
+        {
+          "id": "5a318538d277149a",
+          "label": "Logo",
+          "asset": "M_DOOM",
+          "source": "FreeDM",
+          "path": "@ROOT@/data/artwork/profile-660812ad-e3d8-42fa-850d-4facbf2f76df-banners/5a318538d277149a.png"
+        },
+        {
+          "id": "eb32477466125c1c",
+          "label": "Boss backdrop",
+          "asset": "BOSSBACK",
+          "source": "FreeDM",
+          "path": "@ROOT@/data/artwork/profile-660812ad-e3d8-42fa-850d-4facbf2f76df-banners/eb32477466125c1c.png"
+        },
+        {
+          "id": "b42f86a73049c221",
+          "label": "Credits screen",
+          "asset": "CREDIT",
+          "source": "FreeDM",
+          "path": "@ROOT@/data/artwork/profile-660812ad-e3d8-42fa-850d-4facbf2f76df-banners/b42f86a73049c221.png"
+        },
+        {
+          "id": "05c779b330ee2701",
+          "label": "Help screen",
+          "asset": "HELP",
+          "source": "FreeDM",
+          "path": "@ROOT@/data/artwork/profile-660812ad-e3d8-42fa-850d-4facbf2f76df-banners/05c779b330ee2701.png"
+        }
+      ],
+      "selected_banner": "1c8b8b9d33851008",
+      "banner_choices_scanned": true,
+      "artwork_version": 4,
+      "inherit_global_settings": true,
+      "settings": {
+        "fullscreen": null,
+        "video_adapter": null,
+        "width": null,
+        "height": null,
+        "vsync": null,
+        "max_fps": null,
+        "music_volume": null,
+        "sfx_volume": null,
+        "mouse_sensitivity": null,
+        "always_run": null,
+        "crosshair": null,
+        "dynamic_lights": null,
+        "texture_filter": null,
+        "overrides": {},
+        "keymap": {
+          "sections": {}
+        }
+      },
+      "launch": {
+        "skill": null,
+        "map": "",
+        "extra_args": "",
+        "no_music": false,
+        "no_sfx": false,
+        "map_playlist_id": null
+      },
+      "desktop": {
+        "enabled": false,
+        "desktop_file": null,
+        "icon_file": null,
+        "desktop_folder": false,
+        "desktop_folder_file": null
+      },
+      "favorite": false,
+      "tags": [
+        "Doom 2"
+      ],
+      "source": "iwad_only",
+      "created_at": 1798060632,
+      "updated_at": 1798387248,
+      "last_played": null,
+      "playtime_secs": 0,
+      "ingame_cvars": [],
+      "ingame_bindings": []
+    },
+    {
+      "id": "74f9c140-98ff-4109-bef5-2a5990118e5d",
+      "title": "DOOM II",
+      "description": "DOOM II running on UZDoom.",
+      "iwad_id": "9013977b-8fe0-421d-b3ba-0979cbc98b8b",
+      "mods": [],
+      "banner": "@ROOT@/data/artwork/profile-74f9c140-98ff-4109-bef5-2a5990118e5d-banners/ba6c7349cef09b5f.png",
+      "icon": "@ROOT@/data/artwork/profile-74f9c140-98ff-4109-bef5-2a5990118e5d-icon-auto.png",
+      "artwork_auto": true,
+      "banner_choices": [
+        {
+          "id": "ba6c7349cef09b5f",
+          "label": "Title screen",
+          "asset": "TITLEPIC",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-74f9c140-98ff-4109-bef5-2a5990118e5d-banners/ba6c7349cef09b5f.png"
+        },
+        {
+          "id": "470280390e073ef1",
+          "label": "Intermission screen",
+          "asset": "INTERPIC",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-74f9c140-98ff-4109-bef5-2a5990118e5d-banners/470280390e073ef1.png"
+        },
+        {
+          "id": "69771c210b36ce5f",
+          "label": "Logo",
+          "asset": "M_DOOM",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-74f9c140-98ff-4109-bef5-2a5990118e5d-banners/69771c210b36ce5f.png"
+        },
+        {
+          "id": "061dde6156dd9900",
+          "label": "Boss backdrop",
+          "asset": "BOSSBACK",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-74f9c140-98ff-4109-bef5-2a5990118e5d-banners/061dde6156dd9900.png"
+        },
+        {
+          "id": "b038994e77604077",
+          "label": "Credits screen",
+          "asset": "CREDIT",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-74f9c140-98ff-4109-bef5-2a5990118e5d-banners/b038994e77604077.png"
+        },
+        {
+          "id": "2be3b7c71a4859bd",
+          "label": "Help screen",
+          "asset": "HELP",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-74f9c140-98ff-4109-bef5-2a5990118e5d-banners/2be3b7c71a4859bd.png"
+        }
+      ],
+      "selected_banner": "ba6c7349cef09b5f",
+      "banner_choices_scanned": true,
+      "artwork_version": 4,
+      "inherit_global_settings": true,
+      "settings": {
+        "fullscreen": null,
+        "video_adapter": null,
+        "width": null,
+        "height": null,
+        "vsync": null,
+        "max_fps": null,
+        "music_volume": null,
+        "sfx_volume": null,
+        "mouse_sensitivity": null,
+        "always_run": null,
+        "crosshair": null,
+        "dynamic_lights": null,
+        "texture_filter": null,
+        "overrides": {},
+        "keymap": {
+          "sections": {}
+        }
+      },
+      "launch": {
+        "skill": null,
+        "map": "",
+        "extra_args": "",
+        "no_music": false,
+        "no_sfx": false,
+        "map_playlist_id": null
+      },
+      "desktop": {
+        "enabled": false,
+        "desktop_file": null,
+        "icon_file": null,
+        "desktop_folder": false,
+        "desktop_folder_file": null
+      },
+      "favorite": false,
+      "tags": [
+        "Doom 2"
+      ],
+      "source": "iwad_only",
+      "created_at": 1798060658,
+      "updated_at": 1798387248,
+      "last_played": 1798240255,
+      "playtime_secs": 5,
+      "ingame_cvars": [],
+      "ingame_bindings": []
+    },
+    {
+      "id": "43d762a6-c324-484b-8da7-12184a48649d",
+      "title": "Project Brutality",
+      "description": "Project Brutality running on UZDoom.",
+      "iwad_id": "ab7376e8-574d-42a3-916e-d0a505be2ac2",
+      "mods": [
+        {
+          "path": "@ROOT@/data/mods/project-brutality.zip",
+          "enabled": true,
+          "kind": "archive",
+          "title": null,
+          "sha256": "6c50ef53242bd07c4e16d6a1cade9bd7c11fa0b25a786575be8902fe720b833f",
+          "size": 644691992,
+          "file_mtime": 1798333231531635683,
+          "file_ctime": 1798334292886138500,
+          "note": "",
+          "maps": [],
+          "map_family": "unknown",
+          "map_scan_version": 1
+        }
+      ],
+      "banner": "@ROOT@/data/artwork/profile-43d762a6-c324-484b-8da7-12184a48649d-banners/c946990d04c4d67e.png",
+      "icon": "@ROOT@/data/artwork/profile-43d762a6-c324-484b-8da7-12184a48649d-icon-auto.png",
+      "artwork_auto": true,
+      "banner_choices": [
+        {
+          "id": "c946990d04c4d67e",
+          "label": "Logo",
+          "asset": "M_DOOMPB",
+          "source": "project-brutality.zip",
+          "path": "@ROOT@/data/artwork/profile-43d762a6-c324-484b-8da7-12184a48649d-banners/c946990d04c4d67e.png"
+        },
+        {
+          "id": "5999cc70e8f8d799",
+          "label": "Startup screen",
+          "asset": "STARTUP",
+          "source": "project-brutality.zip",
+          "path": "@ROOT@/data/artwork/profile-43d762a6-c324-484b-8da7-12184a48649d-banners/5999cc70e8f8d799.png"
+        },
+        {
+          "id": "b79663763039b0f5",
+          "label": "Startup screen",
+          "asset": "STARTUP_10TH",
+          "source": "project-brutality.zip",
+          "path": "@ROOT@/data/artwork/profile-43d762a6-c324-484b-8da7-12184a48649d-banners/b79663763039b0f5.png"
+        },
+        {
+          "id": "40278970d52df34a",
+          "label": "Title screen",
+          "asset": "TITLEPIC",
+          "source": "Freedoom: Phase 2",
+          "path": "@ROOT@/data/artwork/profile-43d762a6-c324-484b-8da7-12184a48649d-banners/40278970d52df34a.png"
+        },
+        {
+          "id": "da9d16a271b7f39d",
+          "label": "Intermission screen",
+          "asset": "INTERPIC",
+          "source": "Freedoom: Phase 2",
+          "path": "@ROOT@/data/artwork/profile-43d762a6-c324-484b-8da7-12184a48649d-banners/da9d16a271b7f39d.png"
+        },
+        {
+          "id": "73d4aab101d9ef05",
+          "label": "Logo",
+          "asset": "M_DOOM",
+          "source": "Freedoom: Phase 2",
+          "path": "@ROOT@/data/artwork/profile-43d762a6-c324-484b-8da7-12184a48649d-banners/73d4aab101d9ef05.png"
+        },
+        {
+          "id": "eb32477466125c1c",
+          "label": "Boss backdrop",
+          "asset": "BOSSBACK",
+          "source": "Freedoom: Phase 2",
+          "path": "@ROOT@/data/artwork/profile-43d762a6-c324-484b-8da7-12184a48649d-banners/eb32477466125c1c.png"
+        },
+        {
+          "id": "b42f86a73049c221",
+          "label": "Credits screen",
+          "asset": "CREDIT",
+          "source": "Freedoom: Phase 2",
+          "path": "@ROOT@/data/artwork/profile-43d762a6-c324-484b-8da7-12184a48649d-banners/b42f86a73049c221.png"
+        },
+        {
+          "id": "05c779b330ee2701",
+          "label": "Help screen",
+          "asset": "HELP",
+          "source": "Freedoom: Phase 2",
+          "path": "@ROOT@/data/artwork/profile-43d762a6-c324-484b-8da7-12184a48649d-banners/05c779b330ee2701.png"
+        }
+      ],
+      "selected_banner": "c946990d04c4d67e",
+      "banner_choices_scanned": true,
+      "artwork_version": 4,
+      "inherit_global_settings": true,
+      "settings": {
+        "fullscreen": null,
+        "video_adapter": null,
+        "width": null,
+        "height": null,
+        "vsync": null,
+        "max_fps": null,
+        "music_volume": null,
+        "sfx_volume": null,
+        "mouse_sensitivity": null,
+        "always_run": null,
+        "crosshair": null,
+        "dynamic_lights": null,
+        "texture_filter": null,
+        "overrides": {
+          "autosavenum": "2",
+          "cl_maxdecals": "5000",
+          "hud_oldscale": "false",
+          "hud_scalefactor": "0.82",
+          "pb_helpflags": "130875",
+          "pb_showammolist": "false",
+          "pb_showlevelstats": "true"
+        },
+        "keymap": {
+          "sections": {
+            "bindings": {
+              "`": "",
+              "alt": "+User3",
+              "enter": "",
+              "f": "+User2",
+              "g": "+User1",
+              "l": "netevent EV_ClearGore",
+              "mouse3": "PB_FL_Toggle",
+              "q": "+User4",
+              "rightbracket": "toggleconsole",
+              "t": "+pb_specialwheel",
+              "u": "unreloader",
+              "v": "RequestTaunt"
+            }
+          }
+        }
+      },
+      "launch": {
+        "skill": null,
+        "map": "",
+        "extra_args": "",
+        "no_music": false,
+        "no_sfx": false,
+        "map_playlist_id": null
+      },
+      "desktop": {
+        "enabled": false,
+        "desktop_file": null,
+        "icon_file": null,
+        "desktop_folder": false,
+        "desktop_folder_file": null
+      },
+      "favorite": false,
+      "tags": [
+        "Doom 2"
+      ],
+      "source": "custom",
+      "created_at": 1798066285,
+      "updated_at": 1798387249,
+      "last_played": 1798335131,
+      "playtime_secs": 2036,
+      "ingame_cvars": [
+        "autosavenum",
+        "cl_maxdecals",
+        "hud_oldscale",
+        "hud_scalefactor",
+        "pb_helpflags",
+        "pb_showammolist",
+        "pb_showlevelstats"
+      ],
+      "ingame_bindings": [
+        "bindings:`",
+        "bindings:enter",
+        "bindings:mouse3",
+        "bindings:rightbracket",
+        "bindings:t"
+      ]
+    },
+    {
+      "id": "9a51d50f-e657-4cbd-b43e-4deaf2cff676",
+      "title": "Ashes 2063",
+      "description": "Ashes 2063 running on UZDoom.",
+      "iwad_id": "9013977b-8fe0-421d-b3ba-0979cbc98b8b",
+      "mods": [
+        {
+          "path": "@ROOT@/data/mods/Ashes2063Enriched2_23.pk3",
+          "enabled": true,
+          "kind": "archive",
+          "title": null,
+          "sha256": "fbb218dc0efadd76080247ff3466bbf5b6b32e8bed694585ad43b5c71408dfb4",
+          "size": 124205442,
+          "file_mtime": 1652358074000000000,
+          "file_ctime": 1794177593192321392,
+          "note": "",
+          "maps": [
+            "MAP00",
+            "MAP01",
+            "MAP02",
+            "MAP03",
+            "MAP04",
+            "MAP05",
+            "MAP06",
+            "MAP07",
+            "MAP08",
+            "MAP09",
+            "MAP50",
+            "MAP51",
+            "MAP52",
+            "MAP53",
+            "MAP54"
+          ],
+          "map_family": "doom2",
+          "map_scan_version": 1
+        },
+        {
+          "path": "@ROOT@/data/mods/AshesSAMenu.pk3",
+          "enabled": true,
+          "kind": "archive",
+          "title": null,
+          "sha256": "04f22efd9c6d2ab44f0629684d337214988ca6a09b79404dd70aa62c832d0e14",
+          "size": 9286,
+          "file_mtime": 1721733468000000000,
+          "file_ctime": 1794177593414280645,
+          "note": "",
+          "maps": [],
+          "map_family": "unknown",
+          "map_scan_version": 1
+        },
+        {
+          "path": "@ROOT@/data/mods/lightmodepatch.pk3",
+          "enabled": true,
+          "kind": "archive",
+          "title": null,
+          "sha256": "375139a58596b70d286337698a1209aad482b9a5f998a9fdb7f75d5b2c5e4bb3",
+          "size": 237,
+          "file_mtime": 1721733598000000000,
+          "file_ctime": 1794177593414394716,
+          "note": "",
+          "maps": [],
+          "map_family": "unknown",
+          "map_scan_version": 1
+        }
+      ],
+      "banner": "@ROOT@/data/artwork/profile-9a51d50f-e657-4cbd-b43e-4deaf2cff676-banners/ec5e10bdd58c9927.png",
+      "icon": "@ROOT@/data/artwork/profile-9a51d50f-e657-4cbd-b43e-4deaf2cff676-icon-auto.png",
+      "artwork_auto": true,
+      "banner_choices": [
+        {
+          "id": "8ee3b840a09f533b",
+          "label": "Title screen",
+          "asset": "TITLEPIC",
+          "source": "Ashes2063Enriched2_23.pk3",
+          "path": "@ROOT@/data/artwork/profile-9a51d50f-e657-4cbd-b43e-4deaf2cff676-banners/8ee3b840a09f533b.png"
+        },
+        {
+          "id": "ec5e10bdd58c9927",
+          "label": "Intermission screen",
+          "asset": "INTERPIC",
+          "source": "Ashes2063Enriched2_23.pk3",
+          "path": "@ROOT@/data/artwork/profile-9a51d50f-e657-4cbd-b43e-4deaf2cff676-banners/ec5e10bdd58c9927.png"
+        },
+        {
+          "id": "46edd45fb98d72b1",
+          "label": "Logo",
+          "asset": "M_DOOM",
+          "source": "Ashes2063Enriched2_23.pk3",
+          "path": "@ROOT@/data/artwork/profile-9a51d50f-e657-4cbd-b43e-4deaf2cff676-banners/46edd45fb98d72b1.png"
+        },
+        {
+          "id": "745accd1b979e2d3",
+          "label": "Credits screen",
+          "asset": "CREDIT3",
+          "source": "Ashes2063Enriched2_23.pk3",
+          "path": "@ROOT@/data/artwork/profile-9a51d50f-e657-4cbd-b43e-4deaf2cff676-banners/745accd1b979e2d3.png"
+        },
+        {
+          "id": "44f2a576a2b43b95",
+          "label": "Credits screen",
+          "asset": "CREDIT2",
+          "source": "Ashes2063Enriched2_23.pk3",
+          "path": "@ROOT@/data/artwork/profile-9a51d50f-e657-4cbd-b43e-4deaf2cff676-banners/44f2a576a2b43b95.png"
+        },
+        {
+          "id": "535d42a2c54555c0",
+          "label": "Credits screen",
+          "asset": "CREDIT",
+          "source": "Ashes2063Enriched2_23.pk3",
+          "path": "@ROOT@/data/artwork/profile-9a51d50f-e657-4cbd-b43e-4deaf2cff676-banners/535d42a2c54555c0.png"
+        },
+        {
+          "id": "538848f69c2ef33e",
+          "label": "Help screen",
+          "asset": "HELP1",
+          "source": "Ashes2063Enriched2_23.pk3",
+          "path": "@ROOT@/data/artwork/profile-9a51d50f-e657-4cbd-b43e-4deaf2cff676-banners/538848f69c2ef33e.png"
+        },
+        {
+          "id": "657e0a2e5297f770",
+          "label": "Help screen",
+          "asset": "HELP2",
+          "source": "Ashes2063Enriched2_23.pk3",
+          "path": "@ROOT@/data/artwork/profile-9a51d50f-e657-4cbd-b43e-4deaf2cff676-banners/657e0a2e5297f770.png"
+        },
+        {
+          "id": "072fbd41b418d293",
+          "label": "Help screen",
+          "asset": "HELP3",
+          "source": "Ashes2063Enriched2_23.pk3",
+          "path": "@ROOT@/data/artwork/profile-9a51d50f-e657-4cbd-b43e-4deaf2cff676-banners/072fbd41b418d293.png"
+        },
+        {
+          "id": "ba6c7349cef09b5f",
+          "label": "Title screen",
+          "asset": "TITLEPIC",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-9a51d50f-e657-4cbd-b43e-4deaf2cff676-banners/ba6c7349cef09b5f.png"
+        },
+        {
+          "id": "470280390e073ef1",
+          "label": "Intermission screen",
+          "asset": "INTERPIC",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-9a51d50f-e657-4cbd-b43e-4deaf2cff676-banners/470280390e073ef1.png"
+        },
+        {
+          "id": "69771c210b36ce5f",
+          "label": "Logo",
+          "asset": "M_DOOM",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-9a51d50f-e657-4cbd-b43e-4deaf2cff676-banners/69771c210b36ce5f.png"
+        },
+        {
+          "id": "061dde6156dd9900",
+          "label": "Boss backdrop",
+          "asset": "BOSSBACK",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-9a51d50f-e657-4cbd-b43e-4deaf2cff676-banners/061dde6156dd9900.png"
+        },
+        {
+          "id": "b038994e77604077",
+          "label": "Credits screen",
+          "asset": "CREDIT",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-9a51d50f-e657-4cbd-b43e-4deaf2cff676-banners/b038994e77604077.png"
+        },
+        {
+          "id": "2be3b7c71a4859bd",
+          "label": "Help screen",
+          "asset": "HELP",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-9a51d50f-e657-4cbd-b43e-4deaf2cff676-banners/2be3b7c71a4859bd.png"
+        }
+      ],
+      "selected_banner": "ec5e10bdd58c9927",
+      "banner_choices_scanned": true,
+      "artwork_version": 4,
+      "inherit_global_settings": true,
+      "settings": {
+        "fullscreen": null,
+        "video_adapter": null,
+        "width": null,
+        "height": null,
+        "vsync": null,
+        "max_fps": null,
+        "music_volume": null,
+        "sfx_volume": null,
+        "mouse_sensitivity": null,
+        "always_run": null,
+        "crosshair": null,
+        "dynamic_lights": null,
+        "texture_filter": null,
+        "overrides": {
+          "hud_scalefactor": "0.6",
+          "screenblocks": "11"
+        },
+        "keymap": {
+          "sections": {}
+        }
+      },
+      "launch": {
+        "skill": null,
+        "map": "",
+        "extra_args": "",
+        "no_music": false,
+        "no_sfx": false,
+        "map_playlist_id": null
+      },
+      "desktop": {
+        "enabled": false,
+        "desktop_file": null,
+        "icon_file": null,
+        "desktop_folder": false,
+        "desktop_folder_file": null
+      },
+      "favorite": false,
+      "tags": [
+        "Doom 2",
+        "Ashes"
+      ],
+      "source": "custom",
+      "created_at": 1798066472,
+      "updated_at": 1798387249,
+      "last_played": 1798329693,
+      "playtime_secs": 890,
+      "ingame_cvars": [
+        "hud_scalefactor"
+      ],
+      "ingame_bindings": []
+    },
+    {
+      "id": "91953ae5-4b0f-4b31-974d-ee8a04a8ea62",
+      "title": "Ashes Afterglow",
+      "description": "Ashes Afterglow running on UZDoom.",
+      "iwad_id": "9013977b-8fe0-421d-b3ba-0979cbc98b8b",
+      "mods": [
+        {
+          "path": "@ROOT@/data/mods/AshesAfterglow1_16.pk3",
+          "enabled": true,
+          "kind": "archive",
+          "title": null,
+          "sha256": "4fdc69e7a55b9c002c8191e723a55050974c0216e4a1c2ca40a6b24f6ef3f8a5",
+          "size": 262811533,
+          "file_mtime": 1721741750000000000,
+          "file_ctime": 1794177593292218613,
+          "note": "",
+          "maps": [
+            "MAP10",
+            "MAP11",
+            "MAP12",
+            "MAP13",
+            "MAP14",
+            "MAP15",
+            "MAP16",
+            "MAP17",
+            "MAP18",
+            "MAP19",
+            "MAP20",
+            "MAP21",
+            "MAP22",
+            "MAP23",
+            "MAP24",
+            "MAP25",
+            "MAP26",
+            "MAP27",
+            "MAP28",
+            "MAP29"
+          ],
+          "map_family": "doom2",
+          "map_scan_version": 1
+        },
+        {
+          "path": "@ROOT@/data/mods/AshesSAMenu.pk3",
+          "enabled": true,
+          "kind": "archive",
+          "title": null,
+          "sha256": "04f22efd9c6d2ab44f0629684d337214988ca6a09b79404dd70aa62c832d0e14",
+          "size": 9286,
+          "file_mtime": 1721733468000000000,
+          "file_ctime": 1794177593414280645,
+          "note": "",
+          "maps": [],
+          "map_family": "unknown",
+          "map_scan_version": 1
+        },
+        {
+          "path": "@ROOT@/data/mods/lightmodepatch.pk3",
+          "enabled": true,
+          "kind": "archive",
+          "title": null,
+          "sha256": "375139a58596b70d286337698a1209aad482b9a5f998a9fdb7f75d5b2c5e4bb3",
+          "size": 237,
+          "file_mtime": 1721733598000000000,
+          "file_ctime": 1794177593414394716,
+          "note": "",
+          "maps": [],
+          "map_family": "unknown",
+          "map_scan_version": 1
+        }
+      ],
+      "banner": "@ROOT@/data/artwork/profile-91953ae5-4b0f-4b31-974d-ee8a04a8ea62-banners/0ea63e6422d587f6.png",
+      "icon": "@ROOT@/data/artwork/profile-91953ae5-4b0f-4b31-974d-ee8a04a8ea62-icon-auto.png",
+      "artwork_auto": true,
+      "banner_choices": [
+        {
+          "id": "0ea63e6422d587f6",
+          "label": "Title screen",
+          "asset": "TITLEPIC",
+          "source": "AshesAfterglow1_16.pk3",
+          "path": "@ROOT@/data/artwork/profile-91953ae5-4b0f-4b31-974d-ee8a04a8ea62-banners/0ea63e6422d587f6.png"
+        },
+        {
+          "id": "39eea6861a4f8706",
+          "label": "Logo",
+          "asset": "M_DOOM",
+          "source": "AshesAfterglow1_16.pk3",
+          "path": "@ROOT@/data/artwork/profile-91953ae5-4b0f-4b31-974d-ee8a04a8ea62-banners/39eea6861a4f8706.png"
+        },
+        {
+          "id": "913db429fa408cdf",
+          "label": "Credits screen",
+          "asset": "CREDIT",
+          "source": "AshesAfterglow1_16.pk3",
+          "path": "@ROOT@/data/artwork/profile-91953ae5-4b0f-4b31-974d-ee8a04a8ea62-banners/913db429fa408cdf.png"
+        },
+        {
+          "id": "538848f69c2ef33e",
+          "label": "Help screen",
+          "asset": "HELP1",
+          "source": "AshesAfterglow1_16.pk3",
+          "path": "@ROOT@/data/artwork/profile-91953ae5-4b0f-4b31-974d-ee8a04a8ea62-banners/538848f69c2ef33e.png"
+        },
+        {
+          "id": "657e0a2e5297f770",
+          "label": "Help screen",
+          "asset": "HELP2",
+          "source": "AshesAfterglow1_16.pk3",
+          "path": "@ROOT@/data/artwork/profile-91953ae5-4b0f-4b31-974d-ee8a04a8ea62-banners/657e0a2e5297f770.png"
+        },
+        {
+          "id": "072fbd41b418d293",
+          "label": "Help screen",
+          "asset": "HELP3",
+          "source": "AshesAfterglow1_16.pk3",
+          "path": "@ROOT@/data/artwork/profile-91953ae5-4b0f-4b31-974d-ee8a04a8ea62-banners/072fbd41b418d293.png"
+        },
+        {
+          "id": "2a5e807cb308b5ac",
+          "label": "Help screen",
+          "asset": "HELP4",
+          "source": "AshesAfterglow1_16.pk3",
+          "path": "@ROOT@/data/artwork/profile-91953ae5-4b0f-4b31-974d-ee8a04a8ea62-banners/2a5e807cb308b5ac.png"
+        },
+        {
+          "id": "ace608059c3c85e8",
+          "label": "Ending screen",
+          "asset": "PFUB1",
+          "source": "AshesAfterglow1_16.pk3",
+          "path": "@ROOT@/data/artwork/profile-91953ae5-4b0f-4b31-974d-ee8a04a8ea62-banners/ace608059c3c85e8.png"
+        },
+        {
+          "id": "40c4d963bc6bde90",
+          "label": "Ending screen",
+          "asset": "PFUB2",
+          "source": "AshesAfterglow1_16.pk3",
+          "path": "@ROOT@/data/artwork/profile-91953ae5-4b0f-4b31-974d-ee8a04a8ea62-banners/40c4d963bc6bde90.png"
+        },
+        {
+          "id": "dd28db67c83ccb01",
+          "label": "Startup screen",
+          "asset": "STARTUP",
+          "source": "AshesAfterglow1_16.pk3",
+          "path": "@ROOT@/data/artwork/profile-91953ae5-4b0f-4b31-974d-ee8a04a8ea62-banners/dd28db67c83ccb01.png"
+        },
+        {
+          "id": "ba6c7349cef09b5f",
+          "label": "Title screen",
+          "asset": "TITLEPIC",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-91953ae5-4b0f-4b31-974d-ee8a04a8ea62-banners/ba6c7349cef09b5f.png"
+        },
+        {
+          "id": "470280390e073ef1",
+          "label": "Intermission screen",
+          "asset": "INTERPIC",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-91953ae5-4b0f-4b31-974d-ee8a04a8ea62-banners/470280390e073ef1.png"
+        },
+        {
+          "id": "69771c210b36ce5f",
+          "label": "Logo",
+          "asset": "M_DOOM",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-91953ae5-4b0f-4b31-974d-ee8a04a8ea62-banners/69771c210b36ce5f.png"
+        },
+        {
+          "id": "061dde6156dd9900",
+          "label": "Boss backdrop",
+          "asset": "BOSSBACK",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-91953ae5-4b0f-4b31-974d-ee8a04a8ea62-banners/061dde6156dd9900.png"
+        },
+        {
+          "id": "b038994e77604077",
+          "label": "Credits screen",
+          "asset": "CREDIT",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-91953ae5-4b0f-4b31-974d-ee8a04a8ea62-banners/b038994e77604077.png"
+        },
+        {
+          "id": "2be3b7c71a4859bd",
+          "label": "Help screen",
+          "asset": "HELP",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-91953ae5-4b0f-4b31-974d-ee8a04a8ea62-banners/2be3b7c71a4859bd.png"
+        }
+      ],
+      "selected_banner": null,
+      "banner_choices_scanned": true,
+      "artwork_version": 4,
+      "inherit_global_settings": true,
+      "settings": {
+        "fullscreen": null,
+        "video_adapter": null,
+        "width": null,
+        "height": null,
+        "vsync": null,
+        "max_fps": null,
+        "music_volume": null,
+        "sfx_volume": null,
+        "mouse_sensitivity": null,
+        "always_run": null,
+        "crosshair": null,
+        "dynamic_lights": null,
+        "texture_filter": null,
+        "overrides": {
+          "autosavenum": "1",
+          "hud_scalefactor": "0.6",
+          "screenblocks": "11"
+        },
+        "keymap": {
+          "sections": {}
+        }
+      },
+      "launch": {
+        "skill": null,
+        "map": "",
+        "extra_args": "",
+        "no_music": false,
+        "no_sfx": false,
+        "map_playlist_id": null
+      },
+      "desktop": {
+        "enabled": false,
+        "desktop_file": null,
+        "icon_file": null,
+        "desktop_folder": false,
+        "desktop_folder_file": null
+      },
+      "favorite": false,
+      "tags": [
+        "Doom 2",
+        "Ashes"
+      ],
+      "source": "iwad_only",
+      "created_at": 1798161261,
+      "updated_at": 1798387250,
+      "last_played": 1798333993,
+      "playtime_secs": 338,
+      "ingame_cvars": [
+        "autosavenum",
+        "screenblocks"
+      ],
+      "ingame_bindings": []
+    },
+    {
+      "id": "2152ca24-2d7a-4bdb-a1b1-9bc7ca6a57d6",
+      "title": "Ashes Hard Reset",
+      "description": "Ashes Hard Reset running on UZDoom.",
+      "iwad_id": "9013977b-8fe0-421d-b3ba-0979cbc98b8b",
+      "mods": [
+        {
+          "path": "@ROOT@/data/mods/AshesHardReset_105.pk3",
+          "enabled": true,
+          "kind": "archive",
+          "title": null,
+          "sha256": "cdfe9f32d85c338bed60d7b414adc6b3c8dbbdab79f6f974191c710cb956e122",
+          "size": 275594199,
+          "file_mtime": 1727002810000000000,
+          "file_ctime": 1794177593414131554,
+          "note": "",
+          "maps": [
+            "MAP01",
+            "MAP02",
+            "MAP03",
+            "MAP04",
+            "MAP05",
+            "MAP06",
+            "MAP07",
+            "MAP08",
+            "MAP09",
+            "MAP10",
+            "MAP11",
+            "MAP12",
+            "MAP13",
+            "MAP14"
+          ],
+          "map_family": "doom2",
+          "map_scan_version": 1
+        },
+        {
+          "path": "@ROOT@/data/mods/AshesSAMenu.pk3",
+          "enabled": true,
+          "kind": "archive",
+          "title": null,
+          "sha256": "04f22efd9c6d2ab44f0629684d337214988ca6a09b79404dd70aa62c832d0e14",
+          "size": 9286,
+          "file_mtime": 1721733468000000000,
+          "file_ctime": 1794177593414280645,
+          "note": "",
+          "maps": [],
+          "map_family": "unknown",
+          "map_scan_version": 1
+        },
+        {
+          "path": "@ROOT@/data/mods/lightmodepatch.pk3",
+          "enabled": true,
+          "kind": "archive",
+          "title": null,
+          "sha256": "375139a58596b70d286337698a1209aad482b9a5f998a9fdb7f75d5b2c5e4bb3",
+          "size": 237,
+          "file_mtime": 1721733598000000000,
+          "file_ctime": 1794177593414394716,
+          "note": "",
+          "maps": [],
+          "map_family": "unknown",
+          "map_scan_version": 1
+        }
+      ],
+      "banner": "@ROOT@/data/artwork/profile-2152ca24-2d7a-4bdb-a1b1-9bc7ca6a57d6-banners/502e2ba9bb3c923f.png",
+      "icon": "@ROOT@/data/artwork/profile-2152ca24-2d7a-4bdb-a1b1-9bc7ca6a57d6-icon-auto.png",
+      "artwork_auto": true,
+      "banner_choices": [
+        {
+          "id": "502e2ba9bb3c923f",
+          "label": "Title screen",
+          "asset": "TITLEPIC",
+          "source": "AshesHardReset_105.pk3",
+          "path": "@ROOT@/data/artwork/profile-2152ca24-2d7a-4bdb-a1b1-9bc7ca6a57d6-banners/502e2ba9bb3c923f.png"
+        },
+        {
+          "id": "fd6ff34925e7b341",
+          "label": "Logo",
+          "asset": "M_DOOM",
+          "source": "AshesHardReset_105.pk3",
+          "path": "@ROOT@/data/artwork/profile-2152ca24-2d7a-4bdb-a1b1-9bc7ca6a57d6-banners/fd6ff34925e7b341.png"
+        },
+        {
+          "id": "913db429fa408cdf",
+          "label": "Credits screen",
+          "asset": "CREDIT",
+          "source": "AshesHardReset_105.pk3",
+          "path": "@ROOT@/data/artwork/profile-2152ca24-2d7a-4bdb-a1b1-9bc7ca6a57d6-banners/913db429fa408cdf.png"
+        },
+        {
+          "id": "538848f69c2ef33e",
+          "label": "Help screen",
+          "asset": "HELP1",
+          "source": "AshesHardReset_105.pk3",
+          "path": "@ROOT@/data/artwork/profile-2152ca24-2d7a-4bdb-a1b1-9bc7ca6a57d6-banners/538848f69c2ef33e.png"
+        },
+        {
+          "id": "657e0a2e5297f770",
+          "label": "Help screen",
+          "asset": "HELP2",
+          "source": "AshesHardReset_105.pk3",
+          "path": "@ROOT@/data/artwork/profile-2152ca24-2d7a-4bdb-a1b1-9bc7ca6a57d6-banners/657e0a2e5297f770.png"
+        },
+        {
+          "id": "072fbd41b418d293",
+          "label": "Help screen",
+          "asset": "HELP3",
+          "source": "AshesHardReset_105.pk3",
+          "path": "@ROOT@/data/artwork/profile-2152ca24-2d7a-4bdb-a1b1-9bc7ca6a57d6-banners/072fbd41b418d293.png"
+        },
+        {
+          "id": "2a5e807cb308b5ac",
+          "label": "Help screen",
+          "asset": "HELP4",
+          "source": "AshesHardReset_105.pk3",
+          "path": "@ROOT@/data/artwork/profile-2152ca24-2d7a-4bdb-a1b1-9bc7ca6a57d6-banners/2a5e807cb308b5ac.png"
+        },
+        {
+          "id": "c8625163b0ac1076",
+          "label": "Startup screen",
+          "asset": "STARTUP",
+          "source": "AshesHardReset_105.pk3",
+          "path": "@ROOT@/data/artwork/profile-2152ca24-2d7a-4bdb-a1b1-9bc7ca6a57d6-banners/c8625163b0ac1076.png"
+        },
+        {
+          "id": "ba6c7349cef09b5f",
+          "label": "Title screen",
+          "asset": "TITLEPIC",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-2152ca24-2d7a-4bdb-a1b1-9bc7ca6a57d6-banners/ba6c7349cef09b5f.png"
+        },
+        {
+          "id": "470280390e073ef1",
+          "label": "Intermission screen",
+          "asset": "INTERPIC",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-2152ca24-2d7a-4bdb-a1b1-9bc7ca6a57d6-banners/470280390e073ef1.png"
+        },
+        {
+          "id": "69771c210b36ce5f",
+          "label": "Logo",
+          "asset": "M_DOOM",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-2152ca24-2d7a-4bdb-a1b1-9bc7ca6a57d6-banners/69771c210b36ce5f.png"
+        },
+        {
+          "id": "061dde6156dd9900",
+          "label": "Boss backdrop",
+          "asset": "BOSSBACK",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-2152ca24-2d7a-4bdb-a1b1-9bc7ca6a57d6-banners/061dde6156dd9900.png"
+        },
+        {
+          "id": "b038994e77604077",
+          "label": "Credits screen",
+          "asset": "CREDIT",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-2152ca24-2d7a-4bdb-a1b1-9bc7ca6a57d6-banners/b038994e77604077.png"
+        },
+        {
+          "id": "2be3b7c71a4859bd",
+          "label": "Help screen",
+          "asset": "HELP",
+          "source": "DOOM II",
+          "path": "@ROOT@/data/artwork/profile-2152ca24-2d7a-4bdb-a1b1-9bc7ca6a57d6-banners/2be3b7c71a4859bd.png"
+        }
+      ],
+      "selected_banner": null,
+      "banner_choices_scanned": true,
+      "artwork_version": 4,
+      "inherit_global_settings": true,
+      "settings": {
+        "fullscreen": null,
+        "video_adapter": null,
+        "width": null,
+        "height": null,
+        "vsync": null,
+        "max_fps": null,
+        "music_volume": null,
+        "sfx_volume": null,
+        "mouse_sensitivity": null,
+        "always_run": null,
+        "crosshair": null,
+        "dynamic_lights": null,
+        "texture_filter": null,
+        "overrides": {
+          "hud_scalefactor": "0.6",
+          "screenblocks": "11"
+        },
+        "keymap": {
+          "sections": {}
+        }
+      },
+      "launch": {
+        "skill": null,
+        "map": "",
+        "extra_args": "",
+        "no_music": false,
+        "no_sfx": false,
+        "map_playlist_id": null
+      },
+      "desktop": {
+        "enabled": false,
+        "desktop_file": null,
+        "icon_file": null,
+        "desktop_folder": false,
+        "desktop_folder_file": null
+      },
+      "favorite": false,
+      "tags": [
+        "Doom 2",
+        "Ashes"
+      ],
+      "source": "custom",
+      "created_at": 1798161386,
+      "updated_at": 1798387250,
+      "last_played": 1798241133,
+      "playtime_secs": 4,
+      "ingame_cvars": [],
+      "ingame_bindings": []
+    }
+  ],
+  "global_settings": {
+    "fullscreen": null,
+    "video_adapter": null,
+    "width": 3840,
+    "height": 2160,
+    "vsync": true,
+    "max_fps": null,
+    "music_volume": null,
+    "sfx_volume": null,
+    "mouse_sensitivity": 0.16,
+    "always_run": null,
+    "crosshair": null,
+    "dynamic_lights": null,
+    "texture_filter": null,
+    "overrides": {
+      "autoaim": "0",
+      "cl_bloodtype": "1",
+      "cl_pufftype": "2",
+      "cl_rockettrails": "3",
+      "fov": "105",
+      "gl_fxaa": "4",
+      "gl_lens": "true",
+      "gl_light_shadowmap": "true",
+      "gl_shadowmap_filter": "3",
+      "gl_shadowmap_quality": "8192",
+      "gl_ssao": "3",
+      "gl_texture_hqresizemode": "6",
+      "gl_texture_hqresizemult": "2",
+      "r_actorspriteshadow": "2",
+      "r_blendmethod": "1",
+      "snd_mastervolume": "0.05"
+    },
+    "keymap": {
+      "sections": {}
+    }
+  },
+  "library_roots": [],
+  "first_run_complete": true,
+  "map_playlists": [
+    {
+      "id": "demo-afterglow-sampler",
+      "name": "Afterglow Sampler",
+      "description": "A quick tour through the opening maps of Ashes Afterglow.",
+      "entries": [
+        {
+          "path": "@ROOT@/data/mods/AshesAfterglow1_16.pk3",
+          "map": "MAP10"
+        },
+        {
+          "path": "@ROOT@/data/mods/AshesAfterglow1_16.pk3",
+          "map": "MAP11"
+        },
+        {
+          "path": "@ROOT@/data/mods/AshesAfterglow1_16.pk3",
+          "map": "MAP12"
+        },
+        {
+          "path": "@ROOT@/data/mods/AshesAfterglow1_16.pk3",
+          "map": "MAP13"
+        },
+        {
+          "path": "@ROOT@/data/mods/AshesAfterglow1_16.pk3",
+          "map": "MAP14"
+        },
+        {
+          "path": "@ROOT@/data/mods/AshesAfterglow1_16.pk3",
+          "map": "MAP15"
+        }
+      ]
+    },
+    {
+      "id": "demo-2063-tour",
+      "name": "Ashes 2063 Tour",
+      "description": "The first maps of Ashes 2063, in play order.",
+      "entries": [
+        {
+          "path": "@ROOT@/data/mods/Ashes2063Enriched2_23.pk3",
+          "map": "MAP00"
+        },
+        {
+          "path": "@ROOT@/data/mods/Ashes2063Enriched2_23.pk3",
+          "map": "MAP01"
+        },
+        {
+          "path": "@ROOT@/data/mods/Ashes2063Enriched2_23.pk3",
+          "map": "MAP02"
+        },
+        {
+          "path": "@ROOT@/data/mods/Ashes2063Enriched2_23.pk3",
+          "map": "MAP03"
+        },
+        {
+          "path": "@ROOT@/data/mods/Ashes2063Enriched2_23.pk3",
+          "map": "MAP04"
+        }
+      ]
+    }
+  ],
+  "layered_configs_migrated": true,
+  "wayland_window_fix": true,
+  "sdl_video_driver": "auto",
+  "auto_save_snapshots": true,
+  "auto_refresh_library": false,
+  "mod_library": [
+    {
+      "path": "@ROOT@/data/mods/project-brutality.zip",
+      "enabled": true,
+      "kind": "archive",
+      "title": null,
+      "sha256": "6c50ef53242bd07c4e16d6a1cade9bd7c11fa0b25a786575be8902fe720b833f",
+      "size": 644691992,
+      "file_mtime": 1798333231531635683,
+      "file_ctime": 1798334292886138500,
+      "note": "",
+      "maps": [],
+      "map_family": "unknown",
+      "map_scan_version": 1
+    },
+    {
+      "path": "@ROOT@/data/mods/Ashes2063Enriched2_23.pk3",
+      "enabled": true,
+      "kind": "archive",
+      "title": null,
+      "sha256": "fbb218dc0efadd76080247ff3466bbf5b6b32e8bed694585ad43b5c71408dfb4",
+      "size": 124205442,
+      "file_mtime": 1652358074000000000,
+      "file_ctime": 1794177593192321392,
+      "note": "",
+      "maps": [
+        "MAP00",
+        "MAP01",
+        "MAP02",
+        "MAP03",
+        "MAP04",
+        "MAP05",
+        "MAP06",
+        "MAP07",
+        "MAP08",
+        "MAP09",
+        "MAP50",
+        "MAP51",
+        "MAP52",
+        "MAP53",
+        "MAP54"
+      ],
+      "map_family": "doom2",
+      "map_scan_version": 1
+    },
+    {
+      "path": "@ROOT@/data/mods/AshesSAMenu.pk3",
+      "enabled": true,
+      "kind": "archive",
+      "title": null,
+      "sha256": "04f22efd9c6d2ab44f0629684d337214988ca6a09b79404dd70aa62c832d0e14",
+      "size": 9286,
+      "file_mtime": 1721733468000000000,
+      "file_ctime": 1794177593414280645,
+      "note": "",
+      "maps": [],
+      "map_family": "unknown",
+      "map_scan_version": 1
+    },
+    {
+      "path": "@ROOT@/data/mods/lightmodepatch.pk3",
+      "enabled": true,
+      "kind": "archive",
+      "title": null,
+      "sha256": "375139a58596b70d286337698a1209aad482b9a5f998a9fdb7f75d5b2c5e4bb3",
+      "size": 237,
+      "file_mtime": 1721733598000000000,
+      "file_ctime": 1794177593414394716,
+      "note": "",
+      "maps": [],
+      "map_family": "unknown",
+      "map_scan_version": 1
+    },
+    {
+      "path": "@ROOT@/data/mods/AshesAfterglow1_16.pk3",
+      "enabled": true,
+      "kind": "archive",
+      "title": null,
+      "sha256": "4fdc69e7a55b9c002c8191e723a55050974c0216e4a1c2ca40a6b24f6ef3f8a5",
+      "size": 262811533,
+      "file_mtime": 1721741750000000000,
+      "file_ctime": 1794177593292218613,
+      "note": "",
+      "maps": [
+        "MAP10",
+        "MAP11",
+        "MAP12",
+        "MAP13",
+        "MAP14",
+        "MAP15",
+        "MAP16",
+        "MAP17",
+        "MAP18",
+        "MAP19",
+        "MAP20",
+        "MAP21",
+        "MAP22",
+        "MAP23",
+        "MAP24",
+        "MAP25",
+        "MAP26",
+        "MAP27",
+        "MAP28",
+        "MAP29"
+      ],
+      "map_family": "doom2",
+      "map_scan_version": 1
+    },
+    {
+      "path": "@ROOT@/data/mods/AshesHardReset_105.pk3",
+      "enabled": true,
+      "kind": "archive",
+      "title": null,
+      "sha256": "cdfe9f32d85c338bed60d7b414adc6b3c8dbbdab79f6f974191c710cb956e122",
+      "size": 275594199,
+      "file_mtime": 1727002810000000000,
+      "file_ctime": 1794177593414131554,
+      "note": "",
+      "maps": [
+        "MAP01",
+        "MAP02",
+        "MAP03",
+        "MAP04",
+        "MAP05",
+        "MAP06",
+        "MAP07",
+        "MAP08",
+        "MAP09",
+        "MAP10",
+        "MAP11",
+        "MAP12",
+        "MAP13",
+        "MAP14"
+      ],
+      "map_family": "doom2",
+      "map_scan_version": 1
+    }
+  ],
+  "ui": {
+    "sort": "recently_played",
+    "selected_profile": "43d762a6-c324-484b-8da7-12184a48649d",
+    "card_width": 314.0
+  },
+  "created_at": 1797582967,
+  "updated_at": 1798480103
+}

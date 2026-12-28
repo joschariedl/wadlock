@@ -39,6 +39,7 @@ use wadlock_core::wad::inspect_mod;
 use crate::dialogs::{self, DialogHandle, DialogPoll};
 use crate::images::ImageCache;
 use crate::jobs::{self, JobHandle, JobPoll};
+use crate::screenshots::ScreenshotScene;
 use crate::theme::{self, *};
 use crate::widgets::{
     self, Btn, Icon, paint_cover_tinted, paint_focus_ring, paint_icon, paint_logo, status_dot,
@@ -853,6 +854,7 @@ impl WadlockApp {
         paths: AppPaths,
         loaded: LoadedState,
         initial_profile: Option<String>,
+        screenshot_scene: Option<&'static ScreenshotScene>,
     ) -> Self {
         theme::install(&cc.egui_ctx);
         let state = loaded.state;
@@ -906,10 +908,75 @@ impl WadlockApp {
             app.state.ui.selected_profile = Some(id);
             app.dirty();
         }
+        if let Some(scene) = screenshot_scene {
+            app.apply_screenshot_scene(scene);
+        }
         app.sync_runtime_changes();
         app.start_engine_probe();
         app.sync_file_watches();
         app
+    }
+
+    /// Apply a documentation screenshot scene selected by `--screenshot`.
+    /// This is a deterministic starting route for tools/capture_screenshots.sh;
+    /// normal launches leave it untouched.
+    fn apply_screenshot_scene(&mut self, scene: &'static ScreenshotScene) {
+        crate::screenshots::activate(Some(scene));
+        let profile_id_for = |profiles: &[Profile], value: &str| -> Option<String> {
+            profiles
+                .iter()
+                .find(|profile| profile.id == value || profile.title.eq_ignore_ascii_case(value))
+                .map(|profile| profile.id.clone())
+        };
+        match scene.view {
+            "library" => self.view = View::Library,
+            "engine" => self.view = View::Engine,
+            "mods" => self.view = View::Mods,
+            "maps" => self.view = View::Maps,
+            "options" => self.view = View::Options,
+            "settings" => self.view = View::Settings,
+            "profile" => {
+                let id = scene
+                    .profile
+                    .and_then(|value| profile_id_for(&self.state.profiles, value))
+                    .or_else(|| {
+                        self.state
+                            .profiles
+                            .first()
+                            .map(|profile| profile.id.clone())
+                    });
+                if let Some(id) = id {
+                    self.view = View::Profile(id.clone());
+                    self.state.ui.selected_profile = Some(id);
+                }
+            }
+            other => eprintln!("WADlock: unknown screenshot view '{other}'."),
+        }
+        if let Some(tab) = scene.tab {
+            self.ui.detail_tab = match tab {
+                "loadout" => DetailTab::Loadout,
+                "launch" => DetailTab::Launch,
+                "maps" => DetailTab::Maps,
+                "keymap" => DetailTab::Keymap,
+                "options" => DetailTab::Options,
+                "artwork" => DetailTab::Artwork,
+                "backups" => DetailTab::Backups,
+                other => {
+                    eprintln!("WADlock: unknown screenshot tab '{other}'.");
+                    self.ui.detail_tab
+                }
+            };
+        }
+        if let Some(category) = scene.category {
+            self.ui.options.category = category.to_string();
+        }
+        if let Some(scope) = scene.scope {
+            self.ui.options.scope_profile = if scope == "global" {
+                None
+            } else {
+                profile_id_for(&self.state.profiles, scope)
+            };
+        }
     }
 
     // ── Saving & small utilities ───────────────────────────────────────────
@@ -6145,6 +6212,9 @@ pub fn page_scroll_opts<R>(
         .auto_shrink([false, false]);
     if reset {
         area = area.vertical_scroll_offset(0.0);
+    }
+    if let Some(y) = crate::screenshots::page_scroll_y() {
+        area = area.vertical_scroll_offset(y);
     }
     theme::accent_scroll_area(ui, area, |ui| {
         Frame::new()

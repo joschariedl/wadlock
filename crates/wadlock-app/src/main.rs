@@ -17,6 +17,7 @@ mod images;
 mod jobs;
 mod keylayout;
 mod options;
+mod screenshots;
 mod theme;
 mod views;
 mod watcher;
@@ -43,11 +44,43 @@ fn main() -> ExitCode {
 
     let mut launch_id: Option<String> = None;
     let mut profile_id: Option<String> = None;
+    let mut screenshot_scene: Option<&'static screenshots::ScreenshotScene> = None;
     let mut show_version = false;
     let mut show_help = false;
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
+        if arg == "--screenshot" {
+            let Some(value) = args.get(i + 1) else {
+                eprintln!(
+                    "WADlock: --screenshot needs a scene name ({}).",
+                    screenshots::scene_names()
+                );
+                return ExitCode::from(2);
+            };
+            let Some(scene) = screenshots::find(value) else {
+                eprintln!(
+                    "WADlock: unknown screenshot scene '{value}'. Available: {}",
+                    screenshots::scene_names()
+                );
+                return ExitCode::from(2);
+            };
+            screenshot_scene = Some(scene);
+            i += 2;
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--screenshot=") {
+            let Some(scene) = screenshots::find(value) else {
+                eprintln!(
+                    "WADlock: unknown screenshot scene '{value}'. Available: {}",
+                    screenshots::scene_names()
+                );
+                return ExitCode::from(2);
+            };
+            screenshot_scene = Some(scene);
+            i += 1;
+            continue;
+        }
         if arg == "--launch" || arg == "--profile" {
             let Some(value) = args.get(i + 1) else {
                 eprintln!("WADlock: {arg} needs a profile id.");
@@ -132,7 +165,7 @@ fn main() -> ExitCode {
         }
     };
 
-    match run_gui(paths, loaded, profile_id) {
+    match run_gui(paths, loaded, profile_id, screenshot_scene) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("WADlock: {err:#}");
@@ -237,6 +270,7 @@ fn run_gui(
     paths: AppPaths,
     loaded: state::LoadedState,
     initial_profile: Option<String>,
+    screenshot_scene: Option<&'static screenshots::ScreenshotScene>,
 ) -> eframe::Result<()> {
     // Window icon: the same pixel-W mark that install.sh puts in the
     // application menu and icon theme.
@@ -278,10 +312,13 @@ fn run_gui(
         "WADlock",
         native_options,
         Box::new(move |cc| {
-            Ok(
-                Box::new(WadlockApp::new(cc, paths, loaded, initial_profile))
-                    as Box<dyn eframe::App>,
-            )
+            Ok(Box::new(WadlockApp::new(
+                cc,
+                paths,
+                loaded,
+                initial_profile,
+                screenshot_scene,
+            )) as Box<dyn eframe::App>)
         }),
     )
 }
@@ -396,6 +433,7 @@ Usage:
   wadlock                    Open the library
   wadlock --profile <ID>     Open the library focused on one profile
   wadlock --launch <ID>      Launch a profile without opening a window
+  wadlock --screenshot <S>   Open a documentation screenshot scene (for automation)
   wadlock --version          Print the version
   wadlock --help             Show this help
 

@@ -218,9 +218,15 @@ impl WadlockApp {
                         ui.set_width(right_w);
                         theme::accent_scroll_area(
                             ui,
-                            ScrollArea::vertical()
-                                .id_salt(("options-content-scroll", category_id))
-                                .auto_shrink([false, false]),
+                            {
+                                let mut area = ScrollArea::vertical()
+                                    .id_salt(("options-content-scroll", category_id))
+                                    .auto_shrink([false, false]);
+                                if let Some(y) = crate::screenshots::options_scroll_y() {
+                                    area = area.vertical_scroll_offset(y);
+                                }
+                                area
+                            },
                             |ui| {
                                 Frame::new()
                                     .inner_margin(Margin {
@@ -259,9 +265,15 @@ impl WadlockApp {
                 |ui| {
                     theme::accent_scroll_area(
                         ui,
-                        ScrollArea::vertical()
-                            .id_salt(("options-content-scroll", category_id))
-                            .auto_shrink([false, false]),
+                        {
+                            let mut area = ScrollArea::vertical()
+                                .id_salt(("options-content-scroll", category_id))
+                                .auto_shrink([false, false]);
+                            if let Some(y) = crate::screenshots::options_scroll_y() {
+                                area = area.vertical_scroll_offset(y);
+                            }
+                            area
+                        },
                         |ui| {
                             Frame::new()
                                 .inner_margin(Margin {
