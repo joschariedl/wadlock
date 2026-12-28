@@ -6602,6 +6602,12 @@ impl eframe::App for WadlockApp {
         }
     }
 
+    /// Only native window geometry is persisted by eframe (`window.ron`);
+    /// WADlock keeps its own library/UI state in `state.json`.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
     #[cfg(not(target_os = "windows"))]
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.finish_on_exit();

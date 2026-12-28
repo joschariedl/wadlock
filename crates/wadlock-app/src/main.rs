@@ -239,6 +239,15 @@ impl Drop for GuiLock {
     }
 }
 
+/// Eframe stores native window settings under the `"window"` key in its RON
+/// key-value file. Only treat the file as restoreable when a normal geometry
+/// was actually written; otherwise center the window like a fresh run.
+fn has_saved_window_geometry(path: &std::path::Path) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|contents| {
+        contents.contains("\"window\"") && contents.contains("normal_geometry")
+    })
+}
+
 fn run_gui(
     paths: AppPaths,
     loaded: state::LoadedState,
@@ -267,6 +276,14 @@ fn run_gui(
             eframe::Renderer::Glow
         }
     };
+    // Persist the native window geometry (including its monitor, physical
+    // position and maximized state) through eframe's storage so Windows and
+    // mixed-DPI multi-monitor setups reopen exactly where they last were.
+    // Centering is only for the very first run or documentation captures;
+    // eframe re-centres unconditionally when `centered` is true, which would
+    // override a restored position.
+    let persistence_path = paths.config_dir.join("window.ron");
+    let has_saved_window = has_saved_window_geometry(&persistence_path);
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("WADlock")
@@ -275,7 +292,9 @@ fn run_gui(
             .with_min_inner_size([1060.0, 680.0])
             .with_icon(Arc::new(icon)),
         renderer,
-        centered: true,
+        centered: screenshot_scene.is_some() || !has_saved_window,
+        persist_window: true,
+        persistence_path: Some(persistence_path),
         ..Default::default()
     };
     #[cfg(windows)]
@@ -436,5 +455,19 @@ mod tests {
         std::fs::write(paths.config_dir.join("gui.lock"), "4294967295").unwrap();
         let recovered = GuiLock::acquire(&paths).unwrap();
         drop(recovered);
+    }
+    #[test]
+    fn saved_window_geometry_detection_requires_normal_geometry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("window.ron");
+        assert!(!has_saved_window_geometry(&path));
+        std::fs::write(&path, "{\n    \"other\": \"x\",\n}").unwrap();
+        assert!(!has_saved_window_geometry(&path));
+        std::fs::write(
+            &path,
+            "{\n    \"window\": \"(normal_geometry:(outer_position_pixels:Some((x:240.0,y:160.0)),scale_factor:1.0,inner_size_points:(x:1280.0,y:760.0)),fullscreen:false,maximized:false)\",\n}",
+        )
+        .unwrap();
+        assert!(has_saved_window_geometry(&path));
     }
 }
