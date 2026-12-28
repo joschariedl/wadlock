@@ -518,6 +518,7 @@ impl WadlockApp {
                             .height(38.0)
                             .width(150.0),
                     )
+                    .on_hover_text("Create a new profile (Ctrl+N)")
                     .clicked()
                 {
                     new_profile = true;
@@ -555,6 +556,11 @@ impl WadlockApp {
                                     .desired_width(178.0)
                                     .margin(egui::Margin::symmetric(2, 0)),
                             );
+                            if self.ui.focus_library_search {
+                                response.request_focus();
+                                ui.scroll_to_rect(response.rect, Some(Align::TOP));
+                                self.ui.focus_library_search = false;
+                            }
                             if response.has_focus()
                                 && ui.input(|i| i.key_pressed(egui::Key::Escape))
                             {

@@ -16,7 +16,7 @@ use eframe::egui::{
 };
 use wadlock_core::catalog::{self, IniValues, ManagedField, OptionDef, OptionKind, WadCvar};
 use wadlock_core::keymap::{self, BindingKind, Keymap, ModKeybindSource};
-use wadlock_core::mod_options::{ModOptionDef, ModOptionSource};
+use wadlock_core::mod_options::{ModActionDef, ModOptionDef, ModOptionSource};
 use wadlock_core::model::{GameFamily, GameSettings, Profile};
 use wadlock_core::settings::{validate_cvar_name, validate_cvar_value};
 use wadlock_core::sync;
@@ -804,7 +804,7 @@ fn category_entries(scope: &OptionsScope) -> Vec<CategoryEntry> {
             id: MODS_CATEGORY.to_string(),
             name: "Mod options".to_string(),
             changed: mods_changed_count(scope),
-            total: mods_total_count(scope),
+            total: mods_total_count(scope) + mods_action_count(scope),
         });
     }
     let wad_total = wad_total_count(scope);
@@ -1220,6 +1220,19 @@ fn options_search_results(
                 .map(|def| (source.mod_name.clone(), def))
         })
         .collect();
+    let mod_action_matches: Vec<(String, ModActionDef)> = scope
+        .mod_options
+        .iter()
+        .flat_map(|source| {
+            source
+                .actions
+                .iter()
+                .filter(|action| mod_action_matches(action, &source.mod_name, query))
+                .filter(|action| !opt_ui.modified_only || mod_action_modified(scope, action))
+                .cloned()
+                .map(|action| (source.mod_name.clone(), action))
+        })
+        .collect();
     let keymap_baseline_map = keymap_baseline(scope);
     let keymap_effective_map = keymap_effective(scope, &keymap_baseline_map);
     let keymap_matches: Vec<KeymapActionRow> = keymap_actions(scope)
@@ -1234,6 +1247,7 @@ fn options_search_results(
         + wad_matches.len()
         + custom_matches.len()
         + mod_matches.len()
+        + mod_action_matches.len()
         + keymap_matches.len();
 
     content_breadcrumb(ui, scope, opt_ui);
@@ -1317,6 +1331,13 @@ fn options_search_results(
     if !mod_matches.is_empty() {
         search_section_heading(ui, &format!("Mod options  ·  {}", mod_matches.len()));
         changed |= render_mod_search_results(ui, scope, &mod_matches);
+    }
+    if !mod_action_matches.is_empty() {
+        search_section_heading(
+            ui,
+            &format!("Mod menu actions  ·  {}", mod_action_matches.len()),
+        );
+        changed |= render_mod_action_search_results(ui, scope, &mod_action_matches);
     }
 
     // Key bindings.
@@ -1999,6 +2020,14 @@ fn mods_total_count(scope: &OptionsScope) -> usize {
         .sum()
 }
 
+fn mods_action_count(scope: &OptionsScope) -> usize {
+    scope
+        .mod_options
+        .iter()
+        .map(|source| source.actions.len())
+        .sum()
+}
+
 fn mods_changed_count(scope: &OptionsScope) -> usize {
     scope
         .mod_options
@@ -2006,6 +2035,37 @@ fn mods_changed_count(scope: &OptionsScope) -> usize {
         .flat_map(|source| source.options.iter())
         .filter(|def| mod_option_modified(scope, def))
         .count()
+}
+
+fn mod_action_matches(action: &ModActionDef, mod_name: &str, query: &str) -> bool {
+    let hay = format!(
+        "{} {} {} {} {}",
+        mod_name, action.label, action.command, action.desc, action.group
+    )
+    .to_lowercase();
+    hay.contains(query)
+}
+
+fn mod_action_modified(scope: &OptionsScope, action: &ModActionDef) -> bool {
+    action.reset_cvars.iter().any(|cvar| {
+        scope
+            .edit
+            .overrides
+            .contains_key(&cvar.to_ascii_lowercase())
+    })
+}
+
+fn apply_mod_reset_action(scope: &mut OptionsScope, action: &ModActionDef) -> bool {
+    let mut changed = false;
+    for cvar in &action.reset_cvars {
+        let key = cvar.to_ascii_lowercase();
+        changed |= scope.edit.overrides.remove(&key).is_some();
+        if !scope.is_global {
+            changed |= clear_saved_profile_cvar(scope, &key);
+        }
+        clear_ingame_marker(scope, &key);
+    }
+    changed
 }
 
 fn parse_mod_int(raw: &str) -> i64 {
@@ -2221,6 +2281,7 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
     let mut changed = false;
     content_breadcrumb(ui, scope, opt_ui);
     let total = mods_total_count(scope);
+    let total_actions = mods_action_count(scope);
     let changed_count = mods_changed_count(scope);
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -2233,6 +2294,11 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let summary = if scope.mod_options_loading {
                     "Scanning enabled mods…".to_string()
+                } else if total_actions > 0 {
+                    format!(
+                        "{} changed  ·  {} options  ·  {} actions",
+                        changed_count, total, total_actions
+                    )
                 } else {
                     format!("{} changed  ·  {} options", changed_count, total)
                 };
@@ -2247,7 +2313,7 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
         ui.add(
             Label::new(
                 RichText::new(
-                    "Options declared by this profile's enabled WADs and mods. WADlock reads CVARINFO (names, types, defaults), MENUDEF (labels, choices, sliders, flag toggles and menu pages) and LANGUAGE (text and tooltips) from PK3/ZIP and WAD files automatically, before UZDoom ever saves them. Edits are passed at launch as +cvar value overrides; values saved in-game appear as In-game profile values, and Reset also clears the saved game-section entry. Mod files are never modified.",
+                    "Options declared by this profile's enabled WADs and mods. WADlock reads CVARINFO (names, types, defaults), MENUDEF (labels, choices, sliders, flag toggles, conditional IfGame/IfOption branches, Command/SafeCommand actions and menu pages) and LANGUAGE (text and tooltips) from PK3/ZIP and WAD files automatically, before UZDoom ever saves them. Edits are passed at launch as +cvar value overrides; values saved in-game appear as In-game profile values, and Reset also clears the saved game-section entry. Mod reset actions reset the affected options right here in WADlock; other menu commands can be copied to the clipboard. Mod files are never modified.",
                 )
                 .font(theme::body(13.0))
                 .color(TEXT_MUTED),
@@ -2293,7 +2359,7 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
         return false;
     }
 
-    if scope.mod_options.is_empty() || total == 0 {
+    if scope.mod_options.is_empty() || (total == 0 && total_actions == 0) {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
@@ -2316,6 +2382,22 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
         return false;
     }
 
+    enum ModRowRef<'a> {
+        Option(&'a ModOptionDef),
+        Action(&'a ModActionDef),
+    }
+    fn push_row<'a>(
+        groups: &mut Vec<(&'a str, Vec<ModRowRef<'a>>)>,
+        group: &'a str,
+        row: ModRowRef<'a>,
+    ) {
+        if let Some((_, rows)) = groups.iter_mut().find(|(name, _)| *name == group) {
+            rows.push(row);
+        } else {
+            groups.push((group, vec![row]));
+        }
+    }
+
     let sources = scope.mod_options.clone();
     let mut any_visible = false;
     for source in sources.iter() {
@@ -2324,7 +2406,12 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
             .iter()
             .filter(|def| !opt_ui.modified_only || mod_option_modified(scope, def))
             .collect();
-        if visible.is_empty() {
+        let visible_actions: Vec<&ModActionDef> = source
+            .actions
+            .iter()
+            .filter(|action| !opt_ui.modified_only || mod_action_modified(scope, action))
+            .collect();
+        if visible.is_empty() && visible_actions.is_empty() {
             continue;
         }
         any_visible = true;
@@ -2335,28 +2422,35 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
                     .font(theme::display(19.0))
                     .color(TEXT),
             );
-            pill(
-                ui,
-                &format!(
-                    "{} option{}",
-                    source.options.len(),
-                    if source.options.len() == 1 { "" } else { "s" }
-                ),
-                TEXT_MUTED,
-                alpha(TEXT, 16),
-            )
-            .on_hover_text(pretty_path(&source.mod_path));
+            let mut summary = format!(
+                "{} option{}",
+                source.options.len(),
+                if source.options.len() == 1 { "" } else { "s" }
+            );
+            if !source.actions.is_empty() {
+                summary.push_str(&format!(
+                    "  ·  {} action{}",
+                    source.actions.len(),
+                    if source.actions.len() == 1 { "" } else { "s" }
+                ));
+            }
+            pill(ui, &summary, TEXT_MUTED, alpha(TEXT, 16))
+                .on_hover_text(pretty_path(&source.mod_path));
         });
         ui.add_space(6.0);
 
-        let mut groups: Vec<(&str, Vec<&ModOptionDef>)> = Vec::new();
+        let mut groups: Vec<(&str, Vec<ModRowRef>)> = Vec::new();
         for def in visible {
-            match groups.last_mut() {
-                Some((name, members)) if *name == def.group.as_str() => members.push(def),
-                _ => groups.push((def.group.as_str(), vec![def])),
-            }
+            push_row(&mut groups, def.group.as_str(), ModRowRef::Option(def));
         }
-        for (group, members) in groups {
+        for action in visible_actions {
+            push_row(
+                &mut groups,
+                action.group.as_str(),
+                ModRowRef::Action(action),
+            );
+        }
+        for (group, rows) in groups {
             ui.label(
                 RichText::new(group.to_uppercase())
                     .font(theme::semibold(11.5))
@@ -2365,11 +2459,14 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
             ui.add_space(4.0);
             card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                for (index, def) in members.iter().enumerate() {
+                for (index, row) in rows.iter().enumerate() {
                     if index > 0 {
                         row_divider(ui);
                     }
-                    changed |= mod_option_row(ui, scope, def);
+                    changed |= match row {
+                        ModRowRef::Option(def) => mod_option_row(ui, scope, def),
+                        ModRowRef::Action(action) => mod_action_row(ui, scope, action),
+                    };
                 }
             });
             ui.add_space(12.0);
@@ -2438,6 +2535,198 @@ fn render_mod_search_results(
             }
         });
         ui.add_space(12.0);
+    }
+    changed
+}
+
+fn render_mod_action_search_results(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    matches: &[(String, ModActionDef)],
+) -> bool {
+    let mut changed = false;
+    let mut index = 0;
+    while index < matches.len() {
+        let (mod_name, group) = (&matches[index].0, matches[index].1.group.as_str());
+        let mut members: Vec<&ModActionDef> = Vec::new();
+        while index < matches.len()
+            && matches[index].0 == *mod_name
+            && matches[index].1.group == group
+        {
+            members.push(&matches[index].1);
+            index += 1;
+        }
+        ui.label(
+            RichText::new(format!("{}  ·  {}", mod_name, group.to_uppercase()))
+                .font(theme::semibold(11.5))
+                .color(TEXT_FAINT),
+        );
+        ui.add_space(4.0);
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for (i, action) in members.iter().enumerate() {
+                if i > 0 {
+                    row_divider(ui);
+                }
+                changed |= mod_action_row(ui, scope, action);
+            }
+        });
+        ui.add_space(12.0);
+    }
+    changed
+}
+
+fn mod_action_row(ui: &mut Ui, scope: &mut OptionsScope, action: &ModActionDef) -> bool {
+    ui.push_id(
+        (
+            "mod-action-row",
+            action.group.as_str(),
+            action.command.as_str(),
+        ),
+        |ui| mod_action_row_impl(ui, scope, action),
+    )
+    .inner
+}
+
+fn mod_action_row_impl(ui: &mut Ui, scope: &mut OptionsScope, action: &ModActionDef) -> bool {
+    let is_reset = !action.reset_cvars.is_empty();
+    let modified = is_reset && mod_action_modified(scope, action);
+    let desc = if !action.desc.trim().is_empty() {
+        action.desc.trim().to_string()
+    } else if is_reset {
+        format!(
+            "Resets {} option{} in this mod menu to their baselines.",
+            action.reset_cvars.len(),
+            if action.reset_cvars.len() == 1 {
+                ""
+            } else {
+                "s"
+            }
+        )
+    } else if action.safe {
+        "Asks for confirmation in UZDoom before running this menu command.".to_string()
+    } else {
+        "Runs this console command from the mod's menu.".to_string()
+    };
+    let mut info = format!(
+        "{}  ·  {}",
+        action.command,
+        if action.safe {
+            "SafeCommand"
+        } else {
+            "Command"
+        }
+    );
+    if is_reset {
+        info.push_str(&format!(
+            "  ·  resets {} option{}",
+            action.reset_cvars.len(),
+            if action.reset_cvars.len() == 1 {
+                ""
+            } else {
+                "s"
+            }
+        ));
+    }
+    let mut changed = false;
+    let control_w = scope_control_width(scope);
+    let avail = ui.available_width();
+    let stacked = avail < 610.0;
+
+    let text_block = |ui: &mut Ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.add(
+                Label::new(
+                    RichText::new(truncate(&action.label, 58))
+                        .font(theme::semibold(14.5))
+                        .color(TEXT),
+                )
+                .wrap(),
+            );
+            if modified {
+                pill(ui, "Options changed", ACCENT_HOVER, alpha(ACCENT, 36));
+            }
+        });
+        ui.add_space(1.0);
+        ui.add(
+            Label::new(
+                RichText::new(desc)
+                    .font(theme::body(12.5))
+                    .color(TEXT_MUTED),
+            )
+            .wrap(),
+        );
+        ui.add(
+            Label::new(
+                RichText::new(info)
+                    .font(theme::mono(11.5))
+                    .color(TEXT_FAINT),
+            )
+            .wrap(),
+        );
+    };
+
+    if stacked {
+        text_block(ui);
+        ui.add_space(4.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if is_reset {
+                if ui
+                    .add_enabled(
+                        modified,
+                        Btn::new("Reset options")
+                            .icon(Icon::Refresh)
+                            .small()
+                            .height(30.0),
+                    )
+                    .on_hover_text("Reset this menu's changed options to their baselines")
+                    .clicked()
+                {
+                    changed |= apply_mod_reset_action(scope, action);
+                }
+            } else if ui
+                .add(Btn::new("Copy command").small().height(30.0))
+                .on_hover_text("Copy the console command to the clipboard")
+                .clicked()
+            {
+                ui.ctx().copy_text(action.command.clone());
+            }
+        });
+    } else {
+        let text_w = (avail - control_w - 18.0).max(180.0);
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(vec2(text_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(text_w);
+                text_block(ui);
+            });
+            ui.allocate_ui_with_layout(vec2(control_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(control_w);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if is_reset {
+                        if ui
+                            .add_enabled(
+                                modified,
+                                Btn::new("Reset options")
+                                    .icon(Icon::Refresh)
+                                    .small()
+                                    .height(30.0),
+                            )
+                            .on_hover_text("Reset this menu's changed options to their baselines")
+                            .clicked()
+                        {
+                            changed |= apply_mod_reset_action(scope, action);
+                        }
+                    } else if ui
+                        .add(Btn::new("Copy command").small().height(30.0))
+                        .on_hover_text("Copy the console command to the clipboard")
+                        .clicked()
+                    {
+                        ui.ctx().copy_text(action.command.clone());
+                    }
+                });
+            });
+        });
     }
     changed
 }

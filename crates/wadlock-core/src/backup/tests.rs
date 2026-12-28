@@ -28,6 +28,7 @@ fn test_profile(id: &str, title: &str) -> Profile {
         updated_at: 1,
         last_played: None,
         playtime_secs: 0,
+        active_play: None,
         ingame_cvars: BTreeSet::new(),
         ingame_bindings: BTreeSet::new(),
     }

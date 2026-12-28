@@ -12,7 +12,9 @@ use wadlock_core::library;
 use wadlock_core::model::{GameFamily, MapPlaylist, ModEntry, Profile};
 use wadlock_core::util;
 
-use crate::app::{LoadoutAction, MapPlaylistDraft, ModalState, View, WadlockApp, page_scroll};
+use crate::app::{
+    LoadoutAction, MapPlaylistDraft, ModalState, RelinkTarget, View, WadlockApp, page_scroll,
+};
 use crate::options::{panel_card, row_divider, setting_row};
 use crate::theme::{self, *};
 use crate::widgets::{
@@ -456,7 +458,7 @@ impl WadlockApp {
         let missing = !check.present();
         let changed = !missing && check.needs_refresh(entry);
         let mut action = MapEntryAction::None;
-        card_frame().show(ui, |ui| {
+        let card = card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
@@ -617,6 +619,16 @@ impl WadlockApp {
                 });
             });
         });
+        if missing {
+            self.mark_relink_drop_target(
+                ui,
+                card.response.rect,
+                RelinkTarget::Mod {
+                    old_path: entry.path.clone(),
+                    require_maps: true,
+                },
+            );
+        }
         action
     }
 
@@ -890,6 +902,8 @@ impl WadlockApp {
                     );
                 } else {
                     for (index, entry) in playlist.entries.iter().enumerate() {
+                        let missing = !entry_present.get(index).copied().unwrap_or(false)
+                            || !map_names.contains_key(&entry.path);
                         let being_dragged = dragged_payload.as_deref().is_some_and(|drag| {
                             drag.playlist_id == playlist.id && drag.index == index
                         });
@@ -954,8 +968,6 @@ impl WadlockApp {
                                         .color(TEXT_FAINT),
                                 );
                                 pill(ui, &entry.map, HIGHLIGHT, alpha(ACCENT, 26));
-                                let missing = !entry_present.get(index).copied().unwrap_or(false)
-                                    || !map_names.contains_key(&entry.path);
                                 let name_response = ui.add(
                                     Label::new(
                                         RichText::new(filename_by_path(&entry.path))
@@ -1025,6 +1037,16 @@ impl WadlockApp {
                                 });
                             });
                         });
+                        if missing {
+                            self.mark_relink_drop_target(
+                                ui,
+                                row_response.response.rect,
+                                RelinkTarget::Mod {
+                                    old_path: entry.path.clone(),
+                                    require_maps: true,
+                                },
+                            );
+                        }
                         row_rects.push(row_response.response.rect);
                         ui.add_space(2.0);
                     }

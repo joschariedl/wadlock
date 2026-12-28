@@ -160,7 +160,7 @@ impl CompatibilityReport {
 
 /// Version of the on-disk compatibility/mod-options cache. Bump when the
 /// inspection or option-discovery format/logic changes so old caches refetch.
-pub const REPORT_CACHE_VERSION: u32 = 7;
+pub const REPORT_CACHE_VERSION: u32 = 8;
 pub const MAX_LUMP_OVERLAPS: usize = 300;
 
 /// One lump name contained in multiple enabled mods; the last mod in load
@@ -773,6 +773,7 @@ mod tests {
             updated_at: 0,
             last_played: None,
             playtime_secs: 0,
+            active_play: None,
             ingame_cvars: Default::default(),
             ingame_bindings: Default::default(),
         }

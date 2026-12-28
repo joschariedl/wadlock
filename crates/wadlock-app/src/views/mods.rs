@@ -11,7 +11,7 @@ use wadlock_core::library;
 use wadlock_core::model::{ModEntry, ModKind};
 use wadlock_core::util;
 
-use crate::app::{ModEditDraft, ModalState, WadlockApp, page_scroll};
+use crate::app::{ModEditDraft, ModalState, RelinkTarget, WadlockApp, page_scroll};
 use crate::theme::{self, *};
 use crate::widgets::{self, Btn, Icon, IconBtn, card_frame, h1, paint_icon, pill, pretty_path};
 
@@ -346,7 +346,7 @@ impl WadlockApp {
         };
         let path_line = util::truncate_chars(&pretty_path(&entry.path), 140);
 
-        egui::Frame::new()
+        let row_response = egui::Frame::new()
             .fill(CARD)
             .stroke(Stroke::new(
                 1.0,
@@ -564,6 +564,16 @@ impl WadlockApp {
                     },
                 );
             });
+        if missing {
+            self.mark_relink_drop_target(
+                ui,
+                row_response.response.rect,
+                RelinkTarget::Mod {
+                    old_path: entry.path.clone(),
+                    require_maps: false,
+                },
+            );
+        }
 
         if relink_clicked {
             self.start_relink_mod_dialog(entry.path.clone(), false);

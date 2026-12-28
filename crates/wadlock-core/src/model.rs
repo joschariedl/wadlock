@@ -347,6 +347,16 @@ impl GameFamily {
     }
 }
 
+/// A game launch that has started but not yet been finalized into playtime.
+/// Persisted so a crash or force-quit can be reconciled on the next startup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivePlay {
+    pub started_at: u64,
+    /// Process id of the WADlock instance that owns the active game process.
+    #[serde(default)]
+    pub owner_pid: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Profile {
     pub id: String,
@@ -403,6 +413,11 @@ pub struct Profile {
     pub last_played: Option<u64>,
     #[serde(default)]
     pub playtime_secs: u64,
+    /// Persisted start timestamp for a game that is currently running. Cleared
+    /// when the game exits cleanly; reconciled on the next startup after a
+    /// crash or force-quit.
+    #[serde(default)]
+    pub active_play: Option<ActivePlay>,
     /// Cvars whose current profile value came from an in-game change (shown
     /// as the In-game badge in the options browser). Editing or resetting the
     /// cvar in WADlock clears its marker.
@@ -742,6 +757,15 @@ pub struct UiPrefs {
     /// Columns stretch to fill each row; the slider adjusts this target.
     #[serde(default = "default_card_width")]
     pub card_width: f32,
+    /// Last folder used by each kind of missing-file relink browser. Separate
+    /// per file type so mod, map and IWAD relinks each reopen where the user
+    /// last found a replacement.
+    #[serde(default)]
+    pub relink_mod_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub relink_map_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub relink_iwad_dir: Option<PathBuf>,
 }
 
 impl Default for UiPrefs {
@@ -750,6 +774,9 @@ impl Default for UiPrefs {
             sort: LibrarySort::RecentlyPlayed,
             selected_profile: None,
             card_width: default_card_width(),
+            relink_mod_dir: None,
+            relink_map_dir: None,
+            relink_iwad_dir: None,
         }
     }
 }

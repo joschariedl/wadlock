@@ -222,3 +222,28 @@ fn mod_options_match_search_terms() {
     assert!(mod_option_matches(&def, "mod", "custom mod"));
     assert!(!mod_option_matches(&def, "mod", "unrelated"));
 }
+
+#[test]
+fn mod_reset_action_clears_scope_overrides_and_markers() {
+    let mut s = mod_scope(None);
+    s.edit.overrides.insert("pb_one".into(), "2".into());
+    s.edit.overrides.insert("pb_other".into(), "3".into());
+    s.ingame_cvars.insert("pb_one".into());
+    let action = ModActionDef {
+        label: "Reset HUD options".into(),
+        desc: "Reset every setting on this page?".into(),
+        group: "HUD options".into(),
+        command: "ResetPB_HUDOptions".into(),
+        safe: true,
+        reset_cvars: vec!["pb_one".into()],
+    };
+    assert!(mod_action_modified(&s, &action));
+    assert!(mod_action_matches(&action, "Project Brutality", "hud"));
+    assert!(mod_action_matches(&action, "Project Brutality", "resetpb"));
+    assert!(apply_mod_reset_action(&mut s, &action));
+    assert!(!s.edit.overrides.contains_key("pb_one"));
+    assert!(s.edit.overrides.contains_key("pb_other"));
+    assert!(!s.ingame_cvars.contains("pb_one"));
+    assert!(!mod_action_modified(&s, &action));
+    assert!(!apply_mod_reset_action(&mut s, &action));
+}

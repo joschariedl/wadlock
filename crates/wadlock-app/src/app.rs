@@ -27,8 +27,8 @@ use wadlock_core::launch;
 use wadlock_core::library;
 use wadlock_core::mod_options::{self, ModOptionSource};
 use wadlock_core::model::{
-    AppState, EngineConfig, EngineKind, Iwad, IwadSource, LibrarySort, ModEntry, Profile,
-    ProfileSource,
+    AppState, EngineConfig, EngineKind, GameFamily, Iwad, IwadSource, LibrarySort, ModEntry,
+    Profile, ProfileSource,
 };
 use wadlock_core::paths::AppPaths;
 use wadlock_core::saves;
@@ -42,7 +42,8 @@ use crate::jobs::{self, JobHandle, JobPoll};
 use crate::screenshots::ScreenshotScene;
 use crate::theme::{self, *};
 use crate::widgets::{
-    self, Btn, Icon, paint_cover_tinted, paint_focus_ring, paint_icon, paint_logo, status_dot,
+    self, Btn, Icon, paint_cover_tinted, paint_focus_ring, paint_icon, paint_logo, pretty_path,
+    status_dot,
 };
 
 const REPO_URL: &str = "https://github.com/joschariedl/wadlock";
@@ -71,6 +72,31 @@ fn quick_launch_visible_count(total: usize, available_height: f32, item_spacing_
         rows = (with_overflow / row_step).floor().max(1.0) as usize;
     }
     total.min(rows.max(1))
+}
+
+/// Keyboard shortcut for the main sidebar views: Ctrl+1…6.
+fn shortcut_view_for_digit(key: egui::Key) -> Option<View> {
+    match key {
+        egui::Key::Num1 => Some(View::Library),
+        egui::Key::Num2 => Some(View::Engine),
+        egui::Key::Num3 => Some(View::Mods),
+        egui::Key::Num4 => Some(View::Maps),
+        egui::Key::Num5 => Some(View::Options),
+        egui::Key::Num6 => Some(View::Settings),
+        _ => None,
+    }
+}
+
+const PROFILE_DRAFT_AUTOSAVE: Duration = Duration::from_millis(450);
+
+fn profile_draft_autosave_due(draft: Option<&ProfileDraft>, now: Instant) -> bool {
+    draft.is_some_and(|draft| {
+        draft.dirty
+            && !draft.title.trim().is_empty()
+            && draft
+                .dirty_at
+                .is_some_and(|at| now.saturating_duration_since(at) >= PROFILE_DRAFT_AUTOSAVE)
+    })
 }
 
 // ── Views & UI-only state ──────────────────────────────────────────────────
@@ -146,6 +172,44 @@ pub struct Toast {
     pub created: Instant,
 }
 
+/// Target of a missing-file relink action. Shared by the file browser,
+/// drag-and-drop replacement, same-name suggestions and the relink jobs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RelinkTarget {
+    Mod {
+        old_path: PathBuf,
+        require_maps: bool,
+    },
+    Iwad {
+        iwad_id: String,
+        old_path: PathBuf,
+    },
+}
+
+impl RelinkTarget {
+    pub(crate) fn old_path(&self) -> &Path {
+        match self {
+            Self::Mod { old_path, .. } | Self::Iwad { old_path, .. } => old_path,
+        }
+    }
+
+    pub(crate) fn file_kind(&self) -> library::RelinkFileKind {
+        match self {
+            Self::Mod {
+                require_maps: true, ..
+            } => library::RelinkFileKind::Map,
+            Self::Mod { .. } => library::RelinkFileKind::Mod,
+            Self::Iwad { .. } => library::RelinkFileKind::Iwad,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum RelinkModalChoice {
+    Use(PathBuf),
+    Browse,
+}
+
 #[derive(Debug, Clone)]
 pub enum ModalState {
     DeleteProfile {
@@ -208,6 +272,10 @@ pub enum ModalState {
         entry_count: usize,
         linked_profiles: usize,
     },
+    RelinkSuggestions {
+        target: RelinkTarget,
+        candidates: Vec<PathBuf>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -217,6 +285,7 @@ pub struct ProfileDraft {
     pub description: String,
     pub tags: String,
     pub dirty: bool,
+    pub dirty_at: Option<Instant>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -375,6 +444,13 @@ pub struct UiState {
     /// Library filters (transient per session).
     pub library_favorites_only: bool,
     pub library_tag_filter: Option<String>,
+    /// Ask the Library to focus its search field on the next frame (Ctrl+F).
+    pub focus_library_search: bool,
+    /// Missing row under an external file drag, with its screen rectangle,
+    /// consumed by the next frame's drop handler.
+    pub relink_drop_target: Option<(RelinkTarget, egui::Rect)>,
+    /// Previous onboarding step so entering Display re-detects monitors.
+    pub last_onboarding_step: Option<OnboardingStep>,
     /// Ask the detail page to jump back to the top (profile or tab change).
     pub reset_scroll: bool,
 }
@@ -402,6 +478,9 @@ impl Default for UiState {
             profile_map_add_search: String::new(),
             library_favorites_only: false,
             library_tag_filter: None,
+            focus_library_search: false,
+            relink_drop_target: None,
+            last_onboarding_step: None,
             reset_scroll: true,
         }
     }
@@ -1076,6 +1155,11 @@ impl WadlockApp {
         let Ok(disk) = serde_json::from_slice::<AppState>(&bytes) else {
             return false;
         };
+        let locally_running: HashSet<String> = self
+            .active_games
+            .iter()
+            .map(|game| game.profile_id.clone())
+            .collect();
         let mut changed = false;
         for profile in &mut self.state.profiles {
             let Some(other) = disk.profile(&profile.id) else {
@@ -1087,6 +1171,26 @@ impl WadlockApp {
             }
             if other.playtime_secs > profile.playtime_secs {
                 profile.playtime_secs = other.playtime_secs;
+                changed = true;
+            }
+            if let Some(disk_active) = &other.active_play {
+                let newer_than_local = profile
+                    .active_play
+                    .as_ref()
+                    .is_none_or(|local| disk_active.started_at > local.started_at);
+                // A stale launch marker already reflected in last_played must
+                // not resurrect after this process just finalized the session.
+                let newer_than_known = profile
+                    .last_played
+                    .is_none_or(|last| disk_active.started_at > last);
+                if newer_than_local && newer_than_known {
+                    profile.active_play = Some(disk_active.clone());
+                    changed = true;
+                }
+            } else if !locally_running.contains(&profile.id) && profile.active_play.is_some() {
+                // Another WADlock process launched and finished this profile
+                // outside the GUI; drop the stale marker copied from disk.
+                profile.active_play = None;
                 changed = true;
             }
         }
@@ -1390,6 +1494,11 @@ impl WadlockApp {
             View::Engine => {
                 self.refresh_engine();
             }
+            View::Settings => {
+                // Re-detect monitors whenever the display settings page is
+                // opened so docking/undocking a laptop works without restart.
+                let _ = launch::refresh_displays();
+            }
             _ => {}
         }
         self.view = view;
@@ -1402,6 +1511,127 @@ impl WadlockApp {
     pub(crate) fn start_new_profile(&mut self) {
         self.prepare_profile_draft(None, None, None);
         self.go(View::Create);
+    }
+
+    /// Profile launched by Ctrl+Enter on the Library view: the explicit
+    /// selection if it still exists, else the most recently played profile,
+    /// else the first profile in the library.
+    fn library_launch_target(&self) -> Option<String> {
+        if let Some(id) = self.state.ui.selected_profile.as_deref()
+            && self.state.profile(id).is_some()
+        {
+            return Some(id.to_string());
+        }
+        latest_played_index(&self.state.profiles)
+            .or_else(|| (!self.state.profiles.is_empty()).then_some(0))
+            .map(|index| self.state.profiles[index].id.clone())
+    }
+
+    fn handle_keyboard_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.ui.modal.is_some()
+            || self.ui.options.keymap_capture.is_some()
+            || !self.state.first_run_complete
+        {
+            return;
+        }
+        let text_focus = ctx.text_edit_focused();
+
+        // Esc returns to the Library from any main view, unless a text field
+        // or inline editor is handling Escape itself.
+        if !text_focus
+            && self.ui.mod_edit.is_none()
+            && self.ui.map_playlist_edit.is_none()
+            && !self.ui.options.keymap_custom_open
+            && self.view != View::Library
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.go(View::Library);
+            return;
+        }
+
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+            self.go(View::Library);
+            self.ui.focus_library_search = true;
+            ctx.request_repaint();
+            return;
+        }
+
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N)) {
+            self.start_new_profile();
+            return;
+        }
+
+        let digit_keys = [
+            egui::Key::Num1,
+            egui::Key::Num2,
+            egui::Key::Num3,
+            egui::Key::Num4,
+            egui::Key::Num5,
+            egui::Key::Num6,
+        ];
+        for key in digit_keys {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key))
+                && let Some(view) = shortcut_view_for_digit(key)
+            {
+                self.go(view);
+                return;
+            }
+        }
+
+        if !text_focus && !matches!(self.view, View::Create) {
+            let draft_dirty = self.ui.draft.as_ref().is_some_and(|draft| draft.dirty);
+            if !draft_dirty {
+                let target = match &self.view {
+                    View::Profile(id) => Some(id.clone()),
+                    View::Library => self.library_launch_target(),
+                    _ => None,
+                };
+                if let Some(profile_id) = target
+                    && !self.is_profile_running(&profile_id)
+                    && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter))
+                {
+                    self.play_profile(&profile_id);
+                }
+            }
+        }
+    }
+
+    /// Highlight a missing-file row while an external file is dragged over it
+    /// and remember it for the drop handler in the next frame's `logic()`.
+    pub(crate) fn mark_relink_drop_target(
+        &mut self,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+        target: RelinkTarget,
+    ) {
+        let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty())
+            && ui
+                .ctx()
+                .pointer_latest_pos()
+                .is_some_and(|pointer| rect.contains(pointer));
+        if !hovering {
+            return;
+        }
+        self.ui.relink_drop_target = Some((target, rect));
+        let painter = ui.painter();
+        painter.rect_stroke(
+            rect.expand(1.0),
+            CornerRadius::same(14),
+            Stroke::new(2.0, ACCENT_HOVER),
+            StrokeKind::Inside,
+        );
+        let text_rect = egui::Rect::from_min_size(
+            pos2(rect.max.x - 146.0, rect.min.y + 6.0),
+            vec2(136.0, 22.0),
+        );
+        painter.rect_filled(text_rect, CornerRadius::same(7), ACCENT);
+        painter.text(
+            text_rect.center(),
+            Align2::CENTER_CENTER,
+            "Drop to relink",
+            theme::semibold(11.0),
+            ON_ACCENT,
+        );
     }
 
     // ── Profile title/description draft ────────────────────────────────────
@@ -1420,6 +1650,7 @@ impl WadlockApp {
                 description: profile.description.clone(),
                 tags: profile.tags.join(", "),
                 dirty: false,
+                dirty_at: None,
             });
         }
     }
@@ -1443,6 +1674,7 @@ impl WadlockApp {
         if unchanged && !explicit {
             if let Some(d) = self.ui.draft.as_mut() {
                 d.dirty = false;
+                d.dirty_at = None;
             }
             return true;
         }
@@ -1469,6 +1701,7 @@ impl WadlockApp {
         };
         if let Some(d) = self.ui.draft.as_mut() {
             d.dirty = false;
+            d.dirty_at = None;
             d.title = title.trim().to_string();
             d.description = description.trim().to_string();
             d.tags = parsed_tags.join(", ");
@@ -1498,6 +1731,22 @@ impl WadlockApp {
             .unwrap_or(false);
         if dirty {
             self.save_profile_draft(false);
+        }
+    }
+
+    /// Auto-save the profile title/description/tags after a short pause, the
+    /// same way other editable fields persist. Navigation still commits
+    /// immediately, and an empty title waits for the user to finish typing.
+    fn maybe_autosave_profile_draft(&mut self) {
+        if profile_draft_autosave_due(self.ui.draft.as_ref(), Instant::now()) {
+            self.save_profile_draft(false);
+        }
+    }
+
+    fn finish_on_exit(&mut self) {
+        self.commit_draft_if_dirty();
+        if self.dirty {
+            self.save_now();
         }
     }
 
@@ -1877,8 +2126,12 @@ impl WadlockApp {
                     iwad_info.as_ref(),
                     &checked,
                 );
+                let mod_game = iwad
+                    .as_ref()
+                    .map(|iwad| iwad.game)
+                    .unwrap_or(GameFamily::Unknown);
                 let (mod_options, mod_keybinds) =
-                    mod_options::discover_mod_configuration(&profile_owned.mods);
+                    mod_options::discover_mod_configuration_for_game(&profile_owned.mods, mod_game);
                 let (lump_overlaps, lump_overlap_count) =
                     compat::loadout_lump_overlaps(&report.checked, compat::MAX_LUMP_OVERLAPS);
                 let _ = sender.send((
@@ -1913,8 +2166,9 @@ impl WadlockApp {
                 let iwad_info = iwad.map(|w| inspect_mod(&w.path));
                 let report =
                     compat::check_profile(&profile_owned, iwad, iwad_info.as_ref(), &checked);
+                let mod_game = iwad.map(|iwad| iwad.game).unwrap_or(GameFamily::Unknown);
                 let (mod_options, mod_keybinds) =
-                    mod_options::discover_mod_configuration(&profile_owned.mods);
+                    mod_options::discover_mod_configuration_for_game(&profile_owned.mods, mod_game);
                 let (lump_overlaps, lump_overlap_count) =
                     compat::loadout_lump_overlaps(&report.checked, compat::MAX_LUMP_OVERLAPS);
                 let cached = compat::CachedReport {
@@ -2073,6 +2327,7 @@ impl WadlockApp {
         if finished {
             self.dirty();
             self.sync_runtime_changes();
+            self.save_now();
         }
     }
 
@@ -2594,40 +2849,115 @@ impl WadlockApp {
         });
     }
 
-    /// Open a file browser to relink a missing mod or map file. The picked
-    /// replacement is inspected off the UI thread, then all profile, library
-    /// and playlist references to the old path are updated together.
-    pub(crate) fn start_relink_mod_dialog(&mut self, old_path: PathBuf, require_maps: bool) {
-        let title = if require_maps {
-            "Relink missing map file"
-        } else {
-            "Relink missing WAD or mod file"
+    fn relink_dir(&self, kind: library::RelinkFileKind) -> Option<PathBuf> {
+        match kind {
+            library::RelinkFileKind::Mod => self.state.ui.relink_mod_dir.clone(),
+            library::RelinkFileKind::Map => self.state.ui.relink_map_dir.clone(),
+            library::RelinkFileKind::Iwad => self.state.ui.relink_iwad_dir.clone(),
+        }
+    }
+
+    fn remember_relink_dir(&mut self, kind: library::RelinkFileKind, path: &Path) {
+        let Some(parent) = path.parent().filter(|parent| parent.is_dir()) else {
+            return;
         };
+        let parent = parent.to_path_buf();
+        let slot = match kind {
+            library::RelinkFileKind::Mod => &mut self.state.ui.relink_mod_dir,
+            library::RelinkFileKind::Map => &mut self.state.ui.relink_map_dir,
+            library::RelinkFileKind::Iwad => &mut self.state.ui.relink_iwad_dir,
+        };
+        if *slot != Some(parent.clone()) {
+            *slot = Some(parent);
+            self.dirty();
+        }
+    }
+
+    fn relink_dialog_dir(&self, kind: library::RelinkFileKind, old_path: &Path) -> Option<PathBuf> {
+        self.relink_dir(kind)
+            .filter(|dir| dir.is_dir())
+            .or_else(|| {
+                old_path
+                    .parent()
+                    .filter(|parent| parent.is_dir())
+                    .map(Path::to_path_buf)
+            })
+    }
+
+    fn choose_relink_file(&mut self, target: RelinkTarget, new_path: PathBuf) {
+        self.remember_relink_dir(target.file_kind(), &new_path);
+        match target {
+            RelinkTarget::Mod {
+                old_path,
+                require_maps,
+            } => self.start_relink_mod_job(old_path, new_path, require_maps),
+            RelinkTarget::Iwad { iwad_id, .. } => self.start_relink_iwad_job(iwad_id, new_path),
+        }
+    }
+
+    fn begin_relink(&mut self, target: RelinkTarget) {
+        let candidates =
+            library::find_relink_candidates(&self.state, target.old_path(), target.file_kind());
+        if candidates.is_empty() {
+            self.open_relink_browser(target);
+        } else {
+            self.ui.modal = Some(ModalState::RelinkSuggestions { target, candidates });
+        }
+    }
+
+    fn open_relink_browser(&mut self, target: RelinkTarget) {
+        let old_path = target.old_path().to_path_buf();
+        let kind = target.file_kind();
+        let title = match &target {
+            RelinkTarget::Mod {
+                require_maps: true, ..
+            } => "Relink missing map file".to_string(),
+            RelinkTarget::Mod { .. } => "Relink missing WAD or mod file".to_string(),
+            RelinkTarget::Iwad { iwad_id, .. } => self
+                .state
+                .iwad(iwad_id)
+                .map(|iwad| format!("Relink missing game IWAD — {}", iwad.name))
+                .unwrap_or_else(|| "Relink missing game IWAD".to_string()),
+        };
+        let start_dir = self.relink_dialog_dir(kind, &old_path);
+        let old_for_dialog = old_path.clone();
         self.start_dialog(move || {
             let mut dialog = rfd::FileDialog::new().set_title(title);
-            if let Some(parent) = old_path.parent().filter(|parent| parent.is_dir()) {
-                dialog = dialog.set_directory(parent);
+            if let Some(dir) = start_dir.as_ref() {
+                dialog = dialog.set_directory(dir);
             }
-            if let Some(name) = old_path.file_name().and_then(|name| name.to_str()) {
+            if let Some(name) = old_for_dialog.file_name().and_then(|name| name.to_str()) {
                 dialog = dialog.set_file_name(name);
             }
-            dialog = if require_maps {
-                dialog.add_filter(
+            dialog = match kind {
+                library::RelinkFileKind::Map => dialog.add_filter(
                     "Doom map files (WAD, PK3, ZIP, PK7)",
                     &["wad", "pk3", "ipk3", "pke", "zip", "pk7"],
-                )
-            } else {
-                dialog.add_filter(
+                ),
+                library::RelinkFileKind::Iwad => {
+                    dialog.add_filter("Doom game IWADs (WAD)", &["wad"])
+                }
+                library::RelinkFileKind::Mod => dialog.add_filter(
                     "Doom mods (WAD, PK3, PK7, DEH, BEX)",
                     &["wad", "pk3", "ipk3", "pke", "zip", "pk7", "deh", "bex"],
-                )
+                ),
             };
             let picked = dialog.pick_file();
             move |app: &mut WadlockApp| {
                 if let Some(new_path) = picked {
-                    app.start_relink_mod_job(old_path, new_path, require_maps);
+                    app.choose_relink_file(target, new_path);
                 }
             }
+        });
+    }
+
+    /// Open the relink flow for a missing mod or map file. Same-name files in
+    /// the configured library roots are offered first; otherwise (or after
+    /// choosing Browse) the native file browser opens.
+    pub(crate) fn start_relink_mod_dialog(&mut self, old_path: PathBuf, require_maps: bool) {
+        self.begin_relink(RelinkTarget::Mod {
+            old_path,
+            require_maps,
         });
     }
 
@@ -2715,30 +3045,13 @@ impl WadlockApp {
         }
     }
 
-    /// Open a file browser to relink a missing game IWAD, preserving the IWAD
+    /// Open the relink flow for a missing game IWAD, preserving the IWAD
     /// identity, artwork and every profile that uses it.
     pub(crate) fn start_relink_iwad_dialog(&mut self, iwad_id: String, old_path: PathBuf) {
-        let Some(iwad) = self.state.iwad(&iwad_id).cloned() else {
+        if self.state.iwad(&iwad_id).is_none() {
             return;
-        };
-        let title = format!("Relink missing game IWAD — {}", iwad.name);
-        self.start_dialog(move || {
-            let mut dialog = rfd::FileDialog::new()
-                .set_title(title)
-                .add_filter("Doom game IWADs (WAD)", &["wad"]);
-            if let Some(parent) = old_path.parent().filter(|parent| parent.is_dir()) {
-                dialog = dialog.set_directory(parent);
-            }
-            if let Some(name) = old_path.file_name().and_then(|name| name.to_str()) {
-                dialog = dialog.set_file_name(name);
-            }
-            let picked = dialog.pick_file();
-            move |app: &mut WadlockApp| {
-                if let Some(new_path) = picked {
-                    app.start_relink_iwad_job(iwad_id, new_path);
-                }
-            }
-        });
+        }
+        self.begin_relink(RelinkTarget::Iwad { iwad_id, old_path });
     }
 
     fn start_relink_iwad_job(&mut self, iwad_id: String, new_path: PathBuf) {
@@ -5338,6 +5651,7 @@ impl WadlockApp {
         let enter_pressed = ctx.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.any());
         let escape_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut decision: Option<bool> = None;
+        let mut relink_action: Option<RelinkModalChoice> = None;
         let response = egui::Modal::new(Id::unique("wadlock-modal"))
             .frame(
                 Frame::new()
@@ -5818,8 +6132,89 @@ impl WadlockApp {
                             true,
                         );
                     }
+                    ModalState::RelinkSuggestions { candidates, .. } => {
+                        ui.label(
+                            RichText::new("Found a matching file")
+                                .font(theme::display(23.0))
+                                .color(TEXT),
+                        );
+                        ui.add_space(4.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!(
+                                    "Found {} file{} with the same name in your library folders. Relink to one of these, or browse for a different replacement.",
+                                    candidates.len(),
+                                    if candidates.len() == 1 { "" } else { "s" }
+                                ))
+                                .font(theme::body(13.5))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(10.0);
+                        for candidate in candidates {
+                            let filename = candidate
+                                .file_name()
+                                .and_then(|name| name.to_str())
+                                .unwrap_or("File");
+                            let parent = candidate
+                                .parent()
+                                .map(pretty_path)
+                                .unwrap_or_default();
+                            let label = format!(
+                                "{}  ·  {}",
+                                filename,
+                                util::truncate_chars(&parent, 42)
+                            );
+                            if ui
+                                .add(
+                                    Btn::new(label)
+                                        .icon(Icon::Link)
+                                        .small()
+                                        .height(34.0)
+                                        .fill_width(),
+                                )
+                                .on_hover_text(candidate.display().to_string())
+                                .clicked()
+                            {
+                                relink_action = Some(RelinkModalChoice::Use(candidate.clone()));
+                            }
+                            ui.add_space(4.0);
+                        }
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(
+                                    Btn::new("Browse for file…")
+                                        .icon(Icon::Folder)
+                                        .small()
+                                        .height(32.0),
+                                )
+                                .clicked()
+                            {
+                                relink_action = Some(RelinkModalChoice::Browse);
+                            }
+                            if ui
+                                .add(Btn::new("Cancel").small().height(32.0))
+                                .clicked()
+                            {
+                                decision = Some(false);
+                            }
+                        });
+                    }
                 }
             });
+        if let Some(action) = relink_action
+            && let ModalState::RelinkSuggestions { target, .. } = modal
+        {
+            self.ui.modal = None;
+            self.modal_last_frame = None;
+            match action {
+                RelinkModalChoice::Use(path) => self.choose_relink_file(target, path),
+                RelinkModalChoice::Browse => self.open_relink_browser(target),
+            }
+            return;
+        }
         if decision.is_none() {
             decision = modal_keyboard_decision(
                 fresh_modal,
@@ -5870,6 +6265,7 @@ impl WadlockApp {
                     ModalState::DeleteMapPlaylist { id, .. } => {
                         self.remove_map_playlist(&id);
                     }
+                    ModalState::RelinkSuggestions { .. } => {}
                 }
             }
         }
@@ -6049,6 +6445,16 @@ impl WadlockApp {
 
 impl WadlockApp {
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let relink_target = self
+            .ui
+            .relink_drop_target
+            .take()
+            .and_then(|(target, rect)| {
+                let pointer = ctx.input(|i| i.pointer.latest_pos());
+                pointer
+                    .is_some_and(|pointer| rect.contains(pointer))
+                    .then_some(target)
+            });
         let dropped = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
         if dropped.is_empty() {
             return;
@@ -6058,6 +6464,12 @@ impl WadlockApp {
             .map(|file| file.path().to_path_buf())
             .collect();
         if paths.is_empty() {
+            return;
+        }
+        if let Some(target) = relink_target
+            && let Some(path) = paths.iter().find(|path| path.is_file()).cloned()
+        {
+            self.choose_relink_file(target, path);
             return;
         }
         match self.view.clone() {
@@ -6140,6 +6552,15 @@ impl eframe::App for WadlockApp {
         self.poll_artwork_job();
         self.maybe_start_artwork_job();
         self.expire_toasts();
+        let onboarding_step = self.ui.onboarding.step;
+        if self.ui.last_onboarding_step != Some(onboarding_step) {
+            if onboarding_step == OnboardingStep::Display {
+                let _ = launch::refresh_displays();
+            }
+            self.ui.last_onboarding_step = Some(onboarding_step);
+        }
+        self.handle_keyboard_shortcuts(ctx);
+        self.maybe_autosave_profile_draft();
         self.handle_dropped_files(ctx);
         let focused = ctx.input(|i| i.focused);
         if focused && !self.window_focused {
@@ -6181,6 +6602,16 @@ impl eframe::App for WadlockApp {
         }
     }
 
+    #[cfg(not(target_os = "windows"))]
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.finish_on_exit();
+    }
+
+    #[cfg(target_os = "windows")]
+    fn on_exit(&mut self) {
+        self.finish_on_exit();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if !self.state.first_run_complete {
@@ -6195,6 +6626,14 @@ impl eframe::App for WadlockApp {
             // Make sure `logic` wakes up to flush the debounced save even if
             // no further input or animation would repaint the window.
             ctx.request_repaint_after(Duration::from_millis(280));
+        }
+        if self
+            .ui
+            .draft
+            .as_ref()
+            .is_some_and(|draft| draft.dirty && !draft.title.trim().is_empty())
+        {
+            ctx.request_repaint_after(Duration::from_millis(150));
         }
     }
 }
@@ -6789,5 +7228,76 @@ mod tests {
             Some(false)
         );
         assert_eq!(modal_keyboard_decision(false, false, false, false), None);
+    }
+    #[test]
+    fn shortcut_digits_map_to_main_views() {
+        assert_eq!(
+            shortcut_view_for_digit(egui::Key::Num1),
+            Some(View::Library)
+        );
+        assert_eq!(shortcut_view_for_digit(egui::Key::Num2), Some(View::Engine));
+        assert_eq!(shortcut_view_for_digit(egui::Key::Num3), Some(View::Mods));
+        assert_eq!(shortcut_view_for_digit(egui::Key::Num4), Some(View::Maps));
+        assert_eq!(
+            shortcut_view_for_digit(egui::Key::Num5),
+            Some(View::Options)
+        );
+        assert_eq!(
+            shortcut_view_for_digit(egui::Key::Num6),
+            Some(View::Settings)
+        );
+        assert_eq!(shortcut_view_for_digit(egui::Key::Num7), None);
+    }
+
+    #[test]
+    fn profile_draft_waits_for_debounce_and_nonempty_title() {
+        let t0 = Instant::now();
+        let mut draft = ProfileDraft {
+            profile_id: "p".into(),
+            title: "Project Brutality".into(),
+            description: String::new(),
+            tags: String::new(),
+            dirty: true,
+            dirty_at: Some(t0),
+        };
+        assert!(!profile_draft_autosave_due(
+            Some(&draft),
+            t0 + Duration::from_millis(200)
+        ));
+        assert!(profile_draft_autosave_due(
+            Some(&draft),
+            t0 + Duration::from_millis(500)
+        ));
+        draft.title = "   ".into();
+        assert!(!profile_draft_autosave_due(
+            Some(&draft),
+            t0 + Duration::from_millis(500)
+        ));
+        draft.title = "Name".into();
+        draft.dirty = false;
+        assert!(!profile_draft_autosave_due(
+            Some(&draft),
+            t0 + Duration::from_millis(500)
+        ));
+        assert!(!profile_draft_autosave_due(None, t0));
+    }
+
+    #[test]
+    fn relink_targets_map_to_file_kinds() {
+        let mod_target = RelinkTarget::Mod {
+            old_path: PathBuf::from("/tmp/a.pk3"),
+            require_maps: false,
+        };
+        assert_eq!(mod_target.file_kind(), library::RelinkFileKind::Mod);
+        let map_target = RelinkTarget::Mod {
+            old_path: PathBuf::from("/tmp/map.wad"),
+            require_maps: true,
+        };
+        assert_eq!(map_target.file_kind(), library::RelinkFileKind::Map);
+        let iwad_target = RelinkTarget::Iwad {
+            iwad_id: "w".into(),
+            old_path: PathBuf::from("/tmp/doom2.wad"),
+        };
+        assert_eq!(iwad_target.file_kind(), library::RelinkFileKind::Iwad);
     }
 }

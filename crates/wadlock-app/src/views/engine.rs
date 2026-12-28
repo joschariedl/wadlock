@@ -11,7 +11,7 @@ use wadlock_core::library;
 use wadlock_core::model::{EngineKind, Iwad, IwadSource};
 use wadlock_core::util;
 
-use crate::app::{ModalState, View, WadlockApp, page_scroll};
+use crate::app::{ModalState, RelinkTarget, View, WadlockApp, page_scroll};
 use crate::theme::{self, *};
 use crate::widgets::{
     self, Btn, BtnKind, Icon, IconBtn, R_LG, card_frame, h1, paint_bottom_scrim, paint_cover,
@@ -1233,7 +1233,7 @@ impl WadlockApp {
             let mut open_folder = false;
             let mut ask_remove = false;
 
-            egui::Frame::new()
+            let card = egui::Frame::new()
                 .fill(CARD)
                 .stroke(Stroke::new(1.0, BORDER))
                 .corner_radius(CornerRadius::same(14))
@@ -1392,6 +1392,16 @@ impl WadlockApp {
                 });
             ui.add_space(8.0);
 
+            if missing {
+                self.mark_relink_drop_target(
+                    ui,
+                    card.response.rect,
+                    RelinkTarget::Iwad {
+                        iwad_id: iwad.id.clone(),
+                        old_path: iwad.path.clone(),
+                    },
+                );
+            }
             if regenerate {
                 self.regenerate_iwad_artwork(&iwad.id);
             }

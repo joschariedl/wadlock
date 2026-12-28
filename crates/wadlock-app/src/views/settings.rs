@@ -79,13 +79,30 @@ impl WadlockApp {
         let displays = wadlock_core::launch::detect_displays();
         let current = self.state.global_settings.video_adapter.unwrap_or(0);
         let mut chosen = None;
+        let mut refresh_clicked = false;
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new("Display")
-                    .font(theme::display(21.0))
-                    .color(TEXT),
-            );
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Display")
+                        .font(theme::display(21.0))
+                        .color(TEXT),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(
+                            Btn::ghost("Refresh displays")
+                                .icon(Icon::Refresh)
+                                .small()
+                                .height(30.0),
+                        )
+                        .on_hover_text("Re-detect monitors now (for example after docking or undocking)")
+                        .clicked()
+                    {
+                        refresh_clicked = true;
+                    }
+                });
+            });
             ui.add_space(1.0);
             ui.add(
                 Label::new(
@@ -118,6 +135,15 @@ impl WadlockApp {
             }
             chosen = crate::views::display::monitor_choice_list(ui, &displays, current);
         });
+        if refresh_clicked {
+            let refreshed = wadlock_core::launch::refresh_displays();
+            self.toast_info(match refreshed.len() {
+                0 => "No monitors were reported. Check the compositor display tools.".to_string(),
+                1 => "Refreshed display list: 1 monitor detected.".to_string(),
+                count => format!("Refreshed display list: {count} monitors detected."),
+            });
+            return;
+        }
         if let Some(adapter) = chosen {
             let label = displays
                 .iter()

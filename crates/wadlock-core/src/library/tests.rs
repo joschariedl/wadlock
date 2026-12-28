@@ -296,6 +296,12 @@ fn playtime_tags_and_deferred_art_refresh() {
         record_play_start(profile, 100);
         record_play_start(profile, 50);
         assert_eq!(profile.last_played, Some(100));
+        assert_eq!(
+            profile.active_play.as_ref().map(|play| play.started_at),
+            Some(50)
+        );
+        assert!(record_playtime(profile, 0));
+        assert!(profile.active_play.is_none());
         assert!(!record_playtime(profile, 0));
         assert!(record_playtime(profile, 3661));
         assert!(record_playtime(profile, 5));
@@ -1034,4 +1040,80 @@ fn relink_missing_iwad_keeps_identity_and_profile_links() {
     assert_eq!(updated.version.as_deref(), Some("1.0"));
     assert_eq!(updated.id, iwad.id);
     assert_eq!(touched, vec![profile.id]);
+}
+
+#[test]
+fn reconcile_unfinished_play_sessions_recovers_crashed_sessions() {
+    let mut state = AppState::default();
+    let profile = |id: &str, playtime: u64, active: Option<(u64, u32)>| {
+        let active = active.map(|(started_at, owner_pid)| ActivePlay {
+            started_at,
+            owner_pid,
+        });
+        let mut p: Profile = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "title": id,
+            "created_at": 1,
+            "updated_at": 1,
+            "playtime_secs": playtime,
+        }))
+        .unwrap();
+        p.active_play = active;
+        p
+    };
+    state
+        .profiles
+        .push(profile("crashed", 10, Some((100, 111))));
+    state.profiles.push(profile("live", 20, Some((120, 222))));
+    state.profiles.push(profile("idle", 30, None));
+
+    let changed = reconcile_unfinished_play_sessions(&mut state, 160, |pid| pid == 222);
+    assert!(changed);
+    let crashed = state.profile("crashed").unwrap();
+    assert_eq!(crashed.playtime_secs, 70);
+    assert_eq!(crashed.last_played, Some(100));
+    assert!(crashed.active_play.is_none());
+    let live = state.profile("live").unwrap();
+    assert_eq!(live.playtime_secs, 20);
+    assert_eq!(live.active_play.as_ref().unwrap().started_at, 120);
+    let idle = state.profile("idle").unwrap();
+    assert_eq!(idle.playtime_secs, 30);
+
+    // A second reconcile does nothing once the dead session was finalized.
+    assert!(!reconcile_unfinished_play_sessions(
+        &mut state,
+        200,
+        |pid| pid == 222
+    ));
+}
+
+#[test]
+fn finds_matching_relink_candidates_in_library_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let nested = root.join("mods").join("packs");
+    fs::create_dir_all(&nested).unwrap();
+    let matching = nested.join("MyCoolMod.pk3");
+    fs::write(&matching, b"pk3").unwrap();
+    // Same filename but the wrong extension for an IWAD relink.
+    let wrong_ext = nested.join("cool_iwad.pk3");
+    fs::write(&wrong_ext, b"pk3").unwrap();
+    let old_path = dir.path().join("moved").join("MyCoolMod.pk3");
+    fs::create_dir_all(old_path.parent().unwrap()).unwrap();
+
+    let mut state = AppState::default();
+    state.library_roots.push(root);
+    let found = find_relink_candidates(&state, &old_path, RelinkFileKind::Mod);
+    assert_eq!(found, vec![fs::canonicalize(&matching).unwrap()]);
+    assert!(find_relink_candidates(&state, &old_path, RelinkFileKind::Iwad).is_empty());
+
+    // Once the file is back at the old path it is not suggested to itself.
+    fs::write(&old_path, b"pk3").unwrap();
+    let found = find_relink_candidates(&state, &old_path, RelinkFileKind::Mod);
+    assert_eq!(found, vec![fs::canonicalize(&matching).unwrap()]);
+    let iwad_old = dir.path().join("cool_iwad.pk3");
+    assert!(
+        find_relink_candidates(&state, &iwad_old, RelinkFileKind::Mod)
+            .contains(&fs::canonicalize(&wrong_ext).unwrap())
+    );
 }

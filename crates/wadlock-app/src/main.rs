@@ -152,7 +152,7 @@ fn main() -> ExitCode {
         }
     };
 
-    let loaded = match state::load_state(&paths) {
+    let mut loaded = match state::load_state(&paths) {
         Ok(loaded) => loaded,
         Err(err) => {
             eprintln!("WADlock: {err:#}");
@@ -164,6 +164,14 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if library::reconcile_unfinished_play_sessions(
+        &mut loaded.state,
+        util::now_unix(),
+        util::process_is_alive,
+    ) && let Err(err) = state::save_state(&paths, &mut loaded.state)
+    {
+        eprintln!("WADlock: could not save recovered playtime: {err:#}");
+    }
 
     match run_gui(paths, loaded, profile_id, screenshot_scene) {
         Ok(()) => ExitCode::SUCCESS,
@@ -205,7 +213,7 @@ impl GuiLock {
                         .ok()
                         .and_then(|text| text.trim().parse::<u32>().ok());
                     if let Some(pid) = pid
-                        && process_is_alive(pid)
+                        && util::process_is_alive(pid)
                     {
                         return Err(format!(
                             "WADlock is already running (process {pid}). Switch to that window or close it first."
@@ -228,41 +236,6 @@ impl GuiLock {
 impl Drop for GuiLock {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
-    }
-}
-
-fn process_is_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        std::path::Path::new("/proc").join(pid.to_string()).exists()
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
-        use windows_sys::Win32::System::Threading::{
-            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
-        // SAFETY: the handle is closed before returning and the PID came from
-        // WADlock's own lock file. OpenProcess fails for processes we cannot
-        // query (including non-existent PIDs), so treat that as not running.
-        unsafe {
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if handle.is_null() {
-                return false;
-            }
-            let mut code = 0u32;
-            let ok = GetExitCodeProcess(handle, &mut code);
-            CloseHandle(handle);
-            ok != 0 && code == STILL_ACTIVE as u32
-        }
-    }
-    #[cfg(not(any(target_os = "linux", windows)))]
-    {
-        // Conservatively treat an existing lock as live on other targets.
-        true
     }
 }
 
@@ -348,6 +321,14 @@ fn headless_launch(paths: &AppPaths, id: &str) -> u8 {
         Ok(loaded) => loaded,
         Err(err) => return fail("WADlock couldn't launch the game", format!("{err:#}")),
     };
+    if library::reconcile_unfinished_play_sessions(
+        &mut loaded.state,
+        util::now_unix(),
+        util::process_is_alive,
+    ) && let Err(err) = state::save_state(paths, &mut loaded.state)
+    {
+        eprintln!("WADlock: could not save recovered playtime: {err:#}");
+    }
     if loaded.state.profile(id).is_none() {
         return fail(
             "WADlock couldn't launch the game",
@@ -398,18 +379,17 @@ fn headless_launch(paths: &AppPaths, id: &str) -> u8 {
             }
             let wait_result = child.wait();
             let secs = started.elapsed().as_secs();
-            if secs > 0 {
-                match state::load_state(paths) {
-                    Ok(mut latest) => {
-                        if let Some(profile) = latest.state.profile_mut(id) {
-                            library::record_playtime(profile, secs);
-                        }
-                        if let Err(err) = state::save_state(paths, &mut latest.state) {
-                            eprintln!("WADlock: could not save playtime: {err:#}");
-                        }
+            match state::load_state(paths) {
+                Ok(mut latest) => {
+                    let changed = latest
+                        .state
+                        .profile_mut(id)
+                        .is_some_and(|profile| library::record_playtime(profile, secs));
+                    if changed && let Err(err) = state::save_state(paths, &mut latest.state) {
+                        eprintln!("WADlock: could not save playtime: {err:#}");
                     }
-                    Err(err) => eprintln!("WADlock: could not record playtime: {err:#}"),
                 }
+                Err(err) => eprintln!("WADlock: could not record playtime: {err:#}"),
             }
             match wait_result {
                 Ok(_) => 0,

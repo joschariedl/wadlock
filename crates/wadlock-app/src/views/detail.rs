@@ -16,7 +16,8 @@ use wadlock_core::saves;
 use wadlock_core::util;
 
 use crate::app::{
-    DetailTab, LoadoutAction, ModalState, ReportState, View, WadlockApp, page_scroll_opts,
+    DetailTab, LoadoutAction, ModalState, RelinkTarget, ReportState, View, WadlockApp,
+    page_scroll_opts,
 };
 use crate::options::{panel_card, row_divider, setting_row};
 use crate::theme::{self, *};
@@ -529,6 +530,11 @@ impl WadlockApp {
 
     fn loadout_details_card(&mut self, ui: &mut Ui) {
         let dirty = self.ui.draft.as_ref().map(|d| d.dirty).unwrap_or(false);
+        let empty_title = self
+            .ui
+            .draft
+            .as_ref()
+            .is_some_and(|d| d.dirty && d.title.trim().is_empty());
         let mut save_clicked = false;
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -547,25 +553,33 @@ impl WadlockApp {
                                 .small()
                                 .height(30.0),
                         )
-                        .on_hover_text("Save profile details (Ctrl+Enter)")
+                        .on_hover_text(
+                            "Save profile details now (Ctrl+Enter). Changes also save automatically.",
+                        )
                         .clicked()
                     {
                         save_clicked = true;
                     }
                     if dirty {
                         ui.label(
-                            RichText::new("Unsaved changes")
-                                .font(theme::body(12.5))
-                                .color(WARNING),
+                            RichText::new(if empty_title {
+                                "Title required"
+                            } else {
+                                "Saving…"
+                            })
+                            .font(theme::body(12.5))
+                            .color(if empty_title { DANGER } else { WARNING }),
                         );
                     }
                 });
             });
             ui.add_space(1.0);
             ui.label(
-                RichText::new("Shown on library cards, the Spotlight and shortcut icons.")
-                    .font(theme::body(12.5))
-                    .color(TEXT_FAINT),
+                RichText::new(
+                    "Shown on library cards, the Spotlight and shortcut icons. Changes save automatically.",
+                )
+                .font(theme::body(12.5))
+                .color(TEXT_FAINT),
             );
             ui.add_space(10.0);
             ui.label(
@@ -586,6 +600,7 @@ impl WadlockApp {
                 );
                 if resp.changed() {
                     draft.dirty = true;
+                    draft.dirty_at = Some(std::time::Instant::now());
                 }
             }
             ui.add_space(8.0);
@@ -607,6 +622,7 @@ impl WadlockApp {
                 );
                 if resp.changed() {
                     draft.dirty = true;
+                    draft.dirty_at = Some(std::time::Instant::now());
                 }
             }
             ui.add_space(8.0);
@@ -628,6 +644,7 @@ impl WadlockApp {
                 );
                 if resp.changed() {
                     draft.dirty = true;
+                    draft.dirty_at = Some(std::time::Instant::now());
                 }
             }
             ui.add_space(2.0);
@@ -649,12 +666,17 @@ impl WadlockApp {
     fn loadout_iwad_card(&mut self, ui: &mut Ui, profile: &Profile) {
         let iwads: Vec<Iwad> = self.state.iwads.clone();
         let current_id = profile.iwad_id.clone();
+        let missing_selected_iwad = current_id
+            .as_deref()
+            .and_then(|id| iwads.iter().find(|w| w.id == id))
+            .filter(|w| !w.path.is_file())
+            .map(|w| (w.id.clone(), w.path.clone()));
         let mut chosen: Option<String> = None;
         let mut open_engine = false;
         let mut open_folder: Option<PathBuf> = None;
         let mut relink_iwad: Option<(String, PathBuf)> = None;
 
-        card_frame().show(ui, |ui| {
+        let iwad_card = card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new("Game IWAD").font(theme::display(21.0)).color(TEXT));
             ui.add_space(1.0);
@@ -785,6 +807,13 @@ impl WadlockApp {
                 );
             }
         });
+        if let Some((iwad_id, old_path)) = missing_selected_iwad {
+            self.mark_relink_drop_target(
+                ui,
+                iwad_card.response.rect,
+                RelinkTarget::Iwad { iwad_id, old_path },
+            );
+        }
 
         if let Some(id) = chosen {
             self.apply_loadout_action(&profile.id, LoadoutAction::SetIwad(id));
@@ -1146,6 +1175,16 @@ impl WadlockApp {
                         },
                     );
                 });
+                if m.missing {
+                    self.mark_relink_drop_target(
+                        ui,
+                        row_response.response.rect,
+                        RelinkTarget::Mod {
+                            old_path: entry.path.clone(),
+                            require_maps: false,
+                        },
+                    );
+                }
                 row_rects.push(row_response.response.rect);
                 ui.add_space(7.0);
             }

@@ -212,6 +212,7 @@ mod tests {
             updated_at: now_unix(),
             last_played: None,
             playtime_secs: 0,
+            active_play: None,
             ingame_cvars: Default::default(),
             ingame_bindings: Default::default(),
         });
