@@ -17,6 +17,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 jobs:
   prepare:
@@ -150,26 +151,67 @@ jobs:
             --guide screenshots/SCREENSHOTS.md \
             --version "${VERSION}"
 
-      - name: Package website screenshots
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          set -euo pipefail
-          version="${VERSION}"
-          name="wadlock-${version}-screenshots"
-          stage="dist/${name}"
-          mkdir -p "${stage}"
-          cp dist/screenshots/*.png dist/screenshots/SCREENSHOTS.md "${stage}/"
-          tar -czf "dist/${name}.tar.gz" -C dist "${name}"
-          (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")
-
       - name: Upload website screenshots artifact
         uses: actions/upload-artifact@v7
         with:
           name: wadlock-screenshots
           path: |
-            dist/wadlock-*-screenshots.tar.gz
-            dist/wadlock-*-screenshots.tar.gz.sha256
+            dist/screenshots/*.png
+            dist/screenshots/SCREENSHOTS.md
+
+  screenshots-folder:
+    name: Update screenshots folder
+    needs: [prepare, linux, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Download website screenshots
+        uses: actions/download-artifact@v8
+        with:
+          name: wadlock-screenshots
+          path: captured
+
+      - name: Update tracked screenshots folder
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          cp captured/*.png screenshots/
+          cp captured/SCREENSHOTS.md screenshots/SCREENSHOTS.md
+          cp screenshots/01-library.png docs/images/wadlock-library.png
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add screenshots docs/images/wadlock-library.png
+          if git diff --cached --quiet; then
+            echo "Screenshots already up to date."
+            exit 0
+          fi
+          git commit -m "Update website screenshots for ${TAG}"
+          if git push origin HEAD:main; then
+            echo "Updated screenshots/ on main."
+            exit 0
+          fi
+          # main is protected: push a branch and open/update a ready-to-merge PR.
+          branch="automated/screenshots-${TAG}"
+          git push origin "HEAD:refs/heads/${branch}" --force
+          pr_number="$(gh pr list --head "${branch}" --json number --jq '.[0].number // empty')"
+          body="Automated 1920×1200 website screenshots captured from WADlock ${VERSION}. Updates the screenshots folder and docs/images/wadlock-library.png."
+          if [[ -n "${pr_number}" ]]; then
+            gh pr edit "${pr_number}" --title "Update website screenshots for ${TAG}" --body "${body}"
+          else
+            gh pr create --base main --head "${branch}" \
+              --title "Update website screenshots for ${TAG}" --body "${body}"
+          fi
 
   windows:
     name: Windows zip
@@ -263,12 +305,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Download packaged archives
+      - name: Download Linux archive
         uses: actions/download-artifact@v8
         with:
           path: dist
-          pattern: wadlock-*
-          merge-multiple: true
+          name: wadlock-linux-x86_64
+
+      - name: Download Windows archive
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          name: wadlock-windows-x86_64
 
       - name: Create or update release
         env:
@@ -293,12 +340,11 @@ jobs:
               fi
               cat <<'TEMPLATE'
 
-          Prebuilt Linux tarball, Windows zip and a website screenshots tarball are attached below; verify the `.sha256` sidecars if you like. All builds and the screenshots were produced from source by this workflow.
+          Prebuilt Linux tarball and Windows zip are attached below; verify the `.sha256` sidecars if you like. Both versions remain buildable from source with Cargo. Website screenshots are refreshed in the repository's `screenshots/` folder by this workflow.
 
           TEMPLATE
               printf -- '- **Linux:** extract the tarball (`tar -xzf wadlock-%s-linux-x86_64.tar.gz`), then run `./install.sh` inside the extracted folder.\n' "$version"
               printf '%s\n' '- **Windows:** extract the zip, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` inside the extracted folder.'
-              printf -- '- **Website screenshots:** extract `wadlock-%s-screenshots.tar.gz` for the 1920 × 1200 PNGs and `SCREENSHOTS.md` descriptions.\n' "$version"
             } > release-notes.md
             title="WADlock ${version} — Beta"
             if gh release view "$tag" >/dev/null 2>&1; then

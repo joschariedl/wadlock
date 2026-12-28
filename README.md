@@ -4,7 +4,7 @@
 
 ![WADlock Library showing the Album Spotlight for Project Brutality, all eight profile cards, the Quick Launch sidebar and links to the website and GitHub](docs/images/wadlock-library.png)
 
-The full **1920 × 1200** website screenshot set with captions and descriptions lives in [`screenshots/SCREENSHOTS.md`](screenshots/SCREENSHOTS.md); every GitHub Release also attaches a current `wadlock-<version>-screenshots.tar.gz` archive for automatic website updates.
+The full **1920 × 1200** website screenshot set with captions and descriptions lives in [`screenshots/SCREENSHOTS.md`](screenshots/SCREENSHOTS.md); the release workflow refreshes this folder automatically for each release so the website can use it directly.
 
 WADlock is written in Rust with `egui`/`eframe` as a single native app — no Electron, no web view, no account and no telemetry. The repository, Cargo packages, CLI command and support folders stay lowercase `wadlock`; **WADlock** is the application name.
 
