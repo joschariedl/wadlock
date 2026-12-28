@@ -652,3 +652,14 @@ fn color_parsing_and_search_match() {
     assert!(option_matches(snd, "controls music volume"));
     assert!(!option_matches(def, "no-such-thing-xyz"));
 }
+
+#[test]
+fn menu_blur_default_is_shown_as_map_default() {
+    let cat = catalog::catalog();
+    let def = cat.option("gl_menu_blur").expect("menu blur option");
+    assert_eq!(def.min, -1.0);
+    assert_eq!(def.max, 5.0);
+    assert_eq!(display_value(&def.default, Some(def)), "Map default");
+    assert_eq!(display_value("0.0", Some(def)), "0.0");
+    assert_eq!(display_value("2.5", Some(def)), "2.5");
+}

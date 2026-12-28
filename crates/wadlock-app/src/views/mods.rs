@@ -299,6 +299,7 @@ impl WadlockApp {
         let mut open_clicked = false;
         let mut forget_clicked = false;
         let mut edit_clicked = false;
+        let mut relink_clicked = false;
         let hash = match entry.sha256.as_deref() {
             Some(hash) if !hash.is_empty() => {
                 format!("SHA-256 {}…", util::truncate_chars(hash, 12))
@@ -394,7 +395,8 @@ impl WadlockApp {
                             kind_color,
                         );
                         ui.add_space(4.0);
-                        let actions_w = 4.0 * 32.0 + 8.0 * 4.0 + 8.0;
+                        let action_count = if missing { 5.0 } else { 4.0 };
+                        let actions_w = action_count * 32.0 + 8.0 * action_count + 8.0;
                         let text_w = (ui.available_width() - actions_w).max(180.0);
                         ui.allocate_ui_with_layout(
                             vec2(text_w, text_h),
@@ -484,6 +486,18 @@ impl WadlockApp {
                                 );
                             },
                         );
+                        if missing
+                            && ui
+                                .add(
+                                    IconBtn::ghost(Icon::Link)
+                                        .size(32.0)
+                                        .label("Relink missing file"),
+                                )
+                                .on_hover_text("Locate the moved or renamed file…")
+                                .clicked()
+                        {
+                            relink_clicked = true;
+                        }
                         if ui
                             .add(
                                 IconBtn::ghost(Icon::Edit)
@@ -551,6 +565,9 @@ impl WadlockApp {
                 );
             });
 
+        if relink_clicked {
+            self.start_relink_mod_dialog(entry.path.clone(), false);
+        }
         if refresh_clicked {
             self.start_library_refresh(Some(entry.path.clone()));
         }

@@ -50,7 +50,7 @@
   "hw_force_cambbpref": "Prevents maps or mods from overriding the camera-facing billboard mode set here.",
   "gl_particles_style": "Shape used for hardware-rendered particles: Square, Round, or Smooth.",
   "gl_seamless": "Rendering quality mode for hardware geometry: Quality blends seams between sectors, while Speed skips that work.",
-  "gl_menu_blur": "Blur strength behind in-game menus. Negative values use the map's game-info blur; 0 disables it, higher values blur more.",
+  "gl_menu_blur": "Blur strength behind in-game menus. Map default (-1) uses the map or game-info blur; 0 disables it, higher values blur more.",
   "gl_multisample": "Multisample anti-aliasing sample count for hardware rendering; Off is fastest, and higher values smooth edges more.",
   "vr_mode": "Selects the stereoscopic 3D or VR output format: anaglyph, side-by-side, interlaced, checkerboard, or single-eye.",
   "vr_enable_quadbuffered": "Enables quad-buffered stereo output for supported OpenGL VR hardware. Requires a restart.",

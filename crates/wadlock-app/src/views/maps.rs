@@ -415,6 +415,9 @@ impl WadlockApp {
                             self.open_path_or_toast(parent);
                         }
                     }
+                    MapEntryAction::Relink => {
+                        self.start_relink_mod_dialog(entry.path.clone(), true);
+                    }
                     MapEntryAction::Refresh => refresh_path = Some(entry.path.clone()),
                     MapEntryAction::Edit => {
                         self.ui.mod_edit = Some(crate::app::ModEditDraft {
@@ -543,6 +546,18 @@ impl WadlockApp {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     let parent_ok = check.parent_exists();
+                    if missing
+                        && ui
+                            .add(
+                                IconBtn::ghost(Icon::Link)
+                                    .size(30.0)
+                                    .label("Relink missing map file"),
+                            )
+                            .on_hover_text("Locate the moved or renamed map file…")
+                            .clicked()
+                    {
+                        action = MapEntryAction::Relink;
+                    }
                     if ui
                         .add_enabled(
                             parent_ok,
@@ -802,6 +817,7 @@ impl WadlockApp {
         let mut move_to_entry: Option<(usize, usize)> = None;
         let mut remove_entry: Option<usize> = None;
         let mut add_entry: Option<(PathBuf, String)> = None;
+        let mut relink_entry: Option<PathBuf> = None;
         let selected_path = self.ui.map_playlist_add_path.clone();
         let selected_slot = self.ui.map_playlist_add_slot.clone();
         let entry_present: Vec<bool> = playlist
@@ -955,6 +971,19 @@ impl WadlockApp {
                                     pill(ui, "Missing", DANGER, alpha(DANGER, 26));
                                 }
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if missing
+                                        && ui
+                                            .add(
+                                                IconBtn::ghost(Icon::Link)
+                                                    .size(26.0)
+                                                    .icon_scale(0.45)
+                                                    .label("Relink missing map file"),
+                                            )
+                                            .on_hover_text("Relink missing map file…")
+                                            .clicked()
+                                    {
+                                        relink_entry = Some(entry.path.clone());
+                                    }
                                     if ui
                                         .add(
                                             IconBtn::ghost(Icon::Trash)
@@ -1239,6 +1268,9 @@ impl WadlockApp {
         }
         if let Some((index, delta)) = move_entry {
             self.map_playlist_move_entry(&playlist.id, index, delta);
+        }
+        if let Some(path) = relink_entry {
+            self.start_relink_mod_dialog(path, true);
         }
         if let Some(index) = remove_entry {
             self.map_playlist_remove_entry(&playlist.id, index);
@@ -1939,4 +1971,5 @@ enum MapEntryAction {
     Refresh,
     Edit,
     Forget,
+    Relink,
 }

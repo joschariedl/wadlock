@@ -1017,7 +1017,6 @@ impl WadlockApp {
         let banner_tex = self
             .images
             .banner(&ctx, profile.banner.as_deref(), &profile.id, 1.0);
-        let icon_tex = self.images.icon(&ctx, profile.icon.as_deref(), &profile.id);
 
         // Cinematic overlay card: follow the actual banner image dimensions
         // (WAD-extracted banners are rendered clean at 1280×800 = 8:5, while
@@ -1040,6 +1039,9 @@ impl WadlockApp {
         let star_rect = egui::Rect::from_center_size(star_center, Vec2::splat(star_hit));
 
         let icon_s = (width * 0.112).clamp(30.0, 40.0);
+        let icon_tex = self
+            .images
+            .icon_sized(&ctx, profile.icon.as_deref(), &profile.id, icon_s);
         let icon_rect = egui::Rect::from_min_size(
             pos2(rect.min.x + margin, rect.max.y - margin - icon_s),
             Vec2::splat(icon_s),

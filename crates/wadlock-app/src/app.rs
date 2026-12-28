@@ -2594,6 +2594,219 @@ impl WadlockApp {
         });
     }
 
+    /// Open a file browser to relink a missing mod or map file. The picked
+    /// replacement is inspected off the UI thread, then all profile, library
+    /// and playlist references to the old path are updated together.
+    pub(crate) fn start_relink_mod_dialog(&mut self, old_path: PathBuf, require_maps: bool) {
+        let title = if require_maps {
+            "Relink missing map file"
+        } else {
+            "Relink missing WAD or mod file"
+        };
+        self.start_dialog(move || {
+            let mut dialog = rfd::FileDialog::new().set_title(title);
+            if let Some(parent) = old_path.parent().filter(|parent| parent.is_dir()) {
+                dialog = dialog.set_directory(parent);
+            }
+            if let Some(name) = old_path.file_name().and_then(|name| name.to_str()) {
+                dialog = dialog.set_file_name(name);
+            }
+            dialog = if require_maps {
+                dialog.add_filter(
+                    "Doom map files (WAD, PK3, ZIP, PK7)",
+                    &["wad", "pk3", "ipk3", "pke", "zip", "pk7"],
+                )
+            } else {
+                dialog.add_filter(
+                    "Doom mods (WAD, PK3, PK7, DEH, BEX)",
+                    &["wad", "pk3", "ipk3", "pke", "zip", "pk7", "deh", "bex"],
+                )
+            };
+            let picked = dialog.pick_file();
+            move |app: &mut WadlockApp| {
+                if let Some(new_path) = picked {
+                    app.start_relink_mod_job(old_path, new_path, require_maps);
+                }
+            }
+        });
+    }
+
+    fn start_relink_mod_job(&mut self, old_path: PathBuf, new_path: PathBuf, require_maps: bool) {
+        if self.job.is_some() {
+            let result = library::prepare_mod_entry(&new_path).map_err(|err| format!("{err:#}"));
+            self.finish_relink_mod(old_path, result, require_maps);
+            return;
+        }
+        let ctx = self.ctx.clone();
+        let old_for_job = old_path.clone();
+        let handle = jobs::spawn_job(
+            &ctx,
+            "Relinking missing file",
+            false,
+            move |progress, _cancel| {
+                progress.set_stage(format!("Inspecting {}", new_path.display()));
+                let result =
+                    library::prepare_mod_entry(&new_path).map_err(|err| format!("{err:#}"));
+                move |app: &mut WadlockApp| {
+                    app.finish_relink_mod(old_for_job, result, require_maps);
+                }
+            },
+        );
+        self.job = Some(handle);
+    }
+
+    fn finish_relink_mod(
+        &mut self,
+        old_path: PathBuf,
+        result: Result<ModEntry, String>,
+        require_maps: bool,
+    ) {
+        let prepared = match result {
+            Ok(prepared) => prepared,
+            Err(err) => {
+                self.toast_error(format!("Couldn't use that file: {err}"));
+                return;
+            }
+        };
+        match library::apply_relink_mod(&mut self.state, &old_path, prepared, require_maps) {
+            Ok(outcome) => {
+                self.report_key_cache.clear();
+                self.invalidate_report();
+                self.invalidate_file_checks();
+                self.sync_file_watches();
+                self.ui.launch_preview = None;
+                for profile_id in &outcome.profiles {
+                    self.schedule_artwork_refresh(profile_id, false);
+                }
+                self.dirty();
+                self.save_now();
+                let name = outcome
+                    .new_path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("the selected file");
+                let mut notes = Vec::new();
+                if !outcome.profiles.is_empty() {
+                    notes.push(format!(
+                        "{} profile{}",
+                        outcome.profiles.len(),
+                        if outcome.profiles.len() == 1 { "" } else { "s" }
+                    ));
+                }
+                if outcome.playlist_entries > 0 {
+                    notes.push(format!(
+                        "{} playlist entr{}",
+                        outcome.playlist_entries,
+                        if outcome.playlist_entries == 1 {
+                            "y"
+                        } else {
+                            "ies"
+                        }
+                    ));
+                }
+                let suffix = if notes.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Updated {}.", notes.join(" and "))
+                };
+                self.toast_success(format!("Relinked to {name}.{suffix}"));
+            }
+            Err(err) => self.toast_error(format!("Couldn't relink the file: {err:#}")),
+        }
+    }
+
+    /// Open a file browser to relink a missing game IWAD, preserving the IWAD
+    /// identity, artwork and every profile that uses it.
+    pub(crate) fn start_relink_iwad_dialog(&mut self, iwad_id: String, old_path: PathBuf) {
+        let Some(iwad) = self.state.iwad(&iwad_id).cloned() else {
+            return;
+        };
+        let title = format!("Relink missing game IWAD — {}", iwad.name);
+        self.start_dialog(move || {
+            let mut dialog = rfd::FileDialog::new()
+                .set_title(title)
+                .add_filter("Doom game IWADs (WAD)", &["wad"]);
+            if let Some(parent) = old_path.parent().filter(|parent| parent.is_dir()) {
+                dialog = dialog.set_directory(parent);
+            }
+            if let Some(name) = old_path.file_name().and_then(|name| name.to_str()) {
+                dialog = dialog.set_file_name(name);
+            }
+            let picked = dialog.pick_file();
+            move |app: &mut WadlockApp| {
+                if let Some(new_path) = picked {
+                    app.start_relink_iwad_job(iwad_id, new_path);
+                }
+            }
+        });
+    }
+
+    fn start_relink_iwad_job(&mut self, iwad_id: String, new_path: PathBuf) {
+        let Some(old) = self.state.iwad(&iwad_id).cloned() else {
+            return;
+        };
+        let paths = self.paths.clone();
+        let prepare = move |new_path: &Path| {
+            library::prepare_iwad(
+                &paths,
+                new_path,
+                old.source,
+                Some(&old.name),
+                old.version.as_deref(),
+            )
+            .map_err(|err| format!("{err:#}"))
+        };
+        if self.job.is_some() {
+            let result = prepare(&new_path);
+            self.finish_relink_iwad(iwad_id, result);
+            return;
+        }
+        let ctx = self.ctx.clone();
+        let id_for_job = iwad_id.clone();
+        let handle = jobs::spawn_job(
+            &ctx,
+            "Relinking game IWAD",
+            false,
+            move |progress, _cancel| {
+                progress.set_stage(format!("Inspecting {}", new_path.display()));
+                let result = prepare(&new_path);
+                move |app: &mut WadlockApp| app.finish_relink_iwad(id_for_job, result)
+            },
+        );
+        self.job = Some(handle);
+    }
+
+    fn finish_relink_iwad(&mut self, iwad_id: String, result: Result<Iwad, String>) {
+        let prepared = match result {
+            Ok(prepared) => prepared,
+            Err(err) => {
+                self.toast_error(format!("Couldn't use that IWAD: {err}"));
+                return;
+            }
+        };
+        match library::apply_relink_iwad(&mut self.state, &iwad_id, prepared) {
+            Ok(profiles) => {
+                self.report_key_cache.clear();
+                self.invalidate_report();
+                self.invalidate_file_checks();
+                self.sync_file_watches();
+                self.ui.launch_preview = None;
+                for profile_id in &profiles {
+                    self.schedule_artwork_refresh(profile_id, false);
+                }
+                self.dirty();
+                self.save_now();
+                let name = self
+                    .state
+                    .iwad(&iwad_id)
+                    .map(|iwad| iwad.name.clone())
+                    .unwrap_or_else(|| "game IWAD".to_string());
+                self.toast_success(format!("Relinked {name}."));
+            }
+            Err(err) => self.toast_error(format!("Couldn't relink the IWAD: {err:#}")),
+        }
+    }
+
     fn apply_added_library_mods(&mut self, files: Vec<PathBuf>, target: LibraryAddTarget) {
         if files.is_empty() {
             return;

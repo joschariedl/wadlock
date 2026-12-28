@@ -918,6 +918,11 @@ def generate(menudef_path, lang_path, cvarsearch_path, version):
     for idx, o in enumerate(options_out):
         group_order.setdefault((o["cat"], o.get("group", "")), idx)
     options_out.sort(key=lambda o: (cat_order.get(o["cat"], 999), group_order[(o["cat"], o.get("group", ""))]))
+    for option in options_out:
+        if option["cvar"] == "gl_menu_blur":
+            # -1 is UZDoom's map/game-info default sentinel, outside the 0..5
+            # menu slider range; keep it inside the editable WADlock range.
+            option["min"] = -1.0
 
     catalog = {
         "source": f"UZDoom {version}",

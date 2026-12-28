@@ -910,3 +910,128 @@ fn map_playlist_edit_apply_and_delete_clears_profile_link() {
     assert!(remove_map_playlist(&mut state, &playlist_id).is_err());
     assert!(apply_map_playlist_to_profile(&mut state, &profile_id, Some("missing")).is_err());
 }
+
+#[test]
+fn relink_missing_mod_updates_profiles_library_and_playlists() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let iwad_path = dir.path().join("freedoom2.wad");
+    write_minimal_wad(&iwad_path, b"IWAD");
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &iwad_path,
+        IwadSource::Freedoom,
+        None,
+        None,
+    )
+    .unwrap();
+    let old_path = dir.path().join("maps_old.wad");
+    write_map_wad(&old_path, &["MAP01"]);
+    let profile = create_profile(
+        &mut state,
+        &paths,
+        Some("Maps"),
+        None,
+        &iwad.id,
+        std::slice::from_ref(&old_path),
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    {
+        let entry = &mut state.profile_mut(&profile.id).unwrap().mods[0];
+        entry.enabled = false;
+        entry.title = Some("Custom Map Pack".into());
+        entry.note = "Keep this note".into();
+        let mut library_entry = entry.clone();
+        library_entry.enabled = true;
+        state.mod_library = vec![library_entry];
+    }
+    state.map_playlists.push(MapPlaylist {
+        id: "playlist-1".into(),
+        name: "Tour".into(),
+        description: String::new(),
+        entries: vec![MapPlaylistEntry {
+            path: old_path.clone(),
+            map: "MAP01".into(),
+        }],
+    });
+    fs::remove_file(&old_path).unwrap();
+
+    let new_path = dir.path().join("maps_moved.wad");
+    write_map_wad(&new_path, &["MAP01", "MAP02"]);
+    let prepared = prepare_mod_entry(&new_path).unwrap();
+    let outcome = apply_relink_mod(&mut state, &old_path, prepared, true).unwrap();
+    let canonical_new = fs::canonicalize(&new_path).unwrap();
+
+    assert_eq!(outcome.profiles, vec![profile.id.clone()]);
+    assert_eq!(outcome.playlist_entries, 1);
+    assert!(outcome.library_updated);
+    assert_eq!(outcome.new_path, canonical_new);
+
+    let entry = &state.profile(&profile.id).unwrap().mods[0];
+    assert_eq!(entry.path, canonical_new);
+    assert!(!entry.enabled);
+    assert_eq!(entry.title.as_deref(), Some("Custom Map Pack"));
+    assert_eq!(entry.note, "Keep this note");
+    assert_eq!(entry.maps, vec!["MAP01", "MAP02"]);
+
+    assert_eq!(state.mod_library.len(), 1);
+    assert_eq!(state.mod_library[0].path, canonical_new);
+    assert_eq!(
+        state.mod_library[0].title.as_deref(),
+        Some("Custom Map Pack")
+    );
+    assert_eq!(state.mod_library[0].note, "Keep this note");
+
+    assert_eq!(state.map_playlists[0].entries[0].path, canonical_new);
+    assert!(!old_path.exists());
+}
+
+#[test]
+fn relink_missing_iwad_keeps_identity_and_profile_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let old_path = dir.path().join("old_doom2.wad");
+    write_minimal_wad(&old_path, b"IWAD");
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &old_path,
+        IwadSource::Imported,
+        Some("My DOOM II"),
+        Some("1.0"),
+    )
+    .unwrap();
+    let profile = create_profile(
+        &mut state,
+        &paths,
+        Some("Doom"),
+        None,
+        &iwad.id,
+        &[],
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    fs::remove_file(&old_path).unwrap();
+
+    let new_path = dir.path().join("new_doom2.wad");
+    write_minimal_wad(&new_path, b"IWAD");
+    let prepared = prepare_iwad(
+        &paths,
+        &new_path,
+        IwadSource::Imported,
+        Some(&iwad.name),
+        None,
+    )
+    .unwrap();
+    let touched = apply_relink_iwad(&mut state, &iwad.id, prepared).unwrap();
+    let updated = state.iwad(&iwad.id).unwrap();
+    assert_eq!(updated.path, fs::canonicalize(&new_path).unwrap());
+    assert_eq!(updated.name, "My DOOM II");
+    assert_eq!(updated.version.as_deref(), Some("1.0"));
+    assert_eq!(updated.id, iwad.id);
+    assert_eq!(touched, vec![profile.id]);
+}

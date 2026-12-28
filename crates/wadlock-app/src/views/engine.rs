@@ -1212,6 +1212,7 @@ impl WadlockApp {
 
         let wads_dir = std::fs::canonicalize(&self.paths.wads_dir)
             .unwrap_or_else(|_| self.paths.wads_dir.clone());
+        let mut relink_iwad: Option<(String, PathBuf)> = None;
 
         for iwad in iwads {
             let ctx = ui.ctx().clone();
@@ -1348,6 +1349,18 @@ impl WadlockApp {
                             {
                                 regenerate = true;
                             }
+                            if missing
+                                && ui
+                                    .add(
+                                        IconBtn::ghost(Icon::Link)
+                                            .size(32.0)
+                                            .label("Relink missing IWAD"),
+                                    )
+                                    .on_hover_text("Locate the moved or renamed IWAD file…")
+                                    .clicked()
+                            {
+                                relink_iwad = Some((iwad.id.clone(), iwad.path.clone()));
+                            }
                             if ui
                                 .add(
                                     IconBtn::ghost(Icon::Folder)
@@ -1400,6 +1413,9 @@ impl WadlockApp {
                     }
                 });
             }
+        }
+        if let Some((id, path)) = relink_iwad {
+            self.start_relink_iwad_dialog(id, path);
         }
     }
 

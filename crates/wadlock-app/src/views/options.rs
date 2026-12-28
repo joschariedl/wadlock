@@ -1789,13 +1789,22 @@ fn option_control(
             ui.spacing_mut().slider_width = slider_w;
             // Right-to-left order: value box on the right, slider on its left.
             let text_decimals = numeric_text_decimals(decimals);
-            let drag = ui.add(
-                DragValue::new(&mut val)
-                    .range(min..=max)
-                    .speed(speed)
-                    .update_while_editing(false)
-                    .max_decimals(text_decimals as usize),
-            );
+            let mut drag = DragValue::new(&mut val)
+                .range(min..=max)
+                .speed(speed)
+                .update_while_editing(false)
+                .max_decimals(text_decimals as usize);
+            if def.cvar.eq_ignore_ascii_case("gl_menu_blur") {
+                let shown_decimals = decimals;
+                drag = drag.custom_formatter(move |value, _| {
+                    if value < 0.0 {
+                        "Map default".to_string()
+                    } else {
+                        format_number(value, shown_decimals)
+                    }
+                });
+            }
+            let drag = ui.add(drag);
             if drag.changed() {
                 changed |= set_option_value(scope, &def.cvar, &format_number(val, text_decimals));
             }
@@ -3628,6 +3637,12 @@ fn display_value(raw: &str, def: Option<&OptionDef>) -> String {
         match def.kind {
             OptionKind::Enum => return choice_label(def, raw),
             OptionKind::Text => return format!("\"{raw}\""),
+            OptionKind::Number
+                if def.cvar.eq_ignore_ascii_case("gl_menu_blur")
+                    && raw.trim().parse::<f64>().is_ok_and(|value| value < 0.0) =>
+            {
+                return "Map default".to_string();
+            }
             _ => {}
         }
     }

@@ -357,7 +357,9 @@ impl WadlockApp {
         } else {
             // Legacy fallback for profiles whose auto hero PNG is not ready
             // yet: the original 8:5 banner crop with icon tile + bottom strip.
-            let icon_tex = self.images.icon(&ctx, profile.icon.as_deref(), &profile.id);
+            let icon_tex = self
+                .images
+                .icon_sized(&ctx, profile.icon.as_deref(), &profile.id, 68.0);
             let icon_rect = egui::Rect::from_min_size(
                 pos2(banner_rect.min.x + 20.0, banner_rect.max.y - 88.0),
                 Vec2::splat(68.0),
@@ -650,6 +652,7 @@ impl WadlockApp {
         let mut chosen: Option<String> = None;
         let mut open_engine = false;
         let mut open_folder: Option<PathBuf> = None;
+        let mut relink_iwad: Option<(String, PathBuf)> = None;
 
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -739,7 +742,22 @@ impl WadlockApp {
                         .font(theme::body(12.5))
                         .color(if missing { DANGER } else { TEXT_FAINT }),
                     );
-                    if !missing && w.path.parent().is_some() {
+                    if missing {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(
+                                    Btn::new("Relink IWAD…")
+                                        .small()
+                                        .height(28.0)
+                                        .icon(Icon::Link),
+                                )
+                                .on_hover_text("Locate the moved or renamed IWAD file…")
+                                .clicked()
+                            {
+                                relink_iwad = Some((w.id.clone(), w.path.clone()));
+                            }
+                        });
+                    } else if w.path.parent().is_some() {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
                                 .add(Btn::new("Open folder").small().height(28.0).icon(Icon::Folder))
@@ -777,6 +795,9 @@ impl WadlockApp {
         if let Some(folder) = open_folder {
             self.open_path_or_toast(&folder);
         }
+        if let Some((id, path)) = relink_iwad {
+            self.start_relink_iwad_dialog(id, path);
+        }
         ui.add_space(14.0);
     }
 
@@ -791,6 +812,7 @@ impl WadlockApp {
         let mut suggest_clicked = false;
         let mut add_library_path: Option<PathBuf> = None;
         let mut row_action: Option<LoadoutAction> = None;
+        let mut relink_mod: Option<PathBuf> = None;
         let library_candidates = library::library_candidates_for_profile(&self.state, profile);
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1031,7 +1053,8 @@ impl WadlockApp {
                             }
                             // Text column: both lines are measured so the two-line
                             // block is vertically centred.
-                            let text_w = (ui.available_width() - 30.0 - 10.0).max(120.0);
+                            let trailing = if m.missing { 70.0 } else { 40.0 };
+                            let text_w = (ui.available_width() - trailing).max(120.0);
                             let text_gap = 2.0;
                             let text_h = ui.ctx().fonts_mut(|fonts| {
                                 fonts.row_height(&theme::semibold(15.0))
@@ -1101,6 +1124,18 @@ impl WadlockApp {
                                     );
                                 },
                             );
+                            if m.missing
+                                && ui
+                                    .add(
+                                        IconBtn::ghost(Icon::Link)
+                                            .size(30.0)
+                                            .label("Relink missing file"),
+                                    )
+                                    .on_hover_text("Locate the moved or renamed file…")
+                                    .clicked()
+                            {
+                                relink_mod = Some(entry.path.clone());
+                            }
                             if ui
                                 .add(IconBtn::ghost(Icon::Trash).size(30.0).label("Remove from this profile"))
                                 .on_hover_text("Remove from this profile (the file is kept)")
@@ -1237,6 +1272,9 @@ impl WadlockApp {
         }
         if let Some(path) = add_library_path {
             self.apply_loadout_action(&profile.id, LoadoutAction::AddFromLibrary(path));
+        }
+        if let Some(path) = relink_mod {
+            self.start_relink_mod_dialog(path, false);
         }
         if add_clicked {
             self.add_mods_dialog(&profile.id);
@@ -2212,7 +2250,9 @@ impl WadlockApp {
 
     fn desktop_card(&mut self, ui: &mut Ui, profile: &Profile) {
         let ctx = ui.ctx().clone();
-        let icon_tex = self.images.icon(&ctx, profile.icon.as_deref(), &profile.id);
+        let icon_tex = self
+            .images
+            .icon_sized(&ctx, profile.icon.as_deref(), &profile.id, 44.0);
         let desktop_file = profile.desktop.desktop_file.clone();
         let desktop_exists = desktop_file.as_ref().map(|p| p.is_file()).unwrap_or(false);
         let desktop_enabled = profile.desktop.enabled;
@@ -2734,7 +2774,9 @@ impl WadlockApp {
         let banner_tex = self
             .images
             .banner(&ctx, profile.banner.as_deref(), &profile.id, 0.0);
-        let icon_tex = self.images.icon(&ctx, profile.icon.as_deref(), &profile.id);
+        let icon_tex = self
+            .images
+            .icon_sized(&ctx, profile.icon.as_deref(), &profile.id, 132.0);
         let auto = profile.artwork_auto;
 
         let mut regenerate = false;

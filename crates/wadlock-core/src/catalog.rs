@@ -203,6 +203,13 @@ fn clarify_options(options: &mut [OptionDef]) {
                 option.desc = "Off (no compat fixes) disables every compatibility option. The other modes enable compatibility flag groups that emulate Doom, Boom, MBF, MBF21 or ZDoom 2.0.63 behavior.".to_string();
                 set_choice_label(option, "0", "Off (no compat fixes)");
             }
+            "gl_menu_blur" => {
+                // UZDoom stores -1 (map/game-info default) outside its 0..5
+                // menu slider range; include the sentinel in the control range
+                // so the default value is valid and can be returned to.
+                option.min = option.min.min(-1.0);
+                option.desc = "Blur strength behind in-game menus. Map default (-1) uses the map or game-info blur; 0 disables it, higher values blur more.".to_string();
+            }
             "snd_aldevice" => {
                 option.desc = "OpenAL playback device. The value Default uses the system's default output device; enter a device name to override it.".to_string();
             }

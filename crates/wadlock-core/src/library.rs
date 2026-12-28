@@ -207,6 +207,233 @@ pub struct ModMetadataUpdate {
     pub content_changed: bool,
 }
 
+/// Result of relinking one missing mod/map path to a replacement file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelinkOutcome {
+    pub old_path: PathBuf,
+    pub new_path: PathBuf,
+    pub profiles: Vec<String>,
+    pub playlist_entries: usize,
+    pub library_updated: bool,
+}
+
+fn apply_prepared_mod_fields(target: &mut ModEntry, prepared: &ModEntry) {
+    target.path = prepared.path.clone();
+    target.kind = prepared.kind;
+    target.sha256 = prepared.sha256.clone();
+    target.size = prepared.size;
+    target.file_mtime = prepared.file_mtime;
+    target.file_ctime = prepared.file_ctime;
+    target.maps = prepared.maps.clone();
+    target.map_family = prepared.map_family;
+    target.map_scan_version = prepared.map_scan_version;
+}
+
+/// Point every reference to a missing mod/map file at a prepared replacement
+/// file. Profiles, the shared Mod/Map Library and map playlists are all
+/// updated together so relinking a single missing row repairs every place it
+/// is used. Custom titles, notes and profile enable toggles are preserved.
+pub fn apply_relink_mod(
+    state: &mut AppState,
+    old_path: &Path,
+    mut prepared: ModEntry,
+    require_maps: bool,
+) -> Result<RelinkOutcome> {
+    let new_path = fs::canonicalize(&prepared.path)
+        .with_context(|| format!("Cannot access replacement file {}", prepared.path.display()))?;
+    prepared.path = new_path.clone();
+    if !prepared.path.is_file() {
+        bail!(
+            "The replacement file is missing: {}",
+            prepared.path.display()
+        );
+    }
+    if require_maps && prepared.maps.is_empty() {
+        bail!(
+            "No map slots were found in {}. Choose a WAD, PK3/ZIP or PK7 file that contains maps.",
+            prepared.path.display()
+        );
+    }
+
+    let old_library = state
+        .mod_library
+        .iter()
+        .find(|entry| entry.path == old_path)
+        .cloned();
+    let old_profile_entry = state
+        .profiles
+        .iter()
+        .flat_map(|profile| profile.mods.iter())
+        .find(|entry| entry.path == old_path)
+        .cloned();
+    let old_playlist_entry = state
+        .map_playlists
+        .iter()
+        .flat_map(|playlist| playlist.entries.iter())
+        .any(|entry| entry.path == old_path);
+    if old_library.is_none() && old_profile_entry.is_none() && !old_playlist_entry {
+        bail!("This file is no longer referenced by WADlock.");
+    }
+
+    let old_meta = old_library.as_ref().or(old_profile_entry.as_ref());
+    let mut relinked = prepared;
+    relinked.enabled = true;
+    if let Some(old) = old_meta {
+        relinked.title = old.title.clone();
+        relinked.note = old.note.clone();
+    }
+
+    let mut touched_profiles = Vec::new();
+    for profile in &mut state.profiles {
+        let mut changed = false;
+        let existing_new =
+            old_path != new_path && profile.mods.iter().any(|entry| entry.path == new_path);
+        let mut converted = false;
+        let mut old_enabled = false;
+        let mut kept = Vec::with_capacity(profile.mods.len());
+        for mut entry in profile.mods.drain(..) {
+            if entry.path == old_path {
+                changed = true;
+                old_enabled |= entry.enabled;
+                if old_path == new_path {
+                    apply_prepared_mod_fields(&mut entry, &relinked);
+                    kept.push(entry);
+                } else if !existing_new && !converted {
+                    apply_prepared_mod_fields(&mut entry, &relinked);
+                    kept.push(entry);
+                    converted = true;
+                }
+            } else {
+                kept.push(entry);
+            }
+        }
+        profile.mods = kept;
+        if changed {
+            if existing_new {
+                for entry in &mut profile.mods {
+                    if entry.path == new_path {
+                        entry.enabled |= old_enabled;
+                        apply_prepared_mod_fields(entry, &relinked);
+                    }
+                }
+            }
+            profile.touch();
+            touched_profiles.push(profile.id.clone());
+        }
+    }
+
+    let mut playlist_entries = 0usize;
+    if old_path != new_path {
+        for playlist in &mut state.map_playlists {
+            for entry in &mut playlist.entries {
+                if entry.path == old_path {
+                    entry.path = new_path.clone();
+                    playlist_entries += 1;
+                }
+            }
+        }
+    }
+
+    let old_library_pos = state
+        .mod_library
+        .iter()
+        .position(|entry| entry.path == old_path);
+    let mut library_updated = false;
+    if old_path == new_path {
+        if let Some(entry) = state
+            .mod_library
+            .iter_mut()
+            .find(|entry| entry.path == new_path)
+        {
+            apply_prepared_mod_fields(entry, &relinked);
+            library_updated = true;
+        } else {
+            state.mod_library.push(relinked.clone());
+            library_updated = true;
+        }
+    } else {
+        let removed_library = old_library_pos.map(|pos| state.mod_library.remove(pos));
+        if let Some(entry) = state
+            .mod_library
+            .iter_mut()
+            .find(|entry| entry.path == new_path)
+        {
+            if entry.title.is_none()
+                && removed_library
+                    .as_ref()
+                    .and_then(|old| old.title.clone())
+                    .is_some()
+            {
+                entry.title = removed_library.as_ref().and_then(|old| old.title.clone());
+            }
+            if entry.note.trim().is_empty()
+                && let Some(old) = removed_library.as_ref()
+                && !old.note.trim().is_empty()
+            {
+                entry.note = old.note.clone();
+            }
+            apply_prepared_mod_fields(entry, &relinked);
+            library_updated = true;
+        } else if removed_library.is_some()
+            || old_profile_entry.is_some()
+            || !touched_profiles.is_empty()
+            || playlist_entries > 0
+        {
+            state.mod_library.push(relinked);
+            library_updated = true;
+        }
+    }
+
+    Ok(RelinkOutcome {
+        old_path: old_path.to_path_buf(),
+        new_path,
+        profiles: touched_profiles,
+        playlist_entries,
+        library_updated,
+    })
+}
+
+/// Point a missing IWAD at a prepared replacement file while keeping its id,
+/// name, source, profile links and artwork metadata coherent. Returns the
+/// profiles that reference this IWAD so the caller can refresh reports/art.
+pub fn apply_relink_iwad(
+    state: &mut AppState,
+    iwad_id: &str,
+    prepared: Iwad,
+) -> Result<Vec<String>> {
+    let new_path = fs::canonicalize(&prepared.path)
+        .with_context(|| format!("Cannot access replacement IWAD {}", prepared.path.display()))?;
+    if let Some(other) = state
+        .iwads
+        .iter()
+        .find(|iwad| iwad.id != iwad_id && iwad.path == new_path)
+    {
+        bail!("That IWAD is already in the library as '{}'.", other.name);
+    }
+    let index = state
+        .iwads
+        .iter()
+        .position(|iwad| iwad.id == iwad_id)
+        .context("Game IWAD not found")?;
+    let old = &mut state.iwads[index];
+    old.path = new_path;
+    old.game = prepared.game;
+    old.size = prepared.size;
+    old.sha256 = prepared.sha256;
+    old.banner = prepared.banner;
+    old.icon = prepared.icon;
+    old.artwork_version = prepared.artwork_version;
+    if old.version.is_none() {
+        old.version = prepared.version;
+    }
+    Ok(state
+        .profiles
+        .iter()
+        .filter(|profile| profile.iwad_id.as_deref() == Some(iwad_id))
+        .map(|profile| profile.id.clone())
+        .collect())
+}
+
 /// Rehash mod files whose size or timestamps no longer match the metadata
 /// stored at import/last refresh. Intended for a background worker before
 /// compatibility scanning; returns only entries that changed. Readable legacy
