@@ -620,6 +620,10 @@ pub struct DesktopIntegration {
 pub struct GameSettings {
     #[serde(default)]
     pub fullscreen: Option<bool>,
+    /// UZDoom video adapter / monitor selection (`vid_adapter`). `None` uses
+    /// the engine default (0 = primary display).
+    #[serde(default)]
+    pub video_adapter: Option<u32>,
     #[serde(default)]
     pub width: Option<u32>,
     #[serde(default)]
@@ -673,6 +677,9 @@ impl GameSettings {
         let mut out = self.clone();
         if override_values.fullscreen.is_some() {
             out.fullscreen = override_values.fullscreen;
+        }
+        if override_values.video_adapter.is_some() {
+            out.video_adapter = override_values.video_adapter;
         }
         if override_values.width.is_some() {
             out.width = override_values.width;

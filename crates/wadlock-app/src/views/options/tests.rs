@@ -471,6 +471,22 @@ fn managed_fields_are_shared_with_the_browser() {
     assert_eq!(s.edit.music_volume, Some(0.5));
     assert!(set_option_value(&mut s, "r_dynlights", "false"));
     assert_eq!(s.edit.dynamic_lights, Some(false));
+
+    assert!(set_option_value(&mut s, "vid_adapter", "2"));
+    assert_eq!(s.edit.video_adapter, Some(2));
+    assert!(
+        profile_value_info(
+            &s,
+            "vid_adapter",
+            catalog::catalog().option("vid_adapter"),
+            Some(ManagedField::VideoAdapter),
+        )
+        .is_some()
+    );
+    assert!(!set_option_value(&mut s, "vid_adapter", "not-a-number"));
+    assert_eq!(s.edit.video_adapter, Some(2));
+    assert!(reset_option(&mut s, "vid_adapter"));
+    assert_eq!(s.edit.video_adapter, None);
 }
 
 #[test]

@@ -424,6 +424,7 @@ fn float_text(value: f32) -> String {
 fn managed_is_set(settings: &GameSettings, field: ManagedField) -> bool {
     match field {
         ManagedField::Fullscreen => settings.fullscreen.is_some(),
+        ManagedField::VideoAdapter => settings.video_adapter.is_some(),
         ManagedField::ResolutionWidth => settings.width.is_some(),
         ManagedField::ResolutionHeight => settings.height.is_some(),
         ManagedField::Vsync => settings.vsync.is_some(),
@@ -450,6 +451,7 @@ pub fn explicit_cvars(settings: &GameSettings) -> Vec<String> {
     }
     for field in [
         ManagedField::Fullscreen,
+        ManagedField::VideoAdapter,
         ManagedField::ResolutionWidth,
         ManagedField::ResolutionHeight,
         ManagedField::Vsync,
@@ -482,6 +484,7 @@ pub fn explicit_cvar_value(settings: &GameSettings, cvar: &str) -> Option<String
     let field = catalog::managed_field(&key)?;
     match field {
         ManagedField::Fullscreen => settings.fullscreen.map(|v| v.to_string()),
+        ManagedField::VideoAdapter => settings.video_adapter.map(|v| v.to_string()),
         ManagedField::ResolutionWidth => settings.width.map(|v| v.to_string()),
         ManagedField::ResolutionHeight => settings.height.map(|v| v.to_string()),
         ManagedField::Vsync => settings.vsync.map(|v| v.to_string()),
@@ -783,6 +786,14 @@ pub fn apply_cvar_to_settings(settings: &mut GameSettings, cvar: &str, value: &s
                 settings.overrides.insert(key, value.to_string());
             }
         }
+        Some(ManagedField::VideoAdapter) => {
+            if let Ok(num) = value.parse::<u32>() {
+                settings.video_adapter = Some(num.min(64));
+                settings.overrides.remove(&key);
+            } else {
+                settings.overrides.insert(key, value.to_string());
+            }
+        }
         Some(ManagedField::ResolutionWidth) => {
             if let Ok(num) = value.parse::<u32>() {
                 settings.width = Some(num.clamp(320, 16_384));
@@ -885,6 +896,7 @@ pub fn clear_cvar_from_settings(settings: &mut GameSettings, cvar: &str) {
     let key = cvar.to_ascii_lowercase();
     match catalog::managed_field(&key) {
         Some(ManagedField::Fullscreen) => settings.fullscreen = None,
+        Some(ManagedField::VideoAdapter) => settings.video_adapter = None,
         Some(ManagedField::ResolutionWidth) => settings.width = None,
         Some(ManagedField::ResolutionHeight) => settings.height = None,
         Some(ManagedField::Vsync) => settings.vsync = None,
@@ -1754,6 +1766,32 @@ mod tests {
             snapshot.expected_keymap.get(BindingKind::Game, "w"),
             Some("+back")
         );
+    }
+
+    #[test]
+    fn video_adapter_is_a_managed_cvar() {
+        let mut settings = GameSettings::default();
+        apply_cvar_to_settings(&mut settings, "vid_adapter", "2");
+        assert_eq!(settings.video_adapter, Some(2));
+        assert!(!settings.overrides.contains_key("vid_adapter"));
+        assert!(explicit_cvars(&settings).contains(&"vid_adapter".to_string()));
+        assert_eq!(
+            explicit_cvar_value(&settings, "vid_adapter").as_deref(),
+            Some("2")
+        );
+        // Invalid values stay as a generic override so nothing is lost.
+        apply_cvar_to_settings(&mut settings, "vid_adapter", "not-a-number");
+        assert_eq!(
+            settings.overrides.get("vid_adapter").map(String::as_str),
+            Some("not-a-number")
+        );
+        // A valid value replaces the generic override again.
+        apply_cvar_to_settings(&mut settings, "vid_adapter", "1");
+        assert_eq!(settings.video_adapter, Some(1));
+        assert!(!settings.overrides.contains_key("vid_adapter"));
+        clear_cvar_from_settings(&mut settings, "vid_adapter");
+        assert_eq!(settings.video_adapter, None);
+        assert!(!settings.overrides.contains_key("vid_adapter"));
     }
 
     #[test]

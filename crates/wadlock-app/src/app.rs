@@ -248,6 +248,7 @@ pub struct CreateDraft {
 pub enum OnboardingStep {
     Welcome,
     Engine,
+    Display,
     GameWad,
     Profile,
 }
@@ -4528,7 +4529,7 @@ impl WadlockApp {
             && !self.state.first_run_complete
             && self.ui.onboarding.step == OnboardingStep::Engine
         {
-            self.ui.onboarding.step = OnboardingStep::GameWad;
+            self.ui.onboarding.step = OnboardingStep::Display;
         }
     }
 
@@ -4923,7 +4924,7 @@ impl WadlockApp {
             for (id, title, icon) in rows {
                 let selected = self.view == View::Profile(id.clone());
                 let ctx = ui.ctx().clone();
-                let texture = self.images.icon(&ctx, icon.as_deref(), &id);
+                let texture = self.images.sidebar_icon(&ctx, icon.as_deref(), &id);
                 if sidebar_profile_row(ui, &title, selected, Some(&texture)).clicked() {
                     self.go_profile(&id);
                 }

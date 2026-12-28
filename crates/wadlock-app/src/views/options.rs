@@ -3438,6 +3438,7 @@ fn parse_color(value: &str) -> Option<[u8; 3]> {
 fn managed_get(settings: &GameSettings, field: ManagedField) -> Option<String> {
     match field {
         ManagedField::Fullscreen => settings.fullscreen.map(bool_text).map(str::to_string),
+        ManagedField::VideoAdapter => settings.video_adapter.map(|v| v.to_string()),
         ManagedField::ResolutionWidth => settings.width.map(|v| v.to_string()),
         ManagedField::ResolutionHeight => settings.height.map(|v| v.to_string()),
         ManagedField::Vsync => settings.vsync.map(bool_text).map(str::to_string),
@@ -3744,6 +3745,16 @@ fn set_option_value(scope: &mut OptionsScope, cvar: &str, value: &str) -> bool {
                         };
                         scope.edit.fullscreen = Some(v);
                     }
+                    ManagedField::VideoAdapter => {
+                        let Ok(v) = new_value.parse::<u32>() else {
+                            return false;
+                        };
+                        let max = def
+                            .map(|d| d.max.max(0.0) as u32)
+                            .unwrap_or(32)
+                            .clamp(1, 64);
+                        scope.edit.video_adapter = Some(v.min(max));
+                    }
                     ManagedField::Vsync => {
                         let Some(v) = parse_bool(&new_value) else {
                             return false;
@@ -3843,6 +3854,7 @@ fn reset_option(scope: &mut OptionsScope, cvar: &str) -> bool {
             changed |= scope.edit.overrides.remove("vid_defheight").is_some();
         }
         Some(ManagedField::Fullscreen) => changed |= scope.edit.fullscreen.take().is_some(),
+        Some(ManagedField::VideoAdapter) => changed |= scope.edit.video_adapter.take().is_some(),
         Some(ManagedField::Vsync) => changed |= scope.edit.vsync.take().is_some(),
         Some(ManagedField::MaxFps) => changed |= scope.edit.max_fps.take().is_some(),
         Some(ManagedField::TextureFilter) => changed |= scope.edit.texture_filter.take().is_some(),

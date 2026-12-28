@@ -10,6 +10,10 @@ the engine's menus instead of maintaining a hand-written list:
   * cvarsearch    -- output of `uzdoom +cvarsearch +quit` using a fresh config;
                      supplies default values and cvar descriptions
 
+Descriptions are completed/overridden from `uzdoom-option-descriptions.json`
+next to this script (curated from UZDoom source/cvarsearch, archived ZDoom wiki
+pages and manual checks for newer UZDoom options).
+
 Usage:
   python3 tools/gen_uzdoom_options.py \
       --menudef wadsrc/static/menudef.txt \
@@ -27,6 +31,23 @@ import math
 import re
 import sys
 from collections import Counter, OrderedDict
+from pathlib import Path
+
+# Curated, user-facing descriptions for every engine option. Kept beside this
+# script so regenerating the catalog from UZDoom metadata preserves the
+# completed descriptions (most UZDoom cvars have no description in cvarsearch).
+DESCRIPTIONS_FILE = Path(__file__).with_name("uzdoom-option-descriptions.json")
+
+
+def load_descriptions():
+    if not DESCRIPTIONS_FILE.is_file():
+        return {}
+    raw = json.loads(DESCRIPTIONS_FILE.read_text(encoding="utf-8"))
+    return {
+        key.lower(): value.strip()
+        for key, value in raw.items()
+        if isinstance(value, str) and value.strip()
+    }
 
 # ---------- text helpers ----------
 
@@ -372,6 +393,7 @@ def generate(menudef_path, lang_path, cvarsearch_path, version):
     lang = load_lang(lang_path)
     resolve = Resolver(lang)
     cvinfo = load_cvarsearch(cvarsearch_path)
+    descriptions = load_descriptions()
     src = open(menudef_path, encoding="utf-8", errors="replace").read()
     lines = strip_comments(src).splitlines()
 
@@ -705,6 +727,9 @@ def generate(menudef_path, lang_path, cvarsearch_path, version):
         if cdesc and cdesc.strip().lower() != opt["label"].strip().lower() and len(cdesc.strip()) > 0:
             desc = cdesc.strip()
         desc = clean_text(desc)
+        curated = descriptions.get(key)
+        if curated:
+            desc = curated
         if desc:
             entry["desc"] = desc
 
@@ -831,6 +856,16 @@ def generate(menudef_path, lang_path, cvarsearch_path, version):
                     "decimals": 0,
                     "tooltip": "Native display height in pixels (vid_defheight). WADlock's Resolution setting writes both width and height. On a Wayland desktop with fractional scaling, use your monitor's native resolution to avoid a clipped fullscreen window.",
                 },
+                {
+                    "kw": "slider",
+                    "label": "Monitor",
+                    "cvar": "vid_adapter",
+                    "min": 0.0,
+                    "max": 32.0,
+                    "step": 1.0,
+                    "decimals": 0,
+                    "tooltip": "Selects which display UZDoom opens on. 0 uses UZDoom's default/first monitor; other values select a monitor from UZDoom's display list. WADlock's monitor picker in setup and WADlock settings updates this automatically.",
+                },
             ] + direct
         for gname, gtarget in EXTRA_GROUPS.get(target, []):
             if gtarget in parsed and gtarget not in visited:
@@ -923,6 +958,9 @@ def main():
     no_default = [o["cvar"] for o in opts if "default" not in o]
     if no_default:
         print("without default:", no_default[:20], f"({len(no_default)})")
+    no_desc = [o["cvar"] for o in opts if not o.get("desc", "").strip()]
+    if no_desc:
+        print("without description:", no_desc[:20], f"({len(no_desc)})")
 
 
 if __name__ == "__main__":

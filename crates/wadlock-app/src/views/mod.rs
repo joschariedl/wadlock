@@ -2,6 +2,7 @@
 
 mod create;
 mod detail;
+mod display;
 mod engine;
 mod library;
 mod maps;

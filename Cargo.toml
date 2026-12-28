@@ -31,3 +31,10 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 opt-level = 3
+
+[patch.crates-io]
+# Backport of rust-windowing/winit#4341: apply the Windows-suggested rect
+# during a mixed-DPI drag instead of nudging the window back to the old
+# monitor, which caused runaway resizing and made moving WADlock between
+# monitors with different scaling unreliable on Windows 11 24H2.
+winit = { git = "https://github.com/rust-windowing/winit", rev = "39c4009c41e5977d779cf8a365792c8153ca77c5" }

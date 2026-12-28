@@ -54,6 +54,11 @@ pub fn validate_settings(settings: &GameSettings) -> Vec<String> {
         _ => errors.push("Set both width and height, or neither.".to_string()),
     }
 
+    if let Some(adapter) = settings.video_adapter
+        && adapter > 64
+    {
+        errors.push("Monitor selection must be between 0 and 64.".to_string());
+    }
     if let Some(fps) = settings.max_fps
         && fps > 1000
     {
@@ -126,6 +131,9 @@ pub fn to_cvar_args(settings: &GameSettings) -> Result<Vec<String>> {
 
     if let Some(v) = settings.fullscreen {
         push("vid_fullscreen", bool_arg(v));
+    }
+    if let Some(v) = settings.video_adapter {
+        push("vid_adapter", v.to_string());
     }
     if let (Some(w), Some(h)) = (settings.width, settings.height) {
         push("vid_defwidth", w.to_string());
@@ -325,9 +333,37 @@ mod tests {
     }
 
     #[test]
+    fn video_adapter_is_validated_and_emitted() {
+        let settings = GameSettings {
+            video_adapter: Some(2),
+            ..Default::default()
+        };
+        let args = to_cvar_args(&settings).unwrap();
+        assert!(
+            args.windows(2).any(|pair| pair == ["+vid_adapter", "2"]),
+            "missing vid_adapter pair in {args:?}"
+        );
+        let invalid = GameSettings {
+            video_adapter: Some(65),
+            ..Default::default()
+        };
+        assert!(!validate_settings(&invalid).is_empty());
+        for adapter in 0..=64 {
+            assert!(
+                validate_settings(&GameSettings {
+                    video_adapter: Some(adapter),
+                    ..Default::default()
+                })
+                .is_empty()
+            );
+        }
+    }
+
+    #[test]
     fn overlay_replaces_fields_and_merges_overrides() {
         let global = GameSettings {
             fullscreen: Some(true),
+            video_adapter: Some(2),
             max_fps: Some(120),
             width: Some(3840),
             height: Some(2160),
@@ -338,12 +374,16 @@ mod tests {
         global.overrides.insert("r_dynlights".into(), "true".into());
         let mut local = GameSettings {
             fullscreen: Some(false),
+            video_adapter: Some(0),
             ..Default::default()
         };
         local.overrides.insert("gl_tonemap".into(), "3".into());
         local.overrides.insert("snd_hrtf".into(), "1".into());
         let merged = global.overlay(&local);
         assert_eq!(merged.fullscreen, Some(false));
+        assert_eq!(merged.video_adapter, Some(0));
+        let inherited = global.overlay(&GameSettings::default());
+        assert_eq!(inherited.video_adapter, Some(2));
         assert_eq!(merged.max_fps, Some(120));
         assert_eq!(merged.width, Some(3840));
         assert_eq!(

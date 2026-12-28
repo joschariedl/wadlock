@@ -224,6 +224,7 @@ fn clarify_options(options: &mut [OptionDef]) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManagedField {
     Fullscreen,
+    VideoAdapter,
     ResolutionWidth,
     ResolutionHeight,
     Vsync,
@@ -241,6 +242,7 @@ pub enum ManagedField {
 pub fn managed_cvars(field: ManagedField) -> &'static [&'static str] {
     match field {
         ManagedField::Fullscreen => &["vid_fullscreen"],
+        ManagedField::VideoAdapter => &["vid_adapter"],
         ManagedField::ResolutionWidth | ManagedField::ResolutionHeight => {
             &["vid_defwidth", "vid_defheight"]
         }
@@ -259,6 +261,7 @@ pub fn managed_cvars(field: ManagedField) -> &'static [&'static str] {
 pub fn managed_field(cvar: &str) -> Option<ManagedField> {
     match cvar.trim().to_ascii_lowercase().as_str() {
         "vid_fullscreen" => Some(ManagedField::Fullscreen),
+        "vid_adapter" => Some(ManagedField::VideoAdapter),
         "vid_defwidth" => Some(ManagedField::ResolutionWidth),
         "vid_defheight" => Some(ManagedField::ResolutionHeight),
         "vid_vsync" => Some(ManagedField::Vsync),
@@ -708,10 +711,26 @@ mod tests {
     }
 
     #[test]
+    fn every_catalog_option_has_description() {
+        let cat = catalog();
+        let missing: Vec<&str> = cat
+            .options
+            .iter()
+            .filter(|option| option.desc.trim().is_empty())
+            .map(|option| option.cvar.as_str())
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "options without descriptions: {missing:?}"
+        );
+    }
+
+    #[test]
     fn curated_mapping_covers_quick_settings() {
         let cat = catalog();
         for managed in [
             ManagedField::Fullscreen,
+            ManagedField::VideoAdapter,
             ManagedField::ResolutionWidth,
             ManagedField::ResolutionHeight,
             ManagedField::Vsync,
@@ -725,6 +744,7 @@ mod tests {
         ] {
             let cvar = match managed {
                 ManagedField::Fullscreen => "vid_fullscreen",
+                ManagedField::VideoAdapter => "vid_adapter",
                 ManagedField::ResolutionWidth => "vid_defwidth",
                 ManagedField::ResolutionHeight => "vid_defheight",
                 ManagedField::Vsync => "vid_vsync",

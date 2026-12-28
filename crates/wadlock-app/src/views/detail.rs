@@ -224,6 +224,14 @@ impl WadlockApp {
                         ui.close();
                     }
                 });
+                ui.add_space(6.0);
+                if ui
+                    .add(Btn::danger("Delete").icon(Icon::Trash).small().height(31.0))
+                    .on_hover_text("Delete this profile…")
+                    .clicked()
+                {
+                    delete_clicked = true;
+                }
             });
         }
 
@@ -270,7 +278,7 @@ impl WadlockApp {
                 theme::display_bold(title_size),
                 TEXT,
             );
-            y += title_size * 1.02 + if compact { 3.0 } else { 5.0 };
+            y += title_size * 1.02 + if compact { 6.0 } else { 12.0 };
 
             let meta_chars = ((info_w / 6.5).floor() as usize).max(10);
             ui.painter().text(
@@ -1717,6 +1725,53 @@ impl WadlockApp {
                 self.launch_tips_card(ui, profile);
             });
         });
+        ui.add_space(14.0);
+        self.delete_profile_card(ui, profile);
+    }
+
+    fn delete_profile_card(&mut self, ui: &mut Ui, profile: &Profile) {
+        let mut confirm = false;
+        egui::Frame::new()
+            .fill(alpha(DANGER, 12))
+            .stroke(Stroke::new(1.0, alpha(DANGER, 55)))
+            .corner_radius(CornerRadius::same(widgets::R_LG))
+            .inner_margin(egui::Margin::same(18))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new("Remove from library")
+                        .font(theme::display(21.0))
+                        .color(TEXT),
+                );
+                ui.add_space(1.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(
+                            "Deletes this profile and any launcher shortcuts it created from WADlock. Its saves folder and artwork stay on disk, and files in the loadout are never touched.",
+                        )
+                        .font(theme::body(12.5))
+                        .color(TEXT_FAINT),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(10.0);
+                if ui
+                    .add(
+                        Btn::danger("Delete profile…")
+                            .icon(Icon::Trash)
+                            .height(34.0),
+                    )
+                    .clicked()
+                {
+                    confirm = true;
+                }
+            });
+        if confirm {
+            self.ui.modal = Some(ModalState::DeleteProfile {
+                id: profile.id.clone(),
+                title: profile.title.clone(),
+            });
+        }
     }
 
     fn launch_options_card(&mut self, ui: &mut Ui, profile: &Profile) {

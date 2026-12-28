@@ -26,7 +26,7 @@ impl WadlockApp {
                     ui.add_space(-2.0);
                     ui.label(
                         RichText::new(
-                            "Compatibility workarounds, storage locations, Global defaults backups and app info for WADlock itself. UZDoom engine and profile options live in UZDoom Options.",
+                            "Monitor choice, compatibility workarounds, storage locations, Global defaults backups and app info for WADlock itself. UZDoom engine and profile options live in UZDoom Options.",
                         )
                         .font(theme::body(13.5))
                         .color(TEXT_FAINT),
@@ -43,6 +43,8 @@ impl WadlockApp {
     /// Backup & restore and About. Below 980 px it falls back to one column.
     fn settings_cards(&mut self, ui: &mut Ui) {
         if ui.available_width() < 980.0 {
+            self.display_card(ui);
+            ui.add_space(14.0);
             self.compatibility_card(ui);
             ui.add_space(14.0);
             self.storage_logs_card(ui);
@@ -58,6 +60,8 @@ impl WadlockApp {
             ui.spacing_mut().item_spacing.x = gap;
             ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(col_w);
+                self.display_card(ui);
+                ui.add_space(14.0);
                 self.compatibility_card(ui);
                 ui.add_space(14.0);
                 self.storage_logs_card(ui);
@@ -69,6 +73,61 @@ impl WadlockApp {
                 self.about_card(ui);
             });
         });
+    }
+
+    fn display_card(&mut self, ui: &mut Ui) {
+        let displays = wadlock_core::launch::detect_displays();
+        let current = self.state.global_settings.video_adapter.unwrap_or(0);
+        let mut chosen = None;
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Display")
+                    .font(theme::display(21.0))
+                    .color(TEXT),
+            );
+            ui.add_space(1.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Choose which monitor UZDoom opens on. WADlock stores this in Global defaults and applies it on the next launch; you can also see it in UZDoom Options under Video mode.",
+                    )
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+            ui.add_space(10.0);
+            if displays.len() > 1 {
+                ui.label(
+                    RichText::new(format!(
+                        "Detected {} monitors",
+                        displays.len()
+                    ))
+                    .font(theme::semibold(11.0))
+                    .color(TEXT_FAINT),
+                );
+                ui.add_space(4.0);
+            } else if displays.len() == 1 {
+                ui.label(
+                    RichText::new("Detected 1 monitor")
+                        .font(theme::semibold(11.0))
+                        .color(TEXT_FAINT),
+                );
+                ui.add_space(4.0);
+            }
+            chosen = crate::views::display::monitor_choice_list(ui, &displays, current);
+        });
+        if let Some(adapter) = chosen {
+            let label = displays
+                .iter()
+                .find(|display| display.adapter == adapter)
+                .map(crate::views::display::display_label)
+                .unwrap_or_else(|| "the selected monitor".to_string());
+            self.state.global_settings.video_adapter = Some(adapter);
+            self.dirty();
+            self.toast_info(format!("UZDoom will open on {label} on the next launch."));
+        }
     }
 
     fn compatibility_card(&mut self, ui: &mut Ui) {
@@ -93,13 +152,35 @@ impl WadlockApp {
             ui.add_space(10.0);
             if !cfg!(windows) {
             let fix_on = self.state.wayland_window_fix;
+            let displays = wadlock_core::launch::detect_displays();
+            let selected_adapter = self.state.global_settings.video_adapter.unwrap_or(0);
+            let selected = displays
+                .iter()
+                .find(|display| display.adapter == selected_adapter);
             let display = wadlock_core::launch::detect_display();
-            let display_line = match display {
-                Some(display) if display.count <= 1 => format!(
+            let display_line = match (selected, display) {
+                (Some(selected), _) if displays.len() <= 1 => format!(
+                    "Detected single display: {} × {} — fullscreen windows are also pinned to its top-left corner.",
+                    selected.width, selected.height
+                ),
+                (Some(selected), _) => format!(
+                    "Detected {} displays; fullscreen windows target the selected monitor {} ({} × {} at {}, {}) and are pinned to its top-left corner.",
+                    displays.len(),
+                    if selected.name.is_empty() {
+                        "Display"
+                    } else {
+                        selected.name.as_str()
+                    },
+                    selected.width,
+                    selected.height,
+                    selected.x,
+                    selected.y,
+                ),
+                (None, Some(display)) if display.count <= 1 => format!(
                     "Detected single display: {} × {} — fullscreen windows are also pinned to its top-left corner.",
                     display.width, display.height
                 ),
-                Some(display) => format!(
+                (None, Some(display)) => format!(
                     "Detected {} displays; fullscreen windows use the {} ({} × {} at {}, {}) and are pinned to its top-left corner.",
                     display.count,
                     display.selection.label(),
@@ -108,7 +189,7 @@ impl WadlockApp {
                     display.x,
                     display.y,
                 ),
-                None => "No display detected (display query unavailable). Only an explicit Resolution sets the window size; no display position is pinned.".to_string(),
+                (None, None) => "No display detected (display query unavailable). Only an explicit Resolution sets the window size; no display position is pinned.".to_string(),
             };
             let help = format!(
                 "UZDoom opens its SDL window at 80% of the display. Fractional scaling on Wayland/XWayland can clip the game with black bars on the right and bottom.\nWhile this is on (default), WADlock sets win_w / win_h from the profile's Resolution — or the detected display in fullscreen — and pins win_x / win_y to that display's top-left corner. {display_line}\nTurn off to let UZDoom size and position its own window."

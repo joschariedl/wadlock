@@ -181,7 +181,9 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
         .unwrap_or(true);
     let window_fix = crate::platform::launch::window_fix_supported() && state.wayland_window_fix;
     let display = if window_fix && effective_fullscreen {
-        detect_display()
+        Some(merged_settings.video_adapter.unwrap_or(0))
+            .and_then(detect_display_for_adapter)
+            .or_else(detect_display)
     } else {
         None
     };
@@ -382,6 +384,8 @@ pub enum DisplaySelection {
     Origin,
     /// No focus/primary/origin hint was available; the first active output.
     First,
+    /// The user selected this display through the monitor setting.
+    Selected,
 }
 
 impl DisplaySelection {
@@ -392,8 +396,23 @@ impl DisplaySelection {
             Self::Primary => "primary display",
             Self::Origin => "display at (0, 0)",
             Self::First => "first display",
+            Self::Selected => "selected display",
         }
     }
+}
+
+/// One monitor discovered by WADlock. `adapter` is the value UZDoom expects
+/// for `vid_adapter` on this platform.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisplayInfo {
+    pub adapter: u32,
+    pub name: String,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub primary: bool,
+    pub focused: bool,
 }
 
 /// A display targeted by the Wayland fractional-scaling window fix.
@@ -411,17 +430,69 @@ pub struct DetectedDisplay {
     pub selection: DisplaySelection,
 }
 
+/// Enumerate all active monitors for WADlock's monitor picker and for
+/// `vid_adapter` selection. Linux queries local compositor tools; Windows
+/// uses `EnumDisplayMonitors`. Cached for the lifetime of the process.
+pub fn detect_displays() -> Vec<DisplayInfo> {
+    static CACHE: std::sync::OnceLock<Vec<DisplayInfo>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(crate::platform::launch::detect_displays)
+        .clone()
+}
+
+fn choose_detected_display(displays: &[DisplayInfo]) -> Option<DetectedDisplay> {
+    let count = displays.len();
+    if count == 0 {
+        return None;
+    }
+    let (chosen, selection) = if count == 1 {
+        (&displays[0], DisplaySelection::Single)
+    } else if let Some(display) = displays.iter().find(|display| display.focused) {
+        (display, DisplaySelection::Focused)
+    } else if let Some(display) = displays.iter().find(|display| display.primary) {
+        (display, DisplaySelection::Primary)
+    } else if let Some(display) = displays
+        .iter()
+        .find(|display| display.x == 0 && display.y == 0)
+    {
+        (display, DisplaySelection::Origin)
+    } else {
+        (&displays[0], DisplaySelection::First)
+    };
+    Some(DetectedDisplay {
+        x: chosen.x,
+        y: chosen.y,
+        width: chosen.width,
+        height: chosen.height,
+        count,
+        selection,
+    })
+}
+
 /// Detect the display used for the fullscreen window-size fix and shown in
-/// Global settings. Linux queries Hyprland (`hyprctl`), sway/wlroots
-/// (`swaymsg`, `wlr-randr`) and X11/XWayland (`xrandr`); on multi-monitor
-/// setups it picks the focused/primary display, falling back to the display at
-/// (0, 0) or the first active one.
-///
-/// The result is cached for the lifetime of the process because Linux
-/// detection spawns local helper commands.
+/// Global settings. On multi-monitor setups it picks the focused/primary
+/// display, falling back to the display at (0, 0) or the first active one.
 pub fn detect_display() -> Option<DetectedDisplay> {
     static CACHE: std::sync::OnceLock<Option<DetectedDisplay>> = std::sync::OnceLock::new();
-    *CACHE.get_or_init(crate::platform::launch::detect_display)
+    *CACHE.get_or_init(|| choose_detected_display(&detect_displays()))
+}
+
+/// Resolve a chosen UZDoom adapter number to its detected display geometry.
+pub fn detect_display_for_adapter(adapter: u32) -> Option<DetectedDisplay> {
+    let displays = detect_displays();
+    let chosen = displays.iter().find(|display| display.adapter == adapter)?;
+    Some(DetectedDisplay {
+        x: chosen.x,
+        y: chosen.y,
+        width: chosen.width,
+        height: chosen.height,
+        count: displays.len(),
+        selection: if displays.len() == 1 {
+            DisplaySelection::Single
+        } else {
+            DisplaySelection::Selected
+        },
+    })
 }
 
 /// Validate the free-form extra arguments field without building a plan.

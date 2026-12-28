@@ -72,12 +72,13 @@ impl WadlockApp {
                                 Layout::top_down(Align::Min),
                                 |ui| {
                                     ui.set_width(w);
-                                    ui.add_space(0.0);
+                                    ui.add_space(14.0);
                                     self.onboarding_stepper(ui);
                                     ui.add_space(9.0);
                                     match step {
                                         OnboardingStep::Welcome => self.onboarding_welcome(ui),
                                         OnboardingStep::Engine => self.onboarding_engine(ui, &ctx),
+                                        OnboardingStep::Display => self.onboarding_display(ui),
                                         OnboardingStep::GameWad => {
                                             self.onboarding_game_wad(ui, &ctx)
                                         }
@@ -96,14 +97,16 @@ impl WadlockApp {
         let steps = [
             (OnboardingStep::Welcome, "Welcome"),
             (OnboardingStep::Engine, "Engine"),
+            (OnboardingStep::Display, "Display"),
             (OnboardingStep::GameWad, "Game IWAD"),
             (OnboardingStep::Profile, "Profile"),
         ];
         let current_idx = match self.ui.onboarding.step {
             OnboardingStep::Welcome => 0,
             OnboardingStep::Engine => 1,
-            OnboardingStep::GameWad => 2,
-            OnboardingStep::Profile => 3,
+            OnboardingStep::Display => 2,
+            OnboardingStep::GameWad => 3,
+            OnboardingStep::Profile => 4,
         };
         let width = ui.available_width().min(720.0);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
@@ -479,7 +482,7 @@ impl WadlockApp {
                     self.dirty();
                     self.save_now();
                     if self.engine.ready() {
-                        self.ui.onboarding.step = OnboardingStep::GameWad;
+                        self.ui.onboarding.step = OnboardingStep::Display;
                     }
                 }
             }
@@ -566,7 +569,7 @@ impl WadlockApp {
                     self.dirty();
                     self.save_now();
                     if self.engine.ready() {
-                        self.ui.onboarding.step = OnboardingStep::GameWad;
+                        self.ui.onboarding.step = OnboardingStep::Display;
                     }
                 }
             }
@@ -654,7 +657,7 @@ impl WadlockApp {
                 self.dirty();
                 self.save_now();
                 if self.engine.ready() {
-                    self.ui.onboarding.step = OnboardingStep::GameWad;
+                    self.ui.onboarding.step = OnboardingStep::Display;
                 }
             }
             ui.add_space(7.0);
@@ -740,7 +743,7 @@ impl WadlockApp {
             if locate {
                 self.choose_system_engine();
                 if self.engine.ready() {
-                    self.ui.onboarding.step = OnboardingStep::GameWad;
+                    self.ui.onboarding.step = OnboardingStep::Display;
                 }
             }
             if use_it {
@@ -749,7 +752,7 @@ impl WadlockApp {
                 self.dirty();
                 self.save_now();
                 if self.engine.ready() {
-                    self.ui.onboarding.step = OnboardingStep::GameWad;
+                    self.ui.onboarding.step = OnboardingStep::Display;
                 }
             }
         }
@@ -787,13 +790,107 @@ impl WadlockApp {
                     )
                     .clicked()
                 {
-                    self.ui.onboarding.step = OnboardingStep::GameWad;
+                    self.ui.onboarding.step = OnboardingStep::Display;
                 }
             });
         });
     }
 
-    // ── Step 3: Game IWAD ───────────────────────────────────────────────────
+    // ── Step 3: Display / monitor ───────────────────────────────────────────
+
+    fn onboarding_display(&mut self, ui: &mut Ui) {
+        ui.label(
+            RichText::new("Choose your monitor")
+                .font(theme::display_bold(30.0))
+                .color(TEXT),
+        );
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(
+                "Pick which monitor UZDoom should open on. WADlock detects the available displays and remembers this choice for every launch; you can change it later in WADlock settings.",
+            )
+            .font(theme::body(14.0))
+            .color(TEXT_FAINT),
+        );
+        ui.add_space(14.0);
+
+        let displays = wadlock_core::launch::detect_displays();
+        let current = self.state.global_settings.video_adapter.unwrap_or(0);
+        let mut chosen = None;
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Play on monitor")
+                    .font(theme::semibold(16.5))
+                    .color(TEXT),
+            );
+            ui.add_space(1.0);
+            ui.label(
+                RichText::new(if displays.is_empty() {
+                    "No monitors were reported by the system. You can pick one later in WADlock settings."
+                } else if displays.len() == 1 {
+                    "1 monitor detected"
+                } else {
+                    "Detected monitors"
+                })
+                .font(theme::body(12.5))
+                .color(TEXT_FAINT),
+            );
+            ui.add_space(10.0);
+            chosen = crate::views::display::monitor_choice_list(ui, &displays, current);
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Fullscreen games open on this monitor. Windowed games can still be moved between monitors by dragging their title bar.",
+                )
+                .font(theme::body(12.0))
+                .color(TEXT_FAINT),
+            );
+        });
+        if let Some(adapter) = chosen {
+            self.state.global_settings.video_adapter = Some(adapter);
+            self.dirty();
+            self.save_now();
+        }
+
+        ui.add_space(12.0);
+        let mut back = false;
+        let mut next = false;
+        ui.horizontal(|ui| {
+            if ui
+                .add(
+                    Btn::new("Back")
+                        .icon(Icon::ArrowLeft)
+                        .height(36.0)
+                        .width(110.0),
+                )
+                .clicked()
+            {
+                back = true;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add(
+                        Btn::primary("Continue")
+                            .icon(Icon::ArrowRight)
+                            .height(38.0)
+                            .width(140.0),
+                    )
+                    .clicked()
+                {
+                    next = true;
+                }
+            });
+        });
+        if back {
+            self.ui.onboarding.step = OnboardingStep::Engine;
+        }
+        if next {
+            self.ui.onboarding.step = OnboardingStep::GameWad;
+        }
+    }
+
+    // ── Step 4: Game IWAD ───────────────────────────────────────────────────
 
     fn onboarding_game_wad(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         ui.label(
@@ -1004,7 +1101,7 @@ impl WadlockApp {
                 .add(Btn::new("Back").icon(Icon::ArrowLeft).height(38.0).width(110.0))
                 .clicked()
             {
-                self.ui.onboarding.step = OnboardingStep::Engine;
+                self.ui.onboarding.step = OnboardingStep::Display;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
@@ -1038,7 +1135,7 @@ impl WadlockApp {
         );
     }
 
-    // ── Step 4: First profile ──────────────────────────────────────────────
+    // ── Step 5: First profile ──────────────────────────────────────────────
 
     fn onboarding_profile(&mut self, ui: &mut Ui) {
         ui.label(

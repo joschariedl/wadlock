@@ -1,88 +1,227 @@
-//! Platform-specific launch helpers: display detection for the Wayland
-//! window fix and the AppImage extraction fallback.
+//! Platform-specific launch helpers: monitor detection for WADlock's
+//! display picker / Wayland window fix and the AppImage extraction fallback.
 
 use std::path::Path;
 
+use crate::launch::DisplayInfo;
+
+#[cfg(all(test, target_os = "linux"))]
 use crate::launch::DetectedDisplay;
-#[cfg(target_os = "linux")]
+#[cfg(all(test, target_os = "linux"))]
 use crate::launch::DisplaySelection;
 
-/// Detect the display the Wayland window fix should target. Linux queries
-/// Hyprland (`hyprctl`), sway/wlroots (`swaymsg` / `wlr-randr`) and then
-/// X11/XWayland (`xrandr`); the focused/primary display wins on multi-monitor
-/// setups, falling back to the display at (0, 0) or the first active one.
-/// Other platforms currently return `None` so no display-derived overrides are
-/// forced there.
-#[cfg(target_os = "linux")]
-pub(crate) fn detect_display() -> Option<DetectedDisplay> {
-    use std::process::{Command, Stdio};
-
-    let run = |program: &str, args: &[&str]| -> Option<String> {
-        let output = Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
-    };
-
-    // Hyprland: JSON monitor list (with focused flag).
-    if let Some(stdout) = run("hyprctl", &["monitors", "-j"])
-        && let Some(display) = choose_display(&parse_hyprctl_monitors(&stdout))
-    {
-        return Some(display);
-    }
-
-    // sway / wlroots: JSON output list with rects and current modes.
-    if let Some(stdout) = run("swaymsg", &["-t", "get_outputs", "--raw"])
-        && let Some(display) = choose_display(&parse_sway_outputs(&stdout))
-    {
-        return Some(display);
-    }
-
-    // Other wlroots compositors: wlr-randr JSON output list.
-    if let Some(stdout) = run("wlr-randr", &["--json"])
-        && let Some(display) = choose_display(&parse_wlr_randr(&stdout))
-    {
-        return Some(display);
-    }
-
-    // X11 and XWayland: xrandr lists each output with its current geometry.
-    if let Some(stdout) = run("xrandr", &["--current"])
-        && let Some(display) = choose_display(&parse_xrandr(&stdout))
-    {
-        return Some(display);
-    }
-
-    None
-}
-
-#[cfg(not(target_os = "linux"))]
-pub(crate) fn detect_display() -> Option<DetectedDisplay> {
-    None
-}
-
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 fn valid_size(width: u32, height: u32) -> bool {
     (320..=32_768).contains(&width) && (240..=32_768).contains(&height)
 }
 
+/// Enumerate the active displays in the order UZDoom's `vid_adapter` expects
+/// for this platform. Linux queries Hyprland (`hyprctl`), sway
+/// (`swaymsg`), other wlroots compositors (`wlr-randr`) and then
+/// X11/XWayland (`xrandr`). Windows mirrors `EnumDisplayMonitors`, numbering
+/// non-primary monitors from 1 while the primary monitor is adapter 0.
 #[cfg(target_os = "linux")]
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RawDisplay {
+pub(crate) fn detect_displays() -> Vec<DisplayInfo> {
+    raw_to_displays(raw_displays())
+}
+
+#[cfg(target_os = "linux")]
+fn raw_to_displays(displays: &[RawDisplay]) -> Vec<DisplayInfo> {
+    displays
+        .iter()
+        .enumerate()
+        .filter(|(_, display)| valid_size(display.width, display.height))
+        .map(|(index, display)| DisplayInfo {
+            adapter: index as u32,
+            name: display.name.clone(),
+            x: display.x,
+            y: display.y,
+            width: display.width,
+            height: display.height,
+            primary: display.primary,
+            focused: display.focused,
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn raw_displays() -> &'static [RawDisplay] {
+    use std::process::{Command, Stdio};
+    use std::sync::OnceLock;
+
+    static CACHE: OnceLock<Vec<RawDisplay>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        let run = |program: &str, args: &[&str]| -> Option<String> {
+            let output = Command::new(program)
+                .args(args)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()?;
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+        let usable = |displays: &[RawDisplay]| {
+            displays
+                .iter()
+                .any(|display| valid_size(display.width, display.height))
+        };
+
+        // Hyprland: JSON monitor list (with focused flag).
+        if let Some(stdout) = run("hyprctl", &["monitors", "-j"]) {
+            let parsed = parse_hyprctl_monitors(&stdout);
+            if usable(&parsed) {
+                return parsed;
+            }
+        }
+
+        // sway / wlroots: JSON output list with rects and current modes.
+        if let Some(stdout) = run("swaymsg", &["-t", "get_outputs", "--raw"]) {
+            let parsed = parse_sway_outputs(&stdout);
+            if usable(&parsed) {
+                return parsed;
+            }
+        }
+
+        // Other wlroots compositors: wlr-randr JSON output list.
+        if let Some(stdout) = run("wlr-randr", &["--json"]) {
+            let parsed = parse_wlr_randr(&stdout);
+            if usable(&parsed) {
+                return parsed;
+            }
+        }
+
+        // X11 and XWayland: xrandr lists each output with its current geometry.
+        if let Some(stdout) = run("xrandr", &["--current"]) {
+            let parsed = parse_xrandr(&stdout);
+            if usable(&parsed) {
+                return parsed;
+            }
+        }
+
+        Vec::new()
+    })
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn detect_displays() -> Vec<DisplayInfo> {
+    use windows_sys::Win32::Foundation::{LPARAM, RECT, TRUE};
+    use windows_sys::Win32::Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::MONITORINFOF_PRIMARY;
+
+    struct State {
+        displays: Vec<RawWindowsDisplay>,
+    }
+
+    unsafe extern "system" fn enum_monitor(
+        monitor: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        lparam: LPARAM,
+    ) -> i32 {
+        let state = unsafe { &mut *(lparam as *mut State) };
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if unsafe { GetMonitorInfoW(monitor, &mut info.monitorInfo) } != 0 {
+            let len = info
+                .szDevice
+                .iter()
+                .position(|&unit| unit == 0)
+                .unwrap_or(info.szDevice.len());
+            let name = String::from_utf16_lossy(&info.szDevice[..len]);
+            let width =
+                (info.monitorInfo.rcMonitor.right - info.monitorInfo.rcMonitor.left).max(0) as u32;
+            let height =
+                (info.monitorInfo.rcMonitor.bottom - info.monitorInfo.rcMonitor.top).max(0) as u32;
+            state.displays.push(RawWindowsDisplay {
+                name,
+                x: info.monitorInfo.rcMonitor.left,
+                y: info.monitorInfo.rcMonitor.top,
+                width,
+                height,
+                primary: (info.monitorInfo.dwFlags & MONITORINFOF_PRIMARY) != 0,
+            });
+        }
+        TRUE
+    }
+
+    let mut state = State {
+        displays: Vec::new(),
+    };
+    // SAFETY: `state` outlives the synchronous EnumDisplayMonitors call and
+    // the callback only appends owned data to it.
+    unsafe {
+        EnumDisplayMonitors(
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            Some(enum_monitor),
+            &mut state as *mut State as LPARAM,
+        );
+    }
+    windows_display_infos(&state.displays)
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Debug, Clone)]
+struct RawWindowsDisplay {
+    name: String,
     x: i32,
     y: i32,
     width: u32,
     height: u32,
-    focused: bool,
     primary: bool,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(target_os = "windows")]
+fn windows_display_infos(displays: &[RawWindowsDisplay]) -> Vec<DisplayInfo> {
+    displays
+        .iter()
+        .enumerate()
+        .filter(|(_, display)| valid_size(display.width, display.height))
+        .map(|(index, display)| DisplayInfo {
+            // UZDoom on Windows uses 0 for the primary monitor and 1-based
+            // EnumDisplayMonitors positions for the others.
+            adapter: if display.primary {
+                0
+            } else {
+                (index + 1) as u32
+            },
+            name: windows_display_name(&display.name),
+            x: display.x,
+            y: display.y,
+            width: display.width,
+            height: display.height,
+            primary: display.primary,
+            focused: false,
+        })
+        .collect()
+}
+
+#[cfg(target_os = "windows")]
+fn windows_display_name(device: &str) -> String {
+    let trimmed = device.trim();
+    if let Some((_, number)) = trimmed.rsplit_once("DISPLAY")
+        && !number.is_empty()
+    {
+        return format!("Display {number}");
+    }
+    if trimmed.is_empty() {
+        "Display".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+pub(crate) fn detect_displays() -> Vec<DisplayInfo> {
+    Vec::new()
+}
+
+#[cfg(all(test, target_os = "linux"))]
 fn choose_display(displays: &[RawDisplay]) -> Option<DetectedDisplay> {
     let usable: Vec<&RawDisplay> = displays
         .iter()
@@ -117,6 +256,18 @@ fn choose_display(displays: &[RawDisplay]) -> Option<DetectedDisplay> {
 }
 
 #[cfg(target_os = "linux")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RawDisplay {
+    name: String,
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    focused: bool,
+    primary: bool,
+}
+
+#[cfg(target_os = "linux")]
 fn json_i64(value: &serde_json::Value, key: &str) -> Option<i64> {
     value.get(key).and_then(serde_json::Value::as_i64)
 }
@@ -141,6 +292,16 @@ fn json_flag(value: &serde_json::Value, key: &str) -> bool {
         }
         _ => false,
     }
+}
+
+#[cfg(target_os = "linux")]
+fn json_name(value: &serde_json::Value) -> String {
+    value
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string()
 }
 
 #[cfg(target_os = "linux")]
@@ -174,6 +335,7 @@ fn parse_hyprctl_monitors(stdout: &str) -> Vec<RawDisplay> {
             let width = json_u32(monitor, "width")?;
             let height = json_u32(monitor, "height")?;
             Some(RawDisplay {
+                name: json_name(monitor),
                 x: json_i64(monitor, "x").unwrap_or(0) as i32,
                 y: json_i64(monitor, "y").unwrap_or(0) as i32,
                 width,
@@ -209,6 +371,7 @@ fn parse_sway_outputs(stdout: &str) -> Vec<RawDisplay> {
             let x = rect.and_then(|rect| json_i64(rect, "x")).unwrap_or(0) as i32;
             let y = rect.and_then(|rect| json_i64(rect, "y")).unwrap_or(0) as i32;
             Some(RawDisplay {
+                name: json_name(output),
                 x,
                 y,
                 width,
@@ -250,6 +413,7 @@ fn parse_wlr_randr(stdout: &str) -> Vec<RawDisplay> {
             let height = height?;
             let position = output.get("position");
             Some(RawDisplay {
+                name: json_name(output),
                 x: position
                     .and_then(|position| json_i64(position, "x"))
                     .unwrap_or(0) as i32,
@@ -270,7 +434,7 @@ fn parse_xrandr(stdout: &str) -> Vec<RawDisplay> {
     let mut displays = Vec::new();
     for line in stdout.lines() {
         let mut words = line.split_whitespace();
-        let Some(_name) = words.next() else {
+        let Some(name) = words.next() else {
             continue;
         };
         if words.next() != Some("connected") {
@@ -283,6 +447,7 @@ fn parse_xrandr(stdout: &str) -> Vec<RawDisplay> {
             continue;
         };
         displays.push(RawDisplay {
+            name: name.to_string(),
             x,
             y,
             width,
@@ -369,6 +534,7 @@ mod tests {
         primary: bool,
     ) -> RawDisplay {
         RawDisplay {
+            name: String::new(),
             x,
             y,
             width,
@@ -376,6 +542,35 @@ mod tests {
             focused,
             primary,
         }
+    }
+
+    #[test]
+    fn raw_displays_keep_adapter_order_and_names() {
+        let displays = raw_to_displays(&[
+            RawDisplay {
+                name: "DP-1".into(),
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1440,
+                focused: false,
+                primary: true,
+            },
+            RawDisplay {
+                name: "HDMI-A-1".into(),
+                x: 2560,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                focused: true,
+                primary: false,
+            },
+        ]);
+        assert_eq!(displays.len(), 2);
+        assert_eq!(displays[0].adapter, 0);
+        assert_eq!(displays[0].name, "DP-1");
+        assert_eq!(displays[1].adapter, 1);
+        assert_eq!(displays[1].name, "HDMI-A-1");
     }
 
     #[test]
@@ -401,6 +596,7 @@ mod tests {
         ]"#;
         let parsed = parse_hyprctl_monitors(json);
         assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[1].name, "DP-2");
         let display = choose_display(&parsed).unwrap();
         assert_eq!((display.x, display.y), (2560, 0));
         assert_eq!((display.width, display.height), (3840, 2160));
@@ -486,6 +682,8 @@ DP-1 disconnected (normal left inverted right x axis y axis)
 "#;
         let parsed = parse_xrandr(text);
         assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].name, "eDP-1");
+        assert_eq!(parsed[1].name, "HDMI-A-1");
         let display = choose_display(&parsed).unwrap();
         assert_eq!((display.x, display.y), (2560, 0));
         assert_eq!((display.width, display.height), (1920, 1080));
@@ -505,5 +703,51 @@ DP-1 disconnected (normal left inverted right x axis y axis)
         assert!(parse_hyprctl_monitors("not json").is_empty());
         assert!(parse_sway_outputs("{}").is_empty());
         assert!(parse_xrandr("no outputs here").is_empty());
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn windows_monitor_mapping_matches_uzdoom_adapter_numbers() {
+        let raw = [
+            RawWindowsDisplay {
+                name: r"\\.\DISPLAY1".into(),
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1440,
+                primary: true,
+            },
+            RawWindowsDisplay {
+                name: r"\\.\DISPLAY2".into(),
+                x: 2560,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                primary: false,
+            },
+            RawWindowsDisplay {
+                name: r"\\.\DISPLAY3".into(),
+                x: -1920,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                primary: false,
+            },
+        ];
+        let displays = windows_display_infos(&raw);
+        assert_eq!(displays.len(), 3);
+        // Primary uses UZDoom's special adapter 0; the others keep their
+        // 1-based EnumDisplayMonitors positions.
+        assert_eq!(displays[0].adapter, 0);
+        assert_eq!(displays[0].name, "Display 1");
+        assert_eq!(displays[1].adapter, 2);
+        assert_eq!(displays[1].name, "Display 2");
+        assert_eq!(displays[2].adapter, 3);
+        assert_eq!(displays[2].name, "Display 3");
+        assert_eq!(windows_display_name(""), "Display");
     }
 }

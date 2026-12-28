@@ -58,6 +58,8 @@ enum CacheKey {
     /// Dedicated composed wide profile hero artwork.
     Hero(PathBuf),
     Icon(PathBuf),
+    /// CPU-prescaled small icon for the sidebar quick-launch rows.
+    IconThumb(PathBuf, u32),
 }
 
 impl CacheKey {
@@ -68,7 +70,8 @@ impl CacheKey {
             | Self::BackgroundBanner(path)
             | Self::AlbumBackdrop(path)
             | Self::Hero(path)
-            | Self::Icon(path) => path,
+            | Self::Icon(path)
+            | Self::IconThumb(path, _) => path,
         }
     }
 }
@@ -121,6 +124,7 @@ pub struct ImageCache {
     banner_placeholders: HashMap<String, TextureHandle>,
     background_placeholders: HashMap<String, TextureHandle>,
     icon_placeholders: HashMap<String, TextureHandle>,
+    sidebar_icon_placeholders: HashMap<(String, u32), TextureHandle>,
     /// Last successfully displayed artwork per seed, used to keep artwork on
     /// screen while a newly referenced file is decoded in the background.
     last_banners: HashMap<String, TextureHandle>,
@@ -128,6 +132,7 @@ pub struct ImageCache {
     last_backgrounds: HashMap<String, TextureHandle>,
     last_heroes: HashMap<String, TextureHandle>,
     last_icons: HashMap<String, TextureHandle>,
+    last_sidebar_icons: HashMap<(String, u32), TextureHandle>,
     worker: Option<Sender<ImageJob>>,
     done: Receiver<DecodedImage>,
     pending: HashSet<CacheKey>,
@@ -167,11 +172,13 @@ impl ImageCache {
             banner_placeholders: HashMap::new(),
             background_placeholders: HashMap::new(),
             icon_placeholders: HashMap::new(),
+            sidebar_icon_placeholders: HashMap::new(),
             last_banners: HashMap::new(),
             last_album_backdrops: HashMap::new(),
             last_backgrounds: HashMap::new(),
             last_heroes: HashMap::new(),
             last_icons: HashMap::new(),
+            last_sidebar_icons: HashMap::new(),
             worker,
             done: done_rx,
             pending: HashSet::new(),
@@ -359,6 +366,61 @@ impl ImageCache {
         self.placeholder(ctx, seed, false)
     }
 
+    /// Small sidebar icon rendered at (or very close to) the physical pixel
+    /// size it is painted at. The Windows wgpu backend uploads textures
+    /// without mipmaps, so downscaling a 512 px icon straight to ~22 px in the
+    /// GPU sampler produces jagged edges; pre-scaling on the CPU with Lanczos
+    /// keeps quick-launch icons smooth on every renderer.
+    pub fn sidebar_icon(
+        &mut self,
+        ctx: &egui::Context,
+        path: Option<&Path>,
+        seed: &str,
+    ) -> TextureHandle {
+        let px = (22.0 * ctx.pixels_per_point()).round().clamp(16.0, 96.0) as u32;
+        if let Some(path) = path {
+            if let Some(handle) = self.load_texture(
+                ctx,
+                CacheKey::IconThumb(path.to_path_buf(), px),
+                path,
+                px,
+                "icon-thumb",
+                |rgba| rgba,
+            ) {
+                self.last_sidebar_icons
+                    .insert((seed.to_owned(), px), handle.clone());
+                return handle;
+            }
+            let key = CacheKey::IconThumb(path.to_path_buf(), px);
+            if self.pending.contains(&key)
+                && let Some(handle) = self.last_sidebar_icons.get(&(seed.to_owned(), px))
+            {
+                return handle.clone();
+            }
+        }
+        self.sidebar_placeholder(ctx, seed, px)
+    }
+
+    fn sidebar_placeholder(&mut self, ctx: &egui::Context, seed: &str, px: u32) -> TextureHandle {
+        let key = (seed.to_owned(), px);
+        if let Some(handle) = self.sidebar_icon_placeholders.get(&key) {
+            return handle.clone();
+        }
+        let image = placeholder_icon(seed);
+        let image = if image.width() > px {
+            imageops::resize(&image, px, px, FilterType::Lanczos3)
+        } else {
+            image
+        };
+        let handle = ctx.load_texture(
+            format!("placeholder-sidebar-icon:{seed}:{px}"),
+            color_image(image),
+            SMOOTH_TEXTURE,
+        );
+        self.sidebar_icon_placeholders.insert(key, handle.clone());
+        handle
+    }
+
     /// Revalidate cached textures belonging to a profile whose artwork files
     /// were just rewritten in place. The existing textures stay visible while
     /// a changed file is decoded in the background, avoiding a placeholder
@@ -398,11 +460,15 @@ impl ImageCache {
         self.banner_placeholders.remove(profile_id);
         self.background_placeholders.remove(profile_id);
         self.icon_placeholders.remove(profile_id);
+        self.sidebar_icon_placeholders
+            .retain(|(seed, _), _| seed != profile_id);
         self.last_banners.remove(profile_id);
         self.last_album_backdrops.remove(profile_id);
         self.last_backgrounds.remove(profile_id);
         self.last_heroes.remove(profile_id);
         self.last_icons.remove(profile_id);
+        self.last_sidebar_icons
+            .retain(|(seed, _), _| seed != profile_id);
     }
 
     fn placeholder(&mut self, ctx: &egui::Context, seed: &str, banner: bool) -> TextureHandle {
@@ -733,6 +799,16 @@ mod tests {
         assert!(blurred.pixels().all(|pixel| pixel.0[3] == 255));
         // The sharp checkerboard must actually be softened.
         assert!(blurred.get_pixel(80, 45).0[0] > 40 && blurred.get_pixel(80, 45).0[0] < 230);
+    }
+
+    #[test]
+    fn decode_prescalings_large_icon_for_sidebar_thumbnail() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("icon.png");
+        let image = RgbaImage::from_pixel(512, 512, image::Rgba([10, 20, 30, 255]));
+        DynamicImage::ImageRgba8(image).save(&path).unwrap();
+        let decoded = decode(&path, 44).expect("decode thumbnail");
+        assert_eq!(decoded.dimensions(), (44, 44));
     }
 
     #[test]
