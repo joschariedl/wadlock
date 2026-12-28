@@ -2,7 +2,7 @@
 # WADlock installer / uninstaller.
 #
 # Installs WADlock on Linux from a source checkout (building with Cargo) or
-# from an extracted release zip with a prebuilt wadlock binary next to this
+# from an extracted release tarball with a prebuilt wadlock binary next to this
 # script. Default per-user install:
 #   - the wadlock binary
 #   - an application-menu entry (wadlock.desktop)

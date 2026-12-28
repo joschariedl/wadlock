@@ -75,7 +75,7 @@ jobs:
           echo "Release tag ${tag} matches workspace version ${version}."
 
   linux:
-    name: Linux zip
+    name: Linux tarball
     needs: prepare
     runs-on: ubuntu-latest
     steps:
@@ -87,7 +87,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libgl1-mesa-dev libwayland-dev libx11-dev libxcb1-dev libxkbcommon-dev \
-            libudev-dev pkg-config zip
+            libudev-dev pkg-config
 
       - name: Install Rust 1.95
         uses: dtolnay/rust-toolchain@stable
@@ -110,7 +110,7 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
-      - name: Package Linux zip
+      - name: Package Linux tarball
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
@@ -123,16 +123,16 @@ jobs:
           cp install.sh README.md LICENSE "${stage}/"
           cp assets/wadlock.svg assets/wadlock.png assets/wadlock.ico assets/BRANDING-NOTICE.md "${stage}/assets/"
           chmod 0755 "${stage}/wadlock" "${stage}/install.sh"
-          (cd dist && zip -r "${name}.zip" "${name}")
-          (cd dist && sha256sum "${name}.zip" > "${name}.zip.sha256")
+          (cd dist && tar -czf "${name}.tar.gz" "${name}")
+          (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v7
         with:
           name: wadlock-linux-x86_64
           path: |
-            dist/*.zip
-            dist/*.zip.sha256
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
 
   windows:
     name: Windows zip
@@ -226,7 +226,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
-      - name: Download packaged zips
+      - name: Download packaged archives
         uses: actions/download-artifact@v8
         with:
           path: dist
@@ -256,18 +256,18 @@ jobs:
               fi
               cat <<'TEMPLATE'
 
-          Prebuilt Linux and Windows zips are attached below; verify the `.sha256` sidecars if you like. Both versions remain buildable from source with Cargo.
+          Prebuilt Linux tarball and Windows zip are attached below; verify the `.sha256` sidecars if you like. Both versions remain buildable from source with Cargo.
 
-          - **Linux:** unzip the zip, then run `./install.sh` inside the extracted folder.
-          - **Windows:** extract the zip, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` inside the extracted folder.
           TEMPLATE
+              printf -- '- **Linux:** extract the tarball (`tar -xzf wadlock-%s-linux-x86_64.tar.gz`), then run `./install.sh` inside the extracted folder.\n' "$version"
+              printf '%s\n' '- **Windows:** extract the zip, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` inside the extracted folder.'
             } > release-notes.md
             title="WADlock ${version} — Beta"
             if gh release view "$tag" >/dev/null 2>&1; then
               gh release edit "$tag" --title "$title" --notes-file release-notes.md --prerelease
-              gh release upload "$tag" dist/*.zip dist/*.zip.sha256 --clobber
+              gh release upload "$tag" dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.zip dist/*.zip.sha256 --clobber
             else
-              gh release create "$tag" dist/*.zip dist/*.zip.sha256 \
+              gh release create "$tag" dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.zip dist/*.zip.sha256 \
                 --title "$title" --notes-file release-notes.md --prerelease \
                 --target "$GITHUB_SHA"
             fi
@@ -276,17 +276,17 @@ jobs:
             title="WADlock ${version}"
             if gh release view "$tag" >/dev/null 2>&1; then
               gh release edit "$tag" --title "$title" --notes-file release-notes.md
-              gh release upload "$tag" dist/*.zip dist/*.zip.sha256 --clobber
+              gh release upload "$tag" dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.zip dist/*.zip.sha256 --clobber
             else
-              gh release create "$tag" dist/*.zip dist/*.zip.sha256 \
+              gh release create "$tag" dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.zip dist/*.zip.sha256 \
                 --title "$title" --notes-file release-notes.md \
                 --target "$GITHUB_SHA"
             fi
           else
             if gh release view "$tag" >/dev/null 2>&1; then
-              gh release upload "$tag" dist/*.zip dist/*.zip.sha256 --clobber
+              gh release upload "$tag" dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.zip dist/*.zip.sha256 --clobber
             else
-              gh release create "$tag" dist/*.zip dist/*.zip.sha256 \
+              gh release create "$tag" dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.zip dist/*.zip.sha256 \
                 --title "WADlock ${version}" --generate-notes \
                 --target "$GITHUB_SHA"
             fi

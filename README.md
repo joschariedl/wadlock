@@ -39,23 +39,23 @@ Options you edit in WADlock are written as launch-time `+cvar value` pairs, and 
 
 ## Install
 
-WADlock is available as **prebuilt release zips** and as **source builds**. The `Release packages` GitHub workflow runs formatting checks, Clippy and the test suite on Linux and Windows, then builds the zips and publishes them to GitHub Releases. The maintainer can trigger it manually by entering the release tag (which must match `Cargo.toml`) or by pushing a `v*` tag; built zips are also kept as workflow artifacts. There is no MSI.
+WADlock is available as **prebuilt release packages** (a Linux tarball and a Windows zip) and as **source builds**. The `Release packages` GitHub workflow runs formatting checks, Clippy and the test suite on Linux and Windows, then builds the packages and publishes them to GitHub Releases. The maintainer can trigger it manually by entering the release tag (which must match `Cargo.toml`) or by pushing a `v*` tag; built archives are also kept as workflow artifacts. There is no MSI.
 
 ### Download a release (beta)
 
 The latest release is **`0.1.0-beta.5` — an early beta that will have bugs**. There is no final or stable release yet; the GitHub Release is marked as a prerelease with this warning.
 
-Download the zips (and their `.sha256` checksum files) from the repository's [GitHub Releases page](../../releases):
+Download the release packages (and their `.sha256` checksum files) from the repository's [GitHub Releases page](../../releases):
 
-- `wadlock-0.1.0-beta.5-linux-x86_64.zip`
+- `wadlock-0.1.0-beta.5-linux-x86_64.tar.gz`
 - `wadlock-0.1.0-beta.5-windows-x86_64.zip`
 
-Each zip contains the prebuilt binary, the installer script, icons, branding notice, README and LICENSE. The installers work entirely offline — they never download anything.
+Each package contains the prebuilt binary, the installer script, icons, branding notice, README and LICENSE. The installers work entirely offline — they never download anything.
 
 **Linux:**
 
 ```bash
-unzip wadlock-0.1.0-beta.5-linux-x86_64.zip
+tar -xzf wadlock-0.1.0-beta.5-linux-x86_64.tar.gz
 cd wadlock-0.1.0-beta.5-linux-x86_64
 ./install.sh
 ```
