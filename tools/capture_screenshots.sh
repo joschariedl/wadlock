@@ -82,6 +82,8 @@ chmod 700 "$RT"
 cat > "$TMP/sway.conf" <<EOF
 output HEADLESS-1 resolution 1920x1200
 output * bg #111111 solid_color
+default_border none
+default_floating_border none
 EOF
 XDG_RUNTIME_DIR="$RT" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=gles2 \
   sway -c "$TMP/sway.conf" -d > "$TMP/sway.log" 2>&1 &

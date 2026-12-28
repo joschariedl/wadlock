@@ -1,7 +1,7 @@
 # WADlock — Website Screenshots & UI Function Guide
 
 Screenshots of **WADlock 0.1.0-beta.6** (Linux, dark theme) for use on the WADlock website.
-All images are **1920 × 1200 PNG** (16:10, the same aspect ratio as the previous 1440 × 900 website set) captured from the running beta 6 release build at a larger window size — no website CSS change is needed, while more of each screen is visible and scrollable sections look less cramped.
+All images are **1920 × 1200 PNG** (16:10, the same aspect ratio as the previous 1440 × 900 website set) captured from the running beta 6 release build at a larger window size. They contain only the WADlock app content — no window border, titlebar or desktop frame — so no website CSS change is needed while more of each screen is visible and scrollable sections look less cramped.
 
 Highlights visible in these captures: **monitor selection** in the Display card of **WADlock Settings** (11) and the Monitor option in UZDoom Options (09), the **last played profile** spotlighted and listed in the Library plus pinned first in Quick Launch (01), **complete descriptions for all 539 options** (09–10), **WADlock Settings** capitalization (11), the sidebar Website link to `https://wadlock.de` (footer), the dedicated palette hero (02), 270 discovered Project Brutality mod options (10), and the refreshed Flatpak sandbox-access copy (12).
 
@@ -322,9 +322,9 @@ Example data is a real library with Doom IWADs, Freedoom, Project Brutality and 
 **Functions represented**
 
 - **Display card**
-  - Lists every detected monitor with name, resolution and primary marker; clicking a row chooses where UZDoom opens on the next launch. The choice is stored in Global defaults as `vid_adapter`, so it also appears in UZDoom Options under Video mode. The capture shows the detected single display `HDMI-A-1 · 3840 × 2160`.
+  - Lists every detected monitor with name, resolution and primary marker; clicking a row chooses where UZDoom opens on the next launch. The choice is stored in Global defaults as `vid_adapter`, so it also appears in UZDoom Options under Video mode. The capture shows the detected single display `HEADLESS-1 · 1920 × 1200` from the screenshot compositor.
 - **Compatibility card**
-  - **Wayland / fractional-scaling window fix** toggle (default On) with explanation of `win_w/win_h`, `win_x/win_y` and display detection. Detection queries Hyprland (`hyprctl`), sway (`swaymsg`), generic wlroots (`wlr-randr`) and X11/XWayland (`xrandr`); on multi-monitor setups it selects the focused/primary display (then origin/first) and pins fullscreen windows to that display's top-left corner. The capture shows the detected single display `3840 × 2160`.
+  - **Wayland / fractional-scaling window fix** toggle (default On) with explanation of `win_w/win_h`, `win_x/win_y` and display detection. Detection queries Hyprland (`hyprctl`), sway (`swaymsg`), generic wlroots (`wlr-randr`) and X11/XWayland (`xrandr`); on multi-monitor setups it selects the focused/primary display (then origin/first) and pins fullscreen windows to that display's top-left corner. The capture shows the detected single display `1920 × 1200`.
   - **UZDoom SDL video backend** dropdown (Linux): Auto (default) / Wayland / X11 / XWayland — sets `SDL_VIDEODRIVER` for launches without changing WADlock's own window.
   - **Check GitHub for UZDoom updates** toggle (six-hour cached release checks; manual Check now still works).
   - On Windows the Wayland row is hidden and the copy is Windows-native.
@@ -377,7 +377,7 @@ Example data is a real library with Doom IWADs, Freedoom, Project Brutality and 
 
 - **Hero / overview:** `01-library.png` for the landing page; `02-profile-overview.png` also showcases the dedicated palette hero. For a wide hero banner asset, crop `02-profile-overview.png` to the hero band (approx. 16:3, inset from the 236 px sidebar).
 - **Feature blocks:** pair `02-profile-overview.png` (dedicated hero + profile tabs), `03-profile-load-order.png` (Load order), `04-profile-artwork.png` (Artwork), `05-profile-keymap.png` (Keymap), `06-mod-library.png` (Mod Library), `07-map-library.png` / `08-map-library-files.png` (Map Library), `09-options-video.png` / `10-mod-options.png` (UZDoom Options), `11-settings.png` (Backups & compatibility) and `12-engine-iwads.png` (Engine & IWADs).
-- **Cropping:** all images are full 1920 × 1200 app windows (236 px sidebar on the left), the same 16:10 aspect ratio as the earlier 1440 × 900 set — existing `aspect-ratio` / width CSS works unchanged while showing more UI. Keep full frames for feature grids; crop/zoom on the content area (x ≥ 236) for detail cards.
+- **Cropping:** all images are full 1920 × 1200 content-only app frames (236 px sidebar on the left, no titlebar/border), the same 16:10 aspect ratio as the earlier 1440 × 900 set — existing `aspect-ratio` / width CSS works unchanged while showing more UI. Keep full frames for feature grids; crop/zoom on the content area (x ≥ 236) for detail cards.
 - **Overlay labels:** use the “Suggested callouts” lists above; the numbered labels are suggestions, not baked into the images.
 - **Alt text / captions:** copy the suggested caption and alt text per image; they are plain-text ready.
 - **Optimisation (optional):** convert PNGs to WebP/AVIF for production if the website prefers smaller payloads; keep the 1920 × 1200 size for crisp display on HiDPI screens.
