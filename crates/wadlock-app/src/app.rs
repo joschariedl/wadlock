@@ -4,6 +4,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::Arc;
@@ -1029,7 +1030,40 @@ fn resolve_file_check(
 
 struct StateWriteJob {
     paths: AppPaths,
-    state: AppState,
+    state: Arc<AppState>,
+}
+
+/// Copy-on-write application state shared with background jobs and the
+/// background state writer. Taking a snapshot is an O(1) Arc clone; only a
+/// mutation that happens while a snapshot is still in flight clones the state.
+pub struct SharedState(Arc<AppState>);
+
+impl SharedState {
+    fn new(state: AppState) -> Self {
+        Self(Arc::new(state))
+    }
+
+    fn snapshot(&self) -> Arc<AppState> {
+        Arc::clone(&self.0)
+    }
+
+    fn replace(&mut self, state: AppState) {
+        self.0 = Arc::new(state);
+    }
+}
+
+impl Deref for SharedState {
+    type Target = AppState;
+
+    fn deref(&self) -> &AppState {
+        &self.0
+    }
+}
+
+impl DerefMut for SharedState {
+    fn deref_mut(&mut self) -> &mut AppState {
+        Arc::make_mut(&mut self.0)
+    }
 }
 
 /// Serializes and writes `state.json` snapshots on a dedicated thread so the
@@ -1050,9 +1084,13 @@ impl StateWriter {
         let _ = std::thread::Builder::new()
             .name("wadlock-state-writer".into())
             .spawn(move || {
-                while let Ok(mut job) = request_rx.recv() {
-                    let result = state::save_state(&job.paths, &mut job.state)
+                while let Ok(job) = request_rx.recv() {
+                    let StateWriteJob { paths, state } = job;
+                    let result = state::save_state_snapshot(&paths, &state)
                         .map_err(|err| format!("{err:#}"));
+                    // Release the snapshot before signaling completion so the
+                    // UI thread sees a unique Arc immediately after poll.
+                    drop(state);
                     if result_tx.send(result).is_err() {
                         return;
                     }
@@ -1066,10 +1104,10 @@ impl StateWriter {
         }
     }
 
-    fn dispatch(&mut self, paths: &AppPaths, state: &AppState) -> bool {
+    fn dispatch(&mut self, paths: &AppPaths, state: Arc<AppState>) -> bool {
         let job = StateWriteJob {
             paths: paths.clone(),
-            state: state.clone(),
+            state,
         };
         if self.requests.send(job).is_ok() {
             self.in_flight = true;
@@ -1241,7 +1279,7 @@ struct JobCardSnapshot {
 
 pub struct WadlockApp {
     pub paths: AppPaths,
-    pub state: AppState,
+    pub state: SharedState,
     /// Monotonic counter bumped whenever app state is marked dirty or a
     /// background report/INI cache changes; lets views reuse per-frame copies.
     pub(crate) state_revision: u64,
@@ -1419,7 +1457,7 @@ impl WadlockApp {
         let state = loaded.state;
         let mut app = Self {
             paths,
-            state,
+            state: SharedState::new(state),
             state_revision: 0,
             detail_snapshot: None,
             library_snapshot_cache: None,
@@ -1914,7 +1952,10 @@ impl WadlockApp {
         }
         self.state_save_queued = false;
         self.state.updated_at = util::now_unix();
-        if !self.state_writer.dispatch(&self.paths, &self.state) {
+        if !self
+            .state_writer
+            .dispatch(&self.paths, self.state.snapshot())
+        {
             self.toast_error("Couldn't start saving the library: the state writer is unavailable.");
         }
     }
@@ -3521,53 +3562,14 @@ impl WadlockApp {
         }
     }
 
-    /// Install or refresh the desktop entry + icon for a profile.
+    /// Install or refresh the desktop entry + icon for a profile
+    /// synchronously. Used by flows that are already off the main interaction
+    /// path or by background-independent setup actions.
     pub(crate) fn refresh_desktop_entry(&mut self, profile_id: &str) -> anyhow::Result<PathBuf> {
-        let icon = library::ensure_profile_icon(&mut self.state, &self.paths, profile_id)?;
         let exe = std::env::current_exe().map_err(|err| {
             anyhow::anyhow!("Couldn't locate the running WADlock executable: {err}")
         })?;
-        let profile = self
-            .state
-            .profile(profile_id)
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("Profile not found."))?;
-        let old_primary = profile.desktop.desktop_file.clone();
-        let old_folder = profile.desktop.desktop_folder_file.clone();
-        let installed = desktop::install_desktop_shortcuts(&profile, &exe, &icon, &self.paths)?;
-        // The shortcut is named after the profile title, so a rename leaves the
-        // previous shortcut at its old path; clean it up after the new one is in
-        // place.
-        if let Some(old) = old_primary.as_deref()
-            && old != installed.primary.as_path()
-            && let Err(err) = desktop::remove_desktop(&self.paths, profile_id, old)
-        {
-            eprintln!(
-                "WADlock: couldn't remove old shortcut {}: {err:#}",
-                old.display()
-            );
-        }
-        if let Some(old) = old_folder.as_deref()
-            && installed.desktop_folder.as_deref() != Some(old)
-            && let Err(err) = desktop::remove_desktop_folder_shortcut(&self.paths, profile_id, old)
-        {
-            eprintln!(
-                "WADlock: couldn't remove old Desktop shortcut {}: {err:#}",
-                old.display()
-            );
-        }
-        let primary = installed.primary.clone();
-        if let Some(p) = self.state.profile_mut(profile_id) {
-            p.desktop.enabled = true;
-            p.desktop.desktop_file = Some(installed.primary);
-            p.desktop.desktop_folder_file = installed.desktop_folder;
-            if !cfg!(windows) {
-                p.desktop.desktop_folder = false;
-                p.desktop.desktop_folder_file = None;
-            }
-            p.desktop.icon_file = Some(icon);
-        }
-        Ok(primary)
+        library::prepare_desktop_shortcut(&mut self.state, &self.paths, profile_id, &exe)
     }
 
     /// Remove the primary launcher shortcut and, on Windows, the optional
@@ -3584,18 +3586,100 @@ impl WadlockApp {
     }
 
     pub(crate) fn create_or_update_desktop(&mut self, profile_id: &str) {
-        match self.refresh_desktop_entry(profile_id) {
+        if !self.can_start_job(JobLane::Library) {
+            return;
+        }
+        let Some(profile) = self.state.profile(profile_id).cloned() else {
+            return;
+        };
+        let iwad = profile
+            .iwad_id
+            .as_deref()
+            .and_then(|id| self.state.iwad(id))
+            .cloned();
+        let mut worker_state = AppState::default();
+        worker_state.profiles.push(profile);
+        if let Some(iwad) = iwad {
+            worker_state.iwads.push(iwad);
+        }
+        let id = profile_id.to_owned();
+        let paths = self.paths.clone();
+        let ctx = self.ctx.clone();
+        let handle = jobs::spawn_job(
+            &ctx,
+            "Preparing desktop shortcut",
+            false,
+            move |progress, _cancel| {
+                progress.set_stage("Preparing shortcut icon");
+                let result = match std::env::current_exe() {
+                    Ok(exe) => {
+                        library::prepare_desktop_shortcut(&mut worker_state, &paths, &id, &exe)
+                            .map_err(|err| format!("{err:#}"))
+                    }
+                    Err(err) => Err(format!(
+                        "Couldn't locate the running WADlock executable: {err}"
+                    )),
+                };
+                let updated = worker_state.profile(&id).cloned();
+                let apply_id = id.clone();
+                move |app: &mut WadlockApp| app.finish_desktop_shortcut(apply_id, result, updated)
+            },
+        );
+        self.jobs.start(JobLane::Library, handle);
+    }
+
+    fn finish_desktop_shortcut(
+        &mut self,
+        profile_id: String,
+        result: Result<PathBuf, String>,
+        updated: Option<Profile>,
+    ) {
+        if self.state.profile(&profile_id).is_none() {
+            return;
+        }
+        let succeeded = result.is_ok();
+        let mut updated_applied = false;
+        if let Some(updated) = updated
+            && let Some(current) = self.state.profile_mut(&profile_id)
+        {
+            let before_icon = current.icon.clone();
+            let before_banner = current.banner.clone();
+            let before_background = current.background.clone();
+            current.banner = updated.banner;
+            current.icon = updated.icon;
+            current.background = updated.background;
+            current.artwork_auto = updated.artwork_auto;
+            current.background_auto = updated.background_auto;
+            current.banner_choices = updated.banner_choices;
+            current.selected_banner = updated.selected_banner;
+            current.background_choices = updated.background_choices;
+            current.selected_background = updated.selected_background;
+            current.banner_choices_scanned = updated.banner_choices_scanned;
+            current.artwork_version = updated.artwork_version;
+            if succeeded {
+                current.desktop = updated.desktop;
+            }
+            current.touch();
+            updated_applied = true;
+            if before_icon != current.icon
+                || before_banner != current.banner
+                || before_background != current.background
+            {
+                self.images.refresh_profile(&profile_id);
+            }
+        }
+        match result {
             Ok(_) => {
                 self.dirty();
                 self.save_now();
                 let label = self
                     .state
-                    .profile(profile_id)
+                    .profile(&profile_id)
                     .map(|p| p.title.clone())
                     .unwrap_or_default();
                 let folder_ready = self
                     .state
-                    .profile(profile_id)
+                    .profile(&profile_id)
                     .is_some_and(|profile| profile.desktop.desktop_folder_file.is_some());
                 let kind = if cfg!(windows) && folder_ready {
                     "Start Menu and Desktop shortcuts"
@@ -3607,12 +3691,16 @@ impl WadlockApp {
                 self.toast_success(format!("{kind} created for {label}."));
             }
             Err(err) => {
+                if updated_applied {
+                    self.dirty();
+                    self.save_now();
+                }
                 let hint = if cfg!(target_os = "linux") {
                     "\n\nWADlock needs desktop-file-validate (desktop-file-utils) to check the entry before installing it."
                 } else {
                     ""
                 };
-                self.alert("Couldn't create the shortcut", format!("{err:#}{hint}"));
+                self.alert("Couldn't create the shortcut", format!("{err}{hint}"));
             }
         }
     }
@@ -5400,7 +5488,7 @@ impl WadlockApp {
             return;
         }
         let paths = self.paths.clone();
-        let state = self.state.clone();
+        let state = self.state.snapshot();
         let dest_for_job = dest.clone();
         let ctx = self.ctx.clone();
         let handle = jobs::spawn_job(
@@ -5496,7 +5584,7 @@ impl WadlockApp {
     fn finish_import_library(&mut self, result: Result<(AppState, LibraryArchiveSummary), String>) {
         match result {
             Ok((state, summary)) => {
-                self.state = state;
+                self.state.replace(state);
                 self.report_cache = None;
                 self.pending_report = None;
                 self.report_key_cache.clear();
@@ -9615,20 +9703,36 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::with_root(dir.path());
         let mut writer = StateWriter::new(egui::Context::default());
-        let state = AppState::default();
-        assert!(writer.dispatch(&paths, &state));
+        let state = Arc::new(AppState::default());
+        assert!(writer.dispatch(&paths, Arc::clone(&state)));
         assert!(writer.wait_idle().is_none());
         let loaded = state::load_state(&paths).unwrap();
         assert!(!loaded.state.first_run_complete);
 
-        let mut updated = state;
+        let mut updated = (*state).clone();
         updated.first_run_complete = true;
         updated.ui.sidebar_expanded = false;
-        assert!(writer.dispatch(&paths, &updated));
+        assert!(writer.dispatch(&paths, Arc::new(updated)));
         assert!(writer.wait_idle().is_none());
         let loaded = state::load_state(&paths).unwrap();
         assert!(loaded.state.first_run_complete);
         assert!(!loaded.state.ui.sidebar_expanded);
+    }
+
+    #[test]
+    fn shared_state_snapshots_are_copy_on_write() {
+        let mut state = SharedState::new(AppState::default());
+        let snapshot = state.snapshot();
+        assert_eq!(Arc::strong_count(&state.0), 2);
+        // Mutating while a background snapshot is alive clones once and leaves
+        // the snapshot untouched.
+        state.first_run_complete = true;
+        assert!(state.first_run_complete);
+        assert!(!snapshot.first_run_complete);
+        assert_eq!(Arc::strong_count(&state.0), 1);
+        // With no other owner, later mutations edit in place.
+        state.first_run_complete = false;
+        assert_eq!(Arc::strong_count(&state.0), 1);
     }
 
     #[test]

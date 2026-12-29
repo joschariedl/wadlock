@@ -2292,6 +2292,59 @@ pub fn ensure_profile_icon(
         .context("Couldn't create an icon for this profile.")
 }
 
+/// Install or refresh a profile's desktop shortcut(s), generating its icon
+/// artwork first if needed. Runs against `state` and `paths`; callers can run
+/// this on a background worker with a minimal state containing the profile
+/// and its game IWAD, then merge the returned/updated profile on the UI thread.
+pub fn prepare_desktop_shortcut(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    exe: &Path,
+) -> Result<PathBuf> {
+    let icon = ensure_profile_icon(state, paths, profile_id)?;
+    let profile = state
+        .profile(profile_id)
+        .cloned()
+        .context("Profile not found.")?;
+    let old_primary = profile.desktop.desktop_file.clone();
+    let old_folder = profile.desktop.desktop_folder_file.clone();
+    let installed = crate::desktop::install_desktop_shortcuts(&profile, exe, &icon, paths)?;
+    // The shortcut is named after the profile title, so a rename leaves the
+    // previous shortcut at its old path; clean it up after the new one is in
+    // place.
+    if let Some(old) = old_primary.as_deref()
+        && old != installed.primary.as_path()
+        && let Err(err) = crate::desktop::remove_desktop(paths, profile_id, old)
+    {
+        eprintln!(
+            "WADlock: couldn't remove old shortcut {}: {err:#}",
+            old.display()
+        );
+    }
+    if let Some(old) = old_folder.as_deref()
+        && installed.desktop_folder.as_deref() != Some(old)
+        && let Err(err) = crate::desktop::remove_desktop_folder_shortcut(paths, profile_id, old)
+    {
+        eprintln!(
+            "WADlock: couldn't remove old Desktop shortcut {}: {err:#}",
+            old.display()
+        );
+    }
+    let primary = installed.primary.clone();
+    if let Some(p) = state.profile_mut(profile_id) {
+        p.desktop.enabled = true;
+        p.desktop.desktop_file = Some(installed.primary);
+        p.desktop.desktop_folder_file = installed.desktop_folder;
+        if !cfg!(windows) {
+            p.desktop.desktop_folder = false;
+            p.desktop.desktop_folder_file = None;
+        }
+        p.desktop.icon_file = Some(icon);
+    }
+    Ok(primary)
+}
+
 /// All map-containing files currently registered in the shared library.
 pub fn map_library_entries(state: &AppState) -> Vec<ModEntry> {
     let mut entries: Vec<ModEntry> = state

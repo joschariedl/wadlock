@@ -22,6 +22,7 @@ fn scope(global: Option<GameSettings>) -> OptionsScope {
         mod_options: Arc::new(Vec::new()),
         mod_options_loading: false,
         validation_errors: Arc::new(Vec::new()),
+        derived: OptionsDerivedCache::default(),
     }
 }
 
@@ -47,6 +48,7 @@ fn global_scope() -> OptionsScope {
         mod_options: Arc::new(Vec::new()),
         mod_options_loading: false,
         validation_errors: Arc::new(Vec::new()),
+        derived: OptionsDerivedCache::default(),
     }
 }
 
@@ -747,4 +749,52 @@ fn wad_color_detection_handles_catalog_mod_and_custom_values() {
     ));
     assert!(!s.edit.overrides.contains_key("my_mod_wallcolor"));
     assert!(!set_wad_cvar_value(&mut s, &cvar, "ff ff ff", false, ""));
+}
+
+#[test]
+fn derived_option_row_caches_reuse_and_follow_filters() {
+    let mut s = scope(None);
+    let cat = catalog::catalog();
+    let category = &cat.categories[0].id;
+    let all = s.cached_catalog_rows(category, false).unwrap();
+    let all_again = s.cached_catalog_rows(category, false).unwrap();
+    assert!(Arc::ptr_eq(&all, &all_again));
+    assert_eq!(all.changed_count, 0);
+    assert_eq!(all.total, cat.options_in_category(category).len());
+    let filtered = s.cached_catalog_rows(category, true).unwrap();
+    assert!(!Arc::ptr_eq(&all, &filtered));
+    assert!(filtered.groups.is_empty());
+    assert!(Arc::ptr_eq(
+        &filtered,
+        &s.cached_catalog_rows(category, true).unwrap()
+    ));
+
+    let fov = cat.option("fov").unwrap();
+    let fov_cat = fov.cat.clone();
+    s.edit.overrides.insert("fov".into(), "105".into());
+    let all = build_catalog_rows(&s, &fov_cat, false).unwrap();
+    let only = build_catalog_rows(&s, &fov_cat, true).unwrap();
+    assert!(all.changed_count >= 1);
+    assert!(
+        only.groups
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .any(|&idx| { cat.options[idx].cvar == "fov" })
+    );
+    assert!(
+        only.groups
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .all(|&idx| { option_modified(&s, &cat.options[idx].cvar, Some(&cat.options[idx])) })
+    );
+
+    let categories = s.cached_category_entries();
+    assert!(Arc::ptr_eq(&categories, &s.cached_category_entries()));
+    assert_eq!(s.cached_total_changed_count(), 1);
+    assert_eq!(s.cached_total_changed_count(), 1);
+    let mods = s.cached_mod_rows(false);
+    assert!(Arc::ptr_eq(&mods, &s.cached_mod_rows(false)));
+    let wad = s.cached_wad_rows(false);
+    assert!(Arc::ptr_eq(&wad, &s.cached_wad_rows(false)));
+    assert!(!Arc::ptr_eq(&wad, &s.cached_wad_rows(true)));
 }

@@ -73,6 +73,117 @@ pub(crate) struct OptionsScope {
     /// Validation errors for the effective layered settings, computed once
     /// per scope build instead of cloning/overlaying settings every frame.
     validation_errors: Arc<Vec<String>>,
+    /// Per-scope filtered/grouped row caches. Rebuilt only when this scope is
+    /// rebuilt or a view filter changes; edits consume the scope on commit.
+    derived: OptionsDerivedCache,
+}
+
+#[derive(Default)]
+struct OptionsDerivedCache {
+    categories: Option<Arc<Vec<CategoryEntry>>>,
+    total_changed: Option<usize>,
+    catalog_rows: Option<Arc<CatalogRowsCache>>,
+    mod_rows: Option<Arc<ModRowsCache>>,
+    wad_rows: Option<Arc<WadRowsCache>>,
+}
+
+struct CatalogRowsCache {
+    category: String,
+    modified_only: bool,
+    changed_count: usize,
+    total: usize,
+    groups: Vec<(String, Vec<usize>)>,
+}
+
+#[derive(Clone, Copy)]
+enum ModRowIndex {
+    Option(usize),
+    Action(usize),
+}
+
+struct ModSourceRows {
+    source_index: usize,
+    groups: Vec<(String, Vec<ModRowIndex>)>,
+}
+
+struct ModRowsCache {
+    modified_only: bool,
+    options_ptr: usize,
+    total: usize,
+    total_actions: usize,
+    changed_count: usize,
+    sources: Vec<ModSourceRows>,
+    any_visible: bool,
+}
+
+struct WadRowsCache {
+    modified_only: bool,
+    wad_ptr: usize,
+    dynamic_changed: usize,
+    custom_changed: usize,
+    filtered: Vec<WadCvar>,
+}
+
+impl OptionsScope {
+    fn cached_category_entries(&mut self) -> Arc<Vec<CategoryEntry>> {
+        if let Some(entries) = &self.derived.categories {
+            return Arc::clone(entries);
+        }
+        let entries = Arc::new(category_entries(self));
+        self.derived.categories = Some(Arc::clone(&entries));
+        entries
+    }
+
+    fn cached_total_changed_count(&mut self) -> usize {
+        if let Some(changed) = self.derived.total_changed {
+            return changed;
+        }
+        let changed = total_changed_count(self);
+        self.derived.total_changed = Some(changed);
+        changed
+    }
+
+    fn cached_catalog_rows(
+        &mut self,
+        category_id: &str,
+        modified_only: bool,
+    ) -> Option<Arc<CatalogRowsCache>> {
+        if let Some(cached) = &self.derived.catalog_rows
+            && cached.category == category_id
+            && cached.modified_only == modified_only
+        {
+            return Some(Arc::clone(cached));
+        }
+        let rows = Arc::new(build_catalog_rows(self, category_id, modified_only)?);
+        self.derived.catalog_rows = Some(Arc::clone(&rows));
+        Some(rows)
+    }
+
+    fn cached_mod_rows(&mut self, modified_only: bool) -> Arc<ModRowsCache> {
+        let options_ptr = Arc::as_ptr(&self.mod_options) as usize;
+        if let Some(cached) = &self.derived.mod_rows
+            && cached.modified_only == modified_only
+            && cached.options_ptr == options_ptr
+        {
+            return Arc::clone(cached);
+        }
+        let rows = Arc::new(build_mod_rows(self, modified_only, options_ptr));
+        self.derived.mod_rows = Some(Arc::clone(&rows));
+        rows
+    }
+
+    fn cached_wad_rows(&mut self, modified_only: bool) -> Arc<WadRowsCache> {
+        let wad_ptr = Arc::as_ptr(&self.wad_cvars) as usize;
+        if let Some(cached) = &self.derived.wad_rows
+            && cached.modified_only == modified_only
+            && cached.wad_ptr == wad_ptr
+        {
+            return Arc::clone(cached);
+        }
+        let rows = Arc::new(build_wad_rows(self, modified_only, wad_ptr));
+        self.derived.wad_rows = Some(Arc::clone(&rows));
+        rows
+    }
 }
 
 impl WadlockApp {
@@ -168,6 +279,8 @@ impl WadlockApp {
         let scope_key = self.ui.options.scope_profile.clone();
         let mut scope = self.cached_options_scope(scope_key.clone());
         let mut local_ui = std::mem::take(&mut self.ui.options);
+        let categories = scope.cached_category_entries();
+        let total_changed = scope.cached_total_changed_count();
 
         // Search + filter row.
         Frame::new()
@@ -178,7 +291,7 @@ impl WadlockApp {
                 bottom: 10,
             })
             .show(ui, |ui| {
-                explorer_controls(ui, &mut local_ui, &scope, false);
+                explorer_controls(ui, &mut local_ui, &scope, false, total_changed);
             });
 
         let category_id = local_ui.category.clone();
@@ -207,7 +320,7 @@ impl WadlockApp {
                                         bottom: 22,
                                     })
                                     .show(ui, |ui| {
-                                        category_rail(ui, &scope, &mut local_ui.category);
+                                        category_rail(ui, &categories, &mut local_ui.category);
                                     });
                             },
                         );
@@ -259,7 +372,7 @@ impl WadlockApp {
                     bottom: 8,
                 })
                 .show(ui, |ui| {
-                    category_chips(ui, &scope, &mut local_ui.category);
+                    category_chips(ui, &categories, &mut local_ui.category);
                 });
             let body_h = ui.available_height().max(200.0);
             let mut narrow_changed = false;
@@ -311,10 +424,12 @@ impl WadlockApp {
         let mut scope = self.cached_options_scope(scope_key.clone());
         let mut local_ui = std::mem::take(&mut self.ui.options);
         let old_category = local_ui.category.clone();
+        let categories = scope.cached_category_entries();
+        let total_changed = scope.cached_total_changed_count();
 
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let changed = total_changed_count(&scope);
+            let changed = total_changed;
             let changed_label = RichText::new(format!("{changed} changed"))
                 .font(theme::semibold(12.5))
                 .color(if changed > 0 { HIGHLIGHT } else { TEXT_FAINT });
@@ -367,9 +482,9 @@ impl WadlockApp {
                 });
             }
             ui.add_space(10.0);
-            explorer_controls(ui, &mut local_ui, &scope, true);
+            explorer_controls(ui, &mut local_ui, &scope, true, total_changed);
             ui.add_space(4.0);
-            category_chips(ui, &scope, &mut local_ui.category);
+            category_chips(ui, &categories, &mut local_ui.category);
         });
         ui.add_space(14.0);
 
@@ -522,6 +637,7 @@ impl WadlockApp {
             mod_options,
             mod_options_loading,
             validation_errors,
+            derived: OptionsDerivedCache::default(),
         }
     }
 
@@ -551,6 +667,7 @@ impl WadlockApp {
             mod_options: Arc::new(Vec::new()),
             mod_options_loading: false,
             validation_errors,
+            derived: OptionsDerivedCache::default(),
         }
     }
 
@@ -693,13 +810,13 @@ fn explorer_controls(
     opt_ui: &mut OptionsUiState,
     scope: &OptionsScope,
     compact: bool,
+    changed: usize,
 ) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         ui.spacing_mut().item_spacing.y = 8.0;
         search_field(ui, &mut opt_ui.search, if compact { 250.0 } else { 320.0 });
         let mut filter_label = "Changed only".to_string();
-        let changed = total_changed_count(scope);
         if opt_ui.modified_only {
             filter_label = format!("Changed only ({changed})");
         }
@@ -856,16 +973,16 @@ fn category_entries(scope: &OptionsScope) -> Vec<CategoryEntry> {
     out
 }
 
-fn category_rail(ui: &mut Ui, scope: &OptionsScope, selected: &mut String) {
+fn category_rail(ui: &mut Ui, entries: &[CategoryEntry], selected: &mut String) {
     ui.label(
         RichText::new("CATEGORIES")
             .font(theme::semibold(10.5))
             .color(TEXT_FAINT),
     );
     ui.add_space(6.0);
-    for entry in category_entries(scope) {
+    for entry in entries {
         let is_selected = selected.as_str() == entry.id;
-        if category_rail_item(ui, &entry, is_selected)
+        if category_rail_item(ui, entry, is_selected)
             .on_hover_text(format!(
                 "{}  ·  {} total  ·  {} changed",
                 entry.name, entry.total, entry.changed
@@ -873,7 +990,7 @@ fn category_rail(ui: &mut Ui, scope: &OptionsScope, selected: &mut String) {
             .clicked()
             && !is_selected
         {
-            *selected = entry.id;
+            *selected = entry.id.clone();
         }
         ui.add_space(2.0);
     }
@@ -945,10 +1062,10 @@ fn category_rail_item(ui: &mut Ui, entry: &CategoryEntry, selected: bool) -> egu
     response
 }
 
-fn category_chips(ui: &mut Ui, scope: &OptionsScope, selected: &mut String) {
+fn category_chips(ui: &mut Ui, entries: &[CategoryEntry], selected: &mut String) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-        for entry in category_entries(scope) {
+        for entry in entries {
             let is_selected = selected.as_str() == entry.id;
             let mut label = entry.name.clone();
             if entry.changed > 0 {
@@ -962,7 +1079,7 @@ fn category_chips(ui: &mut Ui, scope: &OptionsScope, selected: &mut String) {
                 .clicked()
                 && !is_selected
             {
-                *selected = entry.id;
+                *selected = entry.id.clone();
             }
         }
     });
@@ -1082,21 +1199,11 @@ fn options_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUi
     let Some(category) = cat.category(&opt_ui.category) else {
         return false;
     };
-    let indices = cat.options_in_category(&category.id);
-    let modified_flags: Vec<bool> = indices
-        .iter()
-        .map(|&idx| {
-            let def = &cat.options[idx];
-            option_modified(scope, &def.cvar, Some(def))
-        })
-        .collect();
-    let changed_count = modified_flags.iter().filter(|m| **m).count();
-    let filtered: Vec<usize> = indices
-        .iter()
-        .zip(modified_flags.iter())
-        .filter(|(_, modified)| !opt_ui.modified_only || **modified)
-        .map(|(&idx, _)| idx)
-        .collect();
+    let Some(rows) = scope.cached_catalog_rows(&category.id, opt_ui.modified_only) else {
+        return false;
+    };
+    let changed_count = rows.changed_count;
+    let total = rows.total;
 
     content_breadcrumb(ui, scope, opt_ui);
     card_frame().show(ui, |ui| {
@@ -1109,17 +1216,13 @@ fn options_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUi
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
-                    RichText::new(format!(
-                        "{} changed  ·  {} options",
-                        changed_count,
-                        indices.len()
-                    ))
-                    .font(theme::medium(12.5))
-                    .color(if changed_count > 0 {
-                        HIGHLIGHT
-                    } else {
-                        TEXT_FAINT
-                    }),
+                    RichText::new(format!("{} changed  ·  {} options", changed_count, total))
+                        .font(theme::medium(12.5))
+                        .color(if changed_count > 0 {
+                            HIGHLIGHT
+                        } else {
+                            TEXT_FAINT
+                        }),
                 );
             });
         });
@@ -1135,11 +1238,18 @@ fn options_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUi
     });
     ui.add_space(14.0);
 
-    if filtered.is_empty() {
+    if rows.groups.is_empty() {
         empty_changed_card(ui, opt_ui, "category");
         return false;
     }
-    changed |= render_option_list(ui, scope, &filtered, &mut opt_ui.option_row_heights);
+    changed |= render_catalog_groups(
+        ui,
+        scope,
+        rows.groups
+            .iter()
+            .map(|(group, members)| (group.as_str(), members.as_slice())),
+        &mut opt_ui.option_row_heights,
+    );
     if changed {
         opt_ui.option_row_heights.clear();
     }
@@ -1478,25 +1588,49 @@ fn virtual_row(
     changed
 }
 
-fn render_option_list(
+fn build_catalog_rows(
+    scope: &OptionsScope,
+    category_id: &str,
+    modified_only: bool,
+) -> Option<CatalogRowsCache> {
+    let cat = catalog::catalog();
+    let category = cat.category(category_id)?;
+    let indices = cat.options_in_category(&category.id);
+    let mut changed_count = 0usize;
+    let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+    for &idx in indices {
+        let def = &cat.options[idx];
+        let modified = option_modified(scope, &def.cvar, Some(def));
+        if modified {
+            changed_count += 1;
+        }
+        if modified_only && !modified {
+            continue;
+        }
+        match groups.last_mut() {
+            Some((group, members)) if group == &def.group => members.push(idx),
+            _ => groups.push((def.group.clone(), vec![idx])),
+        }
+    }
+    Some(CatalogRowsCache {
+        category: category.id.clone(),
+        modified_only,
+        changed_count,
+        total: indices.len(),
+        groups,
+    })
+}
+
+fn render_catalog_groups<'a>(
     ui: &mut Ui,
     scope: &mut OptionsScope,
-    indices: &[usize],
+    groups: impl IntoIterator<Item = (&'a str, &'a [usize])>,
     heights: &mut std::collections::HashMap<(String, u32), f32>,
 ) -> bool {
     let cat = catalog::catalog();
     let mut changed = false;
-    // Consecutive options sharing a menu group stay in one card.
-    let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
-    for &idx in indices {
-        let group = cat.options[idx].group.as_str();
-        match groups.last_mut() {
-            Some((name, members)) if *name == group => members.push(idx),
-            _ => groups.push((group, vec![idx])),
-        }
-    }
     let clip = ui.clip_rect();
-    for (n, (group, members)) in groups.iter().enumerate() {
+    for (n, (group, members)) in groups.into_iter().enumerate() {
         if !group.is_empty() {
             if n > 0 {
                 ui.add_space(4.0);
@@ -1526,6 +1660,32 @@ fn render_option_list(
         ui.add_space(12.0);
     }
     changed
+}
+
+fn render_option_list(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    indices: &[usize],
+    heights: &mut std::collections::HashMap<(String, u32), f32>,
+) -> bool {
+    let cat = catalog::catalog();
+    // Consecutive options sharing a menu group stay in one card.
+    let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+    for &idx in indices {
+        let group = cat.options[idx].group.as_str();
+        match groups.last_mut() {
+            Some((name, members)) if *name == group => members.push(idx),
+            _ => groups.push((group, vec![idx])),
+        }
+    }
+    render_catalog_groups(
+        ui,
+        scope,
+        groups
+            .iter()
+            .map(|(group, members)| (*group, members.as_slice())),
+        heights,
+    )
 }
 
 fn option_row(ui: &mut Ui, scope: &mut OptionsScope, def: &OptionDef) -> bool {
@@ -2339,12 +2499,65 @@ fn reset_mod_option(scope: &mut OptionsScope, def: &ModOptionDef) -> bool {
     changed
 }
 
-fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiState) -> bool {
-    let mut changed = false;
-    content_breadcrumb(ui, scope, opt_ui);
+fn build_mod_rows(scope: &OptionsScope, modified_only: bool, options_ptr: usize) -> ModRowsCache {
     let total = mods_total_count(scope);
     let total_actions = mods_action_count(scope);
     let changed_count = mods_changed_count(scope);
+    let mut any_visible = false;
+    let mut sources = Vec::new();
+    fn push_row(groups: &mut Vec<(String, Vec<ModRowIndex>)>, group: &str, row: ModRowIndex) {
+        if let Some((_, rows)) = groups.iter_mut().find(|(name, _)| name == group) {
+            rows.push(row);
+        } else {
+            groups.push((group.to_string(), vec![row]));
+        }
+    }
+    for (source_index, source) in scope.mod_options.iter().enumerate() {
+        let mut groups: Vec<(String, Vec<ModRowIndex>)> = Vec::new();
+        let mut source_visible = false;
+        for (index, def) in source.options.iter().enumerate() {
+            if modified_only && !mod_option_modified(scope, def) {
+                continue;
+            }
+            source_visible = true;
+            push_row(&mut groups, &def.group, ModRowIndex::Option(index));
+        }
+        for (index, action) in source.actions.iter().enumerate() {
+            if modified_only && !mod_action_modified(scope, action) {
+                continue;
+            }
+            source_visible = true;
+            push_row(&mut groups, &action.group, ModRowIndex::Action(index));
+        }
+        if !source_visible {
+            continue;
+        }
+        any_visible = true;
+        sources.push(ModSourceRows {
+            source_index,
+            groups,
+        });
+    }
+    ModRowsCache {
+        modified_only,
+        options_ptr,
+        total,
+        total_actions,
+        changed_count,
+        sources,
+        any_visible,
+    }
+}
+
+fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiState) -> bool {
+    let mut changed = false;
+    content_breadcrumb(ui, scope, opt_ui);
+    let loading = scope.mod_options_loading;
+    let rows_cache = (!loading).then(|| scope.cached_mod_rows(opt_ui.modified_only));
+    let (total, total_actions, changed_count) = match &rows_cache {
+        Some(cache) => (cache.total, cache.total_actions, cache.changed_count),
+        None => (0, 0, 0),
+    };
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -2354,7 +2567,7 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
                     .color(TEXT),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let summary = if scope.mod_options_loading {
+                let summary = if loading {
                     "Scanning enabled mods…".to_string()
                 } else if total_actions > 0 {
                     format!(
@@ -2385,7 +2598,7 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
     });
     ui.add_space(14.0);
 
-    if scope.mod_options_loading {
+    if loading {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -2421,6 +2634,9 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
         return false;
     }
 
+    let Some(cache) = rows_cache else {
+        return false;
+    };
     if scope.mod_options.is_empty() || (total == 0 && total_actions == 0) {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -2444,39 +2660,9 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
         return false;
     }
 
-    enum ModRowRef<'a> {
-        Option(&'a ModOptionDef),
-        Action(&'a ModActionDef),
-    }
-    fn push_row<'a>(
-        groups: &mut Vec<(&'a str, Vec<ModRowRef<'a>>)>,
-        group: &'a str,
-        row: ModRowRef<'a>,
-    ) {
-        if let Some((_, rows)) = groups.iter_mut().find(|(name, _)| *name == group) {
-            rows.push(row);
-        } else {
-            groups.push((group, vec![row]));
-        }
-    }
-
     let sources = scope.mod_options.clone();
-    let mut any_visible = false;
-    for source in sources.iter() {
-        let visible: Vec<&ModOptionDef> = source
-            .options
-            .iter()
-            .filter(|def| !opt_ui.modified_only || mod_option_modified(scope, def))
-            .collect();
-        let visible_actions: Vec<&ModActionDef> = source
-            .actions
-            .iter()
-            .filter(|action| !opt_ui.modified_only || mod_action_modified(scope, action))
-            .collect();
-        if visible.is_empty() && visible_actions.is_empty() {
-            continue;
-        }
-        any_visible = true;
+    for source_rows in &cache.sources {
+        let source = &sources[source_rows.source_index];
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.label(
@@ -2501,18 +2687,7 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
         });
         ui.add_space(6.0);
 
-        let mut groups: Vec<(&str, Vec<ModRowRef>)> = Vec::new();
-        for def in visible {
-            push_row(&mut groups, def.group.as_str(), ModRowRef::Option(def));
-        }
-        for action in visible_actions {
-            push_row(
-                &mut groups,
-                action.group.as_str(),
-                ModRowRef::Action(action),
-            );
-        }
-        for (group, rows) in groups {
+        for (group, rows) in &source_rows.groups {
             ui.label(
                 RichText::new(group.to_uppercase())
                     .font(theme::semibold(11.5))
@@ -2528,31 +2703,41 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
                     if index > 0 {
                         row_divider(ui);
                     }
-                    let key = match row {
-                        ModRowRef::Option(def) => (
-                            format!(
-                                "mod-option:{}:{}:{}:{}:{:?}",
-                                source.mod_path.display(),
-                                def.group,
-                                def.cvar,
-                                def.label,
-                                def.flag_bit
-                            ),
-                            width_bucket,
-                        ),
-                        ModRowRef::Action(action) => (
-                            format!(
-                                "mod-action:{}:{}:{}",
-                                source.mod_path.display(),
-                                action.group,
-                                action.command
-                            ),
-                            width_bucket,
-                        ),
+                    let key = match *row {
+                        ModRowIndex::Option(option_index) => {
+                            let def = &source.options[option_index];
+                            (
+                                format!(
+                                    "mod-option:{}:{}:{}:{}:{:?}",
+                                    source.mod_path.display(),
+                                    def.group,
+                                    def.cvar,
+                                    def.label,
+                                    def.flag_bit
+                                ),
+                                width_bucket,
+                            )
+                        }
+                        ModRowIndex::Action(action_index) => {
+                            let action = &source.actions[action_index];
+                            (
+                                format!(
+                                    "mod-action:{}:{}:{}",
+                                    source.mod_path.display(),
+                                    action.group,
+                                    action.command
+                                ),
+                                width_bucket,
+                            )
+                        }
                     };
-                    changed |= virtual_row(ui, heights, key, clip, |ui| match row {
-                        ModRowRef::Option(def) => mod_option_row(ui, scope, def),
-                        ModRowRef::Action(action) => mod_action_row(ui, scope, action),
+                    changed |= virtual_row(ui, heights, key, clip, |ui| match *row {
+                        ModRowIndex::Option(option_index) => {
+                            mod_option_row(ui, scope, &source.options[option_index])
+                        }
+                        ModRowIndex::Action(action_index) => {
+                            mod_action_row(ui, scope, &source.actions[action_index])
+                        }
                     });
                 }
             });
@@ -2560,7 +2745,7 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
         }
     }
 
-    if !any_visible && opt_ui.modified_only {
+    if !cache.any_visible && opt_ui.modified_only {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.vertical_centered(|ui| {
@@ -3234,9 +3419,7 @@ fn wad_changed_count(scope: &OptionsScope) -> usize {
     dynamic_changed + extra_custom
 }
 
-fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiState) -> bool {
-    let mut changed = false;
-    content_breadcrumb(ui, scope, opt_ui);
+fn build_wad_rows(scope: &OptionsScope, modified_only: bool, wad_ptr: usize) -> WadRowsCache {
     let cat = catalog::catalog();
     let dynamic_keys: HashSet<&str> = scope.wad_cvars.iter().map(|w| w.cvar.as_str()).collect();
     let dynamic_changed = scope
@@ -3250,6 +3433,27 @@ fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiStat
         .keys()
         .filter(|key| !cat.has_cvar(key) && !dynamic_keys.contains(key.as_str()))
         .count();
+    let filtered = scope
+        .wad_cvars
+        .iter()
+        .filter(|w| !modified_only || wad_option_modified(scope, w))
+        .cloned()
+        .collect();
+    WadRowsCache {
+        modified_only,
+        wad_ptr,
+        dynamic_changed,
+        custom_changed,
+        filtered,
+    }
+}
+
+fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiState) -> bool {
+    let mut changed = false;
+    content_breadcrumb(ui, scope, opt_ui);
+    let rows = scope.cached_wad_rows(opt_ui.modified_only);
+    let dynamic_changed = rows.dynamic_changed;
+    let custom_changed = rows.custom_changed;
 
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -3324,14 +3528,9 @@ fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiStat
     });
     ui.add_space(14.0);
 
-    let filtered_wad: Vec<WadCvar> = scope
-        .wad_cvars
-        .iter()
-        .filter(|w| !opt_ui.modified_only || wad_option_modified(scope, w))
-        .cloned()
-        .collect();
-    if !filtered_wad.is_empty() {
-        changed |= render_wad_option_list(ui, scope, &filtered_wad, &mut opt_ui.option_row_heights);
+    if !rows.filtered.is_empty() {
+        changed |=
+            render_wad_option_list(ui, scope, &rows.filtered, &mut opt_ui.option_row_heights);
     } else if scope.wad_cvars.is_empty() {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());

@@ -18,7 +18,10 @@ use sha2::{Digest, Sha256};
 
 use crate::model::{BannerChoice, ModKind};
 use crate::paths::AppPaths;
-use crate::util::{atomic_write, ensure_dir, log_timing, parallel_map};
+use crate::util::{
+    FileStamp, atomic_write, atomic_write_json, ensure_dir, file_stamp, log_timing, parallel_map,
+    sha256_bytes,
+};
 use crate::wad::{
     decode_picture, list_wad_lump_names, read_lump_limited, read_pk7_entries_matching,
     read_pk7_entry_matching, read_pk7_palette, read_wad_palette, read_zip_entries_matching,
@@ -41,6 +44,9 @@ const MAX_BANNER_CHOICES: usize = 24;
 const MAX_CHOICES_PER_SOURCE: usize = 12;
 const MAX_MOD_BANNER_CHOICES: usize = 18;
 const MAX_ART_ENTRY_BYTES: usize = 32 * 1024 * 1024;
+/// Bump when extracted candidate metadata or cache file layout changes.
+const ARTWORK_CANDIDATES_CACHE_VERSION: u32 = 1;
+const MAX_CACHED_CANDIDATES_MANIFEST: u64 = 4 * 1024 * 1024;
 
 // UZDoom brand palette for generated artwork (matches the app accent).
 const ACCENT: Rgba<u8> = Rgba([46, 237, 252, 255]);
@@ -145,7 +151,7 @@ pub struct ProfileArtwork {
     pub selected_background: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum BannerCategory {
     Title,
     Logo,
@@ -375,7 +381,185 @@ fn candidate_from_bytes(
     })
 }
 
-fn candidates_from_source(source: &ArtSource, palette_path: &Path) -> Vec<CandidateImage> {
+#[derive(Debug, Serialize, Deserialize)]
+struct CachedCandidateEntry {
+    id: String,
+    label: String,
+    asset: String,
+    category: BannerCategory,
+    image_file: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CachedCandidatesManifest {
+    version: u32,
+    path: PathBuf,
+    len: u64,
+    modified: Option<u64>,
+    changed: Option<u64>,
+    palette_path: PathBuf,
+    palette_len: Option<u64>,
+    palette_modified: Option<u64>,
+    palette_changed: Option<u64>,
+    candidates: Vec<CachedCandidateEntry>,
+}
+
+fn art_candidates_cache_dir(cache_dir: &Path, path: &Path, palette_path: &Path) -> PathBuf {
+    let key = format!(
+        "{}\n{}\nv{ARTWORK_CANDIDATES_CACHE_VERSION}",
+        path.display(),
+        palette_path.display()
+    );
+    cache_dir
+        .join("artwork-candidates")
+        .join(sha256_bytes(key.as_bytes()))
+}
+
+fn load_cached_candidates(
+    cache_dir: &Path,
+    source: &ArtSource,
+    palette_path: &Path,
+    source_stamp: FileStamp,
+    palette_stamp: Option<FileStamp>,
+) -> Option<Vec<CandidateImage>> {
+    let dir = art_candidates_cache_dir(cache_dir, &source.path, palette_path);
+    let manifest_path = dir.join("manifest.json");
+    let meta = fs::metadata(&manifest_path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_CACHED_CANDIDATES_MANIFEST {
+        return None;
+    }
+    let bytes = fs::read(&manifest_path).ok()?;
+    let cached: CachedCandidatesManifest = serde_json::from_slice(&bytes).ok()?;
+    let palette_matches = match palette_stamp {
+        Some(stamp) => {
+            cached.palette_len == Some(stamp.len)
+                && cached.palette_modified == stamp.modified
+                && cached.palette_changed == stamp.changed
+        }
+        None => {
+            cached.palette_len.is_none()
+                && cached.palette_modified.is_none()
+                && cached.palette_changed.is_none()
+        }
+    };
+    if cached.version != ARTWORK_CANDIDATES_CACHE_VERSION
+        || cached.path != source.path
+        || cached.len != source_stamp.len
+        || cached.modified != source_stamp.modified
+        || cached.changed != source_stamp.changed
+        || cached.palette_path != palette_path
+        || !palette_matches
+    {
+        return None;
+    }
+    let mut candidates = Vec::with_capacity(cached.candidates.len());
+    for entry in cached.candidates {
+        let image_bytes = fs::read(dir.join(&entry.image_file)).ok()?;
+        let image = image::load_from_memory(&image_bytes).ok()?.to_rgba8();
+        candidates.push(CandidateImage {
+            id: entry.id,
+            label: entry.label,
+            asset: entry.asset,
+            source: source.name.clone(),
+            category: entry.category,
+            image,
+        });
+    }
+    Some(candidates)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn store_cached_candidates(
+    cache_dir: &Path,
+    path: &Path,
+    palette_path: &Path,
+    source_stamp: FileStamp,
+    palette_stamp: Option<FileStamp>,
+    candidates: &[CandidateImage],
+) {
+    let dir = art_candidates_cache_dir(cache_dir, path, palette_path);
+    if ensure_dir(&dir).is_err() {
+        return;
+    }
+    let mut entries = Vec::with_capacity(candidates.len());
+    for (index, candidate) in candidates.iter().enumerate() {
+        let image_file = format!("{index}.png");
+        if write_png(&dir.join(&image_file), &candidate.image).is_err() {
+            return;
+        }
+        entries.push(CachedCandidateEntry {
+            id: candidate.id.clone(),
+            label: candidate.label.clone(),
+            asset: candidate.asset.clone(),
+            category: candidate.category,
+            image_file,
+        });
+    }
+    let cached = CachedCandidatesManifest {
+        version: ARTWORK_CANDIDATES_CACHE_VERSION,
+        path: path.to_path_buf(),
+        len: source_stamp.len,
+        modified: source_stamp.modified,
+        changed: source_stamp.changed,
+        palette_path: palette_path.to_path_buf(),
+        palette_len: palette_stamp.map(|stamp| stamp.len),
+        palette_modified: palette_stamp.and_then(|stamp| stamp.modified),
+        palette_changed: palette_stamp.and_then(|stamp| stamp.changed),
+        candidates: entries,
+    };
+    if atomic_write_json(&dir.join("manifest.json"), &cached).is_ok()
+        && let Ok(existing) = fs::read_dir(&dir)
+    {
+        let kept: HashSet<&str> = cached
+            .candidates
+            .iter()
+            .map(|entry| entry.image_file.as_str())
+            .collect();
+        for entry in existing.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) == Some("png")
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| !kept.contains(name))
+            {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+fn candidates_from_source(
+    paths: &AppPaths,
+    source: &ArtSource,
+    palette_path: &Path,
+) -> Vec<CandidateImage> {
+    let Some(source_stamp) = file_stamp(&source.path) else {
+        return extract_candidates_from_source(source, palette_path);
+    };
+    let palette_stamp = file_stamp(palette_path);
+    if let Some(cached) = load_cached_candidates(
+        &paths.cache_dir,
+        source,
+        palette_path,
+        source_stamp,
+        palette_stamp,
+    ) {
+        return cached;
+    }
+    let candidates = extract_candidates_from_source(source, palette_path);
+    store_cached_candidates(
+        &paths.cache_dir,
+        &source.path,
+        palette_path,
+        source_stamp,
+        palette_stamp,
+        &candidates,
+    );
+    candidates
+}
+
+fn extract_candidates_from_source(source: &ArtSource, palette_path: &Path) -> Vec<CandidateImage> {
     let kind = crate::wad::source_kind(&source.path);
     let palette = palette_for(palette_path);
     let mut candidates = Vec::new();
@@ -586,7 +770,7 @@ fn auto_art_for_profile_inner(
     let mods_rev: Vec<&ArtSource> = mods.iter().rev().collect();
     let extracted_mods = parallel_map(&mods_rev, |source| {
         let palette_path = iwad.map(|w| w.path.as_path()).unwrap_or(&source.path);
-        candidates_from_source(source, palette_path)
+        candidates_from_source(paths, source, palette_path)
     });
     for candidates in extracted_mods {
         for candidate in candidates {
@@ -603,7 +787,7 @@ fn auto_art_for_profile_inner(
     }
     let mut iwad_candidates: Vec<CandidateImage> = Vec::new();
     if let Some(iwad) = iwad {
-        for candidate in candidates_from_source(iwad, &iwad.path) {
+        for candidate in candidates_from_source(paths, iwad, &iwad.path) {
             if mod_candidates.len() + iwad_candidates.len() >= MAX_BANNER_CHOICES {
                 break;
             }
@@ -1957,6 +2141,66 @@ mod tests {
         assert_eq!(art.choices[0].label, "Logo");
         assert_eq!(art.choices[0].source, "Project Brutality");
         assert_eq!(art.banner, art.choices[0].path);
+    }
+
+    #[test]
+    fn candidate_cache_reuses_matching_stamp_and_invalidates_changed_archive() {
+        use std::io::Write;
+
+        fn write_art_zip(path: &Path, color: [u8; 4], width: u32, height: u32) {
+            let image = RgbaImage::from_pixel(width, height, Rgba(color));
+            let mut png = Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(image)
+                .write_to(&mut png, ImageFormat::Png)
+                .unwrap();
+            let file = std::fs::File::create(path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            writer.start_file("Graphics/TITLEPIC.png", options).unwrap();
+            writer.write_all(png.get_ref()).unwrap();
+            writer.finish().unwrap();
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(&dir.path().join("data"));
+        paths.ensure().unwrap();
+        let archive = dir.path().join("cached-art.pk3");
+        write_art_zip(&archive, [180, 40, 40, 255], 32, 20);
+        let source = ArtSource {
+            name: "Cached Art Mod".into(),
+            path: archive.clone(),
+        };
+
+        let first = candidates_from_source(&paths, &source, &archive);
+        assert_eq!(first.len(), 1);
+        let original_id = first[0].id.clone();
+        let cache_dir = art_candidates_cache_dir(&paths.cache_dir, &archive, &archive);
+        let manifest_path = cache_dir.join("manifest.json");
+        assert!(manifest_path.is_file());
+        assert!(cache_dir.join("0.png").is_file());
+
+        // Prove the second call loads the cache by changing the stored id.
+        let mut manifest: CachedCandidatesManifest =
+            serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        manifest.candidates[0].id = "cached-id".into();
+        fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let cached = candidates_from_source(&paths, &source, &archive);
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].id, "cached-id");
+        assert_eq!(cached[0].source, "Cached Art Mod");
+        assert_eq!(cached[0].image.dimensions(), (32, 20));
+
+        // Replacing the archive changes its stamp and re-extracts new art.
+        write_art_zip(&archive, [40, 180, 80, 255], 48, 30);
+        let refreshed = candidates_from_source(&paths, &source, &archive);
+        assert_eq!(refreshed.len(), 1);
+        assert_ne!(refreshed[0].id, "cached-id");
+        assert_ne!(refreshed[0].id, original_id);
+        assert_eq!(refreshed[0].image.dimensions(), (48, 30));
+        let manifest: CachedCandidatesManifest =
+            serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        assert_eq!(manifest.candidates[0].id, refreshed[0].id);
     }
 
     #[test]

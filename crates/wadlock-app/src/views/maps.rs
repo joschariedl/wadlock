@@ -77,6 +77,10 @@ pub(crate) struct MapLibraryRowHeights {
     /// Same measured-advance cache for playlist cards, keyed by playlist id
     /// and layout width.
     pub playlist_heights: Mutex<HashMap<(String, u32), f32>>,
+    /// Measured advance of one row in the expanded playlist editor, keyed by
+    /// playlist id and layout width. Lets long playlists cull off-screen rows
+    /// while keeping placeholder rects for drag-drop targeting.
+    pub playlist_entry_heights: Mutex<HashMap<(String, u32), f32>>,
     /// Measured advance of one row in the profile Maps tab's Map Library
     /// picker, keyed by path and layout width.
     pub profile_picker_heights: Mutex<HashMap<(PathBuf, u32), f32>>,
@@ -98,6 +102,10 @@ impl MapLibraryRowHeights {
             .unwrap_or_else(|err| err.into_inner())
             .clear();
         self.playlist_heights
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clear();
+        self.playlist_entry_heights
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .clear();
@@ -575,6 +583,7 @@ impl WadlockApp {
                 snapshot.map_names.as_ref(),
                 snapshot.playlists.as_slice(),
                 &row_heights.playlist_heights,
+                &row_heights.playlist_entry_heights,
             );
             ui.add_space(14.0);
 
@@ -976,6 +985,7 @@ impl WadlockApp {
         map_names: &BTreeMap<PathBuf, String>,
         playlists: &[MapPlaylist],
         playlist_heights: &std::sync::Mutex<HashMap<(String, u32), f32>>,
+        playlist_entry_heights: &std::sync::Mutex<HashMap<(String, u32), f32>>,
     ) {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1098,7 +1108,13 @@ impl WadlockApp {
                     continue;
                 }
                 let before = ui.cursor().min.y;
-                self.map_playlist_card(ui, playlist, entries, map_names);
+                self.map_playlist_card(
+                    ui,
+                    playlist,
+                    entries,
+                    map_names,
+                    playlist_entry_heights,
+                );
                 ui.add_space(8.0);
                 heights.insert(key, ui.cursor().min.y - before);
             }
@@ -1162,6 +1178,7 @@ impl WadlockApp {
         playlist: &MapPlaylist,
         library_entries: &[ModEntry],
         map_names: &BTreeMap<PathBuf, String>,
+        playlist_entry_heights: &std::sync::Mutex<HashMap<(String, u32), f32>>,
     ) {
         let editing = self
             .ui
@@ -1169,7 +1186,13 @@ impl WadlockApp {
             .as_ref()
             .is_some_and(|draft| draft.id.as_deref() == Some(playlist.id.as_str()));
         if editing {
-            self.map_playlist_edit_card(ui, playlist, library_entries, map_names);
+            self.map_playlist_edit_card(
+                ui,
+                playlist,
+                library_entries,
+                map_names,
+                playlist_entry_heights,
+            );
             return;
         }
 
@@ -1341,6 +1364,7 @@ impl WadlockApp {
         playlist: &MapPlaylist,
         library_entries: &[ModEntry],
         map_names: &BTreeMap<PathBuf, String>,
+        playlist_entry_heights: &std::sync::Mutex<HashMap<(String, u32), f32>>,
     ) {
         let Some(mut draft) = self.ui.map_playlist_edit.clone() else {
             return;
@@ -1429,7 +1453,29 @@ impl WadlockApp {
                         .wrap(),
                     );
                 } else {
+                    let clip = ui.clip_rect();
+                    let width_bucket = ui.available_width().max(1.0).round() as u32;
+                    let entry_height_key = (playlist.id.clone(), width_bucket);
+                    let mut entry_heights = playlist_entry_heights
+                        .lock()
+                        .unwrap_or_else(|err| err.into_inner());
                     for (index, entry) in draft.entries.iter().enumerate() {
+                        let row_top = ui.cursor().min.y;
+                        if let Some(&advance) = entry_heights.get(&entry_height_key)
+                            && (row_top > clip.max.y + 120.0
+                                || row_top + advance < clip.min.y - 120.0)
+                        {
+                            let row_rect = egui::Rect::from_min_size(
+                                egui::pos2(ui.cursor().min.x, row_top),
+                                vec2(
+                                    ui.available_width(),
+                                    (advance - 2.0).max(1.0),
+                                ),
+                            );
+                            row_rects.push(row_rect);
+                            ui.add_space(advance);
+                            continue;
+                        }
                         let missing = !self.file_check(&entry.path).present()
                             || !map_names.contains_key(&entry.path);
                         let being_dragged = dragged_payload.as_deref().is_some_and(|drag| {
@@ -1577,6 +1623,10 @@ impl WadlockApp {
                         }
                         row_rects.push(row_response.response.rect);
                         ui.add_space(2.0);
+                        entry_heights.insert(
+                            entry_height_key.clone(),
+                            ui.cursor().min.y - row_top,
+                        );
                     }
 
                     if let Some(drag) = dragged_payload

@@ -97,8 +97,15 @@ pub fn normalize_imported_state(state: &mut AppState) -> Vec<String> {
 }
 
 pub fn save_state(paths: &AppPaths, state: &mut AppState) -> Result<()> {
-    paths.ensure()?;
     state.updated_at = now_unix();
+    save_state_snapshot(paths, state)
+}
+
+/// Write an immutable state snapshot without touching its timestamp. Used by
+/// the background state writer so it can serialize a shared Arc snapshot
+/// without cloning the whole library on the UI thread.
+pub fn save_state_snapshot(paths: &AppPaths, state: &AppState) -> Result<()> {
+    paths.ensure()?;
     atomic_write_json(&paths.state_file, state)?;
 
     #[cfg(unix)]
