@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui::{
     self, Align, Align2, CornerRadius, Label, Layout, RichText, ScrollArea, Sense, Stroke,
-    TextEdit, Ui, Vec2, vec2,
+    StrokeKind, TextEdit, Ui, Vec2, vec2,
 };
 use wadlock_core::compat::CompatibilityReport;
 use wadlock_core::library;
@@ -1111,7 +1111,7 @@ impl WadlockApp {
             .fill(INPUT)
             .stroke(Stroke::new(1.0, alpha(ACCENT, 120)))
             .corner_radius(CornerRadius::same(12))
-            .inner_margin(egui::Margin::symmetric(12, 10))
+            .inner_margin(egui::Margin::symmetric(14, 12))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
@@ -1182,67 +1182,134 @@ impl WadlockApp {
                 !self.file_check(&entry.path).present() || !map_names.contains_key(&entry.path)
             })
             .count();
+        let has_description = !playlist.description.trim().is_empty();
+        let description = if has_description {
+            playlist.description.trim().to_string()
+        } else {
+            "No description or note".to_string()
+        };
         egui::Frame::new()
             .fill(INPUT)
-            .stroke(Stroke::new(1.0, BORDER))
+            .stroke(Stroke::new(1.0, alpha(BORDER, 210)))
             .corner_radius(CornerRadius::same(12))
-            .inner_margin(egui::Margin::symmetric(12, 10))
+            .inner_margin(egui::Margin::symmetric(14, 12))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-                            ui.label(
-                                RichText::new(&playlist.name)
-                                    .font(theme::semibold(15.5))
-                                    .color(TEXT),
-                            );
-                            pill(
-                                ui,
-                                &format!("{} maps", playlist.entries.len()),
-                                ACCENT_HOVER,
-                                alpha(ACCENT, 28),
-                            );
-                            if missing > 0 {
-                                pill(
-                                    ui,
-                                    &format!("{missing} missing"),
-                                    DANGER,
-                                    alpha(DANGER, 26),
-                                )
-                                .on_hover_text(
-                                    "Some map files in this playlist are missing or no longer in the Map Library. Edit the playlist to relink or remove them.",
+                let count_text = format!("{} maps", playlist.entries.len());
+                let missing_text = (missing > 0).then(|| format!("{missing} missing"));
+                let row_w = ui.available_width();
+                ui.allocate_ui_with_layout(
+                    vec2(row_w, 40.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        let (tile, _) =
+                            ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                        ui.painter()
+                            .rect_filled(tile, CornerRadius::same(10), alpha(ACCENT, 20));
+                        ui.painter().rect_stroke(
+                            tile,
+                            CornerRadius::same(10),
+                            Stroke::new(1.0, alpha(ACCENT, 40)),
+                            StrokeKind::Inside,
+                        );
+                        paint_icon(
+                            ui.painter(),
+                            egui::Rect::from_center_size(tile.center(), Vec2::splat(21.0)),
+                            Icon::Map,
+                            ACCENT_HOVER,
+                        );
+                        ui.add_space(4.0);
+                        let action_w = 150.0;
+                        let text_w = (ui.available_width() - action_w).max(140.0);
+                        let pill_font = theme::semibold(11.0);
+                        let pill_w = |text: &str| {
+                            ui.painter()
+                                .layout_no_wrap(text.to_uppercase(), pill_font.clone(), TEXT)
+                                .size()
+                                .x
+                                + 16.0
+                        };
+                        let pills_w = 6.0
+                            + pill_w(&count_text)
+                            + missing_text
+                                .as_deref()
+                                .map(|text| 6.0 + pill_w(text))
+                                .unwrap_or(0.0);
+                        let name_w = (text_w - pills_w).max(60.0);
+                        let shown_name = widgets::truncate_to_width(
+                            ui.painter(),
+                            &playlist.name,
+                            theme::semibold(16.0),
+                            name_w,
+                        );
+                        ui.allocate_ui_with_layout(
+                            vec2(text_w, 40.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.set_width(text_w);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(shown_name)
+                                                .font(theme::semibold(16.0))
+                                                .color(TEXT),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(&playlist.name);
+                                    pill(
+                                        ui,
+                                        &count_text,
+                                        ACCENT_HOVER,
+                                        alpha(ACCENT, 28),
+                                    );
+                                    if let Some(missing_text) = missing_text.as_deref() {
+                                        pill(ui, missing_text, DANGER, alpha(DANGER, 26))
+                                            .on_hover_text(
+                                                "Some map files in this playlist are missing or no longer in the Map Library. Edit the playlist to relink or remove them.",
+                                            );
+                                    }
+                                });
+                                ui.add_space(2.0);
+                                let desc_resp = ui.add(
+                                    Label::new(
+                                        RichText::new(description)
+                                            .font(theme::body(12.5))
+                                            .color(if has_description {
+                                                TEXT_MUTED
+                                            } else {
+                                                TEXT_FAINT
+                                            }),
+                                    )
+                                    .truncate(),
                                 );
+                                if has_description {
+                                    desc_resp
+                                        .on_hover_text(playlist.description.trim());
+                                }
+                            },
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add(Btn::ghost("Delete").small().height(30.0))
+                                .on_hover_text(
+                                    "Remove this playlist (map files stay in the library)",
+                                )
+                                .clicked()
+                            {
+                                delete = true;
+                            }
+                            if ui
+                                .add(Btn::new("Edit").icon(Icon::Edit).small().height(30.0))
+                                .on_hover_text("Edit the title, note and map order")
+                                .clicked()
+                            {
+                                edit = true;
                             }
                         });
-                        if !playlist.description.trim().is_empty() {
-                            ui.add(
-                                Label::new(
-                                    RichText::new(playlist.description.trim())
-                                        .font(theme::body(12.0))
-                                        .color(TEXT_MUTED),
-                                )
-                                .truncate(),
-                            );
-                        }
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui
-                            .add(Btn::ghost("Delete").small().height(28.0))
-                            .on_hover_text("Remove this playlist (map files stay in the library)")
-                            .clicked()
-                        {
-                            delete = true;
-                        }
-                        if ui
-                            .add(Btn::ghost("Edit").icon(Icon::Edit).small().height(28.0))
-                            .clicked()
-                        {
-                            edit = true;
-                        }
-                    });
-                });
+                    },
+                );
             });
         if edit {
             self.ui.map_playlist_edit = Some(MapPlaylistDraft {
@@ -1303,7 +1370,7 @@ impl WadlockApp {
             .fill(INPUT)
             .stroke(Stroke::new(1.0, alpha(ACCENT, 130)))
             .corner_radius(CornerRadius::same(12))
-            .inner_margin(egui::Margin::symmetric(12, 10))
+            .inner_margin(egui::Margin::symmetric(14, 12))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
