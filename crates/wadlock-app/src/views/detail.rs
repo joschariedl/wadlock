@@ -505,21 +505,40 @@ impl WadlockApp {
         report: &CompatibilityReport,
         pending: bool,
     ) {
+        let gap = 16.0;
+        let card_gap = 14.0;
+        let avail = ui.available_width();
+        if avail < 980.0 {
+            self.loadout_details_card(ui);
+            ui.add_space(card_gap);
+            self.loadout_iwad_card(ui, profile);
+            ui.add_space(card_gap);
+            self.readiness_card(ui, report, pending);
+            ui.add_space(card_gap);
+            self.loadout_mods_card(ui, profile, report, pending);
+            ui.add_space(card_gap);
+            self.loadout_lump_inspector_card(ui, profile, pending);
+            ui.add_space(card_gap);
+            self.loadout_engine_card(ui);
+            return;
+        }
+        let col_w = ((avail - gap) / 2.0).floor();
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 16.0;
-            let avail = ui.available_width();
-            let left_w = ((avail - 16.0) * 0.635).floor().max(360.0);
-            let right_w = (avail - 16.0 - left_w).max(250.0);
-            ui.allocate_ui_with_layout(vec2(left_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(left_w);
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col_w);
                 self.loadout_details_card(ui);
+                ui.add_space(card_gap);
                 self.loadout_iwad_card(ui, profile);
-                self.loadout_mods_card(ui, profile, report, pending);
-                self.loadout_lump_inspector_card(ui, profile, pending);
-            });
-            ui.allocate_ui_with_layout(vec2(right_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(right_w);
+                ui.add_space(card_gap);
                 self.readiness_card(ui, report, pending);
+            });
+            ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col_w);
+                self.loadout_mods_card(ui, profile, report, pending);
+                ui.add_space(card_gap);
+                self.loadout_lump_inspector_card(ui, profile, pending);
+                ui.add_space(card_gap);
                 self.loadout_engine_card(ui);
             });
         });
@@ -657,7 +676,6 @@ impl WadlockApp {
         if save_clicked {
             self.save_profile_draft(true);
         }
-        ui.add_space(14.0);
     }
 
     fn loadout_iwad_card(&mut self, ui: &mut Ui, profile: &Profile) {
@@ -824,7 +842,6 @@ impl WadlockApp {
         if let Some((id, path)) = relink_iwad {
             self.start_relink_iwad_dialog(id, path);
         }
-        ui.add_space(14.0);
     }
 
     fn loadout_mods_card(
@@ -1516,7 +1533,6 @@ impl WadlockApp {
             }
         });
         self.ui.lump_filter = filter;
-        ui.add_space(14.0);
     }
 
     fn readiness_card(&mut self, ui: &mut Ui, report: &CompatibilityReport, pending: bool) {
@@ -1686,7 +1702,6 @@ impl WadlockApp {
         if recheck {
             self.invalidate_report();
         }
-        ui.add_space(14.0);
     }
 
     fn loadout_engine_card(&mut self, ui: &mut Ui) {
@@ -2024,28 +2039,31 @@ impl WadlockApp {
     // ── Backup/Restore tab ─────────────────────────────────────────────────
 
     fn detail_backups(&mut self, ui: &mut Ui, profile: &Profile) {
-        self.backup_overview_card(ui);
-        ui.add_space(14.0);
         let gap = 16.0;
+        let card_gap = 14.0;
         let avail = ui.available_width();
-        if avail < 900.0 {
+        if avail < 980.0 {
+            self.backup_overview_card(ui);
+            ui.add_space(card_gap);
             self.save_backup_card(ui, profile);
-            ui.add_space(14.0);
+            ui.add_space(card_gap);
             self.profile_actions_card(ui, profile);
-        } else {
-            let col_w = ((avail - gap) / 2.0).floor();
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(col_w);
-                    self.save_backup_card(ui, profile);
-                });
-                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(col_w);
-                    self.profile_actions_card(ui, profile);
-                });
-            });
+            return;
         }
+        let col_w = ((avail - gap) / 2.0).floor();
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col_w);
+                self.save_backup_card(ui, profile);
+            });
+            ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col_w);
+                self.backup_overview_card(ui);
+                ui.add_space(card_gap);
+                self.profile_actions_card(ui, profile);
+            });
+        });
     }
 
     fn backup_overview_card(&mut self, ui: &mut Ui) {
@@ -2157,10 +2175,13 @@ impl WadlockApp {
                     );
                     ui.add_space(6.0);
                     let shown_max = 100usize;
-                    ScrollArea::vertical()
-                        .id_salt(("profile-save-files", profile.id.as_str()))
-                        .max_height(210.0)
-                        .show(ui, |ui| {
+                    theme::accent_scroll_area(
+                        ui,
+                        ScrollArea::vertical()
+                            .id_salt(("profile-save-files", profile.id.as_str()))
+                            .auto_shrink([false, true])
+                            .max_height(360.0),
+                        |ui| {
                             ui.spacing_mut().item_spacing.y = 5.0;
                             for entry in save_files.iter().take(shown_max) {
                                 Frame::new()
@@ -2209,7 +2230,8 @@ impl WadlockApp {
                                         });
                                     });
                             }
-                        });
+                        },
+                    );
                     if save_files.len() > shown_max {
                         ui.label(
                             RichText::new(format!(
@@ -2265,10 +2287,13 @@ impl WadlockApp {
                 );
                 if !snapshots.is_empty() {
                     ui.add_space(6.0);
-                    ScrollArea::vertical()
-                        .id_salt(("profile-save-snapshots", profile.id.as_str()))
-                        .max_height(300.0)
-                        .show(ui, |ui| {
+                    theme::accent_scroll_area(
+                        ui,
+                        ScrollArea::vertical()
+                            .id_salt(("profile-save-snapshots", profile.id.as_str()))
+                            .auto_shrink([false, true])
+                            .max_height(440.0),
+                        |ui| {
                             ui.spacing_mut().item_spacing.y = 6.0;
                             for snapshot in &snapshots {
                                 let when = snapshot
@@ -2405,7 +2430,8 @@ impl WadlockApp {
                                         }
                                     });
                             }
-                        });
+                        },
+                    );
                 }
                 ui.add_space(4.0);
                 ui.label(
@@ -2873,7 +2899,6 @@ impl WadlockApp {
         if import {
             self.start_import_profile_bundle_dialog(&profile.id);
         }
-        ui.add_space(14.0);
     }
 
     fn launch_tips_card(&mut self, ui: &mut Ui, profile: &Profile) {
