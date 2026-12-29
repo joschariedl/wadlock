@@ -3105,6 +3105,9 @@ impl WadlockApp {
         let mut hasher = DefaultHasher::new();
         profile.id.hash(&mut hasher);
         profile.selected_banner.hash(&mut hasher);
+        profile.selected_background.hash(&mut hasher);
+        profile.background_auto.hash(&mut hasher);
+        profile.background.hash(&mut hasher);
         profile.iwad_id.hash(&mut hasher);
         if let Some(iwad) = profile
             .iwad_id
@@ -3126,7 +3129,7 @@ impl WadlockApp {
         if self
             .state
             .profile(profile_id)
-            .is_none_or(|profile| !profile.artwork_auto)
+            .is_none_or(|profile| !profile.artwork_auto && !profile.background_auto)
         {
             return;
         }
@@ -3159,7 +3162,7 @@ impl WadlockApp {
         let Some(profile) = self.state.profile(&id).cloned() else {
             return;
         };
-        if !profile.artwork_auto {
+        if !profile.artwork_auto && !profile.background_auto {
             return;
         }
         let iwad = profile
@@ -3230,7 +3233,7 @@ impl WadlockApp {
         let Some(profile) = self.state.profile(&job.profile_id) else {
             return;
         };
-        if !profile.artwork_auto {
+        if !profile.artwork_auto && !profile.background_auto {
             return;
         }
         self.finish_artwork_result(job.profile_id, job.key, job.announce, received);
@@ -3246,7 +3249,7 @@ impl WadlockApp {
         let Some(profile) = self.state.profile(&profile_id) else {
             return;
         };
-        if self.artwork_key(profile) != key || !profile.artwork_auto {
+        if self.artwork_key(profile) != key || (!profile.artwork_auto && !profile.background_auto) {
             return;
         }
         let outcome = match result {
@@ -4262,10 +4265,10 @@ impl WadlockApp {
     /// the Artwork lane so the detail view stays responsive while large mods
     /// are inspected.
     pub(crate) fn ensure_artwork_choices(&mut self, profile_id: &str) {
-        let needs_scan = self
-            .state
-            .profile(profile_id)
-            .is_some_and(|profile| !profile.banner_choices_scanned);
+        let needs_scan = self.state.profile(profile_id).is_some_and(|profile| {
+            !profile.banner_choices_scanned
+                || profile.artwork_version < wadlock_core::artwork::ARTWORK_VERSION
+        });
         if !needs_scan
             || self.pending_artwork_choice_scans.contains(profile_id)
             || self.jobs.lane_active(JobLane::Artwork)
@@ -4330,8 +4333,12 @@ impl WadlockApp {
                 {
                     profile.banner = updated.banner;
                     profile.icon = updated.icon;
+                    profile.background = updated.background;
+                    profile.background_auto = updated.background_auto;
                     profile.banner_choices = updated.banner_choices;
                     profile.selected_banner = updated.selected_banner;
+                    profile.background_choices = updated.background_choices;
+                    profile.selected_background = updated.selected_background;
                     profile.banner_choices_scanned = updated.banner_choices_scanned;
                     profile.artwork_version = updated.artwork_version;
                     profile.touch();
@@ -4366,6 +4373,95 @@ impl WadlockApp {
                 self.toast_success("Profile banner updated from WAD artwork.");
             }
             Err(err) => self.toast_error(format!("Couldn't switch banner: {err:#}")),
+        }
+    }
+
+    pub(crate) fn select_profile_background(&mut self, profile_id: &str, choice_id: &str) {
+        match library::select_profile_background(
+            &mut self.state,
+            &self.paths,
+            profile_id,
+            choice_id,
+        ) {
+            Ok(()) => {
+                self.images.refresh_profile(profile_id);
+                self.dirty();
+                self.save_now();
+                self.toast_success("Profile background updated from WAD artwork.");
+            }
+            Err(err) => self.toast_error(format!("Couldn't switch background: {err:#}")),
+        }
+    }
+
+    pub(crate) fn reset_profile_background(&mut self, profile_id: &str) {
+        match library::reset_profile_background(&mut self.state, profile_id) {
+            Ok(()) => {
+                self.schedule_artwork_refresh(profile_id, true);
+                self.dirty();
+                self.save_now();
+                self.toast_info("Regenerating background from the game and mod files…");
+            }
+            Err(err) => self.toast_error(format!("Couldn't reset background: {err:#}")),
+        }
+    }
+
+    pub(crate) fn choose_custom_background(&mut self, profile_id: &str) {
+        let profile_id = profile_id.to_owned();
+        self.start_dialog(move || {
+            let src = rfd::FileDialog::new()
+                .set_title("Choose a background image (16:9 works best)")
+                .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
+                .pick_file();
+            move |app: &mut WadlockApp| {
+                if let Some(src) = src {
+                    app.apply_custom_background_file(&profile_id, src);
+                }
+            }
+        });
+    }
+
+    fn apply_custom_background_file(&mut self, profile_id: &str, src: PathBuf) {
+        if !self.can_start_job(JobLane::Library) {
+            return;
+        }
+        let id = profile_id.to_owned();
+        let paths = self.paths.clone();
+        let ctx = self.ctx.clone();
+        let handle = jobs::spawn_job(
+            &ctx,
+            "Saving custom background",
+            false,
+            move |progress, _cancel| {
+                progress.set_stage("Decoding and cropping to 1600×900 (16:9)");
+                let result = library::prepare_custom_background(&paths, &id, &src)
+                    .map_err(|err| format!("{err:#}"));
+                move |app: &mut WadlockApp| app.finish_custom_background(&id, result)
+            },
+        );
+        self.jobs.start(JobLane::Library, handle);
+    }
+
+    fn finish_custom_background(&mut self, profile_id: &str, result: Result<PathBuf, String>) {
+        let background_path = match result {
+            Ok(path) => path,
+            Err(err) => {
+                self.toast_error(format!("Couldn't save custom background: {err}"));
+                return;
+            }
+        };
+        match library::apply_prepared_custom_background(
+            &mut self.state,
+            &self.paths,
+            profile_id,
+            background_path,
+        ) {
+            Ok(()) => {
+                self.images.refresh_profile(profile_id);
+                self.dirty();
+                self.save_now();
+                self.toast_success("Custom background saved and cropped to 1600×900 (16:9).");
+            }
+            Err(err) => self.toast_error(format!("{err:#}")),
         }
     }
 
@@ -6342,9 +6438,10 @@ impl WadlockApp {
         }
     }
 
-    /// Banner path + seed for the Library hero profile (last played profile,
-    /// then selected profile, then the first one in the active sort order)
-    /// without cloning all profiles.
+    /// Background artwork path + seed for the active hero profile (last played
+    /// profile, then selected profile, then the first one in the active sort
+    /// order) without cloning all profiles. Falls back to the banner artwork
+    /// for legacy profiles without a background file.
     pub(crate) fn detail_profile_snapshot(&mut self, profile_id: &str) -> Option<Arc<Profile>> {
         let revision = self.state_revision;
         let matches = matches!(
@@ -6375,7 +6472,13 @@ impl WadlockApp {
                 .iter()
                 .min_by(|a, b| compare_profiles(a, b, self.state.ui.sort))
         })?;
-        Some((profile.banner.clone(), profile.id.clone()))
+        Some((
+            profile
+                .background
+                .clone()
+                .or_else(|| profile.banner.clone()),
+            profile.id.clone(),
+        ))
     }
 
     /// Refresh artwork rendered by an older WADlock layout (for example the
@@ -6528,12 +6631,29 @@ impl WadlockApp {
                         profile.icon = updated.icon.take();
                         merged = true;
                     }
+                    if profile.background != updated.background {
+                        profile.background = updated.background.take();
+                        merged = true;
+                    }
+                    if profile.background_auto != updated.background_auto {
+                        profile.background_auto = updated.background_auto;
+                        merged = true;
+                    }
                     if profile.banner_choices != updated.banner_choices {
                         profile.banner_choices = std::mem::take(&mut updated.banner_choices);
                         merged = true;
                     }
                     if profile.selected_banner != updated.selected_banner {
                         profile.selected_banner = updated.selected_banner.take();
+                        merged = true;
+                    }
+                    if profile.background_choices != updated.background_choices {
+                        profile.background_choices =
+                            std::mem::take(&mut updated.background_choices);
+                        merged = true;
+                    }
+                    if profile.selected_background != updated.selected_background {
+                        profile.selected_background = updated.selected_background.take();
                         merged = true;
                     }
                     if !profile.banner_choices_scanned && updated.banner_choices_scanned {
@@ -6608,19 +6728,24 @@ impl WadlockApp {
         }
     }
 
-    /// Faint monochrome, softly blurred banner backdrop behind the active
-    /// full-content view. The banner is center-cropped like CSS
+    /// Faint monochrome, softly blurred background-artwork backdrop behind the
+    /// active full-content view. The image is center-cropped like CSS
     /// `background-size: cover` and spans the entire central content panel,
     /// painted once and fixed while the view scrolls so cards and text stay
-    /// readable. The profile view uses its own banner; every other content
-    /// view uses the hero profile's banner.
+    /// readable. The profile view uses its own background (falling back to its
+    /// banner); every other content view uses the hero profile's background.
     fn paint_view_background(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let banner = match &self.view {
-            View::Profile(id) => self
-                .state
-                .profile(id)
-                .map(|profile| (profile.banner.clone(), profile.id.clone())),
+            View::Profile(id) => self.state.profile(id).map(|profile| {
+                (
+                    profile
+                        .background
+                        .clone()
+                        .or_else(|| profile.banner.clone()),
+                    profile.id.clone(),
+                )
+            }),
             _ => self.hero_banner(),
         };
         let Some((path, seed)) = banner else {

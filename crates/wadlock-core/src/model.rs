@@ -394,23 +394,39 @@ pub struct Profile {
     pub iwad_id: Option<String>,
     #[serde(default)]
     pub mods: Vec<ModEntry>,
-    /// Active banner PNG. Kept up to date with auto-art or custom art.
+    /// Active banner PNG (8:5) shown on cards and in the spotlight artwork card.
+    /// Kept up to date with auto-art or custom art.
     #[serde(default)]
     pub banner: Option<PathBuf>,
     /// Active icon PNG, also used for the .desktop entry.
     #[serde(default)]
     pub icon: Option<PathBuf>,
-    /// If true, auto-generated artwork is refreshed when the loadout changes.
+    /// Active wide background PNG (16:9) behind profile headers, the Library
+    /// spotlight backdrop and page backdrops. Decoupled from `banner`.
+    #[serde(default)]
+    pub background: Option<PathBuf>,
+    /// If true, auto-generated banner/icon artwork is refreshed when the
+    /// loadout changes.
     #[serde(default = "default_true")]
     pub artwork_auto: bool,
+    /// If true, automatic background artwork is refreshed when the loadout
+    /// changes (independent from `artwork_auto`).
+    #[serde(default = "default_true")]
+    pub background_auto: bool,
     /// Banner options extracted from the enabled mods and IWAD.
     #[serde(default)]
     pub banner_choices: Vec<BannerChoice>,
     /// Explicitly selected extracted banner option (None = automatic best).
     #[serde(default)]
     pub selected_banner: Option<String>,
-    /// Whether `banner_choices` has been scanned at least once (legacy
-    /// profiles are lazily scanned when their Artwork tab is opened).
+    /// Background options extracted from the enabled mods and IWAD.
+    #[serde(default)]
+    pub background_choices: Vec<BannerChoice>,
+    /// Explicitly selected extracted background option (None = automatic best).
+    #[serde(default)]
+    pub selected_background: Option<String>,
+    /// Whether `banner_choices`/`background_choices` have been scanned at least
+    /// once (legacy profiles are lazily scanned when Artwork is opened).
     #[serde(default)]
     pub banner_choices_scanned: bool,
     /// Version of the rendered banner/icon output (see `artwork::ARTWORK_VERSION`).
@@ -466,7 +482,8 @@ impl Profile {
     }
 }
 
-/// One WAD/mod artwork candidate rendered to a clean 1280×800 (8:5) banner image.
+/// One WAD/mod artwork candidate rendered to a clean banner (8:5) or
+/// background (16:9) image. Used by both choice lists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BannerChoice {
     /// Stable content-derived id used to remember the selection.

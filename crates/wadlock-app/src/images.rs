@@ -634,14 +634,13 @@ impl ImageCache {
     /// flash (for example after applying a playlist refreshes artwork).
     pub fn refresh_profile(&mut self, profile_id: &str) {
         let prefix = format!("profile-{profile_id}-");
-        let choice_dir = format!("profile-{profile_id}-banners");
         for (key, slot) in &mut self.slots {
-            if path_matches_profile(key.path(), &prefix, &choice_dir) {
+            if path_matches_profile(key.path(), &prefix) {
                 slot.needs_reload = true;
             }
         }
         self.failed
-            .retain(|key, _| !path_matches_profile(key.path(), &prefix, &choice_dir));
+            .retain(|key, _| !path_matches_profile(key.path(), &prefix));
     }
 
     /// Revalidate cached IWAD artwork files rewritten in place (for example
@@ -665,11 +664,10 @@ impl ImageCache {
     /// artwork files were just replaced/selected by WADlock.
     pub fn invalidate_profile(&mut self, profile_id: &str) {
         let prefix = format!("profile-{profile_id}-");
-        let choice_dir = format!("profile-{profile_id}-banners");
         let keys: Vec<CacheKey> = self
             .slots
             .iter()
-            .filter(|(key, _)| path_matches_profile(key.path(), &prefix, &choice_dir))
+            .filter(|(key, _)| path_matches_profile(key.path(), &prefix))
             .map(|(key, _)| key.clone())
             .collect();
         for key in keys {
@@ -678,9 +676,9 @@ impl ImageCache {
             }
         }
         self.pending
-            .retain(|key| !path_matches_profile(key.path(), &prefix, &choice_dir));
+            .retain(|key| !path_matches_profile(key.path(), &prefix));
         self.failed
-            .retain(|key, _| !path_matches_profile(key.path(), &prefix, &choice_dir));
+            .retain(|key, _| !path_matches_profile(key.path(), &prefix));
         self.banner_placeholders.remove(profile_id);
         self.background_placeholders.remove(profile_id);
         self.icon_placeholders.remove(profile_id);
@@ -957,13 +955,12 @@ impl ImageCache {
     }
 }
 
-fn path_matches_profile(path: &Path, prefix: &str, choice_dir: &str) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with(prefix))
-        || path
-            .components()
-            .any(|part| part.as_os_str().to_str() == Some(choice_dir))
+fn path_matches_profile(path: &Path, prefix: &str) -> bool {
+    path.components().any(|part| {
+        part.as_os_str()
+            .to_str()
+            .is_some_and(|name| name.starts_with(prefix))
+    })
 }
 
 const MAX_SOURCE_CACHE_BYTES: u64 = 72 * 1024 * 1024;
@@ -1441,31 +1438,33 @@ mod tests {
     #[test]
     fn profile_artwork_paths_are_matched_for_invalidation() {
         let prefix = "profile-abc-";
-        let choice_dir = "profile-abc-banners";
         assert!(path_matches_profile(
             Path::new("/data/artwork/profile-abc-banner-auto.png"),
-            prefix,
-            choice_dir
+            prefix
+        ));
+        assert!(path_matches_profile(
+            Path::new("/data/artwork/profile-abc-background-auto.png"),
+            prefix
         ));
         assert!(path_matches_profile(
             Path::new("/data/artwork/profile-abc-hero.png"),
-            prefix,
-            choice_dir
+            prefix
         ));
         assert!(path_matches_profile(
             Path::new("/data/artwork/profile-abc-banners/deadbeef.png"),
-            prefix,
-            choice_dir
+            prefix
+        ));
+        assert!(path_matches_profile(
+            Path::new("/data/artwork/profile-abc-backgrounds/deadbeef.png"),
+            prefix
         ));
         assert!(!path_matches_profile(
             Path::new("/data/artwork/profile-abc2-banner-auto.png"),
-            prefix,
-            choice_dir
+            prefix
         ));
         assert!(!path_matches_profile(
             Path::new("/data/artwork/profile-other-icon-custom.png"),
-            prefix,
-            choice_dir
+            prefix
         ));
     }
 

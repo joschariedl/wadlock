@@ -42,6 +42,7 @@ struct ProfileViewData {
     tags: Vec<String>,
     tags_lower: Vec<String>,
     banner: Option<PathBuf>,
+    background: Option<PathBuf>,
     icon: Option<PathBuf>,
     favorite: bool,
     last_played: Option<u64>,
@@ -88,6 +89,7 @@ impl ProfileViewData {
             tags: profile.tags.clone(),
             tags_lower: profile.tags.iter().map(|tag| tag.to_lowercase()).collect(),
             banner: profile.banner.clone(),
+            background: profile.background.clone(),
             icon: profile.icon.clone(),
             favorite: profile.favorite,
             last_played: profile.last_played,
@@ -713,9 +715,8 @@ impl WadlockApp {
         let banner_tex = self
             .images
             .banner(&ctx, profile.banner.as_deref(), &profile.id, 1.0);
-        let backdrop_tex = self
-            .images
-            .album_backdrop(&ctx, profile.banner.as_deref(), &profile.id);
+        let backdrop_path = profile.background.as_deref().or(profile.banner.as_deref());
+        let backdrop_tex = self.images.album_backdrop(&ctx, backdrop_path, &profile.id);
         let iwad_name = profile.iwad_name.clone();
         let enabled_mods = profile.enabled_mods;
 
@@ -1423,6 +1424,7 @@ mod tests {
             tags: Vec::new(),
             tags_lower: Vec::new(),
             banner: None,
+            background: None,
             icon: None,
             favorite: false,
             last_played,

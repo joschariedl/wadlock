@@ -222,6 +222,172 @@ fn selecting_extracted_banner_updates_profile_and_auto_mode() {
 }
 
 #[test]
+fn background_artwork_is_decoupled_from_banner_and_custom_actions() {
+    use std::io::{Cursor, Write};
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let iwad_path = dir.path().join("doom2.wad");
+    write_minimal_wad(&iwad_path, b"IWAD");
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &iwad_path,
+        IwadSource::Imported,
+        Some("Doom II"),
+        None,
+    )
+    .unwrap();
+    let zip_path = dir.path().join("bg.pk3");
+    let file = std::fs::File::create(&zip_path).unwrap();
+    let mut writer = zip::ZipWriter::new(file);
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, color) in [
+        ("Graphics/TITLEPIC.png", [200, 30, 30, 255]),
+        ("Graphics/INTERPIC.png", [30, 60, 200, 255]),
+    ] {
+        let img = image::RgbaImage::from_pixel(160, 100, image::Rgba(color));
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        writer.start_file(name, options).unwrap();
+        writer.write_all(png.get_ref()).unwrap();
+    }
+    writer.finish().unwrap();
+
+    let profile = create_profile(
+        &mut state,
+        &paths,
+        Some("Background Test"),
+        None,
+        &iwad.id,
+        std::slice::from_ref(&zip_path),
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    let id = profile.id.clone();
+    let hero_path = crate::artwork::profile_hero_path(&paths, &id);
+    let initial = state.profile(&id).unwrap();
+    assert!(initial.banner.is_some());
+    assert!(initial.background.is_some());
+    assert!(initial.background_auto);
+    assert!(initial.artwork_auto);
+    assert_eq!(initial.background_choices.len(), 2);
+    assert!(
+        initial
+            .background_choices
+            .iter()
+            .all(|choice| choice.label != "Logo")
+    );
+    let initial_background = initial.background.clone().unwrap();
+    let hero_before = fs::read(&hero_path).unwrap();
+
+    let inter_banner = initial
+        .banner_choices
+        .iter()
+        .find(|choice| choice.asset == "INTERPIC")
+        .unwrap()
+        .clone();
+    let inter_background = initial
+        .background_choices
+        .iter()
+        .find(|choice| choice.asset == "INTERPIC")
+        .unwrap()
+        .clone();
+
+    // Switching the banner leaves background artwork and hero untouched.
+    select_profile_banner(&mut state, &paths, &id, &inter_banner.id).unwrap();
+    let after_banner = state.profile(&id).unwrap();
+    assert_eq!(after_banner.banner, Some(inter_banner.path.clone()));
+    assert_eq!(after_banner.background, Some(initial_background.clone()));
+    assert_eq!(after_banner.selected_background, None);
+    assert_eq!(fs::read(&hero_path).unwrap(), hero_before);
+
+    // Switching the background updates background + hero and leaves the
+    // selected banner untouched.
+    select_profile_background(&mut state, &paths, &id, &inter_background.id).unwrap();
+    let after_background = state.profile(&id).unwrap();
+    assert_eq!(
+        after_background.background,
+        Some(inter_background.path.clone())
+    );
+    assert_eq!(
+        after_background.selected_background.as_deref(),
+        Some(inter_background.id.as_str())
+    );
+    assert!(after_background.background_auto);
+    assert_eq!(after_background.banner, Some(inter_banner.path.clone()));
+    assert_eq!(
+        after_background.selected_banner.as_deref(),
+        Some(inter_banner.id.as_str())
+    );
+    assert_ne!(fs::read(&hero_path).unwrap(), hero_before);
+
+    // Custom background is cropped to 16:9 and leaves banner/icon auto mode
+    // untouched.
+    let custom_source = dir.path().join("custom-background.png");
+    image::RgbaImage::from_pixel(320, 180, image::Rgba([220, 130, 30, 255]))
+        .save(&custom_source)
+        .unwrap();
+    let custom_background = prepare_custom_background(&paths, &id, &custom_source).unwrap();
+    let custom_img = image::open(&custom_background).unwrap();
+    assert_eq!(
+        (custom_img.width(), custom_img.height()),
+        (crate::artwork::BACKGROUND_W, crate::artwork::BACKGROUND_H)
+    );
+    apply_prepared_custom_background(&mut state, &paths, &id, custom_background.clone()).unwrap();
+    let custom_bg_profile = state.profile(&id).unwrap();
+    assert!(!custom_bg_profile.background_auto);
+    assert_eq!(
+        custom_bg_profile.background,
+        Some(custom_background.clone())
+    );
+    assert_eq!(custom_bg_profile.selected_background, None);
+    assert!(custom_bg_profile.artwork_auto);
+    assert_eq!(custom_bg_profile.banner, Some(inter_banner.path.clone()));
+    let hero_custom_bg = fs::read(&hero_path).unwrap();
+
+    // Applying a custom banner does not change custom background or header.
+    let custom_banner_source = dir.path().join("custom-banner.png");
+    image::RgbaImage::from_pixel(320, 200, image::Rgba([90, 40, 160, 255]))
+        .save(&custom_banner_source)
+        .unwrap();
+    apply_custom_art(&mut state, &paths, &id, Some(&custom_banner_source), None).unwrap();
+    let custom_banner_profile = state.profile(&id).unwrap();
+    assert!(!custom_banner_profile.artwork_auto);
+    assert!(!custom_banner_profile.background_auto);
+    assert_eq!(custom_banner_profile.background, Some(custom_background));
+    assert_eq!(fs::read(&hero_path).unwrap(), hero_custom_bg);
+    let custom_banner_path = custom_banner_profile.banner.clone();
+
+    // Resetting only the background re-enables automatic background artwork
+    // while preserving the custom banner/icon selection.
+    reset_profile_background(&mut state, &id).unwrap();
+    let reset = state.profile(&id).unwrap();
+    assert!(reset.background_auto);
+    assert_eq!(reset.selected_background, None);
+    assert!(!reset.artwork_auto);
+    let prepared =
+        prepare_profile_art(state.profile(&id).unwrap(), state.iwad(&iwad.id), &paths).unwrap();
+    let auto_background = prepared.background.clone();
+    apply_profile_art(state.profile_mut(&id).unwrap(), Ok(prepared)).unwrap();
+    let updated = state.profile(&id).unwrap();
+    assert_eq!(updated.background, Some(auto_background));
+    assert!(updated.background_auto);
+    assert_eq!(updated.banner, custom_banner_path);
+    assert!(!updated.artwork_auto);
+    let updated_background = updated.background.clone();
+
+    let copy = duplicate_profile(&mut state, &paths, &id).unwrap();
+    assert!(copy.background.as_ref().is_some_and(|path| path.is_file()));
+    assert_ne!(copy.background, updated_background);
+    assert!(copy.background_choices.is_empty());
+}
+
+#[test]
 fn iwad_cannot_be_added_as_mod() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = AppState::default();
