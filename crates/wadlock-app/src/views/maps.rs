@@ -66,7 +66,9 @@ impl WadlockApp {
         let library_entries = self.state.mod_library.clone();
         // First open of the Map Library this session: pick up legacy Mod
         // Library entries that have not been inspected for map slots yet.
-        if !self.ui.map_library_auto_scan_attempted && self.job.is_none() {
+        if !self.ui.map_library_auto_scan_attempted
+            && !self.jobs.lane_active(crate::jobs::JobLane::Library)
+        {
             let needs_auto_scan = library_entries.iter().any(|entry| {
                 let check = self.file_check(&entry.path);
                 check.present() && library::map_entry_needs_scan(entry)
@@ -147,7 +149,7 @@ impl WadlockApp {
                     if pending_scan > 0 {
                         let response = ui
                             .add_enabled(
-                                self.job.is_none(),
+                                !self.jobs.lane_active(crate::jobs::JobLane::Library),
                                 Btn::new(if changed_on_disk > 0 {
                                     format!("Refresh library ({pending_scan})")
                                 } else {
@@ -280,7 +282,7 @@ impl WadlockApp {
                         paint_icon(ui.painter(), rect, Icon::Map, TEXT_FAINT);
                         ui.add_space(4.0);
                         if unscanned > 0 {
-                            let scanning = self.job.is_some();
+                            let scanning = self.jobs.lane_active(crate::jobs::JobLane::Library);
                             ui.label(
                                 RichText::new(if scanning {
                                     "Scanning your Mod Library for maps…"

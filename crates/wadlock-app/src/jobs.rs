@@ -1,6 +1,8 @@
-//! Tiny background-job runner: one long task at a time (downloads, installs,
-//! network checks) with a progress readout, optional cancel flag, and an
-//! "apply" closure that runs on the UI thread when the work finishes.
+//! Background-job runner with independent lanes (downloads, installs, network
+//! checks, library scans, launch preparation and background housekeeping) so a
+//! slow task in one lane never blocks unrelated work. Each job has a progress
+//! readout, optional cancel flag, and an "apply" closure that runs on the UI
+//! thread when the work finishes.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -79,6 +81,81 @@ pub enum JobPoll {
     Pending,
     Done(Apply),
     Lost,
+}
+
+/// Independent job lanes. Each lane allows one active job at a time, while
+/// different lanes run concurrently. Keeping downloads/installs in their own
+/// lane means launch preparation, library scans and background housekeeping
+/// stay responsive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JobLane {
+    Network,
+    Engine,
+    Library,
+    Launch,
+    Preview,
+    Background,
+    Artwork,
+}
+
+impl JobLane {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Network => "network",
+            Self::Engine => "engine",
+            Self::Library => "library",
+            Self::Launch => "launch",
+            Self::Preview => "preview",
+            Self::Background => "background",
+            Self::Artwork => "artwork",
+        }
+    }
+}
+
+pub struct ActiveJob {
+    pub lane: JobLane,
+    pub handle: JobHandle,
+}
+
+/// Collection of active background jobs across all lanes.
+#[derive(Default)]
+pub struct JobBoard {
+    jobs: Vec<ActiveJob>,
+}
+
+impl JobBoard {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_some(&self) -> bool {
+        !self.jobs.is_empty()
+    }
+
+    pub fn lane_active(&self, lane: JobLane) -> bool {
+        self.jobs.iter().any(|job| job.lane == lane)
+    }
+
+    pub fn start(&mut self, lane: JobLane, handle: JobHandle) {
+        debug_assert!(!self.lane_active(lane), "job lane already active");
+        self.jobs.push(ActiveJob { lane, handle });
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &ActiveJob> {
+        self.jobs.iter()
+    }
+
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut ActiveJob> {
+        self.jobs.iter_mut()
+    }
+
+    pub fn take(&mut self) -> Vec<ActiveJob> {
+        std::mem::take(&mut self.jobs)
+    }
+
+    pub fn extend(&mut self, jobs: impl IntoIterator<Item = ActiveJob>) {
+        self.jobs.extend(jobs);
+    }
 }
 
 pub struct JobHandle {

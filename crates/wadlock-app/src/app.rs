@@ -27,8 +27,8 @@ use wadlock_core::launch;
 use wadlock_core::library;
 use wadlock_core::mod_options::{self, ModOptionSource};
 use wadlock_core::model::{
-    AppState, EngineConfig, EngineKind, GameFamily, Iwad, IwadSource, LibrarySort, ModEntry,
-    Profile, ProfileSource,
+    AppState, EngineConfig, EngineKind, GameFamily, GameSettings, Iwad, IwadSource, LibrarySort,
+    ModEntry, Profile, ProfileSource,
 };
 use wadlock_core::paths::AppPaths;
 use wadlock_core::saves;
@@ -38,7 +38,7 @@ use wadlock_core::wad::inspect_mod;
 
 use crate::dialogs::{self, DialogHandle, DialogPoll};
 use crate::images::ImageCache;
-use crate::jobs::{self, JobHandle, JobPoll};
+use crate::jobs::{self, JobBoard, JobLane, JobPoll};
 use crate::screenshots::ScreenshotScene;
 use crate::theme::{self, *};
 use crate::widgets::{
@@ -817,6 +817,25 @@ struct ArtworkJob {
     receiver: mpsc::Receiver<Result<ProfileArtwork, String>>,
 }
 
+type RuntimeSyncChange = (
+    String,
+    GameSettings,
+    BTreeSet<String>,
+    BTreeSet<String>,
+    String,
+);
+
+struct JobCardSnapshot {
+    lane: JobLane,
+    label: String,
+    stage: String,
+    fraction: Option<f32>,
+    done: u64,
+    total: Option<u64>,
+    cancellable: bool,
+    cancelling: bool,
+}
+
 // ── The app ────────────────────────────────────────────────────────────────
 
 pub struct WadlockApp {
@@ -838,7 +857,7 @@ pub struct WadlockApp {
     pending_report: Option<PendingReport>,
     pub ctx: egui::Context,
     pub ui: UiState,
-    pub job: Option<JobHandle>,
+    pub jobs: JobBoard,
     pub dialog: Option<DialogHandle>,
     pub toasts: Vec<Toast>,
     gamepad: crate::gamepad::GamepadInput,
@@ -848,6 +867,9 @@ pub struct WadlockApp {
     /// says whether completion should announce success with a toast.
     pending_artwork: BTreeMap<String, bool>,
     artwork_ready_at: Option<Instant>,
+    /// Profiles whose legacy banner-choice scan is currently running in the
+    /// Artwork lane, so opening the tab does not enqueue duplicate scans.
+    pending_artwork_choice_scans: HashSet<String>,
     report_key_cache: HashMap<String, CachedReportKey>,
     file_checks: FileCheckCache,
     file_watcher: crate::watcher::FileWatcher,
@@ -956,7 +978,7 @@ impl WadlockApp {
             pending_report: None,
             ctx: cc.egui_ctx.clone(),
             ui: UiState::default(),
-            job: None,
+            jobs: JobBoard::new(),
             dialog: None,
             toasts: Vec::new(),
             gamepad: crate::gamepad::GamepadInput::new(cc.egui_ctx.clone()),
@@ -964,6 +986,7 @@ impl WadlockApp {
             artwork_job: None,
             pending_artwork: BTreeMap::new(),
             artwork_ready_at: None,
+            pending_artwork_choice_scans: HashSet::new(),
             report_key_cache: HashMap::new(),
             file_checks: FileCheckCache::default(),
             file_watcher: crate::watcher::FileWatcher::new(&cc.egui_ctx),
@@ -990,7 +1013,15 @@ impl WadlockApp {
         if let Some(scene) = screenshot_scene {
             app.apply_screenshot_scene(scene);
         }
-        app.sync_runtime_changes();
+        if screenshot_scene.is_some() {
+            // Screenshot capture is a deterministic one-shot scene: keep the
+            // legacy synchronous path so the captured frame is complete.
+            app.ensure_current_artwork_sync();
+            app.sync_runtime_changes();
+        } else {
+            app.start_runtime_sync_background();
+            app.start_startup_artwork_refresh();
+        }
         app.start_engine_probe();
         app.sync_file_watches();
         app
@@ -1059,6 +1090,86 @@ impl WadlockApp {
     }
 
     // ── Saving & small utilities ───────────────────────────────────────────
+
+    /// Reconcile runtime-config changes written by UZDoom in a background job
+    /// at startup so opening a library with many profiles never blocks on
+    /// parsing snapshots/config files.
+    fn start_runtime_sync_background(&mut self) {
+        if self.state.profiles.is_empty() || self.jobs.lane_active(JobLane::Background) {
+            return;
+        }
+        let profiles = self.state.profiles.clone();
+        let paths = self.paths.clone();
+        let seen = self.runtime_seen.clone();
+        let ctx = self.ctx.clone();
+        let handle = jobs::spawn_job(
+            &ctx,
+            "Syncing in-game changes",
+            false,
+            move |progress, _cancel| {
+                let mut seen_updates = Vec::new();
+                let mut changed = Vec::new();
+                for mut profile in profiles {
+                    let runtime_path = paths.profile_runtime_config(&profile.id);
+                    let mtime = util::file_mtime_nanos(&runtime_path);
+                    if seen.get(&profile.id) == Some(&mtime) {
+                        continue;
+                    }
+                    progress.set_stage(format!("Checking in-game changes for {}", profile.title));
+                    match wadlock_core::sync::extract_profile_changes(&mut profile, &paths) {
+                        Ok(true) => changed.push((
+                            profile.id.clone(),
+                            profile.settings.clone(),
+                            profile.ingame_cvars.clone(),
+                            profile.ingame_bindings.clone(),
+                            profile.title.clone(),
+                        )),
+                        Ok(false) => {}
+                        Err(err) => {
+                            eprintln!(
+                                "Could not sync runtime config for {}: {err:#}",
+                                profile.title
+                            );
+                        }
+                    }
+                    seen_updates.push((profile.id.clone(), mtime));
+                }
+                move |app: &mut WadlockApp| {
+                    app.finish_runtime_sync_background(changed, seen_updates)
+                }
+            },
+        );
+        self.jobs.start(JobLane::Background, handle);
+    }
+
+    fn finish_runtime_sync_background(
+        &mut self,
+        changed: Vec<RuntimeSyncChange>,
+        seen_updates: Vec<(String, Option<u64>)>,
+    ) {
+        for (id, mtime) in seen_updates {
+            if self.state.profile(&id).is_some() {
+                self.runtime_seen.insert(id, mtime);
+            }
+        }
+        let mut changed_titles = Vec::new();
+        for (id, settings, ingame_cvars, ingame_bindings, title) in changed {
+            if let Some(profile) = self.state.profile_mut(&id) {
+                profile.settings = settings;
+                profile.ingame_cvars = ingame_cvars;
+                profile.ingame_bindings = ingame_bindings;
+                profile.touch();
+                changed_titles.push(title);
+            }
+        }
+        if !changed_titles.is_empty() {
+            self.dirty();
+            for title in changed_titles {
+                self.toast_info(format!("Synced in-game changes for {title}"));
+            }
+            self.save_now();
+        }
+    }
 
     /// Fold runtime-config changes written by UZDoom back into profile settings.
     /// Called on startup, when a launched game exits, on window focus return,
@@ -1875,7 +1986,7 @@ impl WadlockApp {
             self.ctx.request_repaint_after(deadline - now);
             return;
         }
-        if self.job.is_some() || !self.active_games.is_empty() {
+        if self.jobs.lane_active(JobLane::Library) || !self.active_games.is_empty() {
             let delay = Duration::from_millis(500);
             self.auto_refresh.defer(now, delay);
             self.ctx.request_repaint_after(delay);
@@ -2355,18 +2466,8 @@ impl WadlockApp {
         if let Some(map) = map_override {
             profile.launch.map = map;
         }
-        if self
-            .job
-            .as_ref()
-            .is_some_and(|job| job.label == "Preparing launch")
-        {
+        if self.jobs.lane_active(JobLane::Launch) {
             self.toast_info("A launch is already being prepared.");
-            return;
-        }
-        if self.job.is_some() {
-            let result = launch::build_plan(&self.state, &profile, &self.paths)
-                .map_err(|err| format!("{err:#}"));
-            self.finish_launch_prepared(profile_id, profile.title, result);
             return;
         }
         let id = profile_id.to_owned();
@@ -2388,7 +2489,7 @@ impl WadlockApp {
                 .map_err(|err| format!("{err:#}"));
             move |app: &mut WadlockApp| app.finish_launch_prepared(&id, title, result)
         });
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Launch, handle);
     }
 
     fn finish_launch_prepared(
@@ -2962,9 +3063,7 @@ impl WadlockApp {
     }
 
     fn start_relink_mod_job(&mut self, old_path: PathBuf, new_path: PathBuf, require_maps: bool) {
-        if self.job.is_some() {
-            let result = library::prepare_mod_entry(&new_path).map_err(|err| format!("{err:#}"));
-            self.finish_relink_mod(old_path, result, require_maps);
+        if !self.can_start_job(JobLane::Library) {
             return;
         }
         let ctx = self.ctx.clone();
@@ -2982,7 +3081,7 @@ impl WadlockApp {
                 }
             },
         );
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Library, handle);
     }
 
     fn finish_relink_mod(
@@ -3069,9 +3168,7 @@ impl WadlockApp {
             )
             .map_err(|err| format!("{err:#}"))
         };
-        if self.job.is_some() {
-            let result = prepare(&new_path);
-            self.finish_relink_iwad(iwad_id, result);
+        if !self.can_start_job(JobLane::Library) {
             return;
         }
         let ctx = self.ctx.clone();
@@ -3086,7 +3183,7 @@ impl WadlockApp {
                 move |app: &mut WadlockApp| app.finish_relink_iwad(id_for_job, result)
             },
         );
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Library, handle);
     }
 
     fn finish_relink_iwad(&mut self, iwad_id: String, result: Result<Iwad, String>) {
@@ -3121,7 +3218,7 @@ impl WadlockApp {
     }
 
     fn apply_added_library_mods(&mut self, files: Vec<PathBuf>, target: LibraryAddTarget) {
-        if files.is_empty() {
+        if files.is_empty() || !self.can_start_job(JobLane::Library) {
             return;
         }
         let mut results: Vec<(PathBuf, Result<ModEntry, String>)> = Vec::new();
@@ -3141,14 +3238,6 @@ impl WadlockApp {
             }
         }
         if to_prepare.is_empty() {
-            self.finish_library_added_mods(results, target);
-            return;
-        }
-        if self.job.is_some() {
-            results.extend(to_prepare.into_iter().map(|file| {
-                let prepared = library::prepare_mod_entry(&file).map_err(|err| format!("{err:#}"));
-                (file, prepared)
-            }));
             self.finish_library_added_mods(results, target);
             return;
         }
@@ -3185,7 +3274,7 @@ impl WadlockApp {
                 }
             },
         );
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Library, handle);
     }
 
     fn finish_library_added_mods(
@@ -3306,15 +3395,7 @@ impl WadlockApp {
             });
             return;
         }
-        if self.job.is_some() {
-            let (mut updates, mut errors) = (Vec::new(), Vec::new());
-            for entry in &targets {
-                match library::refresh_library_mod_metadata(entry) {
-                    Ok(update) => updates.push(update),
-                    Err(err) => errors.push(format!("{}: {err:#}", entry.path.display())),
-                }
-            }
-            self.finish_library_refresh(updates, errors);
+        if !self.can_start_job(JobLane::Library) {
             return;
         }
         let ctx = self.ctx.clone();
@@ -3341,7 +3422,7 @@ impl WadlockApp {
                 move |app: &mut WadlockApp| app.finish_library_refresh(updates, errors)
             },
         );
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Library, handle);
     }
 
     fn finish_library_refresh(
@@ -3434,7 +3515,7 @@ impl WadlockApp {
     }
 
     fn apply_added_mods(&mut self, profile_id: &str, files: Vec<PathBuf>) {
-        if files.is_empty() {
+        if files.is_empty() || !self.can_start_job(JobLane::Library) {
             return;
         }
         // Reuse already-hashed metadata for unchanged files known to the
@@ -3449,14 +3530,6 @@ impl WadlockApp {
             }
         }
         if to_prepare.is_empty() {
-            self.finish_added_mods(profile_id, results);
-            return;
-        }
-        if self.job.is_some() {
-            results.extend(to_prepare.into_iter().map(|file| {
-                let prepared = library::prepare_mod_entry(&file).map_err(|err| format!("{err:#}"));
-                (file, prepared)
-            }));
             self.finish_added_mods(profile_id, results);
             return;
         }
@@ -3484,7 +3557,7 @@ impl WadlockApp {
                 app.finish_added_mods(&id, combined);
             }
         });
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Library, handle);
     }
 
     fn finish_added_mods(
@@ -3606,22 +3679,103 @@ impl WadlockApp {
     }
 
     /// Lazily extract banner choices for profiles created before choice
-    /// extraction existed (one-time scan when opening the Artwork tab).
+    /// extraction existed (one-time scan when opening the Artwork tab). Runs in
+    /// the Artwork lane so the detail view stays responsive while large mods
+    /// are inspected.
     pub(crate) fn ensure_artwork_choices(&mut self, profile_id: &str) {
         let needs_scan = self
             .state
             .profile(profile_id)
             .is_some_and(|profile| !profile.banner_choices_scanned);
-        if !needs_scan {
+        if !needs_scan
+            || self.pending_artwork_choice_scans.contains(profile_id)
+            || self.jobs.lane_active(JobLane::Artwork)
+        {
             return;
         }
-        match library::ensure_profile_banner_choices(&mut self.state, &self.paths, profile_id) {
+        let Some(profile) = self.state.profile(profile_id).cloned() else {
+            return;
+        };
+        let key = self.artwork_key(&profile);
+        let iwad = profile
+            .iwad_id
+            .as_deref()
+            .and_then(|id| self.state.iwad(id))
+            .cloned();
+        let mut worker_state = AppState::default();
+        worker_state.profiles.push(profile);
+        if let Some(iwad) = iwad {
+            worker_state.iwads.push(iwad);
+        }
+        let id = profile_id.to_owned();
+        let paths = self.paths.clone();
+        let ctx = self.ctx.clone();
+        self.pending_artwork_choice_scans.insert(id.clone());
+        let handle = jobs::spawn_job(
+            &ctx,
+            "Scanning banner artwork",
+            false,
+            move |progress, _cancel| {
+                progress.set_stage("Inspecting enabled mods and game IWAD");
+                let result = library::ensure_profile_banner_choices(&mut worker_state, &paths, &id)
+                    .map_err(|err| format!("{err:#}"));
+                let updated = worker_state.profile(&id).cloned();
+                let apply_id = id.clone();
+                move |app: &mut WadlockApp| {
+                    app.finish_artwork_choices(apply_id, key, result, updated)
+                }
+            },
+        );
+        self.jobs.start(JobLane::Artwork, handle);
+    }
+
+    fn finish_artwork_choices(
+        &mut self,
+        profile_id: String,
+        key: u64,
+        result: Result<(), String>,
+        updated: Option<Profile>,
+    ) {
+        self.pending_artwork_choice_scans.remove(&profile_id);
+        let current_key = self
+            .state
+            .profile(&profile_id)
+            .map(|profile| self.artwork_key(profile));
+        if current_key != Some(key) {
+            return;
+        }
+        match result {
             Ok(()) => {
+                if let Some(updated) = updated
+                    && let Some(profile) = self.state.profile_mut(&profile_id)
+                {
+                    profile.banner = updated.banner;
+                    profile.icon = updated.icon;
+                    profile.banner_choices = updated.banner_choices;
+                    profile.selected_banner = updated.selected_banner;
+                    profile.banner_choices_scanned = updated.banner_choices_scanned;
+                    profile.artwork_version = updated.artwork_version;
+                    profile.touch();
+                }
+                self.images.refresh_profile(&profile_id);
                 self.dirty();
                 self.save_now();
             }
-            Err(err) => self.toast_error(format!("Couldn't scan banner artwork: {err:#}")),
+            Err(err) => {
+                if let Some(profile) = self.state.profile_mut(&profile_id) {
+                    profile.banner_choices_scanned = true;
+                    profile.artwork_version = wadlock_core::artwork::ARTWORK_VERSION;
+                    profile.touch();
+                }
+                self.toast_error(format!("Couldn't scan banner artwork: {err}"));
+                self.dirty();
+                self.save_now();
+            }
         }
+    }
+
+    pub(crate) fn artwork_choices_scanning(&self, profile_id: &str) -> bool {
+        self.pending_artwork_choice_scans.contains(profile_id)
     }
 
     pub(crate) fn select_profile_banner(&mut self, profile_id: &str, choice_id: &str) {
@@ -3656,8 +3810,7 @@ impl WadlockApp {
     }
 
     fn apply_custom_art_file(&mut self, profile_id: &str, banner: bool, src: PathBuf) {
-        if self.job.is_some() {
-            self.apply_custom_art_inline(profile_id, banner, src);
+        if !self.can_start_job(JobLane::Library) {
             return;
         }
         let id = profile_id.to_owned();
@@ -3687,7 +3840,7 @@ impl WadlockApp {
                 move |app: &mut WadlockApp| app.finish_custom_art(&id, banner, result)
             },
         );
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Library, handle);
     }
 
     fn finish_custom_art(
@@ -3710,29 +3863,6 @@ impl WadlockApp {
             banner_path,
             icon_path,
         ) {
-            Ok(()) => {
-                self.images.refresh_profile(profile_id);
-                self.dirty();
-                self.save_now();
-                self.toast_success(if banner {
-                    "Custom banner saved and cropped to 1280×800 (8:5)."
-                } else {
-                    "Custom icon saved and cropped to 512×512."
-                });
-            }
-            Err(err) => self.toast_error(format!("{err:#}")),
-        }
-    }
-
-    fn apply_custom_art_inline(&mut self, profile_id: &str, banner: bool, src: PathBuf) {
-        let result = library::apply_custom_art(
-            &mut self.state,
-            &self.paths,
-            profile_id,
-            if banner { Some(src.as_path()) } else { None },
-            if banner { None } else { Some(src.as_path()) },
-        );
-        match result {
             Ok(()) => {
                 self.images.refresh_profile(profile_id);
                 self.dirty();
@@ -3783,10 +3913,7 @@ impl WadlockApp {
     }
 
     fn backup_saves_to_path(&mut self, profile_id: &str, path: PathBuf) {
-        if self.job.is_some() {
-            let result = saves::backup_saves_to_zip(&self.paths, profile_id, &path)
-                .map_err(|err| format!("{err:#}"));
-            self.finish_backup_saves(path, result);
+        if !self.can_start_job(JobLane::Library) {
             return;
         }
         let paths = self.paths.clone();
@@ -3798,7 +3925,7 @@ impl WadlockApp {
                 saves::backup_saves_to_zip(&paths, &id, &path).map_err(|err| format!("{err:#}"));
             move |app: &mut WadlockApp| app.finish_backup_saves(path, result)
         });
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Library, handle);
     }
 
     fn finish_backup_saves(&mut self, path: PathBuf, result: Result<usize, String>) {
@@ -3871,10 +3998,7 @@ impl WadlockApp {
     }
 
     fn restore_saves_execute(&mut self, profile_id: &str, path: PathBuf) {
-        if self.job.is_some() {
-            let result = saves::restore_saves_from_zip(&self.paths, profile_id, &path)
-                .map_err(|err| format!("{err:#}"));
-            self.finish_restore_saves(result);
+        if !self.can_start_job(JobLane::Library) {
             return;
         }
         let paths = self.paths.clone();
@@ -3886,7 +4010,7 @@ impl WadlockApp {
                 saves::restore_saves_from_zip(&paths, &id, &path).map_err(|err| format!("{err:#}"));
             move |app: &mut WadlockApp| app.finish_restore_saves(result)
         });
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Library, handle);
     }
 
     fn finish_restore_saves(&mut self, result: Result<usize, String>) {
@@ -4125,11 +4249,7 @@ impl WadlockApp {
         let Some(profile) = self.state.profile(profile_id).cloned() else {
             return;
         };
-        if self.job.is_some() {
-            let result = launch::build_plan(&self.state, &profile, &self.paths)
-                .map(|plan| plan.display_command())
-                .map_err(|err| format!("{err:#}"));
-            self.finish_launch_preview(profile_id.to_owned(), result);
+        if !self.can_start_job(JobLane::Preview) {
             return;
         }
         let id = profile_id.to_owned();
@@ -4154,7 +4274,7 @@ impl WadlockApp {
                 move |app: &mut WadlockApp| app.finish_launch_preview(id, result)
             },
         );
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Preview, handle);
     }
 
     fn finish_launch_preview(&mut self, profile_id: String, result: Result<String, String>) {
@@ -4297,21 +4417,7 @@ impl WadlockApp {
     }
 
     pub(crate) fn import_iwad_paths(&mut self, files: Vec<PathBuf>, from_onboarding: bool) {
-        if files.is_empty() {
-            return;
-        }
-        if self.job.is_some() {
-            let paths = self.paths.clone();
-            let results = files
-                .into_iter()
-                .map(|file| {
-                    let result =
-                        library::prepare_iwad(&paths, &file, IwadSource::Imported, None, None)
-                            .map_err(|err| format!("{err:#}"));
-                    (file, result)
-                })
-                .collect();
-            self.finish_imported_iwads(results, from_onboarding);
+        if files.is_empty() || !self.can_start_job(JobLane::Library) {
             return;
         }
         let paths = self.paths.clone();
@@ -4345,7 +4451,7 @@ impl WadlockApp {
                 move |app: &mut WadlockApp| app.finish_imported_iwads(results, from_onboarding)
             },
         );
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Library, handle);
     }
 
     fn finish_imported_iwads(
@@ -4603,13 +4709,18 @@ impl WadlockApp {
 
     // ── Background jobs ────────────────────────────────────────────────────
 
+    /// True while an engine/install task is running. Engine cards use this to
+    /// disable overlapping actions; unrelated jobs run in other lanes.
     pub(crate) fn job_active(&self) -> bool {
-        self.job.is_some()
+        self.jobs.lane_active(JobLane::Engine)
     }
 
-    fn can_start_job(&mut self) -> bool {
-        if self.job.is_some() {
-            self.toast_info("A task is already running. Wait for it to finish first.");
+    fn can_start_job(&mut self, lane: JobLane) -> bool {
+        if self.jobs.lane_active(lane) {
+            self.toast_info(format!(
+                "Another {} task is already running. Wait for it to finish first.",
+                lane.label()
+            ));
             false
         } else {
             true
@@ -4647,27 +4758,34 @@ impl WadlockApp {
         }
     }
 
-    fn poll_job(&mut self) {
-        let Some(job) = self.job.as_ref() else {
-            return;
-        };
-        match job.poll() {
-            JobPoll::Pending => {}
-            JobPoll::Done(apply) => {
-                self.job = None;
-                apply(self);
+    fn poll_jobs(&mut self) {
+        let mut still_running = Vec::new();
+        let mut finished = Vec::new();
+        for job in self.jobs.take() {
+            match job.handle.poll() {
+                JobPoll::Pending => still_running.push(job),
+                JobPoll::Done(apply) => finished.push(apply),
+                JobPoll::Lost => {
+                    if job.lane == JobLane::Artwork {
+                        self.pending_artwork_choice_scans.clear();
+                    }
+                    self.toast_error(format!(
+                        "The {} task stopped unexpectedly. Please try again.",
+                        job.handle.label
+                    ));
+                }
             }
-            JobPoll::Lost => {
-                self.job = None;
-                self.toast_error("The background task stopped unexpectedly. Please try again.");
-            }
+        }
+        self.jobs.extend(still_running);
+        for apply in finished {
+            apply(self);
         }
     }
 
     /// Kick off the GitHub release check when the user allows automatic
     /// checks and no fresh cached version exists.
     pub(crate) fn maybe_check_release(&mut self, ctx: &egui::Context) {
-        if self.release_checked || self.job.is_some() {
+        if self.release_checked || self.jobs.lane_active(JobLane::Network) {
             return;
         }
         if !self.state.engine.auto_update_check {
@@ -4686,7 +4804,7 @@ impl WadlockApp {
     }
 
     pub(crate) fn start_release_check(&mut self, ctx: &egui::Context) {
-        if !self.can_start_job() {
+        if !self.can_start_job(JobLane::Network) {
             return;
         }
         self.release_checked = false;
@@ -4701,7 +4819,7 @@ impl WadlockApp {
                 move |app: &mut WadlockApp| app.finish_release_check(result)
             },
         );
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Network, handle);
     }
 
     fn finish_release_check(&mut self, result: Result<UzdoomRelease, String>) {
@@ -4721,13 +4839,13 @@ impl WadlockApp {
     }
 
     pub(crate) fn maybe_refresh_freedoom_catalog(&mut self, ctx: &egui::Context) {
-        if !self.freedoom_refreshed && self.job.is_none() {
+        if !self.freedoom_refreshed && !self.jobs.lane_active(JobLane::Network) {
             self.start_freedoom_catalog_refresh(ctx);
         }
     }
 
     pub(crate) fn start_freedoom_catalog_refresh(&mut self, ctx: &egui::Context) {
-        if !self.can_start_job() {
+        if !self.can_start_job(JobLane::Network) {
             return;
         }
         let handle = jobs::spawn_job(
@@ -4740,7 +4858,7 @@ impl WadlockApp {
                 move |app: &mut WadlockApp| app.finish_freedoom_catalog(result)
             },
         );
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Network, handle);
     }
 
     fn finish_freedoom_catalog(&mut self, result: Result<Vec<FreedoomWad>, String>) {
@@ -4757,7 +4875,7 @@ impl WadlockApp {
     }
 
     pub(crate) fn start_flatpak_install(&mut self, ctx: &egui::Context) {
-        if !self.can_start_job() {
+        if !self.can_start_job(JobLane::Engine) {
             return;
         }
         let id = self.state.engine.flatpak_id.clone();
@@ -4772,11 +4890,11 @@ impl WadlockApp {
                 move |app: &mut WadlockApp| app.finish_flatpak(result, false)
             },
         );
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Engine, handle);
     }
 
     pub(crate) fn start_flatpak_update(&mut self, ctx: &egui::Context) {
-        if !self.can_start_job() {
+        if !self.can_start_job(JobLane::Engine) {
             return;
         }
         let id = self.state.engine.flatpak_id.clone();
@@ -4790,7 +4908,7 @@ impl WadlockApp {
                 move |app: &mut WadlockApp| app.finish_flatpak(result, true)
             },
         );
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Engine, handle);
     }
 
     fn finish_flatpak(&mut self, result: Result<String, String>, was_update: bool) {
@@ -4825,7 +4943,7 @@ impl WadlockApp {
     }
 
     pub(crate) fn start_appimage_download(&mut self, ctx: &egui::Context) {
-        if !self.can_start_job() {
+        if !self.can_start_job(JobLane::Engine) {
             return;
         }
         let paths = self.paths.clone();
@@ -4860,7 +4978,7 @@ impl WadlockApp {
                 move |app: &mut WadlockApp| app.finish_appimage(result)
             },
         );
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Engine, handle);
     }
 
     fn finish_appimage(&mut self, result: Result<(PathBuf, String), String>) {
@@ -4889,7 +5007,7 @@ impl WadlockApp {
     }
 
     pub(crate) fn start_windows_download(&mut self, ctx: &egui::Context) {
-        if !self.can_start_job() {
+        if !self.can_start_job(JobLane::Engine) {
             return;
         }
         let paths = self.paths.clone();
@@ -4926,7 +5044,7 @@ impl WadlockApp {
                 move |app: &mut WadlockApp| app.finish_windows_download(result)
             },
         );
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Engine, handle);
     }
 
     fn finish_windows_download(&mut self, result: Result<(PathBuf, String), String>) {
@@ -4963,7 +5081,7 @@ impl WadlockApp {
     }
 
     pub(crate) fn start_windows_uninstall(&mut self, path: &Path) {
-        if !self.can_start_job() {
+        if !self.can_start_job(JobLane::Engine) {
             return;
         }
         let paths = self.paths.clone();
@@ -4979,7 +5097,7 @@ impl WadlockApp {
                 move |app: &mut WadlockApp| app.finish_windows_uninstall(result)
             },
         );
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Engine, handle);
     }
 
     fn finish_windows_uninstall(&mut self, result: Result<(), String>) {
@@ -5008,7 +5126,7 @@ impl WadlockApp {
 
     /// When onboarding is on its engine step, a successful install moves on.
     pub(crate) fn start_flatpak_reset(&mut self, id: &str) {
-        if !self.can_start_job() {
+        if !self.can_start_job(JobLane::Engine) {
             return;
         }
         let id = id.to_owned();
@@ -5024,7 +5142,7 @@ impl WadlockApp {
                 move |app: &mut WadlockApp| app.finish_flatpak_reset(result)
             },
         );
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Engine, handle);
     }
 
     fn finish_flatpak_reset(&mut self, result: Result<String, String>) {
@@ -5037,7 +5155,7 @@ impl WadlockApp {
     }
 
     pub(crate) fn start_flatpak_uninstall(&mut self, id: &str) {
-        if !self.can_start_job() {
+        if !self.can_start_job(JobLane::Engine) {
             return;
         }
         let id = id.to_owned();
@@ -5051,7 +5169,7 @@ impl WadlockApp {
                 move |app: &mut WadlockApp| app.finish_flatpak_uninstall(result)
             },
         );
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Engine, handle);
     }
 
     fn finish_flatpak_uninstall(&mut self, result: Result<String, String>) {
@@ -5076,7 +5194,7 @@ impl WadlockApp {
     }
 
     pub(crate) fn start_appimage_uninstall(&mut self, path: &Path) {
-        if !self.can_start_job() {
+        if !self.can_start_job(JobLane::Engine) {
             return;
         }
         let paths = self.paths.clone();
@@ -5092,7 +5210,7 @@ impl WadlockApp {
                 move |app: &mut WadlockApp| app.finish_appimage_uninstall(result)
             },
         );
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Engine, handle);
     }
 
     fn finish_appimage_uninstall(&mut self, result: Result<(), String>) {
@@ -5127,7 +5245,7 @@ impl WadlockApp {
     }
 
     pub(crate) fn start_freedoom_install(&mut self, ctx: &egui::Context, wad: FreedoomWad) {
-        if !self.can_start_job() {
+        if !self.can_start_job(JobLane::Engine) {
             return;
         }
         let paths = self.paths.clone();
@@ -5150,7 +5268,7 @@ impl WadlockApp {
                 move |app: &mut WadlockApp| app.finish_freedoom_install(result, name, version)
             },
         );
-        self.job = Some(handle);
+        self.jobs.start(JobLane::Engine, handle);
     }
 
     fn finish_freedoom_install(
@@ -5213,9 +5331,9 @@ impl WadlockApp {
         }
     }
 
-    pub(crate) fn cancel_job(&mut self) {
-        if let Some(job) = &self.job {
-            job.request_cancel();
+    pub(crate) fn cancel_job(&mut self, lane: JobLane) {
+        if let Some(job) = self.jobs.iter_mut().find(|job| job.lane == lane) {
+            job.handle.request_cancel();
         }
     }
 
@@ -5241,10 +5359,10 @@ impl WadlockApp {
     }
 
     /// Refresh artwork rendered by an older WADlock layout (for example the
-    /// old 16:9 blurred-edge banners) once per profile on startup. Runs before
-    /// the first view paints so library cards immediately use clean 8:5
-    /// title pictures.
-    pub(crate) fn ensure_current_artwork(&mut self) {
+    /// old 16:9 blurred-edge banners) once per profile. Runs as a background
+    /// Artwork-lane job on normal startup; this synchronous variant is kept for
+    /// deterministic screenshot captures.
+    pub(crate) fn ensure_current_artwork_sync(&mut self) {
         let version = wadlock_core::artwork::ARTWORK_VERSION;
         let stale_profiles: Vec<String> = self
             .state
@@ -5285,6 +5403,191 @@ impl WadlockApp {
         self.save_now();
     }
 
+    /// Refresh stale profile/IWAD artwork on a background Artwork-lane job.
+    /// The worker renders files from snapshots and the UI merges the results
+    /// only when the profile still matches the artwork inputs it started with.
+    fn start_startup_artwork_refresh(&mut self) {
+        if self.jobs.lane_active(JobLane::Artwork) {
+            return;
+        }
+        let version = wadlock_core::artwork::ARTWORK_VERSION;
+        let stale_profiles: Vec<Profile> = self
+            .state
+            .profiles
+            .iter()
+            .filter(|profile| profile.artwork_version < version)
+            .cloned()
+            .collect();
+        let stale_iwads: Vec<Iwad> = self
+            .state
+            .iwads
+            .iter()
+            .filter(|iwad| iwad.artwork_version < version)
+            .cloned()
+            .collect();
+        if stale_profiles.is_empty() && stale_iwads.is_empty() {
+            return;
+        }
+        let profile_keys: HashMap<String, u64> = stale_profiles
+            .iter()
+            .map(|profile| (profile.id.clone(), self.artwork_key(profile)))
+            .collect();
+        let profile_ids: Vec<String> = stale_profiles
+            .iter()
+            .map(|profile| profile.id.clone())
+            .collect();
+        let iwad_ids: Vec<String> = stale_iwads.iter().map(|iwad| iwad.id.clone()).collect();
+        let mut worker_state = AppState {
+            profiles: stale_profiles,
+            iwads: self.state.iwads.clone(),
+            ..Default::default()
+        };
+        let paths = self.paths.clone();
+        let ctx = self.ctx.clone();
+        let total = profile_ids.len() + iwad_ids.len();
+        let handle = jobs::spawn_job(
+            &ctx,
+            "Refreshing artwork",
+            false,
+            move |progress, _cancel| {
+                let mut index = 0usize;
+                let mut profile_results = Vec::new();
+                for id in profile_ids {
+                    index += 1;
+                    progress.set_stage(format!("Refreshing artwork {index} of {total}"));
+                    let result =
+                        library::ensure_profile_banner_choices(&mut worker_state, &paths, &id)
+                            .map_err(|err| format!("{err:#}"));
+                    let updated = worker_state.profile(&id).cloned();
+                    profile_results.push((id, result, updated));
+                }
+                let mut iwad_results = Vec::new();
+                for id in iwad_ids {
+                    index += 1;
+                    progress.set_stage(format!("Refreshing artwork {index} of {total}"));
+                    let result = library::regenerate_iwad_art(&mut worker_state, &paths, &id)
+                        .map_err(|err| format!("{err:#}"));
+                    let updated = worker_state.iwad(&id).cloned();
+                    iwad_results.push((id, result, updated));
+                }
+                move |app: &mut WadlockApp| {
+                    app.finish_startup_artwork_refresh(profile_results, iwad_results, profile_keys)
+                }
+            },
+        );
+        self.jobs.start(JobLane::Artwork, handle);
+    }
+
+    fn finish_startup_artwork_refresh(
+        &mut self,
+        profile_results: Vec<(String, Result<(), String>, Option<Profile>)>,
+        iwad_results: Vec<(String, Result<(), String>, Option<Iwad>)>,
+        profile_keys: HashMap<String, u64>,
+    ) {
+        let version = wadlock_core::artwork::ARTWORK_VERSION;
+        let mut changed = false;
+        for (id, result, updated) in profile_results {
+            let current_key = self.state.profile(&id).map(|p| self.artwork_key(p));
+            if current_key != profile_keys.get(&id).copied() {
+                continue;
+            }
+            let Some(profile) = self.state.profile_mut(&id) else {
+                continue;
+            };
+            match result {
+                Ok(()) => {
+                    let Some(mut updated) = updated else {
+                        continue;
+                    };
+                    let mut merged = false;
+                    if profile.banner != updated.banner {
+                        profile.banner = updated.banner.take();
+                        merged = true;
+                    }
+                    if profile.icon != updated.icon {
+                        profile.icon = updated.icon.take();
+                        merged = true;
+                    }
+                    if profile.banner_choices != updated.banner_choices {
+                        profile.banner_choices = std::mem::take(&mut updated.banner_choices);
+                        merged = true;
+                    }
+                    if profile.selected_banner != updated.selected_banner {
+                        profile.selected_banner = updated.selected_banner.take();
+                        merged = true;
+                    }
+                    if !profile.banner_choices_scanned && updated.banner_choices_scanned {
+                        profile.banner_choices_scanned = true;
+                        merged = true;
+                    }
+                    if profile.artwork_version != updated.artwork_version {
+                        profile.artwork_version = updated.artwork_version;
+                        merged = true;
+                    }
+                    if merged {
+                        profile.touch();
+                        changed = true;
+                        self.images.refresh_profile(&id);
+                    }
+                }
+                Err(err) => {
+                    profile.artwork_version = version;
+                    profile.touch();
+                    changed = true;
+                    self.toast_error(format!("Couldn't refresh profile artwork: {err}"));
+                }
+            }
+        }
+        for (id, result, updated) in iwad_results {
+            let Some(current) = self.state.iwad(&id).cloned() else {
+                continue;
+            };
+            let Some(updated) = updated else {
+                continue;
+            };
+            if current.path != updated.path {
+                continue;
+            }
+            match result {
+                Ok(()) => {
+                    let mut merged = false;
+                    if let Some(iwad) = self.state.iwad_mut(&id) {
+                        if iwad.banner != updated.banner {
+                            iwad.banner = updated.banner.clone();
+                            merged = true;
+                        }
+                        if iwad.icon != updated.icon {
+                            iwad.icon = updated.icon.clone();
+                            merged = true;
+                        }
+                        if iwad.artwork_version != updated.artwork_version {
+                            iwad.artwork_version = updated.artwork_version;
+                            merged = true;
+                        }
+                    }
+                    if merged {
+                        changed = true;
+                        self.images.refresh_iwad(&id);
+                    }
+                }
+                Err(err) => {
+                    if let Some(iwad) = self.state.iwad_mut(&id) {
+                        iwad.artwork_version = version;
+                    }
+                    changed = true;
+                    self.toast_error(format!(
+                        "Couldn't refresh artwork for {}: {err}",
+                        current.name
+                    ));
+                }
+            }
+        }
+        if changed {
+            self.dirty();
+            self.save_now();
+        }
+    }
+
     /// Faint monochrome, softly blurred banner backdrop behind the active
     /// full-content view. The banner is center-cropped like CSS
     /// `background-size: cover` and spans the entire central content panel,
@@ -5320,7 +5623,6 @@ impl WadlockApp {
     // ── Main layout: sidebar + central view + overlays ─────────────────────
 
     fn main_view(&mut self, ui: &mut egui::Ui) {
-        self.ensure_current_artwork();
         Panel::left("wadlock-sidebar")
             .exact_size(236.0)
             .resizable(false)
@@ -6301,97 +6603,122 @@ impl WadlockApp {
     }
 
     fn job_overlay(&mut self, ctx: &egui::Context) {
-        let Some(job) = self.job.as_ref() else {
+        let cards: Vec<JobCardSnapshot> = self
+            .jobs
+            .iter()
+            .map(|active| {
+                let job = &active.handle;
+                JobCardSnapshot {
+                    lane: active.lane,
+                    label: job.label.clone(),
+                    stage: job.progress.stage(),
+                    fraction: job.progress.fraction(),
+                    done: job.progress.done(),
+                    total: job.progress.total(),
+                    cancellable: job.cancellable,
+                    cancelling: job.cancel.load(Ordering::Relaxed),
+                }
+            })
+            .collect();
+        if cards.is_empty() {
             return;
-        };
-        let label = job.label.clone();
-        let stage = job.progress.stage();
-        let fraction = job.progress.fraction();
-        let done = job.progress.done();
-        let total = job.progress.total();
-        let cancellable = job.cancellable;
-        let cancelling = job.cancel.load(Ordering::Relaxed);
+        }
 
-        let mut cancel_clicked = false;
+        let mut cancel_lane: Option<JobLane> = None;
         Area::new(Id::unique("wadlock-job"))
             .order(Order::Foreground)
             .anchor(Align2::RIGHT_BOTTOM, vec2(-20.0, -18.0))
             .interactable(true)
             .movable(false)
             .show(ctx, |ui| {
-                Frame::new()
-                    .fill(ELEVATED)
-                    .stroke(Stroke::new(1.0, BORDER_STRONG))
-                    .corner_radius(CornerRadius::same(14))
-                    .inner_margin(Margin::same(16))
-                    .show(ui, |ui| {
-                        ui.set_width(340.0);
-                        ui.horizontal(|ui| {
-                            ui.add(egui::Spinner::new().size(17.0).color(ACCENT));
-                            ui.add_space(2.0);
-                            ui.label(
-                                RichText::new(&label)
-                                    .font(theme::semibold(14.5))
-                                    .color(TEXT),
-                            );
-                        });
-                        if !stage.is_empty() {
-                            ui.add_space(2.0);
-                            ui.label(
-                                RichText::new(stage)
-                                    .font(theme::body(12.5))
-                                    .color(TEXT_MUTED),
-                            );
-                        }
-                        ui.add_space(8.0);
-                        widgets::progress_bar(
-                            ui,
-                            if cancellable { fraction } else { None },
-                            340.0,
-                            7.0,
-                        );
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            let detail = match (total, fraction) {
-                                (Some(total), Some(f)) => format!(
-                                    "{} of {}  ·  {:.0}%",
-                                    util::human_size(done),
-                                    util::human_size(total),
-                                    f * 100.0
-                                ),
-                                _ => {
-                                    if cancellable {
-                                        "Downloading…".to_string()
-                                    } else {
-                                        "Working…".to_string()
-                                    }
+                ui.with_layout(Layout::bottom_up(egui::Align::Max), |ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    for card in cards.iter().rev() {
+                        Frame::new()
+                            .fill(ELEVATED)
+                            .stroke(Stroke::new(1.0, BORDER_STRONG))
+                            .corner_radius(CornerRadius::same(14))
+                            .inner_margin(Margin::same(16))
+                            .show(ui, |ui| {
+                                ui.set_width(340.0);
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::Spinner::new().size(17.0).color(ACCENT));
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        RichText::new(&card.label)
+                                            .font(theme::semibold(14.5))
+                                            .color(TEXT),
+                                    );
+                                });
+                                if !card.stage.is_empty() {
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        RichText::new(&card.stage)
+                                            .font(theme::body(12.5))
+                                            .color(TEXT_MUTED),
+                                    );
                                 }
-                            };
-                            ui.label(
-                                RichText::new(detail)
-                                    .font(theme::body(12.0))
-                                    .color(TEXT_FAINT),
-                            );
-                            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                                if cancellable {
-                                    let text = if cancelling {
-                                        "Cancelling…"
+                                ui.add_space(8.0);
+                                widgets::progress_bar(
+                                    ui,
+                                    if card.cancellable {
+                                        card.fraction
                                     } else {
-                                        "Cancel"
+                                        None
+                                    },
+                                    340.0,
+                                    7.0,
+                                );
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    let detail = match (card.total, card.fraction) {
+                                        (Some(total), Some(f)) => format!(
+                                            "{} of {}  ·  {:.0}%",
+                                            util::human_size(card.done),
+                                            util::human_size(total),
+                                            f * 100.0
+                                        ),
+                                        _ => {
+                                            if card.cancellable {
+                                                "Downloading…".to_string()
+                                            } else {
+                                                "Working…".to_string()
+                                            }
+                                        }
                                     };
-                                    if ui
-                                        .add_enabled(!cancelling, Btn::new(text).small())
-                                        .clicked()
-                                    {
-                                        cancel_clicked = true;
-                                    }
-                                }
+                                    ui.label(
+                                        RichText::new(detail)
+                                            .font(theme::body(12.0))
+                                            .color(TEXT_FAINT),
+                                    );
+                                    ui.with_layout(
+                                        Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if card.cancellable {
+                                                let text = if card.cancelling {
+                                                    "Cancelling…"
+                                                } else {
+                                                    "Cancel"
+                                                };
+                                                if ui
+                                                    .add_enabled(
+                                                        !card.cancelling,
+                                                        Btn::new(text).small(),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    cancel_lane = Some(card.lane);
+                                                }
+                                            }
+                                        },
+                                    );
+                                });
                             });
-                        });
-                    });
+                    }
+                });
             });
-        if cancel_clicked {
-            self.cancel_job();
+        if let Some(lane) = cancel_lane {
+            self.cancel_job(lane);
         }
     }
 
@@ -6545,7 +6872,7 @@ impl eframe::App for WadlockApp {
         self.poll_engine_probe();
         self.poll_dialog();
         self.poll_report();
-        self.poll_job();
+        self.poll_jobs();
         self.poll_games();
         self.poll_file_watcher();
         self.poll_auto_refresh();
@@ -6589,7 +6916,7 @@ impl eframe::App for WadlockApp {
         } else if !self.pending_artwork.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(120));
         }
-        if self.job.is_some() {
+        if self.jobs.is_some() {
             ctx.request_repaint_after(Duration::from_millis(80));
         }
         if self.pending_report.is_some() {

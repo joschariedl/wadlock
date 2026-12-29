@@ -3071,6 +3071,7 @@ impl WadlockApp {
     fn banner_choices_card(&mut self, ui: &mut Ui, profile: &Profile) -> Option<String> {
         let ctx = ui.ctx().clone();
         let mut chosen = None;
+        let scanning = self.artwork_choices_scanning(&profile.id);
         let choices = profile.banner_choices.clone();
         let banner_is_custom = profile.banner.is_some()
             && !choices
@@ -3126,12 +3127,15 @@ impl WadlockApp {
             }
             ui.add_space(12.0);
             if choices.is_empty() {
+                let message = if scanning {
+                    "Scanning enabled mods and the game IWAD for banner artwork…"
+                } else {
+                    "No banner-like artwork found in enabled mods or the game IWAD yet. Use \"Regenerate from mods & IWADs\" to scan again."
+                };
                 ui.label(
-                    RichText::new(
-                        "No banner-like artwork found in enabled mods or the game IWAD yet. Use \"Regenerate from mods & IWADs\" to scan again.",
-                    )
-                    .font(theme::body(12.5))
-                    .color(TEXT_FAINT),
+                    RichText::new(message)
+                        .font(theme::body(12.5))
+                        .color(if scanning { TEXT_MUTED } else { TEXT_FAINT }),
                 );
                 return;
             }

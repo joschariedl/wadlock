@@ -457,6 +457,23 @@ impl ImageCache {
             .retain(|key, _| !path_matches_profile(key.path(), &prefix, &choice_dir));
     }
 
+    /// Revalidate cached IWAD artwork files rewritten in place (for example
+    /// after a startup artwork-format refresh).
+    pub fn refresh_iwad(&mut self, iwad_id: &str) {
+        let prefix = format!("iwad-{iwad_id}-");
+        let matches = |path: &Path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(&prefix))
+        };
+        for (key, slot) in &mut self.slots {
+            if matches(key.path()) {
+                slot.needs_reload = true;
+            }
+        }
+        self.failed.retain(|key, _| !matches(key.path()));
+    }
+
     /// Drop cached textures and placeholders belonging to a profile whose
     /// artwork files were just replaced/selected by WADlock.
     pub fn invalidate_profile(&mut self, profile_id: &str) {
