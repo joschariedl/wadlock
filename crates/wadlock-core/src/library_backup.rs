@@ -121,7 +121,17 @@ fn is_symlink_mode(mode: Option<u32>) -> bool {
 }
 
 fn collect_files(root: &Path) -> Vec<(String, PathBuf, u64)> {
-    fn walk(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<(String, PathBuf, u64)>) {
+    collect_files_excluding(root, &[])
+}
+
+fn collect_files_excluding(root: &Path, skip_top_level: &[&str]) -> Vec<(String, PathBuf, u64)> {
+    fn walk(
+        dir: &Path,
+        prefix: &str,
+        depth: usize,
+        skip_top_level: &[&str],
+        out: &mut Vec<(String, PathBuf, u64)>,
+    ) {
         if depth > MAX_SCAN_DEPTH || out.len() >= MAX_LIBRARY_ARCHIVE_ENTRIES {
             return;
         }
@@ -144,13 +154,16 @@ fn collect_files(root: &Path) -> Vec<(String, PathBuf, u64)> {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or("file");
+            if depth == 0 && skip_top_level.contains(&name) {
+                continue;
+            }
             let relative = if prefix.is_empty() {
                 name.to_string()
             } else {
                 format!("{prefix}/{name}")
             };
             if meta.is_dir() {
-                walk(&path, &relative, depth + 1, out);
+                walk(&path, &relative, depth + 1, skip_top_level, out);
             } else if meta.is_file() {
                 out.push((relative, path, meta.len()));
             }
@@ -159,9 +172,23 @@ fn collect_files(root: &Path) -> Vec<(String, PathBuf, u64)> {
 
     let mut out = Vec::new();
     if root.is_dir() {
-        walk(root, "", 0, &mut out);
+        walk(root, "", 0, skip_top_level, &mut out);
     }
     out
+}
+
+/// The Bubblewrap AppImage sandbox keeps shader caches, cookies and temporary
+/// runtime files under `<profile>/sandbox-home`. They are machine-local cache
+/// noise, not library data, so library archives exclude them on export and
+/// ignore them when importing older archives.
+fn is_profile_runtime_cache(path: &Path) -> bool {
+    let mut parts = path.components().filter_map(|component| match component {
+        Component::Normal(part) => part.to_str(),
+        _ => None,
+    });
+    parts.next() == Some("profiles")
+        && parts.next().is_some()
+        && parts.next() == Some("sandbox-home")
 }
 
 fn validate_state(state: &AppState) -> Result<()> {
@@ -266,7 +293,7 @@ pub fn write_library_archive(
     let mut file_count = 0usize;
     for profile in &state.profiles {
         let dir = paths.profile_dir(&profile.id);
-        for (relative, path, size) in collect_files(&dir) {
+        for (relative, path, size) in collect_files_excluding(&dir, &["sandbox-home"]) {
             let name = format!("profiles/{}/{}", profile.id, relative);
             total_bytes = total_bytes.saturating_add(size);
             file_count += 1;
@@ -396,6 +423,9 @@ fn read_archive(
         let Some(path) = safe_archive_path(trimmed) else {
             bail!("The library archive contains an unsafe entry path: {name}");
         };
+        if is_profile_runtime_cache(&path) {
+            continue;
+        }
         if !seen_names.insert(trimmed.to_string()) {
             bail!("The library archive contains a duplicate entry: {name}");
         }
@@ -681,6 +711,18 @@ mod tests {
         fs::create_dir_all(&saves).unwrap();
         fs::write(saves.join("save0.zds"), b"save data").unwrap();
         fs::write(profile_dir.join("uzdoom.ini"), b"[Doom]\n").unwrap();
+        fs::create_dir_all(profile_dir.join("sandbox-home/.cache")).unwrap();
+        fs::write(
+            profile_dir.join("sandbox-home/.cache/shader-cache.bin"),
+            b"local cache noise",
+        )
+        .unwrap();
+        fs::create_dir_all(profile_dir.join("sandbox-home/.config/pulse")).unwrap();
+        fs::write(
+            profile_dir.join("sandbox-home/.config/pulse/cookie"),
+            b"local cookie",
+        )
+        .unwrap();
         fs::write(
             source_paths.artwork_dir.join("profile-abc123-banner.png"),
             b"art",
@@ -695,6 +737,21 @@ mod tests {
         let exported = write_library_archive(&source_paths, &state, &archive).unwrap();
         assert_eq!(exported.profile_count(), 1);
         assert!(exported.file_count >= 2);
+        {
+            let file = File::open(&archive).unwrap();
+            let mut zip = ZipArchive::new(file).unwrap();
+            let names: Vec<String> = (0..zip.len())
+                .map(|index| zip.by_index(index).unwrap().name().unwrap().to_string())
+                .collect();
+            assert!(names.iter().all(|name| !name.contains("sandbox-home")));
+            assert!(names.iter().any(|name| name.ends_with("uzdoom.ini")));
+        }
+        assert!(is_profile_runtime_cache(Path::new(
+            "profiles/abc123/sandbox-home/.cache/shader-cache.bin"
+        )));
+        assert!(!is_profile_runtime_cache(Path::new(
+            "profiles/abc123/saves/auto00.zds"
+        )));
         let inspected = inspect_library_archive(&archive).unwrap();
         assert_eq!(
             inspected.profile_titles,
