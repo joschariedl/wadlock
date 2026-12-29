@@ -8,7 +8,7 @@
 //! never touched. Older profile-sourced backup files remain readable and are
 //! applied to Global defaults after confirmation.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -18,11 +18,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog;
 use crate::launch;
-use crate::model::{AppState, GameSettings, LaunchOptions, Profile};
+use crate::library;
+use crate::model::{AppState, GameFamily, GameSettings, LaunchOptions, ModEntry, ModKind, Profile};
 use crate::paths::AppPaths;
 use crate::settings;
 use crate::sync;
-use crate::util::{atomic_write_json, now_unix, slugify, valid_map_name};
+use crate::util::{atomic_write_json, file_stamp, now_unix, single_line, slugify, valid_map_name};
 
 pub const BACKUP_FORMAT: &str = "wadlock-settings-backup";
 pub const BACKUP_VERSION: u32 = 1;
@@ -32,6 +33,8 @@ pub const PROFILE_BUNDLE_VERSION: u32 = 1;
 const MAX_PROFILE_BUNDLE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_BUNDLE_TAGS: usize = 16;
 const MAX_BUNDLE_TAG_CHARS: usize = 32;
+const MAX_BUNDLE_LOADOUT_MODS: usize = 1024;
+const MAX_BUNDLE_PATH_CHARS: usize = 4096;
 
 /// The scope a backup was originally created from (informational metadata for
 /// the restore confirmation; restoring into another scope is allowed).
@@ -55,9 +58,78 @@ pub struct SettingsBackup {
     pub settings: GameSettings,
 }
 
-/// Portable profile configuration bundle: settings, launch options, tags and
-/// desktop-shortcut preference. Deliberately excludes WAD/mod paths, profile
-/// ids, artwork and save files so it can be imported into any profile.
+fn default_true() -> bool {
+    true
+}
+
+/// Portable game IWAD reference inside a profile bundle. It identifies the
+/// game without copying the IWAD file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct BundleIwad {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: PathBuf,
+    #[serde(default)]
+    pub game: GameFamily,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub size: u64,
+}
+
+/// Portable mod reference inside a profile bundle, preserving load order,
+/// enabled state, display title/note and file identity for local matching.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct BundleMod {
+    #[serde(default)]
+    pub path: PathBuf,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub kind: ModKind,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub size: u64,
+}
+
+/// Ordered loadout list carried by a profile bundle. Actual WAD/mod files are
+/// never included; imports resolve these references against the local library
+/// and keep unmatched entries as missing for relinking.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct BundleLoadout {
+    #[serde(default)]
+    pub iwad: Option<BundleIwad>,
+    #[serde(default)]
+    pub mods: Vec<BundleMod>,
+}
+
+/// Result of resolving a bundle loadout against the current library.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ResolvedBundleLoadout {
+    pub iwad_id: Option<String>,
+    pub iwad_missing: Option<String>,
+    pub mods: Vec<ModEntry>,
+    pub missing_mods: Vec<String>,
+}
+
+/// Result of applying a profile bundle to an existing profile.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProfileBundleApplyOutcome {
+    pub title: String,
+    pub loadout_applied: bool,
+    pub missing_iwad: Option<String>,
+    pub missing_mods: Vec<String>,
+}
+
+/// Portable profile bundle: settings, launch options, tags, desktop-shortcut
+/// preference and optional loadout references (game IWAD + ordered mods). It
+/// deliberately excludes profile ids, actual files, artwork and saves.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProfileBundle {
     pub format: String,
@@ -80,6 +152,10 @@ pub struct ProfileBundle {
     /// Also place a shortcut on the Desktop on Windows.
     #[serde(default)]
     pub desktop_folder: bool,
+    /// Ordered game IWAD/mod references. Older bundles omit this field and
+    /// leave the target profile's loadout untouched.
+    #[serde(default)]
+    pub loadout: Option<BundleLoadout>,
 }
 
 /// Display label for the scope recorded in a backup file.
@@ -238,6 +314,48 @@ fn clean_bundle_text(text: &str, max_chars: usize) -> String {
     cleaned.trim().to_string()
 }
 
+fn normalize_bundle_sha256(sha256: Option<String>) -> Option<String> {
+    sha256
+        .map(|sha| sha.trim().to_ascii_lowercase())
+        .filter(|sha| sha.len() == 64 && sha.chars().all(|ch| ch.is_ascii_hexdigit()))
+}
+
+fn bundle_path_is_valid(path: &Path) -> bool {
+    let text = path.as_os_str().to_string_lossy();
+    !text.trim().is_empty()
+        && text.chars().count() <= MAX_BUNDLE_PATH_CHARS
+        && !text.chars().any(char::is_control)
+}
+
+fn normalize_bundle_loadout(mut loadout: BundleLoadout) -> BundleLoadout {
+    if let Some(iwad) = loadout.iwad.as_mut() {
+        iwad.name = clean_bundle_text(&iwad.name, 80);
+        iwad.sha256 = normalize_bundle_sha256(iwad.sha256.take());
+    }
+    let mut seen = HashSet::new();
+    let mut mods = Vec::with_capacity(loadout.mods.len().min(MAX_BUNDLE_LOADOUT_MODS));
+    for mut entry in std::mem::take(&mut loadout.mods) {
+        if !bundle_path_is_valid(&entry.path) || !seen.insert(entry.path.clone()) {
+            continue;
+        }
+        entry.title = entry
+            .title
+            .map(|title| single_line(&title, 80))
+            .filter(|title| !title.is_empty());
+        entry.note = single_line(&entry.note, 300);
+        entry.sha256 = normalize_bundle_sha256(entry.sha256.take());
+        if entry.kind == ModKind::Other {
+            entry.kind = ModKind::from_path(&entry.path);
+        }
+        mods.push(entry);
+        if mods.len() >= MAX_BUNDLE_LOADOUT_MODS {
+            break;
+        }
+    }
+    loadout.mods = mods;
+    loadout
+}
+
 fn normalize_bundle(mut bundle: ProfileBundle) -> ProfileBundle {
     bundle.source_title = clean_bundle_text(&bundle.source_title, 80);
     bundle.description = clean_bundle_text(&bundle.description, 600);
@@ -257,6 +375,7 @@ fn normalize_bundle(mut bundle: ProfileBundle) -> ProfileBundle {
     bundle.settings = normalize_settings(bundle.settings);
     bundle.launch.map = bundle.launch.map.trim().to_string();
     bundle.launch.extra_args = bundle.launch.extra_args.trim().to_string();
+    bundle.loadout = bundle.loadout.map(normalize_bundle_loadout);
     bundle
 }
 
@@ -308,11 +427,60 @@ pub fn validate_profile_bundle(bundle: &ProfileBundle) -> Result<()> {
     }
     launch::validate_extra_args(&bundle.launch.extra_args)
         .with_context(|| "The profile bundle contains invalid extra arguments")?;
+    if let Some(loadout) = &bundle.loadout {
+        if loadout.mods.len() > MAX_BUNDLE_LOADOUT_MODS {
+            bail!("The profile bundle contains too many loadout entries.");
+        }
+        if let Some(iwad) = &loadout.iwad
+            && (iwad.name.chars().count() > 80
+                || iwad.name.chars().any(char::is_control)
+                || !bundle_path_is_valid(&iwad.path))
+        {
+            bail!("The profile bundle contains an invalid game IWAD reference.");
+        }
+        if loadout.mods.iter().any(|entry| {
+            !bundle_path_is_valid(&entry.path)
+                || entry.title.as_deref().is_some_and(|title| {
+                    title.chars().count() > 80 || title.chars().any(char::is_control)
+                })
+                || entry.note.chars().count() > 300
+                || entry.note.chars().any(char::is_control)
+        }) {
+            bail!("The profile bundle contains an invalid loadout entry.");
+        }
+    }
     Ok(())
 }
 
-/// Build a validated profile configuration bundle.
-pub fn create_profile_bundle(profile: &Profile) -> Result<ProfileBundle> {
+/// Build a validated profile configuration bundle, including the ordered
+/// loadout references from `profile` and its game IWAD from `state`.
+pub fn create_profile_bundle(state: &AppState, profile: &Profile) -> Result<ProfileBundle> {
+    let loadout = BundleLoadout {
+        iwad: profile
+            .iwad_id
+            .as_deref()
+            .and_then(|id| state.iwad(id))
+            .map(|iwad| BundleIwad {
+                name: iwad.name.clone(),
+                path: iwad.path.clone(),
+                game: iwad.game,
+                sha256: iwad.sha256.clone(),
+                size: iwad.size,
+            }),
+        mods: profile
+            .mods
+            .iter()
+            .map(|entry| BundleMod {
+                path: entry.path.clone(),
+                enabled: entry.enabled,
+                kind: entry.kind,
+                title: entry.title.clone(),
+                note: entry.note.clone(),
+                sha256: entry.sha256.clone(),
+                size: entry.size,
+            })
+            .collect(),
+    };
     let bundle = normalize_bundle(ProfileBundle {
         format: PROFILE_BUNDLE_FORMAT.to_string(),
         format_version: PROFILE_BUNDLE_VERSION,
@@ -325,6 +493,7 @@ pub fn create_profile_bundle(profile: &Profile) -> Result<ProfileBundle> {
         launch: profile.launch.clone(),
         desktop_enabled: profile.desktop.enabled,
         desktop_folder: profile.desktop.desktop_folder,
+        loadout: Some(loadout),
     });
     validate_profile_bundle(&bundle)?;
     Ok(bundle)
@@ -354,7 +523,7 @@ pub fn profile_bundle_summary(bundle: &ProfileBundle) -> String {
     } else {
         launch_parts.join(", ")
     };
-    format!(
+    let mut summary = format!(
         "{}  ·  launch: {}  ·  {} tag{}  ·  desktop shortcut {}",
         settings_summary(&bundle.settings),
         launch_label,
@@ -367,7 +536,35 @@ pub fn profile_bundle_summary(bundle: &ProfileBundle) -> String {
         } else {
             "off"
         }
-    )
+    );
+    if let Some(loadout) = &bundle.loadout {
+        let total = loadout.mods.len();
+        let enabled = loadout.mods.iter().filter(|entry| entry.enabled).count();
+        let iwad = loadout
+            .iwad
+            .as_ref()
+            .map(|iwad| {
+                let label = if iwad.name.trim().is_empty() {
+                    iwad.path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("game IWAD")
+                } else {
+                    iwad.name.trim()
+                };
+                if label.chars().count() > 28 {
+                    crate::util::truncate_chars(label, 28)
+                } else {
+                    label.to_string()
+                }
+            })
+            .unwrap_or_else(|| "no game IWAD".to_string());
+        summary.push_str(&format!(
+            "  ·  loadout: {iwad} + {total} mod{} ({enabled} enabled)",
+            if total == 1 { "" } else { "s" }
+        ));
+    }
+    summary
 }
 
 /// Append `.json` if the chosen path has no extension (shared with bundles).
@@ -462,15 +659,181 @@ pub fn apply_profile_settings(
     Ok(())
 }
 
-/// Apply a validated profile bundle to an existing profile. The profile keeps
-/// its title, IWAD, mods, artwork and saves; settings, launch options, tags and
-/// the desktop shortcut preference are replaced.
-pub fn apply_profile_bundle(
+fn bundle_iwad_label(iwad: &BundleIwad) -> String {
+    let name = iwad.name.trim();
+    if !name.is_empty() {
+        return name.to_string();
+    }
+    iwad.path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| iwad.path.display().to_string())
+}
+
+fn bundle_mod_label(entry: &BundleMod) -> String {
+    entry
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            entry
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| entry.path.display().to_string())
+}
+
+fn resolve_bundle_iwad(state: &AppState, iwad: &BundleIwad) -> Option<String> {
+    if let Some(found) = state.iwads.iter().find(|known| known.path == iwad.path) {
+        return Some(found.id.clone());
+    }
+    if let Ok(canonical) = fs::canonicalize(&iwad.path)
+        && let Some(found) = state.iwads.iter().find(|known| known.path == canonical)
+    {
+        return Some(found.id.clone());
+    }
+    if let Some(wanted_hash) = iwad.sha256.as_deref()
+        && let Some(found) = state.iwads.iter().find(|known| {
+            known
+                .sha256
+                .as_deref()
+                .is_some_and(|hash| hash.eq_ignore_ascii_case(wanted_hash))
+                && (iwad.size == 0 || known.size == iwad.size)
+        })
+    {
+        return Some(found.id.clone());
+    }
+    let wanted_name = iwad.path.file_name()?;
+    state
+        .iwads
+        .iter()
+        .find(|known| {
+            known
+                .path
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(wanted_name))
+                && (iwad.game == GameFamily::Unknown || known.game == iwad.game)
+                && (iwad.size == 0 || known.size == iwad.size)
+        })
+        .map(|known| known.id.clone())
+}
+
+fn mod_candidates(state: &AppState) -> impl Iterator<Item = &ModEntry> {
+    state.mod_library.iter().chain(
+        state
+            .profiles
+            .iter()
+            .flat_map(|profile| profile.mods.iter()),
+    )
+}
+
+fn resolve_bundle_mod(state: &AppState, entry: &BundleMod) -> (ModEntry, bool) {
+    let exact = mod_candidates(state)
+        .find(|known| known.path == entry.path && known.path.is_file())
+        .cloned();
+    let by_hash = exact.is_none().then(|| {
+        let wanted_hash = entry.sha256.as_deref()?;
+        mod_candidates(state).find(|known| {
+            known.path.is_file()
+                && known.size == entry.size
+                && known
+                    .sha256
+                    .as_deref()
+                    .is_some_and(|hash| hash.eq_ignore_ascii_case(wanted_hash))
+        })
+    });
+    let (mut resolved, found) = if let Some(known) = exact {
+        (known, true)
+    } else if let Some(known) = by_hash.flatten() {
+        (known.clone(), true)
+    } else if entry.path.is_file() {
+        let canonical = fs::canonicalize(&entry.path).unwrap_or_else(|_| entry.path.clone());
+        let stamp = file_stamp(&canonical);
+        (
+            ModEntry {
+                path: canonical,
+                enabled: true,
+                kind: if entry.kind == ModKind::Other {
+                    ModKind::from_path(&entry.path)
+                } else {
+                    entry.kind
+                },
+                title: None,
+                sha256: None,
+                size: stamp.map(|stamp| stamp.len).unwrap_or(entry.size),
+                file_mtime: stamp.and_then(|stamp| stamp.modified),
+                file_ctime: stamp.and_then(|stamp| stamp.changed),
+                note: String::new(),
+                maps: Vec::new(),
+                map_family: GameFamily::Unknown,
+                map_scan_version: 0,
+            },
+            true,
+        )
+    } else {
+        (
+            ModEntry {
+                path: entry.path.clone(),
+                enabled: true,
+                kind: if entry.kind == ModKind::Other {
+                    ModKind::from_path(&entry.path)
+                } else {
+                    entry.kind
+                },
+                title: None,
+                sha256: entry.sha256.clone(),
+                size: entry.size,
+                file_mtime: None,
+                file_ctime: None,
+                note: String::new(),
+                maps: Vec::new(),
+                map_family: GameFamily::Unknown,
+                map_scan_version: 0,
+            },
+            false,
+        )
+    };
+    resolved.enabled = entry.enabled;
+    resolved.title = entry.title.clone();
+    resolved.note = entry.note.clone();
+    (resolved, found)
+}
+
+/// Resolve a bundle's loadout references against the current library. Matching
+/// uses local registered IWADs and library files by path or SHA-256 + size;
+/// unmatched mods stay in the returned list with their bundle metadata so they
+/// appear as Missing and can be relinked later.
+pub fn resolve_bundle_loadout(state: &AppState, loadout: &BundleLoadout) -> ResolvedBundleLoadout {
+    let mut resolved = ResolvedBundleLoadout::default();
+    if let Some(iwad) = &loadout.iwad {
+        resolved.iwad_id = resolve_bundle_iwad(state, iwad);
+        if resolved.iwad_id.is_none() {
+            resolved.iwad_missing = Some(bundle_iwad_label(iwad));
+        }
+    }
+    for entry in &loadout.mods {
+        let (mod_entry, found) = resolve_bundle_mod(state, entry);
+        if !found {
+            resolved.missing_mods.push(bundle_mod_label(entry));
+        }
+        resolved.mods.push(mod_entry);
+    }
+    resolved
+}
+
+fn apply_profile_bundle_inner(
     state: &mut AppState,
     paths: &AppPaths,
     profile_id: &str,
     bundle: &ProfileBundle,
-) -> Result<String> {
+    apply_loadout: bool,
+) -> Result<ProfileBundleApplyOutcome> {
     let bundle = normalize_bundle(bundle.clone());
     validate_profile_bundle(&bundle)?;
     apply_profile_settings(state, paths, profile_id, bundle.settings.clone())?;
@@ -479,6 +842,20 @@ pub fn apply_profile_bundle(
         .map_playlist_id
         .as_deref()
         .is_none_or(|id| state.map_playlists.iter().any(|playlist| playlist.id == id));
+    let mut outcome = ProfileBundleApplyOutcome::default();
+    if apply_loadout && let Some(loadout) = bundle.loadout.as_ref() {
+        let resolved = resolve_bundle_loadout(state, loadout);
+        outcome.loadout_applied = true;
+        outcome.missing_iwad = resolved.iwad_missing;
+        outcome.missing_mods = resolved.missing_mods;
+        let profile = state
+            .profile_mut(profile_id)
+            .with_context(|| "The selected profile no longer exists.")?;
+        if let Some(iwad_id) = resolved.iwad_id {
+            profile.iwad_id = Some(iwad_id);
+        }
+        profile.mods = resolved.mods;
+    }
     let profile = state
         .profile_mut(profile_id)
         .with_context(|| "The selected profile no longer exists.")?;
@@ -490,7 +867,36 @@ pub fn apply_profile_bundle(
     profile.desktop.enabled = bundle.desktop_enabled;
     profile.desktop.desktop_folder = bundle.desktop_folder;
     profile.touch();
-    Ok(profile.title.clone())
+    outcome.title = profile.title.clone();
+    if outcome.loadout_applied {
+        library::populate_mod_library(state);
+    }
+    Ok(outcome)
+}
+
+/// Apply a validated profile bundle to an existing profile. Settings, launch
+/// options, tags and shortcut preference are replaced; if the bundle carries a
+/// loadout list, the game IWAD and ordered mods are replaced too (unmatched
+/// mods stay as Missing entries). Title, artwork and saves are kept.
+pub fn apply_profile_bundle(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    bundle: &ProfileBundle,
+) -> Result<ProfileBundleApplyOutcome> {
+    apply_profile_bundle_inner(state, paths, profile_id, bundle, true)
+}
+
+/// Apply a profile bundle's configuration without touching the target's
+/// loadout. Used when creating a new profile whose IWAD/mods were already
+/// chosen or prefilled in the New profile form.
+pub fn apply_profile_bundle_without_loadout(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    bundle: &ProfileBundle,
+) -> Result<String> {
+    apply_profile_bundle_inner(state, paths, profile_id, bundle, false).map(|outcome| outcome.title)
 }
 
 fn profile_prefix(state: &AppState, profile: &Profile) -> String {

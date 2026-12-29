@@ -508,7 +508,7 @@ pub struct MapPlaylist {
     pub entries: Vec<MapPlaylistEntry>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ModEntry {
     pub path: PathBuf,
     #[serde(default = "default_true")]

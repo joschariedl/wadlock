@@ -1,6 +1,9 @@
 use super::*;
 use crate::keymap::{BindingKind, Keymap};
-use crate::model::{DesktopIntegration, LaunchOptions, ProfileSource};
+use crate::model::{
+    DesktopIntegration, GameFamily, Iwad, IwadSource, LaunchOptions, ModEntry, ModKind,
+    ProfileSource,
+};
 use std::collections::BTreeMap;
 
 fn test_profile(id: &str, title: &str) -> Profile {
@@ -235,11 +238,63 @@ fn rejects_wrong_format_version_and_invalid_values() {
 }
 
 #[test]
-fn profile_bundle_roundtrips_and_applies_configuration_only() {
+fn profile_bundle_roundtrips_and_applies_configuration_and_loadout() {
     let dir = tempfile::tempdir().unwrap();
     let paths = AppPaths::with_root(dir.path());
     paths.ensure().unwrap();
+    let iwad_path = dir.path().join("doom2.wad");
+    let mod_a_path = dir.path().join("alpha.pk3");
+    let mod_b_path = dir.path().join("beta.wad");
+    let missing_path = dir.path().join("missing.pk3");
+    std::fs::write(&iwad_path, b"IWAD").unwrap();
+    std::fs::write(&mod_a_path, b"alpha").unwrap();
+    std::fs::write(&mod_b_path, b"beta").unwrap();
+    let iwad = Iwad {
+        id: "iwad-1".into(),
+        name: "DOOM II".into(),
+        path: iwad_path.clone(),
+        game: GameFamily::Doom2,
+        source: IwadSource::Imported,
+        version: None,
+        size: 4,
+        sha256: Some("b".repeat(64)),
+        banner: None,
+        icon: None,
+        artwork_version: 0,
+        added_at: 0,
+    };
+    let mod_a = ModEntry {
+        path: mod_a_path.clone(),
+        enabled: true,
+        kind: ModKind::Archive,
+        title: Some("Alpha Mod".into()),
+        sha256: Some("a".repeat(64)),
+        size: 5,
+        note: "first note".into(),
+        ..Default::default()
+    };
+    let mod_b = ModEntry {
+        path: mod_b_path.clone(),
+        enabled: false,
+        kind: ModKind::Wad,
+        title: Some("Beta Mod".into()),
+        sha256: Some("c".repeat(64)),
+        size: 4,
+        note: "disabled note".into(),
+        ..Default::default()
+    };
+    let missing = ModEntry {
+        path: missing_path.clone(),
+        enabled: false,
+        kind: ModKind::Archive,
+        title: Some("Missing Mod".into()),
+        sha256: Some("d".repeat(64)),
+        size: 7,
+        ..Default::default()
+    };
     let mut source = test_profile("src", "Bundle Source");
+    source.iwad_id = Some(iwad.id.clone());
+    source.mods = vec![mod_a.clone(), mod_b.clone(), missing.clone()];
     source.description = "A focused source profile".into();
     source.settings = sample_settings();
     source.launch = LaunchOptions {
@@ -248,42 +303,76 @@ fn profile_bundle_roundtrips_and_applies_configuration_only() {
         extra_args: "-fast".into(),
         no_music: true,
         no_sfx: false,
-
         map_playlist_id: None,
     };
     source.tags = vec!["Doom 2".into(), "Custom".into()];
     source.desktop.enabled = true;
     let target = test_profile("dst", "Bundle Target");
     let mut state = AppState {
+        iwads: vec![iwad.clone()],
         profiles: vec![source.clone(), target],
+        mod_library: vec![mod_a.clone(), mod_b.clone()],
         ..Default::default()
     };
-    let bundle = create_profile_bundle(&source).unwrap();
+    let bundle = create_profile_bundle(&state, &source).unwrap();
     assert_eq!(bundle.format, PROFILE_BUNDLE_FORMAT);
-    assert!(!profile_bundle_summary(&bundle).is_empty());
+    assert!(profile_bundle_summary(&bundle).contains("loadout"));
+    let bundle_loadout = bundle.loadout.as_ref().unwrap();
+    assert_eq!(bundle_loadout.iwad.as_ref().unwrap().path, iwad_path);
+    assert_eq!(bundle_loadout.mods.len(), 3);
     let path = dir.path().join("strength.json");
     write_profile_bundle(&path, &bundle).unwrap();
     let read = read_profile_bundle(&path).unwrap();
     assert_eq!(read.settings, bundle.settings);
     assert_eq!(read.launch, bundle.launch);
     assert_eq!(read.tags, bundle.tags);
+    assert_eq!(read.loadout, bundle.loadout);
     assert!(read.desktop_enabled);
-    // The bundle JSON never contains profile/mods/IWAD paths.
+    // The bundle JSON carries loadout references, never profile ids or files.
     let raw = std::fs::read_to_string(&path).unwrap();
-    assert!(!raw.contains("mods"));
+    assert!(raw.contains("\"loadout\""));
+    assert!(raw.contains("alpha.pk3"));
     assert!(!raw.contains("iwad_id"));
+    assert!(!raw.contains("profile_id"));
+    assert!(!raw.contains("artwork"));
+    assert!(!raw.contains("saves/"));
 
-    let title = apply_profile_bundle(&mut state, &paths, "dst", &read).unwrap();
-    assert_eq!(title, "Bundle Target");
+    let outcome = apply_profile_bundle(&mut state, &paths, "dst", &read).unwrap();
+    assert_eq!(outcome.title, "Bundle Target");
+    assert!(outcome.loadout_applied);
+    assert!(outcome.missing_iwad.is_none());
+    assert_eq!(outcome.missing_mods, vec!["Missing Mod".to_string()]);
     let target = state.profile("dst").unwrap();
     assert_eq!(target.id, "dst");
     assert_eq!(target.title, "Bundle Target");
-    assert!(target.mods.is_empty());
+    assert_eq!(target.iwad_id.as_deref(), Some("iwad-1"));
+    assert_eq!(target.mods.len(), 3);
+    assert_eq!(target.mods[0].path, mod_a_path);
+    assert!(target.mods[0].enabled);
+    assert_eq!(target.mods[0].title.as_deref(), Some("Alpha Mod"));
+    assert_eq!(target.mods[0].note, "first note");
+    assert_eq!(target.mods[1].path, mod_b_path);
+    assert!(!target.mods[1].enabled);
+    assert_eq!(target.mods[2].path, missing_path);
+    assert!(!target.mods[2].enabled);
+    assert_eq!(target.mods[2].title.as_deref(), Some("Missing Mod"));
     assert_eq!(target.settings, source.settings);
     assert_eq!(target.launch, source.launch);
     assert_eq!(target.tags, source.tags);
     assert!(target.desktop.enabled);
     assert!(target.ingame_cvars.is_empty());
+
+    // An older bundle without a loadout list leaves the existing loadout alone
+    // and applies only configuration fields.
+    let mut legacy_bundle = bundle.clone();
+    legacy_bundle.loadout = None;
+    legacy_bundle.tags = vec!["Legacy".into()];
+    let outcome = apply_profile_bundle(&mut state, &paths, "dst", &legacy_bundle).unwrap();
+    assert!(!outcome.loadout_applied);
+    let target = state.profile("dst").unwrap();
+    assert_eq!(target.mods.len(), 3);
+    assert_eq!(target.iwad_id.as_deref(), Some("iwad-1"));
+    assert_eq!(target.tags, vec!["Legacy".to_string()]);
 
     // A bundle from another library may reference a playlist that doesn't
     // exist here; applying clears that link but keeps the rest of launch options.
@@ -301,7 +390,75 @@ fn profile_bundle_roundtrips_and_applies_configuration_only() {
     let mut bad = bundle.clone();
     bad.format_version = 99;
     assert!(validate_profile_bundle(&bad).is_err());
-    let mut bad = bundle;
+    let mut bad = bundle.clone();
     bad.launch.map = "../bad map".into();
     assert!(validate_profile_bundle(&bad).is_err());
+    let mut bad = bundle.clone();
+    bad.loadout.as_mut().unwrap().mods[0].path = PathBuf::from("bad\npath");
+    assert!(validate_profile_bundle(&bad).is_err());
+    let mut bad = bundle;
+    bad.loadout.as_mut().unwrap().iwad.as_mut().unwrap().path = PathBuf::new();
+    assert!(validate_profile_bundle(&bad).is_err());
+}
+
+#[test]
+fn profile_bundle_resolves_mods_by_hash_and_warns_on_missing_iwad() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    paths.ensure().unwrap();
+    let old_mod_path = dir.path().join("old-location").join("mod.wad");
+    let local_mod_path = dir.path().join("new-location.wad");
+    std::fs::create_dir_all(old_mod_path.parent().unwrap()).unwrap();
+    std::fs::write(&old_mod_path, b"mod!").unwrap();
+    std::fs::write(&local_mod_path, b"mod!").unwrap();
+    let sha = "e".repeat(64);
+    let mut source = test_profile("src", "Traveling Profile");
+    source.mods = vec![ModEntry {
+        path: old_mod_path.clone(),
+        enabled: true,
+        kind: ModKind::Wad,
+        title: Some("Traveling Mod".into()),
+        sha256: Some(sha.clone()),
+        size: 4,
+        ..Default::default()
+    }];
+    let mut bundle = create_profile_bundle(
+        &AppState {
+            profiles: vec![source.clone()],
+            ..Default::default()
+        },
+        &source,
+    )
+    .unwrap();
+    bundle.loadout.as_mut().unwrap().iwad = Some(BundleIwad {
+        name: "Missing Game".into(),
+        path: dir.path().join("missing-iwad.wad"),
+        game: GameFamily::Doom2,
+        sha256: Some("f".repeat(64)),
+        size: 123,
+    });
+    let target = test_profile("dst", "Target");
+    let mut state = AppState {
+        profiles: vec![target],
+        mod_library: vec![ModEntry {
+            path: local_mod_path.clone(),
+            enabled: true,
+            kind: ModKind::Wad,
+            title: Some("Library Title".into()),
+            sha256: Some(sha),
+            size: 4,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let outcome = apply_profile_bundle(&mut state, &paths, "dst", &bundle).unwrap();
+    assert!(outcome.loadout_applied);
+    assert_eq!(outcome.missing_iwad.as_deref(), Some("Missing Game"));
+    assert!(outcome.missing_mods.is_empty());
+    let target = state.profile("dst").unwrap();
+    assert!(target.iwad_id.is_none());
+    assert_eq!(target.mods.len(), 1);
+    assert_eq!(target.mods[0].path, local_mod_path);
+    assert!(target.mods[0].enabled);
+    assert_eq!(target.mods[0].title.as_deref(), Some("Traveling Mod"));
 }

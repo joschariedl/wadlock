@@ -723,7 +723,7 @@ impl WadlockApp {
                 backup_annotation_row(
                     ui,
                     "Profile bundle (JSON)",
-                    "Profile → Backup/Restore → Profile bundle. Saves this profile's settings, keymaps, launch options, tags and shortcut preference; no saves, IWADs, mods or artwork.",
+                    "Profile → Backup/Restore → Profile bundle. Saves this profile's settings, keymaps, launch options, tags, shortcut preference and ordered loadout list (game IWAD + mods with hashes); actual files, saves and artwork are not included.",
                 );
             });
         });

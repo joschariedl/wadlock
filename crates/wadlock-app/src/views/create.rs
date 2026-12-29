@@ -4,7 +4,8 @@
 use eframe::egui::{
     self, Align, ComboBox, CornerRadius, Label, Layout, RichText, Stroke, TextEdit, Ui, Vec2, vec2,
 };
-use wadlock_core::model::{Iwad, ModKind};
+use wadlock_core::library;
+use wadlock_core::model::{Iwad, ModEntry, ModKind};
 use wadlock_core::util;
 
 use crate::app::{View, WadlockApp, page_scroll};
@@ -99,10 +100,10 @@ impl WadlockApp {
                             Label::new(
                                 RichText::new(if let Some(name) = &loaded {
                                     format!(
-                                        "{name} is loaded. Its UZDoom options, overrides, keymaps, launch options, tags and shortcut preference will be applied when the profile is created. Game IWADs, mod files, saves and artwork are not included — choose an IWAD and optional mods below."
+                                        "{name} is loaded. Its UZDoom options, overrides, keymaps, launch options, tags, shortcut preference and ordered loadout list will be applied when the profile is created. Matching game IWAD and mod files were prefilled below; bundle files themselves are not included, so missing files stay listed for relinking. Saves and artwork are not included."
                                     )
                                 } else {
-                                    "Bringing a profile from another library? Load an exported bundle to prefill UZDoom options, keymaps, launch options, tags and shortcut preference. Bundles never include game IWADs, mod files, saves or artwork — pick an IWAD and optional mods below."
+                                    "Bringing a profile from another library? Load an exported bundle to prefill UZDoom options, keymaps, launch options, tags, shortcut preference and the ordered loadout list (game IWAD + mods). WADlock matches local files by path or hash; actual game/mod files, saves and artwork are not included."
                                         .to_string()
                                 })
                                 .font(theme::body(12.2))
@@ -110,6 +111,17 @@ impl WadlockApp {
                             )
                             .wrap(),
                         );
+                        for warning in &self.ui.create.bundle_warnings {
+                            ui.add_space(4.0);
+                            ui.add(
+                                Label::new(
+                                    RichText::new(warning)
+                                        .font(theme::body(12.0))
+                                        .color(WARNING),
+                                )
+                                .wrap(),
+                            );
+                        }
                     },
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -367,7 +379,7 @@ impl WadlockApp {
                     {
                         add_mods = true;
                     }
-                    if !self.ui.create.mod_paths.is_empty()
+                    if !self.ui.create.mods.is_empty()
                         && ui.add(Btn::ghost("Clear").small().height(30.0)).clicked()
                     {
                         clear_mods = true;
@@ -381,23 +393,33 @@ impl WadlockApp {
                     .color(TEXT_FAINT),
             );
             ui.add_space(8.0);
-            if self.ui.create.mod_paths.is_empty() {
+            if self.ui.create.mods.is_empty() {
                 ui.label(
                     RichText::new("None yet — the game IWAD on its own is a complete profile.")
                         .font(theme::body(13.0))
                         .color(TEXT_FAINT),
                 );
             } else {
-                for (index, path) in self.ui.create.mod_paths.iter().enumerate() {
-                    let name = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("file")
-                        .to_owned();
-                    let kind = ModKind::from_path(path).label();
+                for (index, entry) in self.ui.create.mods.iter().enumerate() {
+                    let missing = !entry.path.is_file();
+                    let name = entry.display_name();
+                    let state_label = if missing {
+                        ("Missing", WARNING)
+                    } else if entry.enabled {
+                        (entry.kind.label(), TEXT_FAINT)
+                    } else {
+                        ("Disabled", TEXT_FAINT)
+                    };
                     egui::Frame::new()
                         .fill(INPUT)
-                        .stroke(Stroke::new(1.0, BORDER))
+                        .stroke(Stroke::new(
+                            1.0,
+                            if missing {
+                                alpha(WARNING, 120)
+                            } else {
+                                BORDER
+                            },
+                        ))
                         .corner_radius(CornerRadius::same(10))
                         .inner_margin(egui::Margin::symmetric(10, 6))
                         .show(ui, |ui| {
@@ -410,11 +432,11 @@ impl WadlockApp {
                                     Label::new(
                                         RichText::new(name)
                                             .font(theme::medium(14.0))
-                                            .color(TEXT),
+                                            .color(if missing { WARNING } else { TEXT }),
                                     )
                                     .truncate(),
                                 );
-                                let _ = name_resp.on_hover_text(path.display().to_string());
+                                let _ = name_resp.on_hover_text(entry.path.display().to_string());
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if ui
                                         .add(IconBtn::ghost(Icon::Trash).size(28.0).label("Remove from this profile"))
@@ -425,9 +447,9 @@ impl WadlockApp {
                                     }
                                     ui.add_space(2.0);
                                     ui.label(
-                                        RichText::new(kind)
+                                        RichText::new(state_label.0)
                                             .font(theme::semibold(11.0))
-                                            .color(TEXT_FAINT),
+                                            .color(state_label.1),
                                     );
                                 });
                             });
@@ -500,13 +522,13 @@ impl WadlockApp {
         });
 
         if clear_mods {
-            self.ui.create.mod_paths.clear();
+            self.ui.create.mods.clear();
             self.ui.create.error = None;
         }
         if let Some(index) = remove_mod_index
-            && index < self.ui.create.mod_paths.len()
+            && index < self.ui.create.mods.len()
         {
-            self.ui.create.mod_paths.remove(index);
+            self.ui.create.mods.remove(index);
             self.ui.create.error = None;
         }
         if add_mods {
@@ -537,10 +559,25 @@ impl WadlockApp {
                 };
                 let mut appended = false;
                 for file in files {
-                    if !app.ui.create.mod_paths.contains(&file) {
-                        app.ui.create.mod_paths.push(file);
-                        appended = true;
+                    let canonical = std::fs::canonicalize(&file).unwrap_or(file);
+                    if app
+                        .ui
+                        .create
+                        .mods
+                        .iter()
+                        .any(|entry| entry.path == canonical)
+                    {
+                        continue;
                     }
+                    let entry = library::reusable_library_entry(&app.state, &canonical)
+                        .unwrap_or_else(|| ModEntry {
+                            path: canonical.clone(),
+                            enabled: true,
+                            kind: ModKind::from_path(&canonical),
+                            ..Default::default()
+                        });
+                    app.ui.create.mods.push(entry);
+                    appended = true;
                 }
                 if appended {
                     app.ui.create.error = None;

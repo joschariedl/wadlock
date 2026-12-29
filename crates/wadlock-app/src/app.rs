@@ -330,9 +330,14 @@ pub struct CreateDraft {
     pub title: String,
     pub description: String,
     pub iwad_id: Option<String>,
-    pub mod_paths: Vec<PathBuf>,
+    /// Ordered loadout being assembled for the new profile. Entries prefilled
+    /// from a bundle may be disabled or missing (path still points to the
+    /// bundle reference so it can be relinked after creation).
+    pub mods: Vec<ModEntry>,
+    /// Warnings from matching a loaded bundle's loadout against this library.
+    pub bundle_warnings: Vec<String>,
     /// Optional configuration bundle loaded for this new profile. Applied
-    /// after the profile shell is created (it never includes WADs/mods/saves).
+    /// after the profile shell is created (it never includes files or saves).
     pub bundle: Option<Box<backup::ProfileBundle>>,
     pub error: Option<String>,
 }
@@ -4234,7 +4239,7 @@ impl WadlockApp {
         let Some(profile) = self.state.profile(profile_id) else {
             return;
         };
-        let bundle = match backup::create_profile_bundle(profile) {
+        let bundle = match backup::create_profile_bundle(&self.state, profile) {
             Ok(bundle) => bundle,
             Err(err) => {
                 self.toast_error(format!("Couldn't prepare profile bundle: {err:#}"));
@@ -4287,8 +4292,11 @@ impl WadlockApp {
                 };
                 match result {
                     Ok(bundle) => {
-                        let binding_warning =
-                            app.bundle_binding_warning(&id, &bundle.settings.keymap);
+                        let binding_warning = if bundle.loadout.is_some() {
+                            None
+                        } else {
+                            app.bundle_binding_warning(&id, &bundle.settings.keymap)
+                        };
                         app.ui.modal = Some(ModalState::ImportProfileBundle {
                             profile_id: id.clone(),
                             profile_title: title.clone(),
@@ -4369,11 +4377,19 @@ impl WadlockApp {
         bundle: backup::ProfileBundle,
         path: PathBuf,
     ) {
+        if bundle.loadout.is_some() {
+            self.maybe_auto_snapshot_saves(profile_id);
+        }
         let desktop_enabled = bundle.desktop_enabled;
         match backup::apply_profile_bundle(&mut self.state, &self.paths, profile_id, &bundle) {
-            Ok(title) => {
+            Ok(outcome) => {
                 self.report_key_cache.remove(profile_id);
                 self.ui.launch_preview = None;
+                if outcome.loadout_applied {
+                    self.invalidate_file_checks();
+                    self.sync_file_watches();
+                    self.schedule_artwork_refresh(profile_id, false);
+                }
                 let mut desktop_error: Option<String> = None;
                 if desktop_enabled {
                     if let Err(err) = self.refresh_desktop_entry(profile_id) {
@@ -4401,7 +4417,13 @@ impl WadlockApp {
                     .and_then(|name| name.to_str())
                     .unwrap_or("profile bundle");
                 self.toast_success(format!(
-                    "Imported profile bundle from {file} into \u{201c}{title}\u{201d}."
+                    "Imported profile bundle from {file} into \u{201c}{}\u{201d}{}.",
+                    outcome.title,
+                    if outcome.loadout_applied {
+                        " including the loadout list"
+                    } else {
+                        ""
+                    }
                 ));
                 if let Some(err) = desktop_error {
                     let label = if cfg!(windows) {
@@ -4410,6 +4432,40 @@ impl WadlockApp {
                         "desktop shortcut"
                     };
                     self.alert(format!("Bundle applied — {label} not updated"), err);
+                }
+                if outcome.missing_iwad.is_some() || !outcome.missing_mods.is_empty() {
+                    let mut details = Vec::new();
+                    if let Some(iwad) = outcome.missing_iwad {
+                        details.push(format!(
+                            "Game IWAD \u{201c}{iwad}\u{201d} was not found in this library; the existing IWAD was kept."
+                        ));
+                    }
+                    if !outcome.missing_mods.is_empty() {
+                        let count = outcome.missing_mods.len();
+                        let names = outcome
+                            .missing_mods
+                            .iter()
+                            .take(8)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let more = if count > 8 {
+                            format!(" and {} more", count - 8)
+                        } else {
+                            String::new()
+                        };
+                        details.push(format!(
+                            "{count} mod file{} from the bundle {} not found and {} added as Missing; relink {} from the Loadout tab: {names}{more}.",
+                            if count == 1 { "" } else { "s" },
+                            if count == 1 { "was" } else { "were" },
+                            if count == 1 { "is" } else { "are" },
+                            if count == 1 { "it" } else { "them" }
+                        ));
+                    }
+                    self.alert(
+                        "Bundle imported with missing loadout files",
+                        details.join("\n\n"),
+                    );
                 }
             }
             Err(err) => self.toast_error(format!("Couldn't import profile bundle: {err:#}")),
@@ -4923,7 +4979,8 @@ impl WadlockApp {
             title,
             description,
             iwad_id: selected,
-            mod_paths: Vec::new(),
+            mods: Vec::new(),
+            bundle_warnings: Vec::new(),
             bundle: None,
             error: None,
         };
@@ -4937,8 +4994,9 @@ impl WadlockApp {
         }
     }
 
-    /// Pick a profile bundle and preload its configuration into the New
-    /// profile draft. The user still chooses a game IWAD and optional mods.
+    /// Pick a profile bundle and preload its configuration and loadout into the
+    /// New profile draft. Matching local files are prefilled; the user can
+    /// adjust the IWAD/mod list before creating the profile.
     pub(crate) fn start_new_profile_from_bundle_dialog(&mut self) {
         self.start_dialog(|| {
             let path = rfd::FileDialog::new()
@@ -4967,6 +5025,27 @@ impl WadlockApp {
         if !bundle.description.trim().is_empty() {
             self.ui.create.description = util::truncate_chars(bundle.description.trim(), 600);
         }
+        if let Some(loadout) = bundle.loadout.as_ref() {
+            let resolved = backup::resolve_bundle_loadout(&self.state, loadout);
+            if let Some(iwad_id) = resolved.iwad_id {
+                self.ui.create.iwad_id = Some(iwad_id);
+            }
+            self.ui.create.mods = resolved.mods;
+            if let Some(missing_iwad) = resolved.iwad_missing {
+                self.ui.create.bundle_warnings.push(format!(
+                    "Game IWAD \u{201c}{missing_iwad}\u{201d} was not found in this library; choose one below."
+                ));
+            }
+            if !resolved.missing_mods.is_empty() {
+                let count = resolved.missing_mods.len();
+                self.ui.create.bundle_warnings.push(format!(
+                    "{count} mod file{} from the bundle {} not found here and {} kept in the list for relinking.",
+                    if count == 1 { "" } else { "s" },
+                    if count == 1 { "was" } else { "were" },
+                    if count == 1 { "is" } else { "are" }
+                ));
+            }
+        }
         self.ui.create.bundle = Some(Box::new(bundle));
         self.ui.create.error = None;
         self.go(View::Create);
@@ -4975,7 +5054,7 @@ impl WadlockApp {
             .and_then(|name| name.to_str())
             .unwrap_or("profile bundle");
         self.toast_info(format!(
-            "Loaded {file}. Choose a game IWAD and any mods, then Create profile to apply the bundle configuration."
+            "Loaded {file}. Review the prefilled loadout, then Create profile to apply the bundle."
         ));
     }
 
@@ -4992,24 +5071,61 @@ impl WadlockApp {
             self.ui.create.error = Some("Give the profile a title.".to_string());
             return false;
         }
+        let enabled_paths: Vec<PathBuf> = draft
+            .mods
+            .iter()
+            .filter(|entry| entry.enabled && entry.path.is_file())
+            .map(|entry| entry.path.clone())
+            .collect();
         let result = library::create_profile(
             &mut self.state,
             &self.paths,
             Some(&draft.title),
             Some(&draft.description),
             &iwad_id,
-            &draft.mod_paths,
+            &enabled_paths,
             ProfileSource::Custom,
         );
         match result {
             Ok(profile) => {
                 let id = profile.id.clone();
+                let title = profile.title.clone();
+                let prepared_by_path: HashMap<PathBuf, ModEntry> = profile
+                    .mods
+                    .iter()
+                    .cloned()
+                    .map(|entry| (entry.path.clone(), entry))
+                    .collect();
+                let mut final_mods = Vec::with_capacity(draft.mods.len());
+                for entry in &draft.mods {
+                    if entry.enabled
+                        && entry.path.is_file()
+                        && let Some(mut prepared) = prepared_by_path.get(&entry.path).cloned()
+                    {
+                        prepared.enabled = true;
+                        prepared.title = entry.title.clone();
+                        prepared.note = entry.note.clone();
+                        final_mods.push(prepared);
+                    } else {
+                        final_mods.push(entry.clone());
+                    }
+                }
+                if final_mods != profile.mods {
+                    if let Some(current) = self.state.profile_mut(&id) {
+                        current.mods = final_mods;
+                        current.touch();
+                    }
+                    library::populate_mod_library(&mut self.state);
+                }
                 let mut desktop_error: Option<String> = None;
                 if let Some(bundle) = draft.bundle.as_deref() {
                     let desktop_pref = bundle.desktop_enabled;
-                    if let Err(err) =
-                        backup::apply_profile_bundle(&mut self.state, &self.paths, &id, bundle)
-                    {
+                    if let Err(err) = backup::apply_profile_bundle_without_loadout(
+                        &mut self.state,
+                        &self.paths,
+                        &id,
+                        bundle,
+                    ) {
                         let _ = library::delete_profile(&mut self.state, &id);
                         self.ui.create.error =
                             Some(format!("Couldn't apply the profile bundle: {err:#}"));
@@ -5033,13 +5149,11 @@ impl WadlockApp {
                 self.save_now();
                 self.toast_success(if imported {
                     format!(
-                        "Created \u{201c}{}\u{201d} and applied the profile bundle configuration. Banner and icon were generated automatically.",
-                        profile.title
+                        "Created \u{201c}{title}\u{201d} and applied the profile bundle configuration and loadout. Banner and icon were generated automatically."
                     )
                 } else {
                     format!(
-                        "Created \u{201c}{}\u{201d}. Banner and icon were generated automatically.",
-                        profile.title
+                        "Created \u{201c}{title}\u{201d}. Banner and icon were generated automatically."
                     )
                 });
                 if let Some(err) = desktop_error {
@@ -6757,13 +6871,16 @@ impl WadlockApp {
                             .wrap(),
                         );
                         ui.add_space(8.0);
+                        let replace_note = if bundle.loadout.is_some() {
+                            "This replaces this profile's UZDoom settings, keymaps, launch options, tags, desktop-shortcut preference and loadout list (game IWAD + ordered mods), including its In-game layer. Current saves are snapshotted first; local files are matched by path or hash and missing mods stay listed for relinking. Saves, artwork and Global defaults stay untouched."
+                        } else {
+                            "This replaces this profile's UZDoom settings, keymaps, launch options, tags and desktop-shortcut preference, including its In-game layer. This older bundle has no loadout list, so the IWAD, mods, artwork and saves stay untouched; Global defaults are never changed."
+                        };
                         ui.add(
                             Label::new(
-                                RichText::new(
-                                    "This replaces this profile's UZDoom settings, keymaps, launch options, tags and desktop-shortcut preference, including its In-game layer. Global defaults, the IWAD, mods, artwork and saves stay untouched.",
-                                )
-                                .font(theme::body(13.0))
-                                .color(TEXT_MUTED),
+                                RichText::new(replace_note)
+                                    .font(theme::body(13.0))
+                                    .color(TEXT_MUTED),
                             )
                             .wrap(),
                         );

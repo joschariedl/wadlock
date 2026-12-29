@@ -317,7 +317,7 @@ fn profile_bundle_and_settings_backup_reject_garbage_without_panicking() {
         ingame_cvars: Default::default(),
         ingame_bindings: Default::default(),
     };
-    let bundle = backup::create_profile_bundle(&profile).unwrap();
+    let bundle = backup::create_profile_bundle(&AppState::default(), &profile).unwrap();
     let json = serde_json::to_vec(&bundle).unwrap();
     let path = dir.path().join("fuzz.json");
     let mut rng = Rng::new(0x4255_4e44_4c45);

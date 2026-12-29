@@ -2128,7 +2128,7 @@ impl WadlockApp {
                 ui,
                 "Profile bundle",
                 "JSON  ·  exported and imported in this tab",
-                "This profile's configuration: UZDoom options, overrides, all keymaps, launch options, tags and shortcut preference. Import applies it to an existing profile after confirmation; it never creates a profile or includes saves, game IWADs, mods or artwork.",
+                "This profile's configuration and ordered loadout list: UZDoom options, overrides, all keymaps, launch options, tags, shortcut preference, game IWAD reference and mods with enabled states and file hashes. Import applies it to an existing profile after confirmation and replaces the loadout when the bundle includes one; actual files, saves and artwork are never included.",
             );
         });
     }
@@ -2859,7 +2859,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Export bundle… saves this profile's configuration as JSON: UZDoom options, overrides and all keymaps (gameplay, automap and double-tap), launch options, tags and shortcut preference. Import bundle… applies it to an existing profile after confirmation, replacing those fields.\nBundles never contain saves, game IWADs, mod files, artwork or Global defaults. Duplicate profile copies this profile with fresh saves and copied artwork.",
+                        "Export bundle… saves this profile's configuration and loadout as JSON: UZDoom options, overrides and all keymaps (gameplay, automap and double-tap), launch options, tags, shortcut preference and the ordered loadout list (game IWAD + mods with enabled states and file hashes). Import bundle… applies it to an existing profile after confirmation, replacing those fields and the loadout list when present.\nBundles never contain saves, the actual game/mod files, artwork or Global defaults; local files are matched by path or hash and missing mods stay listed for relinking. Duplicate profile copies this profile with fresh saves and copied artwork.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -2889,7 +2889,7 @@ impl WadlockApp {
                             .height(32.0),
                     )
                     .on_hover_text(
-                        "Save this profile's configuration (settings, launch options, tags, shortcut preference) as JSON — no saves, WADs or artwork",
+                        "Save this profile's configuration and loadout list (settings, launch options, tags, shortcut preference, IWAD + ordered mods/hashes) as JSON — no actual files, saves or artwork",
                     )
                     .clicked()
                 {
@@ -2903,7 +2903,7 @@ impl WadlockApp {
                             .height(32.0),
                     )
                     .on_hover_text(
-                        "Apply a bundle's settings, launch options, tags and shortcut preference after confirmation; WADs, mods, saves and artwork stay untouched",
+                        "Apply a bundle's settings, launch options, tags, shortcut preference and loadout list after confirmation; saves, artwork and actual files stay untouched (missing files are listed for relinking)",
                     )
                     .clicked()
                 {
