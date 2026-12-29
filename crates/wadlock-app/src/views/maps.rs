@@ -1,7 +1,9 @@
 //! Map Library and per-profile map selection/playlists.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{
     self, Align, Align2, CornerRadius, Label, Layout, RichText, ScrollArea, Sense, Stroke,
@@ -28,18 +30,108 @@ pub(crate) struct MapLibrarySnapshot {
     /// Cached profile/playlist usage counts per map path, recomputed only
     /// when `state_revision` changes instead of scanning state per card/frame.
     pub usage_by_path: HashMap<PathBuf, (usize, usize)>,
+    /// Cached filtered index list for the current map search query.
+    search_cache: Mutex<Option<(String, Arc<Vec<usize>>)>>,
+}
+
+impl MapLibrarySnapshot {
+    fn filtered_indices(&self, query: String) -> Arc<Vec<usize>> {
+        if let Some((cached, indices)) = self
+            .search_cache
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .as_ref()
+            && *cached == query
+        {
+            return Arc::clone(indices);
+        }
+        let indices: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| map_matches_search(entry, &query))
+            .map(|(index, _)| index)
+            .collect();
+        let indices = Arc::new(indices);
+        *self
+            .search_cache
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = Some((query, Arc::clone(&indices)));
+        indices
+    }
+}
+
+/// Persistent measured row advances for Map Library and profile Maps views.
+/// Kept outside state snapshots so unrelated state changes do not force a full
+/// remeasurement frame; cleared only when layout-affecting map/playlist data
+/// changes (tracked by the snapshot's layout fingerprint).
+#[derive(Default)]
+pub(crate) struct MapLibraryRowHeights {
     /// Measured full-row advances (including the trailing 12 px gap) keyed by
     /// path and layout width; used to cull off-screen cards after first layout.
-    pub entry_heights: std::sync::Mutex<HashMap<(PathBuf, u32), f32>>,
+    pub entry_heights: Mutex<HashMap<(PathBuf, u32), f32>>,
     /// Same measured-advance cache for playlist cards, keyed by playlist id
     /// and layout width.
-    pub playlist_heights: std::sync::Mutex<HashMap<(String, u32), f32>>,
+    pub playlist_heights: Mutex<HashMap<(String, u32), f32>>,
     /// Measured advance of one playlist entry row, keyed by playlist id and
     /// layout width, for culling long playlists.
-    pub playlist_entry_heights: std::sync::Mutex<HashMap<(String, u32), f32>>,
+    pub playlist_entry_heights: Mutex<HashMap<(String, u32), f32>>,
     /// Measured advance of one row in the profile Maps tab's Map Library
     /// picker, keyed by path and layout width.
-    pub profile_picker_heights: std::sync::Mutex<HashMap<(PathBuf, u32), f32>>,
+    pub profile_picker_heights: Mutex<HashMap<(PathBuf, u32), f32>>,
+    layout_fingerprint: Mutex<Option<u64>>,
+}
+
+impl MapLibraryRowHeights {
+    fn prepare_layout(&self, fingerprint: u64) {
+        let mut last = self
+            .layout_fingerprint
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if *last == Some(fingerprint) {
+            return;
+        }
+        *last = Some(fingerprint);
+        self.entry_heights
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clear();
+        self.playlist_heights
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clear();
+        self.playlist_entry_heights
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clear();
+        self.profile_picker_heights
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clear();
+    }
+}
+
+/// Cache key for the profile Maps tab's derived source/slot/playlist state.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct ProfileMapsCacheKey {
+    profile_id: String,
+    state_revision: u64,
+    report_pending: bool,
+    report_key: Option<u64>,
+    file_generation: u64,
+}
+
+/// Derived per-profile map sources, slot owners/conflicts and playlist missing
+/// counts, reused across frames until the profile/report/file-check generation
+/// changes instead of rebuilding BTreeMaps and scanning playlists every frame.
+pub(crate) struct ProfileMapsDerived {
+    sources: Vec<(String, Vec<String>)>,
+    slot_owners: BTreeMap<String, Vec<String>>,
+    winners: BTreeMap<String, String>,
+    all_slots: BTreeSet<String>,
+    conflicts: Vec<String>,
+    playlist_missing_counts: HashMap<String, usize>,
+    profile_mod_state: HashMap<PathBuf, (usize, bool)>,
 }
 
 fn family_color(family: GameFamily) -> egui::Color32 {
@@ -124,15 +216,32 @@ impl WadlockApp {
                 )
             })
             .collect();
+        let mut layout_hasher = DefaultHasher::new();
+        for entry in &entries {
+            entry.path.hash(&mut layout_hasher);
+            entry.display_name().hash(&mut layout_hasher);
+            entry.note.hash(&mut layout_hasher);
+            entry.kind.label().hash(&mut layout_hasher);
+            entry.map_family.label().hash(&mut layout_hasher);
+            entry.maps.hash(&mut layout_hasher);
+        }
+        for playlist in &self.state.map_playlists {
+            playlist.id.hash(&mut layout_hasher);
+            playlist.name.hash(&mut layout_hasher);
+            playlist.description.hash(&mut layout_hasher);
+            playlist.entries.len().hash(&mut layout_hasher);
+            for entry in &playlist.entries {
+                entry.path.hash(&mut layout_hasher);
+                entry.map.hash(&mut layout_hasher);
+            }
+        }
+        self.map_view_heights.prepare_layout(layout_hasher.finish());
         let snapshot = std::sync::Arc::new(MapLibrarySnapshot {
             entries,
             map_names,
             playlists: self.state.map_playlists.clone(),
             usage_by_path,
-            entry_heights: std::sync::Mutex::new(HashMap::new()),
-            playlist_heights: std::sync::Mutex::new(HashMap::new()),
-            playlist_entry_heights: std::sync::Mutex::new(HashMap::new()),
-            profile_picker_heights: std::sync::Mutex::new(HashMap::new()),
+            search_cache: Mutex::new(None),
         });
         self.map_library_snapshot_cache =
             Some((self.state_revision, std::sync::Arc::clone(&snapshot)));
@@ -153,6 +262,7 @@ impl WadlockApp {
         }
         page_scroll(ui, "maps-scroll", |ui| {
             let snapshot = self.map_library_snapshot();
+            let row_heights = Arc::clone(&self.map_view_heights);
             let entries = snapshot.entries.as_slice();
             let playlist_count = snapshot.playlists.len();
             let total_slots: usize = entries.iter().map(|entry| entry.maps.len()).sum();
@@ -326,8 +436,8 @@ impl WadlockApp {
                 entries,
                 &snapshot.map_names,
                 &snapshot.playlists,
-                &snapshot.playlist_heights,
-                &snapshot.playlist_entry_heights,
+                &row_heights.playlist_heights,
+                &row_heights.playlist_entry_heights,
             );
             ui.add_space(14.0);
 
@@ -431,10 +541,8 @@ impl WadlockApp {
             }
 
             let query = self.ui.maps_search.trim().to_lowercase();
-            let visible: Vec<&ModEntry> = entries
-                .iter()
-                .filter(|entry| map_matches_search(entry, &query))
-                .collect();
+            let indices = snapshot.filtered_indices(query.clone());
+            let visible: Vec<&ModEntry> = indices.iter().map(|&index| &entries[index]).collect();
             if !query.is_empty() {
                 ui.horizontal(|ui| {
                     ui.label(
@@ -470,7 +578,7 @@ impl WadlockApp {
                 return;
             }
             let mut refresh_path: Option<PathBuf> = None;
-            let mut heights = snapshot
+            let mut heights = row_heights
                 .entry_heights
                 .lock()
                 .unwrap_or_else(|err| err.into_inner());
@@ -1453,45 +1561,13 @@ impl WadlockApp {
         }
     }
 
-    /// Per-profile Maps tab: start map, playlist selection, detected map
-    /// slots and Map Library files.
-    pub(crate) fn detail_maps(
+    fn profile_maps_derived(
         &mut self,
-        ui: &mut Ui,
         profile: &Profile,
         report: &CompatibilityReport,
         pending: bool,
-    ) {
-        let snapshot = self.map_library_snapshot();
-        let map_entries = snapshot.entries.as_slice();
-        let playlists = snapshot.playlists.as_slice();
-        let selected_playlist = profile.launch.map_playlist_id.clone();
-        let mut playlist_present: HashMap<PathBuf, bool> = HashMap::new();
-        for playlist in playlists {
-            for entry in &playlist.entries {
-                if !playlist_present.contains_key(&entry.path) {
-                    let present = self.file_check(&entry.path).present();
-                    playlist_present.insert(entry.path.clone(), present);
-                }
-            }
-        }
-        let playlist_missing_count = |playlist: &MapPlaylist| {
-            playlist
-                .entries
-                .iter()
-                .filter(|entry| {
-                    !playlist_present.get(&entry.path).copied().unwrap_or(false)
-                        || !map_entries.iter().any(|known| known.path == entry.path)
-                })
-                .count()
-        };
-        let mut apply_playlist: Option<Option<String>> = None;
-        let mut loadout_action: Option<LoadoutAction> = None;
-        let mut set_start: Option<String> = None;
-        let mut play_map: Option<String> = None;
-        let mut open_library = false;
-
-        // Sources in load order: IWAD first, then enabled mods.
+        snapshot: &MapLibrarySnapshot,
+    ) -> Arc<ProfileMapsDerived> {
         let mut sources: Vec<(String, Vec<String>)> = Vec::new();
         let iwad_name = profile
             .iwad_id
@@ -1535,6 +1611,93 @@ impl WadlockApp {
             .filter(|(_, owners)| owners.len() > 1)
             .map(|(map, _)| map.clone())
             .collect();
+        let known_paths: HashSet<&Path> = snapshot
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_path())
+            .collect();
+        let mut playlist_missing_counts = HashMap::with_capacity(snapshot.playlists.len());
+        for playlist in &snapshot.playlists {
+            let mut missing = 0usize;
+            for entry in &playlist.entries {
+                if !known_paths.contains(entry.path.as_path())
+                    || !self.file_check(&entry.path).present()
+                {
+                    missing += 1;
+                }
+            }
+            playlist_missing_counts.insert(playlist.id.clone(), missing);
+        }
+        let profile_mod_state = profile
+            .mods
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (entry.path.clone(), (index, entry.enabled)))
+            .collect();
+        Arc::new(ProfileMapsDerived {
+            sources,
+            slot_owners,
+            winners,
+            all_slots,
+            conflicts,
+            playlist_missing_counts,
+            profile_mod_state,
+        })
+    }
+
+    /// Per-profile Maps tab: start map, playlist selection, detected map
+    /// slots and Map Library files.
+    pub(crate) fn detail_maps(
+        &mut self,
+        ui: &mut Ui,
+        profile: &Profile,
+        report: &CompatibilityReport,
+        pending: bool,
+        report_cache_key: Option<u64>,
+    ) {
+        let snapshot = self.map_library_snapshot();
+        let row_heights = Arc::clone(&self.map_view_heights);
+        let map_entries = snapshot.entries.as_slice();
+        let playlists = snapshot.playlists.as_slice();
+        let cache_key = ProfileMapsCacheKey {
+            profile_id: profile.id.clone(),
+            state_revision: self.state_revision,
+            report_pending: pending,
+            report_key: if pending { None } else { report_cache_key },
+            file_generation: self.file_check_generation(),
+        };
+        let cached = self
+            .profile_maps_cache
+            .as_ref()
+            .filter(|(key, _)| *key == cache_key)
+            .map(|(_, derived)| Arc::clone(derived));
+        let derived = if let Some(derived) = cached {
+            derived
+        } else {
+            let derived = self.profile_maps_derived(profile, report, pending, &snapshot);
+            self.profile_maps_cache = Some((cache_key, Arc::clone(&derived)));
+            derived
+        };
+        let selected_playlist = profile.launch.map_playlist_id.clone();
+        let playlist_missing_count = |playlist: &MapPlaylist| {
+            derived
+                .playlist_missing_counts
+                .get(&playlist.id)
+                .copied()
+                .unwrap_or(0)
+        };
+        let mut apply_playlist: Option<Option<String>> = None;
+        let mut loadout_action: Option<LoadoutAction> = None;
+        let mut set_start: Option<String> = None;
+        let mut play_map: Option<String> = None;
+        let mut open_library = false;
+
+        // Sources in load order: IWAD first, then enabled mods.
+        let sources = &derived.sources;
+        let slot_owners = &derived.slot_owners;
+        let winners = &derived.winners;
+        let all_slots = &derived.all_slots;
+        let conflicts = &derived.conflicts;
 
         // Start map and playlist card.
         let mut launch = profile.launch.clone();
@@ -1717,7 +1880,7 @@ impl WadlockApp {
                                 {
                                     chosen = Some(None);
                                 }
-                                for map in &all_slots {
+                                for map in all_slots {
                                     let selected = !custom_map && current.eq_ignore_ascii_case(map);
                                     if widgets::combo_option(ui, map, selected).clicked() {
                                         chosen = Some(Some(map.clone()));
@@ -1857,7 +2020,7 @@ impl WadlockApp {
                         ui.add_space(5.0);
                     }
                     let selected_start = launch.map.trim().to_ascii_uppercase();
-                    for (source, maps) in &sources {
+                    for (source, maps) in sources {
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new(source)
@@ -1986,9 +2149,10 @@ impl WadlockApp {
                         });
                     ui.add_space(6.0);
                     let query = self.ui.profile_map_add_search.trim().to_lowercase();
-                    let visible: Vec<&ModEntry> = map_entries
+                    let visible_indices = snapshot.filtered_indices(query);
+                    let visible: Vec<&ModEntry> = visible_indices
                         .iter()
-                        .filter(|entry| map_matches_search(entry, &query))
+                        .map(|&index| &map_entries[index])
                         .collect();
                     if visible.is_empty() {
                         ui.label(
@@ -1997,7 +2161,7 @@ impl WadlockApp {
                                 .color(TEXT_FAINT),
                         );
                     } else {
-                        let picker_heights = &snapshot.profile_picker_heights;
+                        let picker_heights = &row_heights.profile_picker_heights;
                         ScrollArea::vertical()
                             .id_salt("profile-map-library-list")
                             .max_height(520.0)
@@ -2018,12 +2182,8 @@ impl WadlockApp {
                                         continue;
                                     }
                                     let row_before = ui.cursor().min.y;
-                                    let in_profile = profile
-                                        .mods
-                                        .iter()
-                                        .enumerate()
-                                        .find(|(_, existing)| existing.path == entry.path)
-                                        .map(|(index, existing)| (index, existing.enabled));
+                                    let in_profile =
+                                        derived.profile_mod_state.get(&entry.path).copied();
                                     ui.horizontal(|ui| {
                                         ui.vertical(|ui| {
                                             ui.label(

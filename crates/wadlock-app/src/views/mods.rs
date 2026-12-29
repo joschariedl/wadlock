@@ -4,6 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Label, Layout, RichText, Sense, Stroke, TextEdit,
@@ -33,6 +34,36 @@ pub(crate) struct ModsViewSnapshot {
     pub usage_by_path: HashMap<PathBuf, Vec<(String, bool)>>,
     pub used_total: usize,
     pub total_bytes: u64,
+    /// Cached filtered index list for the current search query so repaints and
+    /// scrolling never re-run lowercase path/note/hash matching over every mod.
+    filter_cache: Mutex<Option<(String, Arc<Vec<usize>>)>>,
+}
+
+impl ModsViewSnapshot {
+    fn filtered_indices(&self, query: String) -> Arc<Vec<usize>> {
+        if let Some((cached, indices)) = self
+            .filter_cache
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .as_ref()
+            && *cached == query
+        {
+            return Arc::clone(indices);
+        }
+        let indices: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| mod_matches_search(entry, &query))
+            .map(|(index, _)| index)
+            .collect();
+        let indices = Arc::new(indices);
+        *self
+            .filter_cache
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = Some((query, Arc::clone(&indices)));
+        indices
+    }
 }
 
 struct ModRowSizing {
@@ -154,6 +185,7 @@ impl WadlockApp {
             usage_by_path,
             used_total,
             total_bytes,
+            filter_cache: Mutex::new(None),
         });
         self.mods_snapshot_cache = Some((self.state_revision, std::sync::Arc::clone(&snapshot)));
         snapshot
@@ -166,13 +198,7 @@ impl WadlockApp {
             let usage_by_path = &snapshot.usage_by_path;
             let used_total = snapshot.used_total;
             let total_bytes = snapshot.total_bytes;
-            let changed_total = entries
-                .iter()
-                .filter(|entry| {
-                    let check = self.file_check(&entry.path);
-                    check.present() && check.needs_refresh(entry)
-                })
-                .count();
+            let changed_total = self.mods_changed_status();
 
             let stats = {
                 let mut parts = vec![
@@ -329,10 +355,8 @@ impl WadlockApp {
 
             let query = self.ui.mods_search.trim().to_lowercase();
             let filtering = !query.is_empty();
-            let visible: Vec<&ModEntry> = entries
-                .iter()
-                .filter(|entry| mod_matches_search(entry, &query))
-                .collect();
+            let indices = snapshot.filtered_indices(query);
+            let visible: Vec<&ModEntry> = indices.iter().map(|&index| &entries[index]).collect();
             if filtering {
                 ui.horizontal(|ui| {
                     ui.label(

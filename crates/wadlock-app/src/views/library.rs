@@ -4,6 +4,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use eframe::egui::{
     self, Align, Align2, CornerRadius, CursorIcon, Label, Layout, RichText, Sense, Stroke,
@@ -57,6 +58,63 @@ pub(crate) struct LibraryViewSnapshot {
     entries: Vec<ProfileViewData>,
     all_tags: Vec<String>,
     favorite_count: usize,
+    /// Cached filtered index list for the current search/filter key so
+    /// repaints, hover, sorting controls and sidebar animation frames do not
+    /// re-run string matching/case-insensitive tag matching over every profile.
+    filter_cache: Mutex<Option<(LibraryFilterKey, Arc<Vec<usize>>)>>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct LibraryFilterKey {
+    query: String,
+    favorites_only: bool,
+    tag: Option<String>,
+}
+
+impl LibraryViewSnapshot {
+    fn filtered_indices(
+        &self,
+        query: String,
+        favorites_only: bool,
+        tag: Option<String>,
+    ) -> Arc<Vec<usize>> {
+        let key = LibraryFilterKey {
+            query,
+            favorites_only,
+            tag,
+        };
+        if let Some((cached, indices)) = self
+            .filter_cache
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .as_ref()
+            && *cached == key
+        {
+            return Arc::clone(indices);
+        }
+        let indices: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, profile)| {
+                (!key.favorites_only || profile.favorite)
+                    && key.tag.as_ref().is_none_or(|tag| {
+                        profile
+                            .tags
+                            .iter()
+                            .any(|candidate| candidate.eq_ignore_ascii_case(tag))
+                    })
+                    && profile.matches_search(&key.query)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let indices = Arc::new(indices);
+        *self
+            .filter_cache
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()) = Some((key, Arc::clone(&indices)));
+        indices
+    }
 }
 
 fn latest_played_visible_index(views: &[&ProfileViewData]) -> Option<usize> {
@@ -174,6 +232,7 @@ impl WadlockApp {
             entries,
             all_tags,
             favorite_count,
+            filter_cache: Mutex::new(None),
         });
         self.library_snapshot_cache = Some((
             self.state_revision,
@@ -209,17 +268,12 @@ impl WadlockApp {
             let tag_filter = self.ui.library_tag_filter.clone();
             let query = self.ui.search.trim().to_lowercase();
             let filtering = !query.is_empty() || favorites_only || tag_filter.is_some();
-            let mut views: Vec<&ProfileViewData> = snapshot.entries.iter().collect();
-            views.retain(|profile| {
-                (!favorites_only || profile.favorite)
-                    && tag_filter.as_ref().is_none_or(|tag| {
-                        profile
-                            .tags
-                            .iter()
-                            .any(|candidate| candidate.eq_ignore_ascii_case(tag))
-                    })
-                    && profile.matches_search(&query)
-            });
+            let indices =
+                snapshot.filtered_indices(query.clone(), favorites_only, tag_filter.clone());
+            let views: Vec<&ProfileViewData> = indices
+                .iter()
+                .map(|&index| &snapshot.entries[index])
+                .collect();
 
             // Engine reminder when profiles exist but no engine resolves.
             if !filtering && !self.engine.ready() && !self.engine_probing {

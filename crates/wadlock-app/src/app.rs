@@ -713,6 +713,15 @@ pub(crate) enum ReportState {
     Pending,
 }
 
+/// Compatibility loadout fingerprint lookup. `Pending` means a background
+/// file check for the IWAD/mod paths has not produced its stamp yet, so the
+/// caller should show the checking state instead of starting a scan with an
+/// incomplete key.
+enum ReportKeyState {
+    Ready(u64),
+    Pending,
+}
+
 /// Known compatibility fingerprint and when its filesystem metadata was last
 /// sampled. Reused across frames/views; explicit mutations clear it early.
 struct CachedReportKey {
@@ -956,11 +965,16 @@ impl FileCheckWorker {
                             break;
                         }
                     }
-                    let results = util::parallel_map(&batch, |request| FileCheckResult {
+                    let run_one = |request: &FileCheckRequest| FileCheckResult {
                         path: request.path.clone(),
                         token: request.token,
                         check: stat_file_check(&request.path),
-                    });
+                    };
+                    let results = if batch.len() >= 8 {
+                        util::parallel_map(&batch, run_one)
+                    } else {
+                        batch.iter().map(run_one).collect()
+                    };
                     for result in results {
                         if result_tx.send(result).is_err() {
                             return;
@@ -1150,6 +1164,11 @@ pub struct WadlockApp {
     pub(crate) library_snapshot_cache: Option<(u64, u64, Arc<crate::views::LibraryViewSnapshot>)>,
     pub(crate) mods_snapshot_cache: Option<(u64, Arc<crate::views::ModsViewSnapshot>)>,
     pub(crate) map_library_snapshot_cache: Option<(u64, Arc<crate::views::MapLibrarySnapshot>)>,
+    pub(crate) map_view_heights: Arc<crate::views::MapLibraryRowHeights>,
+    pub(crate) profile_maps_cache: Option<(
+        crate::views::ProfileMapsCacheKey,
+        Arc<crate::views::ProfileMapsDerived>,
+    )>,
     pub(crate) options_scope_cache:
         Option<(Option<String>, u64, crate::views::options::OptionsScope)>,
     pub view: View,
@@ -1185,6 +1204,7 @@ pub struct WadlockApp {
     file_checks: FileCheckCache,
     file_check_worker: FileCheckWorker,
     library_scan_cache: Option<(u64, u64, (usize, usize))>,
+    mods_changed_cache: Option<(u64, u64, usize)>,
     file_watcher: crate::watcher::FileWatcher,
     auto_refresh: AutoRefreshQueue,
     ini_cache: Option<CachedIni>,
@@ -1202,13 +1222,48 @@ enum LibraryAddTarget {
     Maps,
 }
 
-/// Fingerprint for the profile as it currently exists in `state`. Views hold a
-/// per-frame profile snapshot while an action may already have mutated the
-/// loadout; always fingerprint the authoritative state entry so that stale
-/// snapshots cannot poison the key cache with the previous load order.
-fn authoritative_report_key(state: &AppState, profile: &Profile) -> u64 {
-    let current = state.profile(&profile.id).unwrap_or(profile);
-    WadlockApp::compute_report_key(state, current)
+/// Fingerprint for one profile/loadout. `stamp_for` returns `None` while an
+/// async file check is still pending. Callers in the app pass the
+/// authoritative profile from `state` (so a stale per-frame snapshot cannot
+/// poison the key cache); the pure helper hashes whatever profile it is given.
+fn report_key_fingerprint(
+    state: &AppState,
+    profile: &Profile,
+    mut stamp_for: impl FnMut(&Path) -> Option<Option<util::FileStamp>>,
+) -> Option<u64> {
+    let mut hasher = DefaultHasher::new();
+    let mut pending = false;
+    profile.iwad_id.hash(&mut hasher);
+    if let Some(iwad) = profile.iwad_id.as_deref().and_then(|id| state.iwad(id)) {
+        iwad.path.hash(&mut hasher);
+        (iwad.game as u8).hash(&mut hasher);
+        match stamp_for(&iwad.path) {
+            Some(stamp) => {
+                stamp.is_some().hash(&mut hasher);
+                stamp
+                    .map(|s| (s.len, s.modified, s.changed))
+                    .hash(&mut hasher);
+            }
+            None => pending = true,
+        }
+    }
+    for m in &profile.mods {
+        m.path.hash(&mut hasher);
+        m.enabled.hash(&mut hasher);
+        m.title.hash(&mut hasher);
+        // Stored sha256 is refreshed by the scan when metadata changes;
+        // fingerprint the current filesystem stamp instead so the key
+        // stays stable before/after that refresh.
+        match stamp_for(&m.path) {
+            Some(stamp) => {
+                stamp
+                    .map(|s| (s.len, s.modified, s.changed))
+                    .hash(&mut hasher);
+            }
+            None => pending = true,
+        }
+    }
+    (!pending).then(|| hasher.finish())
 }
 
 /// Refresh mod metadata and inspect the profile for a compatibility report.
@@ -1282,6 +1337,8 @@ impl WadlockApp {
             library_snapshot_cache: None,
             mods_snapshot_cache: None,
             map_library_snapshot_cache: None,
+            map_view_heights: Arc::new(crate::views::MapLibraryRowHeights::default()),
+            profile_maps_cache: None,
             options_scope_cache: None,
             view: View::Library,
             images: ImageCache::new(),
@@ -1312,6 +1369,7 @@ impl WadlockApp {
             file_checks: FileCheckCache::default(),
             file_check_worker: FileCheckWorker::new(cc.egui_ctx.clone()),
             library_scan_cache: None,
+            mods_changed_cache: None,
             file_watcher: crate::watcher::FileWatcher::new(&cc.egui_ctx),
             auto_refresh: AutoRefreshQueue::default(),
             ini_cache: None,
@@ -2383,15 +2441,81 @@ impl WadlockApp {
             return;
         }
         let now = Instant::now();
-        let mut changed = false;
+        let mut changed_paths: HashSet<PathBuf> = HashSet::new();
         for result in results {
-            changed |=
-                self.file_checks
-                    .apply_refresh(&result.path, result.token, result.check, now);
+            if self
+                .file_checks
+                .apply_refresh(&result.path, result.token, result.check, now)
+            {
+                changed_paths.insert(result.path);
+            }
         }
-        if changed {
-            self.ctx.request_repaint();
+        if changed_paths.is_empty() {
+            return;
         }
+        let affected: Vec<String> = self
+            .state
+            .profiles
+            .iter()
+            .filter(|profile| {
+                profile
+                    .iwad_id
+                    .as_deref()
+                    .and_then(|id| self.state.iwad(id))
+                    .is_some_and(|iwad| changed_paths.contains(&iwad.path))
+                    || profile
+                        .mods
+                        .iter()
+                        .any(|entry| changed_paths.contains(&entry.path))
+            })
+            .map(|profile| profile.id.clone())
+            .collect();
+        for id in affected {
+            self.report_key_cache.remove(&id);
+        }
+        self.ctx.request_repaint();
+    }
+
+    /// Count changed Mod Library entries without statting oversized libraries
+    /// every frame; reused until state or the file-check generation changes.
+    /// Current cached report key for a profile, if a matching report is
+    /// loaded in memory (used by views that cache report-derived data).
+    pub(crate) fn current_report_key_for(&self, profile_id: &str) -> Option<u64> {
+        self.report_cache
+            .as_ref()
+            .filter(|cache| cache.profile_id == profile_id)
+            .map(|cache| cache.key)
+    }
+
+    /// Generation of the file-check cache, bumped whenever a check changes.
+    pub(crate) fn file_check_generation(&self) -> u64 {
+        self.file_checks.generation
+    }
+
+    pub(crate) fn mods_changed_status(&mut self) -> usize {
+        let revision = self.state_revision;
+        let generation = self.file_checks.generation;
+        if let Some((cached_revision, cached_generation, count)) = self.mods_changed_cache
+            && cached_revision == revision
+            && cached_generation == generation
+        {
+            return count;
+        }
+        let now = Instant::now();
+        let mut count = 0usize;
+        for entry in &self.state.mod_library {
+            let check = resolve_file_check(
+                &mut self.file_checks,
+                &self.file_check_worker,
+                &entry.path,
+                now,
+            );
+            if check.present() && check.needs_refresh(entry) {
+                count += 1;
+            }
+        }
+        self.mods_changed_cache = Some((revision, self.file_checks.generation, count));
+        count
     }
 
     /// Every file path the Mod/Map Library and profile views care about.
@@ -2525,38 +2649,58 @@ impl WadlockApp {
         }
     }
 
+    #[cfg(test)]
     fn compute_report_key(state: &AppState, profile: &Profile) -> u64 {
-        let mut hasher = DefaultHasher::new();
-        profile.iwad_id.hash(&mut hasher);
-        if let Some(iwad) = profile.iwad_id.as_deref().and_then(|id| state.iwad(id)) {
-            iwad.path.hash(&mut hasher);
-            (iwad.game as u8).hash(&mut hasher);
-            iwad.path.is_file().hash(&mut hasher);
-            let stamp = util::file_stamp(&iwad.path).map(|s| (s.len, s.modified, s.changed));
-            stamp.hash(&mut hasher);
-        }
-        for m in &profile.mods {
-            m.path.hash(&mut hasher);
-            m.enabled.hash(&mut hasher);
-            m.title.hash(&mut hasher);
-            // Stored sha256 is refreshed by the scan when metadata changes;
-            // fingerprint the current filesystem stamp instead so the key
-            // stays stable before/after that refresh.
-            let stamp = util::file_stamp(&m.path).map(|s| (s.len, s.modified, s.changed));
-            stamp.hash(&mut hasher);
-        }
-        hasher.finish()
+        report_key_fingerprint(state, profile, |path| Some(util::file_stamp(path)))
+            .expect("synchronous test stamps")
     }
 
-    fn report_key(&mut self, profile: &Profile) -> u64 {
+    fn report_key_from_state(
+        state: &AppState,
+        profile: &Profile,
+        cache: &mut FileCheckCache,
+        worker: &FileCheckWorker,
+        now: Instant,
+    ) -> ReportKeyState {
+        let current = state.profile(&profile.id).unwrap_or(profile);
+        let key = report_key_fingerprint(state, current, |path| {
+            let (check, token) = cache.lookup_async(path, now);
+            if let Some(token) = token
+                && !worker.enqueue(path, token)
+            {
+                let sync = cache.get_at(path, Instant::now());
+                return Some(sync.stamp);
+            }
+            if check.pending {
+                None
+            } else {
+                Some(check.stamp)
+            }
+        });
+        match key {
+            Some(key) => ReportKeyState::Ready(key),
+            None => ReportKeyState::Pending,
+        }
+    }
+
+    fn report_key(&mut self, profile: &Profile) -> ReportKeyState {
         const KEY_TTL: Duration = Duration::from_millis(2000);
         let now = Instant::now();
         if let Some(cached) = self.report_key_cache.get(&profile.id)
             && now.duration_since(cached.checked_at) < KEY_TTL
         {
-            return cached.key;
+            return ReportKeyState::Ready(cached.key);
         }
-        let key = authoritative_report_key(&self.state, profile);
+        let key = Self::report_key_from_state(
+            &self.state,
+            profile,
+            &mut self.file_checks,
+            &self.file_check_worker,
+            now,
+        );
+        let ReportKeyState::Ready(key) = key else {
+            return ReportKeyState::Pending;
+        };
         self.report_key_cache.insert(
             profile.id.clone(),
             CachedReportKey {
@@ -2564,22 +2708,29 @@ impl WadlockApp {
                 checked_at: now,
             },
         );
-        key
+        ReportKeyState::Ready(key)
     }
 
     /// Same loadout fingerprint as `report_key`, looked up by profile id so
     /// option views can avoid cloning the whole profile just to get it.
-    fn report_key_by_id(&mut self, profile_id: &str) -> Option<u64> {
+    fn report_key_by_id(&mut self, profile_id: &str) -> Option<ReportKeyState> {
         const KEY_TTL: Duration = Duration::from_millis(2000);
         let now = Instant::now();
         if let Some(cached) = self.report_key_cache.get(profile_id)
             && now.duration_since(cached.checked_at) < KEY_TTL
         {
-            return Some(cached.key);
+            return Some(ReportKeyState::Ready(cached.key));
         }
-        let key = {
-            let profile = self.state.profile(profile_id)?;
-            Self::compute_report_key(&self.state, profile)
+        let profile = self.state.profile(profile_id)?;
+        let key = Self::report_key_from_state(
+            &self.state,
+            profile,
+            &mut self.file_checks,
+            &self.file_check_worker,
+            now,
+        );
+        let ReportKeyState::Ready(key) = key else {
+            return Some(ReportKeyState::Pending);
         };
         self.report_key_cache.insert(
             profile_id.to_string(),
@@ -2588,7 +2739,7 @@ impl WadlockApp {
                 checked_at: now,
             },
         );
-        Some(key)
+        Some(ReportKeyState::Ready(key))
     }
 
     /// Force the next compatibility check to re-read every file, including
@@ -2693,7 +2844,10 @@ impl WadlockApp {
     /// `Pending` immediately so opening a profile stays instant and responsive.
     pub(crate) fn report_for(&mut self, profile: &Profile) -> ReportState {
         let report_timing = Instant::now();
-        let key = self.report_key(profile);
+        let key = match self.report_key(profile) {
+            ReportKeyState::Ready(key) => key,
+            ReportKeyState::Pending => return ReportState::Pending,
+        };
         if let Some(cache) = &self.report_cache
             && cache.profile_id == profile.id
             && cache.key == key
@@ -2884,7 +3038,10 @@ impl WadlockApp {
         let Some(key) = self.report_key_by_id(profile_id) else {
             return (Arc::new(Vec::new()), false);
         };
-        self.mod_options_for_key(profile_id, key)
+        match key {
+            ReportKeyState::Ready(key) => self.mod_options_for_key(profile_id, key),
+            ReportKeyState::Pending => (Arc::new(Vec::new()), true),
+        }
     }
 
     fn mod_options_for_key(&self, profile_id: &str, key: u64) -> (Arc<Vec<ModOptionSource>>, bool) {
@@ -2907,8 +3064,10 @@ impl WadlockApp {
         &mut self,
         profile: &Profile,
     ) -> (Arc<Vec<ModKeybindSource>>, bool) {
-        let key = self.report_key(profile);
-        self.mod_keybinds_for_key(&profile.id, key)
+        match self.report_key(profile) {
+            ReportKeyState::Ready(key) => self.mod_keybinds_for_key(&profile.id, key),
+            ReportKeyState::Pending => (Arc::new(Vec::new()), true),
+        }
     }
 
     pub(crate) fn mod_keybinds_for_id(
@@ -2918,7 +3077,10 @@ impl WadlockApp {
         let Some(key) = self.report_key_by_id(profile_id) else {
             return (Arc::new(Vec::new()), false);
         };
-        self.mod_keybinds_for_key(profile_id, key)
+        match key {
+            ReportKeyState::Ready(key) => self.mod_keybinds_for_key(profile_id, key),
+            ReportKeyState::Pending => (Arc::new(Vec::new()), true),
+        }
     }
 
     fn mod_keybinds_for_key(
@@ -2945,7 +3107,9 @@ impl WadlockApp {
         &mut self,
         profile: &Profile,
     ) -> (Arc<Vec<compat::LumpOverlap>>, usize) {
-        let key = self.report_key(profile);
+        let ReportKeyState::Ready(key) = self.report_key(profile) else {
+            return (Arc::new(Vec::new()), 0);
+        };
         if let Some(cache) = &self.report_cache
             && cache.profile_id == profile.id
             && cache.key == key
@@ -5250,6 +5414,9 @@ impl WadlockApp {
                 self.file_checks = FileCheckCache::default();
                 self.file_check_worker = FileCheckWorker::new(self.ctx.clone());
                 self.library_scan_cache = None;
+                self.mods_changed_cache = None;
+                self.map_view_heights = Arc::new(crate::views::MapLibraryRowHeights::default());
+                self.profile_maps_cache = None;
                 self.pending_artwork.clear();
                 self.artwork_job = None;
                 self.ini_cache = None;
@@ -9377,9 +9544,36 @@ mod tests {
         let mut state = AppState::default();
         state.profiles.push(current.clone());
 
-        let key = authoritative_report_key(&state, &stale);
-        assert_eq!(key, WadlockApp::compute_report_key(&state, &current));
-        assert_ne!(key, WadlockApp::compute_report_key(&state, &stale));
+        let stale_key = WadlockApp::compute_report_key(&state, &stale);
+        let current_key = WadlockApp::compute_report_key(&state, &current);
+        assert_ne!(stale_key, current_key);
+        let authoritative = report_key_fingerprint(&state, state.profile("p").unwrap(), |path| {
+            Some(util::file_stamp(path))
+        })
+        .unwrap();
+        assert_eq!(authoritative, current_key);
+    }
+
+    #[test]
+    fn report_key_queries_every_path_while_pending() {
+        let mod_a = PathBuf::from("/tmp/wadlock-key-pending-a.pk3");
+        let mod_b = PathBuf::from("/tmp/wadlock-key-pending-b.pk3");
+        let profile: Profile = serde_json::from_value(serde_json::json!({
+            "id": "p",
+            "title": "P",
+            "created_at": 0,
+            "updated_at": 0,
+            "mods": [{"path": mod_a}, {"path": mod_b}],
+        }))
+        .unwrap();
+        let state = AppState::default();
+        let mut queried = Vec::new();
+        let key = report_key_fingerprint(&state, &profile, |path| {
+            queried.push(path.to_path_buf());
+            None
+        });
+        assert!(key.is_none());
+        assert_eq!(queried, vec![mod_a, mod_b]);
     }
 
     #[test]

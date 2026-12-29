@@ -83,6 +83,11 @@ impl WadlockApp {
             ReportState::Ready(report) => (report, false),
             ReportState::Pending => (std::sync::Arc::new(instant_report(profile)), true),
         };
+        let report_cache_key = if report_pending {
+            None
+        } else {
+            self.current_report_key_for(profile_id)
+        };
         let reset_scroll = std::mem::take(&mut self.ui.reset_scroll);
         page_scroll_opts(
             ui,
@@ -96,7 +101,9 @@ impl WadlockApp {
                 match self.ui.detail_tab {
                     DetailTab::Loadout => self.detail_loadout(ui, profile, &report, report_pending),
                     DetailTab::Launch => self.detail_launch(ui, profile),
-                    DetailTab::Maps => self.detail_maps(ui, profile, &report, report_pending),
+                    DetailTab::Maps => {
+                        self.detail_maps(ui, profile, &report, report_pending, report_cache_key)
+                    }
                     DetailTab::Backups => self.detail_backups(ui, profile),
                     DetailTab::Keymap => self.detail_keymap(ui, profile),
                     DetailTab::Options => self.detail_options(ui, profile),
