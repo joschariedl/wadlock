@@ -9,6 +9,7 @@ pub mod backup;
 pub mod catalog;
 pub mod compat;
 pub mod desktop;
+pub mod diagnostics;
 pub mod download;
 pub mod engine;
 mod ico;

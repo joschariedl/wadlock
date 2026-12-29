@@ -4587,6 +4587,45 @@ impl WadlockApp {
         }
     }
 
+    // ── Diagnostics ────────────────────────────────────────────────────────
+
+    pub(crate) fn diagnostics_text(&self) -> String {
+        wadlock_core::diagnostics::build(&self.paths, &self.state)
+    }
+
+    pub(crate) fn copy_diagnostics(&mut self) {
+        let report = self.diagnostics_text();
+        self.ctx.copy_text(report);
+        self.toast_info(
+            "Copied diagnostics to the clipboard. Review profile titles and paths before sharing.",
+        );
+    }
+
+    pub(crate) fn start_export_diagnostics_dialog(&mut self) {
+        let report = self.diagnostics_text();
+        self.start_dialog(move || {
+            let path = rfd::FileDialog::new()
+                .set_title("Save WADlock diagnostics")
+                .add_filter("Text file", &["txt"])
+                .set_file_name("wadlock-diagnostics.txt")
+                .save_file();
+            move |app: &mut WadlockApp| {
+                if let Some(path) = path {
+                    let path = backup::with_extension(&path, "txt");
+                    match std::fs::write(&path, report.as_bytes()) {
+                        Ok(()) => app.toast_success(format!(
+                            "Saved diagnostics to {}. Review paths and titles before sharing.",
+                            path.display()
+                        )),
+                        Err(err) => {
+                            app.toast_error(format!("Couldn't save diagnostics: {err:#}"));
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     // ── Settings backup & restore ─────────────────────────────────────────
 
     pub(crate) fn start_backup_settings_dialog(&mut self) {

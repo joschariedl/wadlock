@@ -480,7 +480,9 @@ impl WadlockApp {
         }
     }
 
-    fn about_card(&self, ui: &mut Ui) {
+    fn about_card(&mut self, ui: &mut Ui) {
+        let mut copy_clicked = false;
+        let mut save_clicked = false;
         // ── About ─────────────────────────────────────────────────
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -554,7 +556,62 @@ impl WadlockApp {
                     .font(theme::semibold(12.5))
                     .color(TEXT_MUTED),
             );
+            ui.add_space(10.0);
+            let (divider, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+            ui.painter().rect_filled(divider, 0, alpha(BORDER, 170));
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("DIAGNOSTICS")
+                    .font(theme::semibold(10.5))
+                    .color(TEXT_FAINT),
+            );
+            ui.add_space(2.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Share app version, platform, engine/path status, library counts, recent profiles and the WADlock log tail. Your home folder is shown as ~; review profile titles and paths before sharing.",
+                    )
+                    .font(theme::body(11.8))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                if ui
+                    .add(
+                        Btn::new("Copy diagnostics")
+                            .icon(Icon::Info)
+                            .small()
+                            .height(30.0),
+                    )
+                    .on_hover_text("Copy the diagnostics report to the clipboard")
+                    .clicked()
+                {
+                    copy_clicked = true;
+                }
+                if ui
+                    .add(
+                        Btn::new("Save diagnostics…")
+                            .icon(Icon::Download)
+                            .small()
+                            .height(30.0),
+                    )
+                    .on_hover_text("Save the diagnostics report as a .txt file")
+                    .clicked()
+                {
+                    save_clicked = true;
+                }
+            });
         });
+        if copy_clicked {
+            self.copy_diagnostics();
+        }
+        if save_clicked {
+            self.start_export_diagnostics_dialog();
+        }
     }
 
     /// WADlock Settings → **Backup & restore Global defaults** (Split Actions
