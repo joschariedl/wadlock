@@ -1293,18 +1293,24 @@ pub fn ensure_profile_banner_choices(
         if auto {
             None
         } else {
+            let logo = hero_logo_for_profile(paths, profile);
             profile
                 .background
                 .clone()
                 .filter(|path| path.is_file())
-                .map(|background| (background, profile.icon.clone()))
+                .map(|background| (background, profile.icon.clone(), logo))
         }
     };
-    // Custom banner/icon artwork uses the current profile icon as the hero's
-    // left-panel emblem, matching custom-background hero rendering.
-    if let Some((background, icon)) = hero_inputs
-        && let Err(err) =
-            crate::artwork::refresh_profile_hero(paths, profile_id, &background, icon.as_deref())
+    // Custom artwork profiles need a fresh hero pass after migration; keep
+    // the extracted WAD logo unless a custom profile icon is active.
+    if let Some((background, icon, logo)) = hero_inputs
+        && let Err(err) = crate::artwork::refresh_profile_hero(
+            paths,
+            profile_id,
+            &background,
+            icon.as_deref(),
+            logo.as_deref(),
+        )
     {
         warn!("Could not render profile hero for '{profile_id}': {err:#}");
     }
@@ -1361,7 +1367,7 @@ pub fn select_profile_background(
     profile_id: &str,
     choice_id: &str,
 ) -> Result<()> {
-    let (background, icon) = {
+    let (background, icon, logo) = {
         let profile = state.profile(profile_id).context("Profile not found")?;
         let Some(choice) = profile
             .background_choices
@@ -1373,9 +1379,16 @@ pub fn select_profile_background(
                 "That background option is no longer available. Regenerate artwork and try again."
             );
         };
-        (choice.path, profile.icon.clone())
+        let logo = hero_logo_for_profile(paths, profile);
+        (choice.path, profile.icon.clone(), logo)
     };
-    crate::artwork::refresh_profile_hero(paths, profile_id, &background, icon.as_deref())?;
+    crate::artwork::refresh_profile_hero(
+        paths,
+        profile_id,
+        &background,
+        icon.as_deref(),
+        logo.as_deref(),
+    )?;
     let profile = state.profile_mut(profile_id).context("Profile not found")?;
     profile.selected_background = Some(choice_id.to_string());
     profile.background_auto = true;
@@ -1581,6 +1594,24 @@ pub fn find_relink_candidates(
         }
     }
     found
+}
+
+fn hero_logo_for_profile(paths: &AppPaths, profile: &Profile) -> Option<PathBuf> {
+    // A custom profile icon deliberately replaces the hero emblem. With the
+    // automatic (or custom-banner-only) icon, keep the extracted transparent
+    // WAD/mod logo so changing the background never swaps the header emblem
+    // for the square profile icon/banner crop.
+    let custom_icon = profile
+        .icon
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with("-icon-custom.png"));
+    if custom_icon {
+        return None;
+    }
+    let path = crate::artwork::profile_logo_path(paths, &profile.id);
+    path.is_file().then_some(path)
 }
 
 fn refresh_if_auto(profile: &mut Profile, iwad: Option<&Iwad>, paths: &AppPaths) {
@@ -2007,8 +2038,13 @@ pub fn apply_prepared_custom_art(
     // may have changed; otherwise the existing background/hero stays intact.
     if icon_changed
         && let Some((background, icon)) = custom_background
-        && let Err(err) =
-            crate::artwork::refresh_profile_hero(paths, profile_id, &background, icon.as_deref())
+        && let Err(err) = crate::artwork::refresh_profile_hero(
+            paths,
+            profile_id,
+            &background,
+            icon.as_deref(),
+            None,
+        )
     {
         warn!("Could not render profile hero for '{profile_id}': {err:#}");
     }
@@ -2034,21 +2070,27 @@ pub fn apply_prepared_custom_background(
     profile_id: &str,
     background: PathBuf,
 ) -> Result<()> {
-    let (background, icon) = {
+    let (background, icon, logo) = {
         let profile = state.profile_mut(profile_id).context("Profile not found")?;
         profile.background = Some(background);
         profile.background_auto = false;
         profile.selected_background = None;
         profile.artwork_version = ARTWORK_VERSION;
         profile.touch();
+        let logo = hero_logo_for_profile(paths, profile);
         (
             profile.background.clone().expect("just set"),
             profile.icon.clone(),
+            logo,
         )
     };
-    if let Err(err) =
-        crate::artwork::refresh_profile_hero(paths, profile_id, &background, icon.as_deref())
-    {
+    if let Err(err) = crate::artwork::refresh_profile_hero(
+        paths,
+        profile_id,
+        &background,
+        icon.as_deref(),
+        logo.as_deref(),
+    ) {
         warn!("Could not render profile hero from custom background for '{profile_id}': {err:#}");
     }
     Ok(())

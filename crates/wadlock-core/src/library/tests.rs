@@ -256,6 +256,15 @@ fn background_artwork_is_decoupled_from_banner_and_custom_actions() {
         writer.start_file(name, options).unwrap();
         writer.write_all(png.get_ref()).unwrap();
     }
+    // Include a WAD-style logo so the hero's transparent extracted loop is
+    // kept across background changes.
+    let logo = image::RgbaImage::from_pixel(64, 48, image::Rgba([250, 80, 210, 255]));
+    let mut logo_png = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(logo)
+        .write_to(&mut logo_png, image::ImageFormat::Png)
+        .unwrap();
+    writer.start_file("Graphics/M_DOOM.png", options).unwrap();
+    writer.write_all(logo_png.get_ref()).unwrap();
     writer.finish().unwrap();
 
     let profile = create_profile(
@@ -275,6 +284,7 @@ fn background_artwork_is_decoupled_from_banner_and_custom_actions() {
     assert!(initial.background.is_some());
     assert!(initial.background_auto);
     assert!(initial.artwork_auto);
+    assert!(crate::artwork::profile_logo_path(&paths, &id).is_file());
     assert_eq!(initial.background_choices.len(), 2);
     assert!(
         initial
@@ -325,6 +335,20 @@ fn background_artwork_is_decoupled_from_banner_and_custom_actions() {
         Some(inter_banner.id.as_str())
     );
     assert_ne!(fs::read(&hero_path).unwrap(), hero_before);
+    // Re-rendering the hero from the background keeps the extracted WAD logo
+    // artifact and draws it directly in the header panel (not the square icon
+    // fallback, which would be vignetted/darkened and contain far fewer exact
+    // logo pixels).
+    assert!(crate::artwork::profile_logo_path(&paths, &id).is_file());
+    let hero_img = image::open(&hero_path).unwrap().to_rgba8();
+    let logo_pixels = hero_img
+        .pixels()
+        .filter(|pixel| pixel.0 == [250, 80, 210, 255])
+        .count();
+    assert!(
+        logo_pixels > 1000,
+        "header hero should keep the extracted WAD logo, found {logo_pixels} logo pixels"
+    );
 
     // Custom background is cropped to 16:9 and leaves banner/icon auto mode
     // untouched.

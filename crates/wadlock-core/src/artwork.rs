@@ -32,7 +32,7 @@ pub const BACKGROUND_H: u32 = 900;
 const ICON_SIZE: u32 = 512;
 /// Bump when rendered banner/icon/background output changes so existing
 /// profiles are refreshed once on the next app start.
-pub const ARTWORK_VERSION: u32 = 5;
+pub const ARTWORK_VERSION: u32 = 6;
 /// Dedicated wide profile hero artwork dimensions (matches the ~3.72:1
 /// hero viewport at the default window width).
 pub const HERO_W: u32 = 1440;
@@ -55,6 +55,15 @@ pub struct ArtworkPaths {
 /// Deterministic path of a profile's dedicated wide hero artwork.
 pub fn profile_hero_path(paths: &AppPaths, id: &str) -> PathBuf {
     paths.artwork_dir.join(format!("profile-{id}-hero.png"))
+}
+
+/// Deterministic path of the extracted transparent WAD/mod logo kept for
+/// background-driven hero re-renders (so updating a background keeps the same
+/// WAD-generated emblem instead of falling back to the square profile icon).
+pub fn profile_logo_path(paths: &AppPaths, id: &str) -> PathBuf {
+    paths
+        .artwork_dir
+        .join(format!("profile-{id}-logo-auto.png"))
 }
 
 fn profile_hero_palette_path(paths: &AppPaths, id: &str) -> PathBuf {
@@ -727,6 +736,12 @@ fn auto_art_for_profile_inner(
                 .iter()
                 .find(|c| c.category == BannerCategory::Logo)
         });
+    let logo_path = profile_logo_path(paths, id);
+    if let Some(candidate) = logo_candidate {
+        write_png(&logo_path, &candidate.image)?;
+    } else {
+        let _ = fs::remove_file(&logo_path);
+    }
     let hero_background_path = background_override
         .filter(|path| path.is_file())
         .map(Path::to_path_buf)
@@ -820,20 +835,24 @@ fn write_png(path: &Path, image: &RgbaImage) -> Result<()> {
 }
 
 /// Re-render a profile's dedicated hero from a background artwork file: the
-/// background becomes the panorama and palette source, while the current
-/// profile icon (custom or auto) provides the left-panel emblem.
+/// background becomes the panorama and palette source. `logo` (the extracted
+/// WAD/mod logo) keeps the original transparent emblem for automatic artwork;
+/// otherwise `icon` (custom or auto profile icon) is the left-panel fallback.
 pub fn refresh_profile_hero(
     paths: &AppPaths,
     profile_id: &str,
     background: &Path,
     icon: Option<&Path>,
+    logo: Option<&Path>,
 ) -> Result<()> {
     let panorama = load_image(background)
         .with_context(|| format!("Cannot read profile background {}", background.display()))?;
     let icon_image = icon
         .and_then(|path| load_image(path).ok())
         .unwrap_or_else(|| placeholder_icon(&format!("{profile_id}:hero")));
-    let (hero, hero_strip) = render_hero_composite(&panorama, None, &icon_image, &panorama);
+    let logo_image = logo.and_then(|path| load_image(path).ok());
+    let (hero, hero_strip) =
+        render_hero_composite(&panorama, logo_image.as_ref(), &icon_image, &panorama);
     write_png(&profile_hero_path(paths, profile_id), &hero)?;
     write_profile_hero_palette(paths, profile_id, &hero_strip)
 }
@@ -2262,7 +2281,7 @@ mod tests {
             }
         });
         write_png(&background_path, &background).unwrap();
-        refresh_profile_hero(&paths, "custom", &background_path, None).unwrap();
+        refresh_profile_hero(&paths, "custom", &background_path, None, None).unwrap();
         let hero_path = profile_hero_path(&paths, "custom");
         let hero = image::open(&hero_path).unwrap();
         assert_eq!((hero.width(), hero.height()), (HERO_W, HERO_H));

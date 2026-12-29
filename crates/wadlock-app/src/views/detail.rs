@@ -3161,23 +3161,34 @@ impl WadlockApp {
             ui.add_space(card_gap);
             choose_extracted_background = self.background_choices_card(ui, profile);
         } else {
-            let col_w = ((avail - gap) / 2.0).floor();
+            // 1/3 previews (banner, background, icon) | 2/3 option grids,
+            // kept as independent vertical masonry columns.
+            let preview_w = ((avail - gap) / 3.0).floor();
+            let options_w = (avail - gap - preview_w).max(0.0);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(col_w);
-                    self.artwork_banner_card(ui, profile, &banner_tex, banner_auto);
-                    ui.add_space(card_gap);
-                    self.artwork_background_card(ui, profile, &background_tex, &mut actions);
-                    ui.add_space(card_gap);
-                    self.artwork_icon_card(ui, profile, &icon_tex, banner_auto, &mut actions);
-                });
-                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(col_w);
-                    choose_extracted_banner = self.banner_choices_card(ui, profile);
-                    ui.add_space(card_gap);
-                    choose_extracted_background = self.background_choices_card(ui, profile);
-                });
+                ui.allocate_ui_with_layout(
+                    vec2(preview_w, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(preview_w);
+                        self.artwork_banner_card(ui, profile, &banner_tex, banner_auto);
+                        ui.add_space(card_gap);
+                        self.artwork_background_card(ui, profile, &background_tex, &mut actions);
+                        ui.add_space(card_gap);
+                        self.artwork_icon_card(ui, profile, &icon_tex, banner_auto, &mut actions);
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    vec2(options_w, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(options_w);
+                        choose_extracted_banner = self.banner_choices_card(ui, profile);
+                        ui.add_space(card_gap);
+                        choose_extracted_background = self.background_choices_card(ui, profile);
+                    },
+                );
             });
         }
 
