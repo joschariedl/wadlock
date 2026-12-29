@@ -1459,7 +1459,7 @@ impl WadlockApp {
                 ui,
                 egui::ScrollArea::vertical()
                     .id_salt(("lump-inspector-scroll", profile.id.as_str()))
-                    .max_height(520.0)
+                    .max_height(280.0)
                     .auto_shrink([false, true]),
                 |ui| {
                     for overlap in &filtered {
