@@ -307,6 +307,7 @@ impl WadlockApp {
     // ── Step 2: Engine ─────────────────────────────────────────────────────
 
     fn onboarding_engine(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        self.maybe_check_release(ctx);
         ui.label(
             RichText::new("Choose your UZDoom engine")
                 .font(theme::display_bold(30.0))

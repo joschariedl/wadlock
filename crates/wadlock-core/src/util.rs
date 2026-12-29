@@ -9,6 +9,58 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
 
+/// Map `items` in order using a small bounded scoped thread pool when there
+/// are multiple items. Chunks run in parallel and results are reassembled in
+/// original order; if a worker panics the map is retried serially.
+pub(crate) fn parallel_map<T, R, F>(items: &[T], f: F) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(&T) -> R + Sync,
+{
+    let n = items.len();
+    if n <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(4)
+        .min(n);
+    if threads <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let chunk = n.div_ceil(threads);
+    let parallel = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for (chunk_index, chunk_items) in items.chunks(chunk).enumerate() {
+            let f = &f;
+            handles.push(scope.spawn(move || {
+                let base = chunk_index * chunk;
+                chunk_items
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, item)| (base + offset, f(item)))
+                    .collect::<Vec<_>>()
+            }));
+        }
+        let mut results = Vec::with_capacity(n);
+        let mut ok = true;
+        for handle in handles {
+            match handle.join() {
+                Ok(part) => results.extend(part),
+                Err(_) => ok = false,
+            }
+        }
+        if !ok {
+            return None;
+        }
+        results.sort_by_key(|(index, _)| *index);
+        Some(results.into_iter().map(|(_, result)| result).collect())
+    });
+    parallel.unwrap_or_else(|| items.iter().map(f).collect())
+}
+
 pub fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -484,5 +536,14 @@ mod tests {
         assert_eq!(second.len, 6);
         assert_ne!(first, second);
         assert!(file_stamp(&dir.path().join("missing")).is_none());
+    }
+
+    #[test]
+    fn parallel_map_preserves_order_and_matches_serial() {
+        let items: Vec<u32> = (0..37).collect();
+        let out = parallel_map(&items, |value| value * value + 1);
+        let expected: Vec<u32> = items.iter().map(|value| value * value + 1).collect();
+        assert_eq!(out, expected);
+        assert!(parallel_map::<u32, u32, _>(&[], |value| *value).is_empty());
     }
 }

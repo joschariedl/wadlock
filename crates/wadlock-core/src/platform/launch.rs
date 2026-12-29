@@ -93,6 +93,22 @@ fn raw_displays() -> &'static [RawDisplay] {
             }
         }
 
+        // GNOME/Mutter Wayland: gdctl show lists logical monitors and modes.
+        if let Some(stdout) = run("gdctl", &["show"]) {
+            let parsed = parse_gdctl(&stdout);
+            if usable(&parsed) {
+                return parsed;
+            }
+        }
+
+        // KDE Plasma Wayland: kscreen-doctor -o lists enabled outputs.
+        if let Some(stdout) = run("kscreen-doctor", &["-o"]) {
+            let parsed = parse_kscreen_doctor(&stdout);
+            if usable(&parsed) {
+                return parsed;
+            }
+        }
+
         // X11 and XWayland: xrandr lists each output with its current geometry.
         if let Some(stdout) = run("xrandr", &["--current"]) {
             let parsed = parse_xrandr(&stdout);
@@ -430,6 +446,275 @@ fn parse_wlr_randr(stdout: &str) -> Vec<RawDisplay> {
 }
 
 #[cfg(target_os = "linux")]
+fn gdctl_line_text(line: &str) -> &str {
+    line.trim_start_matches(|ch: char| {
+        ch.is_whitespace() || matches!(ch, '│' | '├' | '└' | '─' | '┬' | '┴' | '┼')
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn parse_mode_dimensions(text: &str) -> Option<(u32, u32)> {
+    let mode = text.split_whitespace().next()?;
+    let dimensions = mode.split('@').next()?;
+    let (width, height) = dimensions.split_once('x')?;
+    Some((width.parse().ok()?, height.parse().ok()?))
+}
+
+#[cfg(target_os = "linux")]
+fn parse_parenthesized_position(text: &str) -> Option<(i32, i32)> {
+    let inner = text.trim().trim_start_matches('(').trim_end_matches(')');
+    let (x, y) = inner.split_once(',')?;
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct GdctlMonitor {
+    name: String,
+    current: Option<(u32, u32)>,
+    preferred: Option<(u32, u32)>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct GdctlLogical {
+    x: i32,
+    y: i32,
+    transform: String,
+    primary: bool,
+    connectors: Vec<String>,
+}
+
+/// Parse GNOME 48+ `gdctl show` tree output (Mutter DisplayConfig). Logical
+/// monitors give positions/primary/transform; each monitor's current mode
+/// gives the pixel resolution.
+#[cfg(target_os = "linux")]
+fn parse_gdctl(stdout: &str) -> Vec<RawDisplay> {
+    let mut monitors: Vec<GdctlMonitor> = Vec::new();
+    let mut logicals: Vec<GdctlLogical> = Vec::new();
+    let mut section = 0u8;
+    let mut mode_kind = 0u8;
+    let mut inside_logical_monitors = false;
+    for raw_line in stdout.lines() {
+        let text = gdctl_line_text(raw_line);
+        if text.is_empty() {
+            continue;
+        }
+        if text == "Monitors:" {
+            section = 1;
+            mode_kind = 0;
+            inside_logical_monitors = false;
+            continue;
+        }
+        if text == "Logical monitors:" {
+            section = 2;
+            mode_kind = 0;
+            inside_logical_monitors = false;
+            continue;
+        }
+        if section == 1 {
+            if let Some(rest) = text.strip_prefix("Monitor ") {
+                let name = rest
+                    .split(|ch: char| ch.is_whitespace() || ch == '(')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if !name.is_empty() {
+                    monitors.push(GdctlMonitor {
+                        name,
+                        ..Default::default()
+                    });
+                }
+                mode_kind = 0;
+                continue;
+            }
+            if text.starts_with("Current mode") {
+                mode_kind = 1;
+                continue;
+            }
+            if text.starts_with("Preferred mode") {
+                mode_kind = 2;
+                continue;
+            }
+            if mode_kind != 0
+                && let Some(dimensions) = parse_mode_dimensions(text)
+            {
+                if let Some(monitor) = monitors.last_mut() {
+                    match mode_kind {
+                        1 => monitor.current = Some(dimensions),
+                        2 => monitor.preferred = Some(dimensions),
+                        _ => {}
+                    }
+                }
+                mode_kind = 0;
+            }
+        } else if section == 2 {
+            if text.starts_with("Logical monitor #") {
+                logicals.push(GdctlLogical::default());
+                inside_logical_monitors = false;
+                continue;
+            }
+            let Some(logical) = logicals.last_mut() else {
+                continue;
+            };
+            if let Some(rest) = text.strip_prefix("Position:") {
+                if let Some((x, y)) = parse_parenthesized_position(rest) {
+                    logical.x = x;
+                    logical.y = y;
+                }
+                inside_logical_monitors = false;
+            } else if let Some(rest) = text.strip_prefix("Transform:") {
+                logical.transform = rest.trim().to_ascii_lowercase();
+                inside_logical_monitors = false;
+            } else if let Some(rest) = text.strip_prefix("Primary:") {
+                logical.primary = rest.trim().eq_ignore_ascii_case("yes")
+                    || rest.trim().eq_ignore_ascii_case("true");
+                inside_logical_monitors = false;
+            } else if let Some(rest) = text.strip_prefix("Monitors:") {
+                let _ = rest;
+                inside_logical_monitors = true;
+            } else if inside_logical_monitors {
+                let name = text
+                    .split(|ch: char| ch.is_whitespace() || ch == '(')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if !name.is_empty() && monitors.iter().any(|monitor| monitor.name == name) {
+                    logical.connectors.push(name);
+                }
+            }
+        }
+    }
+    let mut displays = Vec::new();
+    for logical in logicals {
+        let Some((mut width, mut height)) = logical.connectors.iter().find_map(|name| {
+            monitors
+                .iter()
+                .find(|monitor| &monitor.name == name)
+                .and_then(|monitor| monitor.current.or(monitor.preferred))
+        }) else {
+            continue;
+        };
+        if matches!(
+            logical.transform.as_str(),
+            "90" | "270" | "flipped-90" | "flipped-270"
+        ) {
+            std::mem::swap(&mut width, &mut height);
+        }
+        let name = logical.connectors.first().cloned().unwrap_or_default();
+        displays.push(RawDisplay {
+            name,
+            x: logical.x,
+            y: logical.y,
+            width,
+            height,
+            focused: false,
+            primary: logical.primary,
+        });
+    }
+    displays
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct KscreenOutput {
+    name: String,
+    enabled: bool,
+    connected: bool,
+    priority: Option<u32>,
+    geometry: Option<(i32, i32, u32, u32)>,
+}
+
+#[cfg(target_os = "linux")]
+fn apply_kscreen_text(text: &str, output: &mut KscreenOutput) {
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    let mut i = 0;
+    while i < tokens.len() {
+        match tokens[i] {
+            "enabled" => output.enabled = true,
+            "disabled" => output.enabled = false,
+            "connected" => output.connected = true,
+            "disconnected" => output.connected = false,
+            "priority" => {
+                if let Some(value) = tokens.get(i + 1).and_then(|v| v.parse::<u32>().ok()) {
+                    output.priority = Some(value);
+                }
+                i += 1;
+            }
+            "Geometry:" => {
+                if let (Some(position), Some(size)) = (tokens.get(i + 1), tokens.get(i + 2)) {
+                    let position = position.split_once(',').and_then(|(x, y)| {
+                        Some((x.trim().parse::<i32>().ok()?, y.trim().parse::<i32>().ok()?))
+                    });
+                    let size = size.split_once('x').and_then(|(w, h)| {
+                        Some((w.trim().parse::<u32>().ok()?, h.trim().parse::<u32>().ok()?))
+                    });
+                    if let (Some((x, y)), Some((w, h))) = (position, size) {
+                        output.geometry = Some((x, y, w, h));
+                    }
+                }
+                i += 2;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+}
+
+/// Parse KDE Plasma `kscreen-doctor -o` output (both one-line and multiline
+/// formats). Outputs with priority 1 are treated as the primary display.
+#[cfg(target_os = "linux")]
+fn parse_kscreen_doctor(stdout: &str) -> Vec<RawDisplay> {
+    let mut displays = Vec::new();
+    let mut current: Option<KscreenOutput> = None;
+    let flush = |out: &mut Vec<RawDisplay>, output: KscreenOutput| {
+        if !output.enabled || !output.connected {
+            return;
+        }
+        let Some((x, y, width, height)) = output.geometry else {
+            return;
+        };
+        if !valid_size(width, height) {
+            return;
+        }
+        out.push(RawDisplay {
+            name: output.name,
+            x,
+            y,
+            width,
+            height,
+            focused: false,
+            primary: output.priority == Some(1),
+        });
+    };
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("Output:") {
+            if let Some(previous) = current.take() {
+                flush(&mut displays, previous);
+            }
+            let mut output = KscreenOutput::default();
+            let mut tokens = rest.split_whitespace();
+            let _id = tokens.next();
+            output.name = tokens.next().unwrap_or("").to_string();
+            apply_kscreen_text(rest, &mut output);
+            current = Some(output);
+        } else if let Some(output) = current.as_mut() {
+            apply_kscreen_text(trimmed, output);
+        }
+    }
+    if let Some(output) = current {
+        flush(&mut displays, output);
+    }
+    displays
+}
+
+#[cfg(target_os = "linux")]
 fn parse_xrandr(stdout: &str) -> Vec<RawDisplay> {
     let mut displays = Vec::new();
     for line in stdout.lines() {
@@ -703,6 +988,103 @@ DP-1 disconnected (normal left inverted right x axis y axis)
         assert!(parse_hyprctl_monitors("not json").is_empty());
         assert!(parse_sway_outputs("{}").is_empty());
         assert!(parse_xrandr("no outputs here").is_empty());
+    }
+    #[test]
+    fn gdctl_parses_logical_monitors_modes_and_primary() {
+        let output = r#"
+Monitors:
+├──Monitor HDMI-1 (LG Electronics 34")
+│  ├──Vendor: GSM
+│  ├──Current mode
+│  │   └──2560x1440@59.951
+│  └──Preferences:
+│      └──Luminances:
+│          └──default ⇒  100.0 (default) (current)
+└──Monitor eDP-1 (Built-in display)
+   ├──Vendor: AUO
+   ├──Current mode
+   │   └──1920x1200@60.026
+   └──Preferences:
+       └──Luminances:
+           └──default ⇒  100.0 (default) (current)
+
+Logical monitors:
+├──Logical monitor #1
+│  ├──Position: (2560, 480)
+│  ├──Scale: 1.25
+│  ├──Transform: 180
+│  ├──Primary: no
+│  └──Monitors: (1)
+│      └──eDP-1 (Built-in display)
+└──Logical monitor #2
+   ├──Position: (0, 0)
+   ├──Scale: 1.0
+   ├──Transform: normal
+   ├──Primary: yes
+   └──Monitors: (1)
+       └──HDMI-1 (LG Electronics 34")
+"#;
+        let displays = parse_gdctl(output);
+        assert_eq!(displays.len(), 2);
+        assert_eq!(displays[0].name, "eDP-1");
+        assert_eq!((displays[0].x, displays[0].y), (2560, 480));
+        assert_eq!((displays[0].width, displays[0].height), (1920, 1200));
+        assert!(!displays[0].primary);
+        assert_eq!(displays[1].name, "HDMI-1");
+        assert_eq!((displays[1].x, displays[1].y), (0, 0));
+        assert_eq!((displays[1].width, displays[1].height), (2560, 1440));
+        assert!(displays[1].primary);
+
+        let rotated = parse_gdctl(
+            "Monitors:\n└──Monitor DP-1 (Test)\n   ├──Current mode\n   │   └──1920x1080@60\nLogical monitors:\n└──Logical monitor #1\n   ├──Position: (-1920, 0)\n   ├──Transform: 90\n   ├──Primary: yes\n   └──Monitors: (1)\n       └──DP-1 (Test)\n",
+        );
+        assert_eq!(rotated.len(), 1);
+        assert_eq!(rotated[0].x, -1920);
+        assert_eq!((rotated[0].width, rotated[0].height), (1080, 1920));
+        assert!(rotated[0].primary);
+    }
+
+    #[test]
+    fn kscreen_doctor_parses_one_line_and_multiline_outputs() {
+        let one_line = r#"
+Output: 1 eDP-1     enabled connected priority 1  Panel        Geometry: 1520,1440 1920x1200
+Output: 2 DP-5      enabled connected priority 2  DisplayPort  Geometry: 3440,0    1920x1080
+Output: 3 DP-6      enabled connected priority 3  DisplayPort  Geometry: 0,0       3440x1440
+"#;
+        let displays = parse_kscreen_doctor(one_line);
+        assert_eq!(displays.len(), 3);
+        assert_eq!(displays[0].name, "eDP-1");
+        assert_eq!((displays[0].x, displays[0].y), (1520, 1440));
+        assert_eq!((displays[0].width, displays[0].height), (1920, 1200));
+        assert!(displays[0].primary);
+        assert_eq!(displays[2].name, "DP-6");
+        assert_eq!((displays[2].x, displays[2].y), (0, 0));
+        assert_eq!((displays[2].width, displays[2].height), (3440, 1440));
+        assert!(!displays[2].primary);
+
+        let multiline = r#"
+Output: 1 DP-1
+        enabled
+        connected
+        priority 1
+        DisplayPort
+        Modes:  1:1280x800@60!  2:2560x1600@60*
+        Geometry: 1300,2160 2560x1600
+        Scale: 1
+        Rotation: 1
+Output: 2 HDMI-A-1
+        disabled
+        connected
+        priority 2
+        HDMI
+        Geometry: 0,0 3840x2160
+"#;
+        let displays = parse_kscreen_doctor(multiline);
+        assert_eq!(displays.len(), 1);
+        assert_eq!(displays[0].name, "DP-1");
+        assert_eq!((displays[0].x, displays[0].y), (1300, 2160));
+        assert_eq!((displays[0].width, displays[0].height), (2560, 1600));
+        assert!(displays[0].primary);
     }
 }
 

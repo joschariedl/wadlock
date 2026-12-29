@@ -4305,7 +4305,11 @@ fn keymap_actions(scope: &OptionsScope) -> Vec<KeymapActionRow> {
                 format!("{} · {}", source.mod_name, action.group)
             };
             push_or_merge(KeymapActionRow {
-                kind: BindingKind::Game,
+                kind: if action.automap {
+                    BindingKind::Automap
+                } else {
+                    BindingKind::Game
+                },
                 command: action.command.clone(),
                 label: action.label.clone(),
                 group,

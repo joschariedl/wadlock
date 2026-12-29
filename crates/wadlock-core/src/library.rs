@@ -2048,12 +2048,7 @@ pub fn map_library_entries(state: &AppState) -> Vec<ModEntry> {
         .filter(|entry| !entry.maps.is_empty())
         .cloned()
         .collect();
-    entries.sort_by(|a, b| {
-        a.display_name()
-            .to_lowercase()
-            .cmp(&b.display_name().to_lowercase())
-            .then_with(|| a.path.cmp(&b.path))
-    });
+    entries.sort_by_cached_key(|entry| (entry.display_name().to_lowercase(), entry.path.clone()));
     entries
 }
 

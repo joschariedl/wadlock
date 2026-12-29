@@ -2,6 +2,9 @@
 //! files, with per-profile usage, changed-on-disk detection, background
 //! rehashing and non-destructive "forget" removal from the cache.
 
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Label, Layout, RichText, Sense, Stroke, TextEdit,
     Ui, Vec2, vec2,
@@ -43,20 +46,24 @@ impl WadlockApp {
     pub(crate) fn mods_view(&mut self, ui: &mut Ui) {
         page_scroll(ui, "mods-scroll", |ui| {
             let mut entries = self.state.mod_library.clone();
-            entries.sort_by(|a, b| {
-                a.display_name()
-                    .to_lowercase()
-                    .cmp(&b.display_name().to_lowercase())
-                    .then_with(|| a.path.cmp(&b.path))
+            entries.sort_by_cached_key(|entry| {
+                (entry.display_name().to_lowercase(), entry.path.clone())
             });
+            let mut usage_by_path: HashMap<PathBuf, Vec<(String, bool)>> = HashMap::new();
+            for profile in &self.state.profiles {
+                let mut seen = HashSet::new();
+                for used in &profile.mods {
+                    if seen.insert(used.path.clone()) {
+                        usage_by_path
+                            .entry(used.path.clone())
+                            .or_default()
+                            .push((profile.title.clone(), used.enabled));
+                    }
+                }
+            }
             let used_total = entries
                 .iter()
-                .filter(|entry| {
-                    self.state
-                        .profiles
-                        .iter()
-                        .any(|profile| profile.mods.iter().any(|m| m.path == entry.path))
-                })
+                .filter(|entry| usage_by_path.contains_key(&entry.path))
                 .count();
             let changed_total = entries
                 .iter()
@@ -266,13 +273,17 @@ impl WadlockApp {
             }
 
             for entry in visible {
-                self.mods_row(ui, &entry);
+                let usage = usage_by_path
+                    .get(&entry.path)
+                    .map(Vec::as_slice)
+                    .unwrap_or(&[]);
+                self.mods_row(ui, &entry, usage);
                 ui.add_space(8.0);
             }
         });
     }
 
-    fn mods_row(&mut self, ui: &mut Ui, entry: &ModEntry) {
+    fn mods_row(&mut self, ui: &mut Ui, entry: &ModEntry, usage: &[(String, bool)]) {
         if self
             .ui
             .mod_edit
@@ -285,15 +296,6 @@ impl WadlockApp {
         let check = self.file_check(&entry.path);
         let missing = !check.present();
         let changed = !missing && check.needs_refresh(entry);
-        let usage: Vec<(String, bool)> = self
-            .state
-            .profiles
-            .iter()
-            .filter_map(|profile| {
-                let used = profile.mods.iter().find(|m| m.path == entry.path)?;
-                Some((profile.title.clone(), used.enabled))
-            })
-            .collect();
         let kind_color = kind_color(entry.kind);
         let mut refresh_clicked = false;
         let mut open_clicked = false;

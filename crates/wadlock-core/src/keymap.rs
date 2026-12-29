@@ -709,6 +709,10 @@ pub struct ModKeybindAction {
     /// Suggested key from `defaultbind` (not applied automatically; UZDoom
     /// applies it at runtime and the profile scan captures it on save).
     pub default_key: Option<String>,
+    /// True for MENUDEF `MapControl` / `OptionMenuItemMapControl` rows, which
+    /// edit automap bindings rather than gameplay bindings.
+    #[serde(default)]
+    pub automap: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

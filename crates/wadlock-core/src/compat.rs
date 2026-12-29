@@ -15,7 +15,7 @@ use crate::keymap::ModKeybindSource;
 use crate::mod_options::ModOptionSource;
 use crate::model::{GameFamily, Iwad, ModKind, Profile};
 use crate::paths::AppPaths;
-use crate::util::{atomic_write, atomic_write_json, ensure_dir, valid_id};
+use crate::util::{atomic_write, atomic_write_json, ensure_dir, parallel_map, valid_id};
 use crate::wad::{ModInfo, inspect_mod};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -160,7 +160,7 @@ impl CompatibilityReport {
 
 /// Version of the on-disk compatibility/mod-options cache. Bump when the
 /// inspection or option-discovery format/logic changes so old caches refetch.
-pub const REPORT_CACHE_VERSION: u32 = 8;
+pub const REPORT_CACHE_VERSION: u32 = 9;
 pub const MAX_LUMP_OVERLAPS: usize = 300;
 
 /// One lump name contained in multiple enabled mods; the last mod in load
@@ -338,32 +338,29 @@ pub fn inspect_profile_reusing(
         .filter(|checked| !checked.missing && checked.info.is_some())
         .map(|checked| (&checked.path, checked))
         .collect();
-    profile
-        .mods
-        .iter()
-        .enumerate()
-        .map(|(index, entry)| {
-            let missing = !entry.path.is_file();
-            let info = if missing {
-                None
-            } else if !changed_paths.contains(&entry.path)
-                && let Some(checked) = known.get(&entry.path)
-            {
-                checked.info.clone()
-            } else {
-                Some(inspect_mod(&entry.path))
-            };
-            CheckedMod {
-                index,
-                path: entry.path.clone(),
-                name: entry.display_name(),
-                enabled: entry.enabled,
-                missing,
-                info,
-                sha256: entry.sha256.clone(),
-            }
-        })
-        .collect()
+    let indices: Vec<usize> = (0..profile.mods.len()).collect();
+    parallel_map(&indices, |&index| {
+        let entry = &profile.mods[index];
+        let missing = !entry.path.is_file();
+        let info = if missing {
+            None
+        } else if !changed_paths.contains(&entry.path)
+            && let Some(checked) = known.get(&entry.path)
+        {
+            checked.info.clone()
+        } else {
+            Some(inspect_mod(&entry.path))
+        };
+        CheckedMod {
+            index,
+            path: entry.path.clone(),
+            name: entry.display_name(),
+            enabled: entry.enabled,
+            missing,
+            info,
+            sha256: entry.sha256.clone(),
+        }
+    })
 }
 
 pub fn check_profile(

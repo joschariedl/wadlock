@@ -27,6 +27,9 @@ const MAX_LANGUAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_KEYCONF_BYTES: usize = 512 * 1024;
 const MAX_LANGUAGE_FILES: usize = 24;
 const MAX_KEYCONF_FILES: usize = 16;
+const MAX_ZSCRIPT_BYTES: usize = 512 * 1024;
+const MAX_ZSCRIPT_FILES: usize = 64;
+const MAX_ZSCRIPT_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ZIP_ENTRIES: usize = 200_000;
 const MAX_PK7_TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_PK7_MEMORY_KB: usize = 256 * 1024;
@@ -116,52 +119,77 @@ pub fn discover_mod_configuration_in(
     mods: &[ModEntry],
     context: &ModMenuContext,
 ) -> (Vec<ModOptionSource>, Vec<ModKeybindSource>) {
-    let mut out = Vec::new();
-    let mut out_keybinds = Vec::new();
-    let mut claimed_cvars: HashSet<String> = HashSet::new();
-
-    for entry in mods {
-        if !entry.enabled {
-            continue;
-        }
+    struct ScannedMod {
+        mod_name: String,
+        mod_path: PathBuf,
+        options: Vec<ModOptionDef>,
+        actions: Vec<ModActionDef>,
+        keybinds: Vec<ModKeybindAction>,
+    }
+    let enabled: Vec<&ModEntry> = mods.iter().filter(|entry| entry.enabled).collect();
+    let scanned = crate::util::parallel_map(&enabled, |entry| -> Option<ScannedMod> {
         let texts = match entry.kind {
             ModKind::Wad => read_wad_texts(&entry.path),
             ModKind::Archive => read_zip_texts(&entry.path),
             ModKind::Pk7 => read_pk7_texts(&entry.path),
-            _ => continue,
-        };
-        let Some(texts) = texts else {
-            continue;
-        };
-        let (mut options, actions) = parse_mod_texts(
-            &entry.display_name(),
+            _ => None,
+        }?;
+        let mod_name = entry.display_name();
+        let (options, actions, mut keybinds) = parse_mod_texts_full(
+            &mod_name,
             &texts.cvarinfo,
             &texts.menudef,
             &texts.languages,
+            &texts.zscript,
             context,
         );
+        for action in parse_keyconf_actions(&mod_name, &texts.keyconf, &texts.languages) {
+            push_keybind_action(
+                &mut keybinds,
+                action.label,
+                action.command,
+                action.group,
+                action.default_key,
+                action.automap,
+            );
+        }
+        if options.is_empty() && actions.is_empty() && keybinds.is_empty() {
+            return None;
+        }
+        Some(ScannedMod {
+            mod_name,
+            mod_path: entry.path.clone(),
+            options,
+            actions,
+            keybinds,
+        })
+    });
+
+    let mut out = Vec::new();
+    let mut out_keybinds = Vec::new();
+    let mut claimed_cvars: HashSet<String> = HashSet::new();
+    for scanned in scanned.into_iter().flatten() {
+        let mut options = scanned.options;
         // If two enabled mods declare the same cvar, keep the first mod's
         // presentation so the profile override is only shown once. Flag rows
         // within the current mod share their underlying cvar and are all kept.
         options.retain(|option| !claimed_cvars.contains(&option.cvar.to_ascii_lowercase()));
-        if !options.is_empty() || !actions.is_empty() {
+        if !options.is_empty() || !scanned.actions.is_empty() {
             for option in &options {
                 claimed_cvars.insert(option.cvar.to_ascii_lowercase());
             }
             out.push(ModOptionSource {
-                mod_name: entry.display_name(),
-                mod_path: entry.path.clone(),
+                mod_name: scanned.mod_name.clone(),
+                mod_path: scanned.mod_path.clone(),
                 options,
-                actions,
+                actions: scanned.actions,
             });
         }
-        let actions =
-            parse_keyconf_actions(&entry.display_name(), &texts.keyconf, &texts.languages);
-        if !actions.is_empty() {
+        if !scanned.keybinds.is_empty() {
             out_keybinds.push(ModKeybindSource {
-                mod_name: entry.display_name(),
-                mod_path: entry.path.clone(),
-                actions,
+                mod_name: scanned.mod_name,
+                mod_path: scanned.mod_path,
+                actions: scanned.keybinds,
             });
         }
     }
@@ -173,6 +201,7 @@ struct ModTexts {
     menudef: Vec<String>,
     languages: Vec<String>,
     keyconf: Vec<String>,
+    zscript: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,7 +243,13 @@ fn empty_texts() -> ModTexts {
         menudef: Vec::new(),
         languages: Vec::new(),
         keyconf: Vec::new(),
+        zscript: Vec::new(),
     }
+}
+
+fn is_zscript_path(name_lower: &str) -> bool {
+    let base = name_lower.rsplit('/').next().unwrap_or(name_lower);
+    base == "zscript" || base.ends_with(".zs") || base.ends_with(".zc")
 }
 
 fn decode_utf8_text(bytes: &[u8]) -> String {
@@ -239,7 +274,16 @@ fn read_wad_texts(path: &Path) -> Option<ModTexts> {
         .ok()
         .flatten()
         .map(|bytes| decode_utf8_text(&bytes));
-    if cvarinfo.is_none() && menudef.is_none() && language.is_none() && keyconf.is_none() {
+    let zscript = read_lump_limited(path, "ZSCRIPT", MAX_ZSCRIPT_BYTES)
+        .ok()
+        .flatten()
+        .map(|bytes| decode_utf8_text(&bytes));
+    if cvarinfo.is_none()
+        && menudef.is_none()
+        && language.is_none()
+        && keyconf.is_none()
+        && zscript.is_none()
+    {
         return None;
     }
     Some(ModTexts {
@@ -247,6 +291,7 @@ fn read_wad_texts(path: &Path) -> Option<ModTexts> {
         menudef: menudef.into_iter().collect(),
         languages: language.into_iter().collect(),
         keyconf: keyconf.into_iter().collect(),
+        zscript: zscript.into_iter().collect(),
     })
 }
 
@@ -261,6 +306,8 @@ fn read_zip_texts(path: &Path) -> Option<ModTexts> {
     let mut menu_indices = Vec::new();
     let mut language_indices = Vec::new();
     let mut keyconf_indices = Vec::new();
+    let mut zscript_indices = Vec::new();
+    let mut zscript_total = 0usize;
     for i in 0..archive.len() {
         let Ok(entry) = archive.by_index(i) else {
             continue;
@@ -270,28 +317,35 @@ fn read_zip_texts(path: &Path) -> Option<ModTexts> {
         };
         let name = raw_name.replace('\\', "/").to_ascii_lowercase();
         let base = name.rsplit('/').next().unwrap_or(&name);
-        let Some(kind) = text_entry_kind(base) else {
-            continue;
-        };
-        if entry.size() > kind.limit() as u64 {
-            continue;
-        }
-        match kind {
-            TextEntryKind::Cvarinfo => cvar_indices.push(i),
-            TextEntryKind::Menudef => menu_indices.push(i),
-            TextEntryKind::Language if language_indices.len() < MAX_LANGUAGE_FILES => {
-                language_indices.push(i)
+        if let Some(kind) = text_entry_kind(base) {
+            if entry.size() > kind.limit() as u64 {
+                continue;
             }
-            TextEntryKind::Keyconf if keyconf_indices.len() < MAX_KEYCONF_FILES => {
-                keyconf_indices.push(i)
+            match kind {
+                TextEntryKind::Cvarinfo => cvar_indices.push(i),
+                TextEntryKind::Menudef => menu_indices.push(i),
+                TextEntryKind::Language if language_indices.len() < MAX_LANGUAGE_FILES => {
+                    language_indices.push(i)
+                }
+                TextEntryKind::Keyconf if keyconf_indices.len() < MAX_KEYCONF_FILES => {
+                    keyconf_indices.push(i)
+                }
+                _ => {}
             }
-            _ => {}
+        } else if is_zscript_path(&name)
+            && zscript_indices.len() < MAX_ZSCRIPT_FILES
+            && entry.size() <= MAX_ZSCRIPT_BYTES as u64
+            && zscript_total.saturating_add(entry.size() as usize) <= MAX_ZSCRIPT_TOTAL_BYTES
+        {
+            zscript_total += entry.size() as usize;
+            zscript_indices.push(i);
         }
     }
     if cvar_indices.is_empty()
         && menu_indices.is_empty()
         && language_indices.is_empty()
         && keyconf_indices.is_empty()
+        && zscript_indices.is_empty()
     {
         return None;
     }
@@ -301,12 +355,14 @@ fn read_zip_texts(path: &Path) -> Option<ModTexts> {
         menudef: Vec::new(),
         languages: Vec::new(),
         keyconf: Vec::new(),
+        zscript: Vec::new(),
     };
     for (indices, limit, dest) in [
         (cvar_indices, MAX_CVARINFO_BYTES, &mut texts.cvarinfo),
         (menu_indices, MAX_MENUDEF_BYTES, &mut texts.menudef),
         (language_indices, MAX_LANGUAGE_BYTES, &mut texts.languages),
         (keyconf_indices, MAX_KEYCONF_BYTES, &mut texts.keyconf),
+        (zscript_indices, MAX_ZSCRIPT_BYTES, &mut texts.zscript),
     ] {
         for i in indices {
             if let Some(text) = read_zip_entry_text(&mut archive, i, limit) {
@@ -354,6 +410,7 @@ fn read_pk7_texts(path: &Path) -> Option<ModTexts> {
     }
 
     let mut texts = empty_texts();
+    let mut zscript_total = 0usize;
     let result = reader.for_each_entries_with_decision(|entry, data| {
         let skip = if solid {
             EntryDecision::Continue
@@ -366,6 +423,20 @@ fn read_pk7_texts(path: &Path) -> Option<ModTexts> {
         let name = entry.name().replace('\\', "/").to_ascii_lowercase();
         let base = name.rsplit('/').next().unwrap_or(&name);
         let Some(kind) = text_entry_kind(base) else {
+            if is_zscript_path(&name)
+                && texts.zscript.len() < MAX_ZSCRIPT_FILES
+                && entry.size() <= MAX_ZSCRIPT_BYTES as u64
+                && zscript_total.saturating_add(entry.size() as usize) <= MAX_ZSCRIPT_TOTAL_BYTES
+            {
+                let mut bytes =
+                    Vec::with_capacity(entry.size().min(MAX_ZSCRIPT_BYTES as u64) as usize);
+                data.take(MAX_ZSCRIPT_BYTES as u64)
+                    .read_to_end(&mut bytes)
+                    .map_err(sevenz_rust2::Error::from)?;
+                zscript_total += entry.size() as usize;
+                texts.zscript.push(decode_utf8_text(&bytes));
+                return Ok(EntryDecision::Continue);
+            }
             return Ok(skip);
         };
         if entry.size() > kind.limit() as u64 {
@@ -400,6 +471,7 @@ fn read_pk7_texts(path: &Path) -> Option<ModTexts> {
         && texts.menudef.is_empty()
         && texts.languages.is_empty()
         && texts.keyconf.is_empty()
+        && texts.zscript.is_empty()
     {
         None
     } else {
@@ -456,6 +528,11 @@ enum RawItem {
         command: String,
         safe: bool,
         prompt: Option<String>,
+    },
+    Control {
+        label: String,
+        command: String,
+        automap: bool,
     },
 }
 
@@ -587,6 +664,7 @@ fn parse_keyconf_actions(
                         command: command.to_string(),
                         group,
                         default_key: None,
+                        automap: false,
                     });
                 }
                 "defaultbind" => {
@@ -617,6 +695,7 @@ fn parse_keyconf_actions(
                             command: command.to_string(),
                             group,
                             default_key: Some(key),
+                            automap: false,
                         });
                     }
                 }
@@ -627,13 +706,272 @@ fn parse_keyconf_actions(
     out
 }
 
+#[cfg(test)]
 fn parse_mod_texts(
-    _mod_name: &str,
+    mod_name: &str,
     cvarinfo_texts: &[String],
     menudef_texts: &[String],
     language_texts: &[String],
     context: &ModMenuContext,
 ) -> (Vec<ModOptionDef>, Vec<ModActionDef>) {
+    let (options, actions, _) = parse_mod_texts_full(
+        mod_name,
+        cvarinfo_texts,
+        menudef_texts,
+        language_texts,
+        &[],
+        context,
+    );
+    (options, actions)
+}
+
+fn push_keybind_action(
+    out: &mut Vec<ModKeybindAction>,
+    label: String,
+    command: String,
+    group: String,
+    default_key: Option<String>,
+    automap: bool,
+) {
+    let command = command.trim();
+    if command.is_empty() {
+        return;
+    }
+    if let Some(existing) = out.iter_mut().find(|action| {
+        action.automap == automap && keymap::commands_equal(&action.command, command)
+    }) {
+        if !label.is_empty() {
+            existing.label = label;
+        }
+        if existing.default_key.is_none() {
+            existing.default_key = default_key;
+        }
+        return;
+    }
+    out.push(ModKeybindAction {
+        label: if label.is_empty() {
+            command.to_string()
+        } else {
+            label
+        },
+        command: command.to_string(),
+        group,
+        default_key,
+        automap,
+    });
+}
+
+#[derive(Debug, Clone)]
+struct DynamicMenuItem {
+    class: String,
+    args: Vec<String>,
+}
+
+fn split_zscript_call_args(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut escape = false;
+    for ch in raw.chars() {
+        if let Some(q) = quote {
+            current.push(ch);
+            if escape {
+                escape = false;
+            } else if ch == '\\' && q == '"' {
+                escape = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => {
+                quote = Some(ch);
+                current.push(ch);
+            }
+            '(' | '[' | '{' => {
+                depth += 1;
+                current.push(ch);
+            }
+            ')' | ']' | '}' => {
+                depth -= 1;
+                current.push(ch);
+            }
+            ',' if depth == 0 => {
+                out.push(current.trim().to_string());
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.trim().is_empty() || !out.is_empty() {
+        out.push(current.trim().to_string());
+    }
+    out
+}
+
+fn parse_zscript_dynamic_items(texts: &[String]) -> Vec<DynamicMenuItem> {
+    let mut out = Vec::new();
+    for text in texts {
+        let cleaned = strip_comments(text);
+        let chars: Vec<char> = cleaned.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i] != '"' {
+                i += 1;
+                continue;
+            }
+            let start = i + 1;
+            let mut j = start;
+            let mut escape = false;
+            while j < chars.len() {
+                let ch = chars[j];
+                if escape {
+                    escape = false;
+                } else if ch == '\\' {
+                    escape = true;
+                } else if ch == '"' {
+                    break;
+                }
+                j += 1;
+            }
+            if j >= chars.len() {
+                break;
+            }
+            let class: String = chars[start..j].iter().collect();
+            if class.starts_with("OptionMenuItem") && class.len() <= 64 {
+                let mut k = j + 1;
+                while k < chars.len() && (chars[k].is_whitespace() || matches!(chars[k], ')' | '.'))
+                {
+                    k += 1;
+                }
+                if let Some(end_init) = match_ident_at(&chars, k, "Init") {
+                    let open = skip_ws(&chars, end_init);
+                    if chars.get(open) == Some(&'(')
+                        && let Some(close) = find_matching_delim(&chars, open, '(', ')')
+                    {
+                        let raw: String = chars[open + 1..close].iter().collect();
+                        out.push(DynamicMenuItem {
+                            class,
+                            args: split_zscript_call_args(&raw),
+                        });
+                        i = close + 1;
+                        continue;
+                    }
+                }
+            }
+            i = j + 1;
+        }
+    }
+    out
+}
+
+fn dynamic_name_arg(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.starts_with('"') {
+        let (value, rest) = take_menu_token(raw);
+        if rest.trim().is_empty() && !value.is_empty() {
+            return Some(value);
+        }
+        return None;
+    }
+    if let Some(inner) = raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        if !inner.is_empty()
+            && inner.chars().all(|ch| {
+                ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '+' | '=' | '.' | '[' | ']')
+            })
+        {
+            return Some(inner.to_string());
+        }
+        return None;
+    }
+    if !raw.is_empty()
+        && raw.chars().all(|ch| {
+            ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '+' | '=' | '.' | '[' | ']')
+        })
+    {
+        return Some(raw.to_string());
+    }
+    None
+}
+
+fn dynamic_number_arg(raw: &str) -> Option<f64> {
+    raw.trim().parse::<f64>().ok()
+}
+
+fn dynamic_label_arg(raw: &str, language: &HashMap<String, String>) -> Option<String> {
+    let raw = raw.trim();
+    if raw.starts_with('"') {
+        let (value, rest) = take_menu_token(raw);
+        if rest.trim().is_empty() {
+            let label = resolve_text(&value, language);
+            return (!label.is_empty()).then_some(label);
+        }
+        return None;
+    }
+    dynamic_name_arg(raw).map(|value| clean_display_text(&value))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_option_def(
+    out: &mut Vec<ModOptionDef>,
+    seen_normal: &mut HashSet<String>,
+    seen_flags: &mut HashSet<(String, u8)>,
+    menu_cvars: &mut HashSet<String>,
+    decl: &CvarDecl,
+    item: &RawItem,
+    group: &str,
+    parsed: &ParsedMenuDef,
+    language: &HashMap<String, String>,
+) {
+    let cvar_key = decl.name.to_ascii_lowercase();
+    menu_cvars.insert(cvar_key.clone());
+    if let RawItem::FlagOption { bit, .. } = item {
+        if !seen_flags.insert((cvar_key, *bit)) {
+            return;
+        }
+        let raw_label = match item {
+            RawItem::FlagOption { label, .. } => label,
+            _ => return,
+        };
+        let label = resolve_text(raw_label, language);
+        let label = if label.is_empty() {
+            pretty_cvar(&decl.name)
+        } else {
+            label
+        };
+        let desc = find_tooltip(language, &decl.name).unwrap_or_default();
+        out.push(ModOptionDef {
+            cvar: decl.name.clone(),
+            label,
+            desc,
+            group: group.to_string(),
+            kind: OptionKind::Enum,
+            choices: bool_choices(),
+            min: 0.0,
+            max: 1.0,
+            step: 1.0,
+            decimals: 0,
+            default: decl.default.clone(),
+            flag_bit: Some(*bit),
+        });
+        return;
+    }
+    if !seen_normal.insert(cvar_key) {
+        return;
+    }
+    out.push(build_menu_def(decl, item, group, parsed, language));
+}
+
+fn parse_mod_texts_full(
+    _mod_name: &str,
+    cvarinfo_texts: &[String],
+    menudef_texts: &[String],
+    language_texts: &[String],
+    zscript_texts: &[String],
+    context: &ModMenuContext,
+) -> (Vec<ModOptionDef>, Vec<ModActionDef>, Vec<ModKeybindAction>) {
     let mut decls: Vec<CvarDecl> = Vec::new();
     let mut decl_index: HashMap<String, usize> = HashMap::new();
     for text in cvarinfo_texts {
@@ -665,6 +1003,7 @@ fn parse_mod_texts(
     let menu_groups = menu_groups(&parsed_menu, &language);
     let mut out: Vec<ModOptionDef> = Vec::new();
     let mut actions_out: Vec<ModActionDef> = Vec::new();
+    let mut keybinds_out: Vec<ModKeybindAction> = Vec::new();
     let mut seen_actions: HashSet<(String, String)> = HashSet::new();
     let mut seen_normal: HashSet<String> = HashSet::new();
     let mut seen_flags: HashSet<(String, u8)> = HashSet::new();
@@ -729,54 +1068,229 @@ fn parse_mod_texts(
                 });
                 continue;
             }
-            let (raw_label, cvar_raw) = match item {
-                RawItem::Option { label, cvar, .. }
-                | RawItem::Slider { label, cvar, .. }
-                | RawItem::TextField { label, cvar }
-                | RawItem::ColorPicker { label, cvar }
-                | RawItem::FlagOption { label, cvar, .. } => (label, cvar),
-                RawItem::Command { .. } => continue,
-            };
-            let key = cvar_raw.to_ascii_lowercase();
-            let Some(&decl_idx) = decl_index.get(&key) else {
-                continue;
-            };
-            let decl = &decls[decl_idx];
-            menu_cvars.insert(key.clone());
-
-            if let RawItem::FlagOption { bit, .. } = item {
-                if !seen_flags.insert((decl.name.to_ascii_lowercase(), *bit)) {
+            if let RawItem::Control {
+                label,
+                command,
+                automap,
+            } = item
+            {
+                let command = command.trim();
+                if command.is_empty() {
                     continue;
                 }
-                let label = resolve_text(raw_label, &language);
-                let label = if label.is_empty() {
-                    pretty_cvar(&decl.name)
-                } else {
-                    label
+                let label = resolve_text(label, &language);
+                push_keybind_action(
+                    &mut keybinds_out,
+                    label,
+                    command.to_string(),
+                    if *automap {
+                        "Automap controls".to_string()
+                    } else {
+                        "Controls".to_string()
+                    },
+                    None,
+                    *automap,
+                );
+                continue;
+            }
+            let cvar_raw = match item {
+                RawItem::Option { cvar, .. }
+                | RawItem::Slider { cvar, .. }
+                | RawItem::TextField { cvar, .. }
+                | RawItem::ColorPicker { cvar, .. }
+                | RawItem::FlagOption { cvar, .. } => cvar,
+                RawItem::Command { .. } | RawItem::Control { .. } => continue,
+            };
+            let Some(&decl_idx) = decl_index.get(&cvar_raw.to_ascii_lowercase()) else {
+                continue;
+            };
+            push_option_def(
+                &mut out,
+                &mut seen_normal,
+                &mut seen_flags,
+                &mut menu_cvars,
+                &decls[decl_idx],
+                item,
+                group,
+                &parsed_menu,
+                &language,
+            );
+        }
+    }
+
+    // Dynamic menus built at runtime in ZScript commonly create
+    // OptionMenuItem* instances with literal constructor arguments. Parse
+    // those bounded literal calls (variables/expressions are skipped).
+    for item in parse_zscript_dynamic_items(zscript_texts) {
+        let class = item.class.as_str();
+        match class {
+            "OptionMenuItemCommand" | "OptionMenuItemSafeCommand" => {
+                let Some(command) = item.args.get(1).and_then(|arg| dynamic_name_arg(arg)) else {
+                    continue;
                 };
-                let desc = find_tooltip(&language, &decl.name).unwrap_or_default();
-                out.push(ModOptionDef {
-                    cvar: decl.name.clone(),
+                if command.trim().is_empty() {
+                    continue;
+                }
+                let label = item
+                    .args
+                    .first()
+                    .and_then(|arg| dynamic_label_arg(arg, &language))
+                    .unwrap_or_else(|| command.clone());
+                let desc = if class == "OptionMenuItemSafeCommand" {
+                    item.args
+                        .get(2)
+                        .and_then(|arg| dynamic_label_arg(arg, &language))
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                let group = "Dynamic menu actions".to_string();
+                if !seen_actions.insert((group.clone(), command.clone())) {
+                    continue;
+                }
+                let reset_cvars = if command_is_reset(&command) {
+                    all_decl_names.clone()
+                } else {
+                    Vec::new()
+                };
+                actions_out.push(ModActionDef {
                     label,
                     desc,
-                    group: group.clone(),
-                    kind: OptionKind::Enum,
-                    choices: bool_choices(),
-                    min: 0.0,
-                    max: 1.0,
-                    step: 1.0,
-                    decimals: 0,
-                    default: decl.default.clone(),
-                    flag_bit: Some(*bit),
+                    group,
+                    command,
+                    safe: class == "OptionMenuItemSafeCommand",
+                    reset_cvars,
                 });
-                continue;
             }
-
-            let normal_key = decl.name.to_ascii_lowercase();
-            if !seen_normal.insert(normal_key) {
-                continue;
+            "OptionMenuItemControl"
+            | "OptionMenuItemMapControl"
+            | "OptionMenuItemDoubleControl" => {
+                let Some(command) = item.args.get(1).and_then(|arg| dynamic_name_arg(arg)) else {
+                    continue;
+                };
+                let label = item
+                    .args
+                    .first()
+                    .and_then(|arg| dynamic_label_arg(arg, &language))
+                    .unwrap_or_else(|| command.clone());
+                let automap = class == "OptionMenuItemMapControl";
+                push_keybind_action(
+                    &mut keybinds_out,
+                    label,
+                    command,
+                    if automap {
+                        "Automap controls".to_string()
+                    } else {
+                        "Controls".to_string()
+                    },
+                    None,
+                    automap,
+                );
             }
-            out.push(build_menu_def(decl, item, group, &parsed_menu, &language));
+            "OptionMenuItemOption"
+            | "OptionMenuItemFlagOption"
+            | "OptionMenuItemSlider"
+            | "OptionMenuItemScaleSlider"
+            | "OptionMenuItemNumberField"
+            | "OptionMenuItemTextField"
+            | "OptionMenuItemColorPicker" => {
+                let Some(cvar) = item.args.get(1).and_then(|arg| dynamic_name_arg(arg)) else {
+                    continue;
+                };
+                let Some(&decl_idx) = decl_index.get(&cvar.to_ascii_lowercase()) else {
+                    continue;
+                };
+                let label_raw = item.args.first().cloned().unwrap_or_default();
+                let raw_item = match class {
+                    "OptionMenuItemOption" => RawItem::Option {
+                        label: label_raw,
+                        cvar,
+                        choice: item.args.get(2).and_then(|arg| dynamic_name_arg(arg)),
+                    },
+                    "OptionMenuItemFlagOption" => {
+                        let Some(bit) = item
+                            .args
+                            .get(3)
+                            .and_then(|arg| arg.trim().parse::<u8>().ok())
+                        else {
+                            continue;
+                        };
+                        RawItem::FlagOption {
+                            label: label_raw,
+                            cvar,
+                            bit,
+                        }
+                    }
+                    "OptionMenuItemSlider" | "OptionMenuItemScaleSlider" => {
+                        let Some(min) = item.args.get(2).and_then(|arg| dynamic_number_arg(arg))
+                        else {
+                            continue;
+                        };
+                        let Some(max) = item.args.get(3).and_then(|arg| dynamic_number_arg(arg))
+                        else {
+                            continue;
+                        };
+                        let Some(step) = item.args.get(4).and_then(|arg| dynamic_number_arg(arg))
+                        else {
+                            continue;
+                        };
+                        RawItem::Slider {
+                            label: label_raw,
+                            cvar,
+                            min,
+                            max,
+                            step,
+                            decimals: item
+                                .args
+                                .get(5)
+                                .and_then(|arg| arg.trim().parse::<u8>().ok()),
+                        }
+                    }
+                    "OptionMenuItemNumberField" => {
+                        let Some(min) = item.args.get(2).and_then(|arg| dynamic_number_arg(arg))
+                        else {
+                            continue;
+                        };
+                        let Some(max) = item.args.get(3).and_then(|arg| dynamic_number_arg(arg))
+                        else {
+                            continue;
+                        };
+                        let step = item
+                            .args
+                            .get(4)
+                            .and_then(|arg| dynamic_number_arg(arg))
+                            .unwrap_or(1.0);
+                        RawItem::Slider {
+                            label: label_raw,
+                            cvar,
+                            min,
+                            max,
+                            step,
+                            decimals: None,
+                        }
+                    }
+                    "OptionMenuItemTextField" => RawItem::TextField {
+                        label: label_raw,
+                        cvar,
+                    },
+                    _ => RawItem::ColorPicker {
+                        label: label_raw,
+                        cvar,
+                    },
+                };
+                push_option_def(
+                    &mut out,
+                    &mut seen_normal,
+                    &mut seen_flags,
+                    &mut menu_cvars,
+                    &decls[decl_idx],
+                    &raw_item,
+                    "Dynamic menu options",
+                    &parsed_menu,
+                    &language,
+                );
+            }
+            _ => {}
         }
     }
 
@@ -791,7 +1305,7 @@ fn parse_mod_texts(
         out.push(fallback_def(decl));
     }
 
-    (out, actions_out)
+    (out, actions_out, keybinds_out)
 }
 
 fn command_is_reset(command: &str) -> bool {
@@ -842,7 +1356,7 @@ fn collect_menu_cvars(
                 | RawItem::TextField { cvar, .. }
                 | RawItem::ColorPicker { cvar, .. }
                 | RawItem::FlagOption { cvar, .. } => cvar,
-                RawItem::Command { .. } => continue,
+                RawItem::Command { .. } | RawItem::Control { .. } => continue,
             };
             let Some(&idx) = decl_index.get(&cvar.to_ascii_lowercase()) else {
                 continue;
@@ -943,9 +1457,9 @@ fn build_menu_def(
         ),
         RawItem::TextField { label, .. } => (label, None, None, true, false),
         RawItem::ColorPicker { label, .. } => (label, None, None, false, true),
-        RawItem::FlagOption { label, .. } | RawItem::Command { label, .. } => {
-            (label, None, None, false, false)
-        }
+        RawItem::FlagOption { label, .. }
+        | RawItem::Command { label, .. }
+        | RawItem::Control { label, .. } => (label, None, None, false, false),
     };
     let mut label = resolve_text(raw_label, language);
     if label.is_empty() {
@@ -1863,6 +2377,61 @@ fn evaluate_menu_condition(keyword: &str, args: &[String], context: &ModMenuCont
     }
 }
 
+fn conditional_keyword_at(chars: &[char], i: usize) -> Option<(&'static str, usize)> {
+    for keyword in ["ifnotoption", "ifnotgame", "ifoption", "ifgame"] {
+        if let Some(end) = match_ident_at(chars, i, keyword) {
+            return Some((keyword, end));
+        }
+    }
+    None
+}
+
+/// Parse one compile-time conditional block (with optional `else { ... }`
+/// or `else if...` chain) and return the raw chosen body plus the index after
+/// the whole chain.
+fn select_conditional_body(
+    chars: &[char],
+    keyword: &str,
+    end_word: usize,
+    context: &ModMenuContext,
+) -> Option<(Option<String>, usize)> {
+    let open_paren = skip_ws(chars, end_word);
+    if chars.get(open_paren) != Some(&'(') {
+        return None;
+    }
+    let close_paren = find_matching_delim(chars, open_paren, '(', ')')?;
+    let args_raw: String = chars[open_paren + 1..close_paren].iter().collect();
+    let block_start = skip_ws(chars, close_paren + 1);
+    if chars.get(block_start) != Some(&'{') {
+        return None;
+    }
+    let block_end = find_matching_delim(chars, block_start, '{', '}')?;
+    let then_body: String = chars[block_start + 1..block_end].iter().collect();
+    let args = condition_arguments(&args_raw);
+    let condition = evaluate_menu_condition(keyword, &args, context);
+    let mut chosen = condition.then_some(then_body);
+    let mut after = block_end + 1;
+    let else_start = skip_ws(chars, after);
+    if let Some(else_end_word) = match_ident_at(chars, else_start, "else") {
+        let next = skip_ws(chars, else_end_word);
+        if chars.get(next) == Some(&'{') {
+            let else_end = find_matching_delim(chars, next, '{', '}')?;
+            if chosen.is_none() {
+                chosen = Some(chars[next + 1..else_end].iter().collect());
+            }
+            after = else_end + 1;
+        } else if let Some((nested_keyword, nested_end)) = conditional_keyword_at(chars, next) {
+            let (nested_chosen, nested_after) =
+                select_conditional_body(chars, nested_keyword, nested_end, context)?;
+            if chosen.is_none() {
+                chosen = nested_chosen;
+            }
+            after = nested_after;
+        }
+    }
+    Some((chosen, after))
+}
+
 fn filter_menu_conditionals(input: &str, context: &ModMenuContext) -> String {
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::with_capacity(input.len());
@@ -1890,51 +2459,15 @@ fn filter_menu_conditionals(input: &str, context: &ModMenuContext) -> String {
             continue;
         }
         if ch.is_ascii_alphabetic() {
-            let mut matched = None;
-            for keyword in ["ifnotoption", "ifnotgame", "ifoption", "ifgame"] {
-                if let Some(end) = match_ident_at(&chars, i, keyword) {
-                    matched = Some((keyword, end));
-                    break;
+            if let Some((keyword, end_word)) = conditional_keyword_at(&chars, i)
+                && let Some((chosen, after)) =
+                    select_conditional_body(&chars, keyword, end_word, context)
+            {
+                if let Some(body) = chosen {
+                    out.push_str(&filter_menu_conditionals(&body, context));
                 }
-            }
-            if let Some((keyword, end_word)) = matched {
-                let open_paren = skip_ws(&chars, end_word);
-                if chars.get(open_paren) == Some(&'(')
-                    && let Some(close_paren) = find_matching_delim(&chars, open_paren, '(', ')')
-                {
-                    let args_raw: String = chars[open_paren + 1..close_paren].iter().collect();
-                    let block_start = skip_ws(&chars, close_paren + 1);
-                    if chars.get(block_start) == Some(&'{')
-                        && let Some(block_end) = find_matching_delim(&chars, block_start, '{', '}')
-                    {
-                        let then_body: String = chars[block_start + 1..block_end].iter().collect();
-                        let mut after = block_end + 1;
-                        let mut else_body: Option<String> = None;
-                        let else_start = skip_ws(&chars, after);
-                        if let Some(else_end_word) = match_ident_at(&chars, else_start, "else") {
-                            let else_brace = skip_ws(&chars, else_end_word);
-                            if chars.get(else_brace) == Some(&'{')
-                                && let Some(else_block_end) =
-                                    find_matching_delim(&chars, else_brace, '{', '}')
-                            {
-                                else_body =
-                                    Some(chars[else_brace + 1..else_block_end].iter().collect());
-                                after = else_block_end + 1;
-                            }
-                        }
-                        let args = condition_arguments(&args_raw);
-                        let chosen = if evaluate_menu_condition(keyword, &args, context) {
-                            Some(then_body)
-                        } else {
-                            else_body
-                        };
-                        if let Some(body) = chosen {
-                            out.push_str(&filter_menu_conditionals(&body, context));
-                        }
-                        i = after;
-                        continue;
-                    }
-                }
+                i = after;
+                continue;
             }
             let start = i;
             while i < chars.len() && is_ident_char(chars[i]) {
@@ -2085,6 +2618,16 @@ fn parse_menu_body(name: &str, body: &str, context: &ModMenuContext) -> MenuBloc
                         command: args[1].clone(),
                         safe,
                         prompt: if safe { args.get(2).cloned() } else { None },
+                    });
+                }
+            }
+            "control" | "mapcontrol" => {
+                let args = parse_menu_args(rest);
+                if args.len() >= 2 && !args[1].trim().is_empty() {
+                    block.items.push(RawItem::Control {
+                        label: args[0].clone(),
+                        command: args[1].clone(),
+                        automap: keyword == "mapcontrol",
                     });
                 }
             }
@@ -2711,6 +3254,178 @@ PRESET = "Full style";
         assert!(!preset.safe);
         assert!(preset.reset_cvars.is_empty());
         assert_eq!(actions[2].label, "Map test");
+    }
+
+    #[test]
+    fn nested_else_if_chains_and_control_rows() {
+        let cvarinfo = r#"
+            user bool opt_doom2 = false;
+            user bool opt_heretic = false;
+            user bool opt_other = false;
+        "#;
+        let menudef = r#"
+OptionMenu "OptionsMenu" {
+    Submenu "Root", "RootMenu"
+}
+OptionMenu "RootMenu" {
+    Title "Root"
+    IfGame(Doom2) {
+        Option "Doom 2 only", "opt_doom2", "YesNo"
+    } else IfGame(Heretic) {
+        Option "Heretic only", "opt_heretic", "YesNo"
+    } else {
+        Option "Other game", "opt_other", "YesNo"
+        Control "Custom Fire", "+customfire"
+        MapControl "Custom Zoom", "+customzoom"
+    }
+}
+"#;
+        let (doom2, _, keybinds_doom2) = parse_mod_texts_full(
+            "Mod",
+            &[cvarinfo.to_string()],
+            &[menudef.to_string()],
+            &[],
+            &[],
+            &ModMenuContext::for_game(GameFamily::Doom2),
+        );
+        let in_root = |defs: &[ModOptionDef], cvar: &str| {
+            defs.iter()
+                .any(|def| def.cvar == cvar && def.group == "Root")
+        };
+        assert!(in_root(&doom2, "opt_doom2"));
+        assert!(!in_root(&doom2, "opt_heretic"));
+        assert!(!in_root(&doom2, "opt_other"));
+        assert!(keybinds_doom2.is_empty());
+
+        let (heretic, _, _) = parse_mod_texts_full(
+            "Mod",
+            &[cvarinfo.to_string()],
+            &[menudef.to_string()],
+            &[],
+            &[],
+            &ModMenuContext::for_game(GameFamily::Heretic),
+        );
+        assert!(in_root(&heretic, "opt_heretic"));
+        assert!(!in_root(&heretic, "opt_doom2"));
+
+        let (other, _, keybinds) = parse_mod_texts_full(
+            "Mod",
+            &[cvarinfo.to_string()],
+            &[menudef.to_string()],
+            &[],
+            &[],
+            &ModMenuContext::for_game(GameFamily::Doom1),
+        );
+        assert!(in_root(&other, "opt_other"));
+        let fire = keybinds
+            .iter()
+            .find(|action| action.command == "+customfire")
+            .expect("Control action");
+        assert_eq!(fire.label, "Custom Fire");
+        assert!(!fire.automap);
+        let zoom = keybinds
+            .iter()
+            .find(|action| action.command == "+customzoom")
+            .expect("MapControl action");
+        assert_eq!(zoom.label, "Custom Zoom");
+        assert!(zoom.automap);
+    }
+
+    #[test]
+    fn parses_dynamic_zscript_menu_items_and_controls() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dynamic.wad");
+        let cvarinfo =
+            b"user bool dyn_toggle = false;\nuser int dyn_level = 2;\nuser int dyn_flags = 0;\n";
+        let language =
+            b"[enu default]\nDYN_RESET = \"Dynamic reset\";\nDYN_PROMPT = \"Really?\";\n";
+        let zscript = br#"
+class PB_DynamicMenu : OptionMenu {
+    void BuildMenu() {
+        mDesc.mItems.Push(new("OptionMenuItemOption").Init("Dynamic Toggle", "dyn_toggle", "YesNo"));
+        mDesc.mItems.Push(new("OptionMenuItemSlider").Init("Dynamic Level", "dyn_level", 0, 10, 1, 0));
+        mDesc.mItems.Push(new("OptionMenuItemFlagOption").Init("Dynamic Flag", "dyn_flags", "YesNo", 2));
+        mDesc.mItems.Push(new("OptionMenuItemCommand").Init("Run Dynamic", "dyn_cmd"));
+        mDesc.mItems.Push(new("OptionMenuItemSafeCommand").Init("$DYN_RESET", "dyn_reset", "$DYN_PROMPT"));
+        mDesc.mItems.Push(new("OptionMenuItemControl").Init("Dyn Fire", "+dynfire"));
+        mDesc.mItems.Push(new("OptionMenuItemMapControl").Init("Dyn Zoom", "+dynzoom"));
+        // new("OptionMenuItemCommand").Init("Ignored", "ignored") is commented out
+    }
+}
+"#;
+        let lumps: [(&str, &[u8]); 3] = [
+            ("CVARINFO", cvarinfo),
+            ("LANGUAGE", language),
+            ("ZSCRIPT", zscript),
+        ];
+        write_wad(&path, &lumps);
+        let mods = vec![ModEntry {
+            path,
+            enabled: true,
+            kind: ModKind::Wad,
+            title: Some("Dynamic Mod".into()),
+            sha256: None,
+            size: 0,
+            file_mtime: None,
+            file_ctime: None,
+            note: String::new(),
+            maps: Vec::new(),
+            map_family: Default::default(),
+            map_scan_version: 1,
+        }];
+        let (sources, keybinds) = discover_mod_configuration(&mods);
+        assert_eq!(sources.len(), 1);
+        let source = &sources[0];
+        let toggle = source
+            .options
+            .iter()
+            .find(|option| option.cvar == "dyn_toggle")
+            .expect("dynamic toggle");
+        assert_eq!(toggle.label, "Dynamic Toggle");
+        assert_eq!(toggle.group, "Dynamic menu options");
+        assert_eq!(toggle.choices[0], ("false".to_string(), "No".to_string()));
+        let level = source
+            .options
+            .iter()
+            .find(|option| option.cvar == "dyn_level")
+            .expect("dynamic slider");
+        assert_eq!((level.min, level.max, level.step), (0.0, 10.0, 1.0));
+        let flag = source
+            .options
+            .iter()
+            .find(|option| option.cvar == "dyn_flags" && option.flag_bit == Some(2))
+            .expect("dynamic flag");
+        assert_eq!(flag.label, "Dynamic Flag");
+        let run = source
+            .actions
+            .iter()
+            .find(|action| action.command == "dyn_cmd")
+            .expect("dynamic command");
+        assert_eq!(run.label, "Run Dynamic");
+        assert!(!run.safe);
+        let reset = source
+            .actions
+            .iter()
+            .find(|action| action.command == "dyn_reset")
+            .expect("dynamic safe command");
+        assert_eq!(reset.label, "Dynamic reset");
+        assert_eq!(reset.desc, "Really?");
+        assert!(reset.safe);
+        assert_eq!(keybinds.len(), 1);
+        let fire = keybinds[0]
+            .actions
+            .iter()
+            .find(|action| action.command == "+dynfire")
+            .expect("dynamic control");
+        assert_eq!(fire.label, "Dyn Fire");
+        assert!(!fire.automap);
+        let zoom = keybinds[0]
+            .actions
+            .iter()
+            .find(|action| action.command == "+dynzoom")
+            .expect("dynamic map control");
+        assert_eq!(zoom.label, "Dyn Zoom");
+        assert!(zoom.automap);
     }
 
     fn write_wad(path: &Path, lumps: &[(&str, &[u8])]) {

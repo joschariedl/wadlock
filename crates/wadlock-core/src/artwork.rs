@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::model::{BannerChoice, ModKind};
 use crate::paths::AppPaths;
-use crate::util::{atomic_write, ensure_dir};
+use crate::util::{atomic_write, ensure_dir, parallel_map};
 use crate::wad::{
     decode_picture, list_wad_lump_names, read_lump_limited, read_pk7_entries_matching,
     read_pk7_entry_matching, read_pk7_palette, read_wad_palette, read_zip_entries_matching,
@@ -442,9 +442,13 @@ pub fn auto_art_for_profile(
 ) -> Result<ProfileArtwork> {
     let mut seen = HashSet::new();
     let mut mod_candidates: Vec<CandidateImage> = Vec::new();
-    for source in mods.iter().rev() {
+    let mods_rev: Vec<&ArtSource> = mods.iter().rev().collect();
+    let extracted_mods = parallel_map(&mods_rev, |source| {
         let palette_path = iwad.map(|w| w.path.as_path()).unwrap_or(&source.path);
-        for candidate in candidates_from_source(source, palette_path) {
+        candidates_from_source(source, palette_path)
+    });
+    for candidates in extracted_mods {
+        for candidate in candidates {
             if mod_candidates.len() >= MAX_MOD_BANNER_CHOICES {
                 break;
             }
@@ -497,18 +501,26 @@ pub fn auto_art_for_profile(
     ensure_dir(&choice_dir)?;
     let mut choices = Vec::new();
     let mut kept_ids = HashSet::new();
-    for candidate in mod_candidates.iter().chain(iwad_candidates.iter()) {
+    let all_candidates: Vec<&CandidateImage> = mod_candidates
+        .iter()
+        .chain(iwad_candidates.iter())
+        .collect();
+    let rendered_choices = parallel_map(&all_candidates, |candidate| -> Result<BannerChoice> {
         let rendered = render_candidate_banner(candidate);
         let path = choice_dir.join(format!("{}.png", candidate.id));
         write_png(&path, &rendered)?;
-        kept_ids.insert(candidate.id.clone());
-        choices.push(BannerChoice {
+        Ok(BannerChoice {
             id: candidate.id.clone(),
             label: candidate.label.clone(),
             asset: candidate.asset.clone(),
             source: candidate.source.clone(),
             path,
-        });
+        })
+    });
+    for choice in rendered_choices {
+        let choice = choice?;
+        kept_ids.insert(choice.id.clone());
+        choices.push(choice);
     }
     // Remove stale rendered choices from earlier loadouts.
     if let Ok(entries) = fs::read_dir(&choice_dir) {
