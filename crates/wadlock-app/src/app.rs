@@ -949,13 +949,22 @@ fn refresh_and_inspect_profile(
     profile: &mut Profile,
     previous: Option<&CompatibilityReport>,
 ) -> (Vec<library::ModMetadataUpdate>, Vec<compat::CheckedMod>) {
-    let updates = library::refresh_changed_mod_metadata(profile);
+    let refreshed = library::refresh_changed_mod_metadata_with_info(profile);
+    let updates: Vec<library::ModMetadataUpdate> = refreshed
+        .iter()
+        .map(|refreshed| refreshed.update.clone())
+        .collect();
+    let preinspected: HashMap<PathBuf, wadlock_core::wad::ModInfo> = refreshed
+        .into_iter()
+        .map(|refreshed| (refreshed.update.path.clone(), refreshed.info))
+        .collect();
     let changed_paths: HashSet<PathBuf> =
         updates.iter().map(|update| update.path.clone()).collect();
-    let checked = compat::inspect_profile_reusing(
+    let checked = compat::inspect_profile_reusing_with_info(
         profile,
         previous.map(|report| report.checked.as_slice()),
         &changed_paths,
+        &preinspected,
     );
     (updates, checked)
 }
@@ -2035,6 +2044,25 @@ impl WadlockApp {
         self.file_checks.get(path)
     }
 
+    /// Count Map Library files that need a map scan or a metadata refresh
+    /// without cloning `state.mod_library` on every frame.
+    pub(crate) fn library_scan_status(&mut self) -> (usize, usize) {
+        let mut unscanned = 0usize;
+        let mut changed = 0usize;
+        for entry in &self.state.mod_library {
+            let check = self.file_checks.get(&entry.path);
+            if !check.present() {
+                continue;
+            }
+            if library::map_entry_needs_scan(entry) {
+                unscanned += 1;
+            } else if check.needs_refresh(entry) {
+                changed += 1;
+            }
+        }
+        (unscanned, changed)
+    }
+
     pub(crate) fn invalidate_file_check(&mut self, path: &Path) {
         self.file_checks.remove(path);
     }
@@ -2391,21 +2419,44 @@ impl WadlockApp {
         let spawned = std::thread::Builder::new()
             .name("wadlock-compat".into())
             .spawn(move || {
-                let (mod_updates, checked) =
-                    refresh_and_inspect_profile(&mut profile_owned, previous_for_worker.as_deref());
-                let iwad_info = iwad.as_ref().map(|w| inspect_mod(&w.path));
+                let mod_game = iwad
+                    .as_ref()
+                    .map(|iwad| iwad.game)
+                    .unwrap_or(GameFamily::Unknown);
+                // Mod option discovery and IWAD inspection only read files;
+                // overlap them with the compatibility/mod inspection pass so
+                // a large archive is not waited on twice in sequence.
+                let (mod_updates, checked, iwad_info, mod_options, mod_keybinds) =
+                    std::thread::scope(|scope| {
+                        let mods_for_options = profile_owned.mods.clone();
+                        let options_handle = scope.spawn(move || {
+                            mod_options::discover_mod_configuration_for_game(
+                                &mods_for_options,
+                                mod_game,
+                            )
+                        });
+                        let iwad_handle =
+                            scope.spawn(|| iwad.as_ref().map(|w| inspect_mod(&w.path)));
+                        let (mod_updates, checked) = refresh_and_inspect_profile(
+                            &mut profile_owned,
+                            previous_for_worker.as_deref(),
+                        );
+                        let iwad_info = match iwad_handle.join() {
+                            Ok(info) => info,
+                            Err(payload) => std::panic::resume_unwind(payload),
+                        };
+                        let (mod_options, mod_keybinds) = match options_handle.join() {
+                            Ok(pair) => pair,
+                            Err(payload) => std::panic::resume_unwind(payload),
+                        };
+                        (mod_updates, checked, iwad_info, mod_options, mod_keybinds)
+                    });
                 let report = compat::check_profile(
                     &profile_owned,
                     iwad.as_ref(),
                     iwad_info.as_ref(),
                     &checked,
                 );
-                let mod_game = iwad
-                    .as_ref()
-                    .map(|iwad| iwad.game)
-                    .unwrap_or(GameFamily::Unknown);
-                let (mod_options, mod_keybinds) =
-                    mod_options::discover_mod_configuration_for_game(&profile_owned.mods, mod_game);
                 let (lump_overlaps, lump_overlap_count) =
                     compat::loadout_lump_overlaps(&report.checked, compat::MAX_LUMP_OVERLAPS);
                 let _ = sender.send((
@@ -3414,10 +3465,9 @@ impl WadlockApp {
             false,
             move |progress, _cancel| {
                 let total = to_prepare.len();
-                let prepared: Vec<(PathBuf, Result<ModEntry, String>)> = to_prepare
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, file)| {
+                let indexed: Vec<(usize, PathBuf)> = to_prepare.into_iter().enumerate().collect();
+                let prepared: Vec<(PathBuf, Result<ModEntry, String>)> =
+                    wadlock_core::util::parallel_map(&indexed, |(index, file)| {
                         let name = file
                             .file_name()
                             .and_then(|name| name.to_str())
@@ -3428,11 +3478,10 @@ impl WadlockApp {
                             total,
                             name
                         ));
-                        let result =
-                            library::prepare_mod_entry(&file).map_err(|err| format!("{err:#}"));
-                        (file, result)
-                    })
-                    .collect();
+                        let result = library::prepare_mod_entry(file.as_path())
+                            .map_err(|err| format!("{err:#}"));
+                        (file.clone(), result)
+                    });
                 move |app: &mut WadlockApp| {
                     let mut combined = results;
                     combined.extend(prepared);
@@ -3571,18 +3620,26 @@ impl WadlockApp {
             false,
             move |progress, _cancel| {
                 let total = targets.len();
+                let indexed: Vec<(usize, wadlock_core::model::ModEntry)> =
+                    targets.into_iter().enumerate().collect();
+                let results: Vec<(PathBuf, Result<library::ModMetadataUpdate, String>)> =
+                    wadlock_core::util::parallel_map(&indexed, |(index, entry)| {
+                        let name = entry
+                            .path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("mod");
+                        progress.set_stage(format!("Hashing {} of {}: {}", index + 1, total, name));
+                        let result = library::refresh_library_mod_metadata(entry)
+                            .map_err(|err| format!("{}: {err:#}", entry.path.display()));
+                        (entry.path.clone(), result)
+                    });
                 let mut updates = Vec::new();
                 let mut errors = Vec::new();
-                for (index, entry) in targets.iter().enumerate() {
-                    let name = entry
-                        .path
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .unwrap_or("mod");
-                    progress.set_stage(format!("Hashing {} of {}: {}", index + 1, total, name));
-                    match library::refresh_library_mod_metadata(entry) {
+                for (_, result) in results {
+                    match result {
                         Ok(update) => updates.push(update),
-                        Err(err) => errors.push(format!("{}: {err:#}", entry.path.display())),
+                        Err(err) => errors.push(err),
                     }
                 }
                 move |app: &mut WadlockApp| app.finish_library_refresh(updates, errors)
@@ -3703,20 +3760,18 @@ impl WadlockApp {
         let ctx = self.ctx.clone();
         let handle = jobs::spawn_job(&ctx, "Preparing mods", false, move |progress, _cancel| {
             let total = to_prepare.len();
-            let prepared: Vec<(PathBuf, Result<ModEntry, String>)> = to_prepare
-                .into_iter()
-                .enumerate()
-                .map(|(index, file)| {
+            let indexed: Vec<(usize, PathBuf)> = to_prepare.into_iter().enumerate().collect();
+            let prepared: Vec<(PathBuf, Result<ModEntry, String>)> =
+                wadlock_core::util::parallel_map(&indexed, |(index, file)| {
                     let name = file
                         .file_name()
                         .and_then(|name| name.to_str())
                         .unwrap_or("mod");
                     progress.set_stage(format!("Inspecting {} of {}: {}", index + 1, total, name));
-                    let result =
-                        library::prepare_mod_entry(&file).map_err(|err| format!("{err:#}"));
-                    (file, result)
-                })
-                .collect();
+                    let result = library::prepare_mod_entry(file.as_path())
+                        .map_err(|err| format!("{err:#}"));
+                    (file.clone(), result)
+                });
             move |app: &mut WadlockApp| {
                 let mut combined = results;
                 combined.extend(prepared);

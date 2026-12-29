@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 /// Map `items` in order using a small bounded scoped thread pool when there
 /// are multiple items. Chunks run in parallel and results are reassembled in
 /// original order; if a worker panics the map is retried serially.
-pub(crate) fn parallel_map<T, R, F>(items: &[T], f: F) -> Vec<R>
+pub fn parallel_map<T, R, F>(items: &[T], f: F) -> Vec<R>
 where
     T: Sync,
     R: Send,

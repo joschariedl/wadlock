@@ -499,26 +499,74 @@ pub fn auto_art_for_profile(
 
     let choice_dir = paths.artwork_dir.join(format!("profile-{id}-banners"));
     ensure_dir(&choice_dir)?;
-    let mut choices = Vec::new();
-    let mut kept_ids = HashSet::new();
+    // Candidate choice files are content-addressed by raw asset hash. Reuse
+    // existing PNGs for the current artwork version so reordering/toggling
+    // mods does not re-render every banner; a version marker invalidates old
+    // renders after a renderer upgrade.
+    let version_marker = choice_dir.join(".artwork-version");
+    let version_text = format!("{ARTWORK_VERSION}\n");
+    let marker_ok = fs::read_to_string(&version_marker)
+        .map(|text| text == version_text)
+        .unwrap_or(false);
+    if !marker_ok {
+        if let Ok(entries) = fs::read_dir(&choice_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) == Some("png") {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+        let _ = fs::write(&version_marker, &version_text);
+    }
     let all_candidates: Vec<&CandidateImage> = mod_candidates
         .iter()
         .chain(iwad_candidates.iter())
         .collect();
-    let rendered_choices = parallel_map(&all_candidates, |candidate| -> Result<BannerChoice> {
+    let mut choices_by_index: Vec<Option<BannerChoice>> =
+        (0..all_candidates.len()).map(|_| None).collect();
+    let mut render_jobs: Vec<(usize, &CandidateImage)> = Vec::new();
+    for (index, candidate) in all_candidates.iter().enumerate() {
+        let path = choice_dir.join(format!("{}.png", candidate.id));
+        let reusable = marker_ok
+            && fs::metadata(&path)
+                .map(|meta| meta.is_file() && meta.len() > 0)
+                .unwrap_or(false);
+        if reusable {
+            choices_by_index[index] = Some(BannerChoice {
+                id: candidate.id.clone(),
+                label: candidate.label.clone(),
+                asset: candidate.asset.clone(),
+                source: candidate.source.clone(),
+                path,
+            });
+        } else {
+            render_jobs.push((index, candidate));
+        }
+    }
+    let rendered_choices = parallel_map(&render_jobs, |job| -> Result<(usize, BannerChoice)> {
+        let (index, candidate) = *job;
         let rendered = render_candidate_banner(candidate);
         let path = choice_dir.join(format!("{}.png", candidate.id));
         write_png(&path, &rendered)?;
-        Ok(BannerChoice {
-            id: candidate.id.clone(),
-            label: candidate.label.clone(),
-            asset: candidate.asset.clone(),
-            source: candidate.source.clone(),
-            path,
-        })
+        Ok((
+            index,
+            BannerChoice {
+                id: candidate.id.clone(),
+                label: candidate.label.clone(),
+                asset: candidate.asset.clone(),
+                source: candidate.source.clone(),
+                path,
+            },
+        ))
     });
-    for choice in rendered_choices {
-        let choice = choice?;
+    for rendered in rendered_choices {
+        let (index, choice) = rendered?;
+        choices_by_index[index] = Some(choice);
+    }
+    let mut choices = Vec::with_capacity(choices_by_index.len());
+    let mut kept_ids = HashSet::new();
+    for choice in choices_by_index.into_iter().flatten() {
         kept_ids.insert(choice.id.clone());
         choices.push(choice);
     }
@@ -1875,6 +1923,23 @@ mod tests {
             title_img.get_pixel(BANNER_W - 1, BANNER_H - 1).0,
             [180, 40, 40, 255]
         );
+        // Existing content-addressed choice renders are reused within the same
+        // artwork version, and a missing version marker invalidates them.
+        let marker = art.choices[0]
+            .path
+            .parent()
+            .unwrap()
+            .join(".artwork-version");
+        assert!(marker.is_file());
+        let sentinel = b"reuse-check";
+        fs::write(&art.choices[0].path, sentinel).unwrap();
+        let reused = auto_art_for_profile(&paths, "multi", None, &mods, Some(&inter_id)).unwrap();
+        assert_eq!(fs::read(&reused.choices[0].path).unwrap(), sentinel);
+        fs::remove_file(&marker).unwrap();
+        let regenerated =
+            auto_art_for_profile(&paths, "multi", None, &mods, Some(&inter_id)).unwrap();
+        let restored = image::open(&regenerated.choices[0].path).unwrap();
+        assert_eq!((restored.width(), restored.height()), (BANNER_W, BANNER_H));
     }
 
     #[test]

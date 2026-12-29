@@ -332,6 +332,18 @@ pub fn inspect_profile_reusing(
     previous: Option<&[CheckedMod]>,
     changed_paths: &HashSet<PathBuf>,
 ) -> Vec<CheckedMod> {
+    inspect_profile_reusing_with_info(profile, previous, changed_paths, &HashMap::new())
+}
+
+/// Like [`inspect_profile_reusing`], but also reuses freshly inspected
+/// [`ModInfo`] values from the metadata refresh pass so changed files are not
+/// opened and parsed twice in one background scan.
+pub fn inspect_profile_reusing_with_info(
+    profile: &Profile,
+    previous: Option<&[CheckedMod]>,
+    changed_paths: &HashSet<PathBuf>,
+    preinspected: &HashMap<PathBuf, ModInfo>,
+) -> Vec<CheckedMod> {
     let known: HashMap<&PathBuf, &CheckedMod> = previous
         .unwrap_or(&[])
         .iter()
@@ -344,6 +356,8 @@ pub fn inspect_profile_reusing(
         let missing = !entry.path.is_file();
         let info = if missing {
             None
+        } else if let Some(info) = preinspected.get(&entry.path) {
+            Some(info.clone())
         } else if !changed_paths.contains(&entry.path)
             && let Some(checked) = known.get(&entry.path)
         {
@@ -904,6 +918,42 @@ mod tests {
         let info = fresh[0].info.as_ref().unwrap();
         assert!(!info.lumps.iter().any(|lump| lump == "REUSED"));
         assert!(info.error.is_some());
+    }
+
+    #[test]
+    fn inspect_profile_uses_preinspected_changed_info() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mod.wad");
+        std::fs::write(&path, b"not a wad").unwrap();
+        let p = profile(vec![ModEntry {
+            path: path.clone(),
+            enabled: true,
+            kind: ModKind::Wad,
+            title: None,
+            sha256: None,
+            size: 9,
+            file_mtime: None,
+            file_ctime: None,
+            note: String::new(),
+            maps: Vec::new(),
+            map_family: Default::default(),
+            map_scan_version: 1,
+        }]);
+        let mut preinspected = HashMap::new();
+        preinspected.insert(
+            path.clone(),
+            ModInfo {
+                kind: ModKind::Wad,
+                lumps: vec!["PREINSPECTED".into()],
+                ..Default::default()
+            },
+        );
+        let changed = HashSet::from([path]);
+        let checked = inspect_profile_reusing_with_info(&p, None, &changed, &preinspected);
+        assert_eq!(
+            checked[0].info.as_ref().unwrap().lumps,
+            vec!["PREINSPECTED"]
+        );
     }
 
     #[test]

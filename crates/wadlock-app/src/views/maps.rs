@@ -63,42 +63,21 @@ fn map_slots_text(entry: &ModEntry) -> String {
 
 impl WadlockApp {
     pub(crate) fn maps_view(&mut self, ui: &mut Ui) {
-        let library_entries = self.state.mod_library.clone();
+        let (unscanned, changed_on_disk) = self.library_scan_status();
+        let pending_scan = unscanned + changed_on_disk;
         // First open of the Map Library this session: pick up legacy Mod
         // Library entries that have not been inspected for map slots yet.
         if !self.ui.map_library_auto_scan_attempted
             && !self.jobs.lane_active(crate::jobs::JobLane::Library)
+            && unscanned > 0
         {
-            let needs_auto_scan = library_entries.iter().any(|entry| {
-                let check = self.file_check(&entry.path);
-                check.present() && library::map_entry_needs_scan(entry)
-            });
-            if needs_auto_scan {
-                self.ui.map_library_auto_scan_attempted = true;
-                self.start_library_refresh(None);
-            }
+            self.ui.map_library_auto_scan_attempted = true;
+            self.start_library_refresh(None);
         }
         page_scroll(ui, "maps-scroll", |ui| {
             let entries = library::map_library_entries(&self.state);
             let playlist_count = self.state.map_playlists.len();
             let total_slots: usize = entries.iter().map(|entry| entry.maps.len()).sum();
-            let unscanned = library_entries
-                .iter()
-                .filter(|entry| {
-                    let check = self.file_check(&entry.path);
-                    check.present() && library::map_entry_needs_scan(entry)
-                })
-                .count();
-            let changed_on_disk = library_entries
-                .iter()
-                .filter(|entry| {
-                    let check = self.file_check(&entry.path);
-                    check.present()
-                        && check.needs_refresh(entry)
-                        && !library::map_entry_needs_scan(entry)
-                })
-                .count();
-            let pending_scan = unscanned + changed_on_disk;
 
             let stats = {
                 let mut parts = vec![

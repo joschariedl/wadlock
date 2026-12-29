@@ -17,8 +17,11 @@ use crate::model::{
     MapPlaylistEntry, ModEntry, ModKind, Profile, ProfileSource,
 };
 use crate::paths::AppPaths;
-use crate::util::{ensure_dir, file_stamp, hash_file, now_unix, title_from_path, truncate_chars};
-use crate::wad::{WadKind, inspect_iwad, inspect_mod};
+use crate::util::{
+    FileStamp, ensure_dir, file_stamp, hash_file, now_unix, parallel_map, title_from_path,
+    truncate_chars,
+};
+use crate::wad::{ModInfo, WadKind, inspect_iwad, inspect_mod};
 
 pub fn new_id() -> String {
     Uuid::new_v4().to_string()
@@ -434,31 +437,54 @@ pub fn apply_relink_iwad(
         .collect())
 }
 
-/// Rehash mod files whose size or timestamps no longer match the metadata
-/// stored at import/last refresh. Intended for a background worker before
-/// compatibility scanning; returns only entries that changed. Readable legacy
-/// entries without timestamp metadata are adopted without forcing a rehash
-/// when their size still matches.
-pub fn refresh_changed_mod_metadata(profile: &mut Profile) -> Vec<ModMetadataUpdate> {
-    let mut updates = Vec::new();
-    for entry in &mut profile.mods {
-        let Some(stamp) = file_stamp(&entry.path) else {
-            continue;
-        };
-        let legacy_unknown_mtime = entry.file_mtime.is_none() && entry.file_ctime.is_none();
-        let hash_needed = entry.sha256.is_none()
-            || entry.size != stamp.len
-            || (!legacy_unknown_mtime
-                && (entry.file_mtime != stamp.modified || entry.file_ctime != stamp.changed));
-        let metadata_changed = entry.size != stamp.len
-            || entry.file_mtime != stamp.modified
-            || entry.file_ctime != stamp.changed;
-        if !hash_needed && !metadata_changed {
-            continue;
-        }
+/// One refreshed metadata update plus the full inspection result reused by
+/// the compatibility pass so changed files are only inspected once.
+#[derive(Debug, Clone)]
+pub struct RefreshedModMetadata {
+    pub update: ModMetadataUpdate,
+    pub info: ModInfo,
+}
+
+/// Rehash and inspect mod files whose size or timestamps no longer match the
+/// metadata stored at import/last refresh. Work runs across up to four
+/// bounded worker threads; results keep loadout order. Readable legacy entries
+/// without timestamp metadata are adopted without forcing a rehash when their
+/// size still matches.
+pub fn refresh_changed_mod_metadata_with_info(profile: &mut Profile) -> Vec<RefreshedModMetadata> {
+    struct Pending {
+        index: usize,
+        stamp: FileStamp,
+        hash_needed: bool,
+    }
+    let pending: Vec<Pending> = profile
+        .mods
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            let stamp = file_stamp(&entry.path)?;
+            let legacy_unknown_mtime = entry.file_mtime.is_none() && entry.file_ctime.is_none();
+            let hash_needed = entry.sha256.is_none()
+                || entry.size != stamp.len
+                || (!legacy_unknown_mtime
+                    && (entry.file_mtime != stamp.modified || entry.file_ctime != stamp.changed));
+            let metadata_changed = entry.size != stamp.len
+                || entry.file_mtime != stamp.modified
+                || entry.file_ctime != stamp.changed;
+            (hash_needed || metadata_changed).then_some(Pending {
+                index,
+                stamp,
+                hash_needed,
+            })
+        })
+        .collect();
+    if pending.is_empty() {
+        return Vec::new();
+    }
+    let refreshed: Vec<RefreshedModMetadata> = parallel_map(&pending, |pending| {
+        let entry = &profile.mods[pending.index];
         let previous_hash = entry.sha256.clone();
         let info = inspect_mod(&entry.path);
-        let sha256 = if hash_needed {
+        let sha256 = if pending.hash_needed {
             match hash_file(&entry.path) {
                 Ok(hash) => Some(hash),
                 Err(err) => {
@@ -472,28 +498,41 @@ pub fn refresh_changed_mod_metadata(profile: &mut Profile) -> Vec<ModMetadataUpd
         } else {
             previous_hash.clone()
         };
-        let content_changed = hash_needed && sha256 != previous_hash;
-        entry.size = stamp.len;
-        entry.sha256 = sha256.clone();
-        entry.file_mtime = stamp.modified;
-        entry.file_ctime = stamp.changed;
-        let map_family = info.map_family();
-        entry.maps = info.maps.clone();
-        entry.map_family = map_family;
-        entry.map_scan_version = MAP_SCAN_VERSION;
-        updates.push(ModMetadataUpdate {
+        let content_changed = pending.hash_needed && sha256 != previous_hash;
+        let update = ModMetadataUpdate {
             path: entry.path.clone(),
-            size: entry.size,
+            size: pending.stamp.len,
             sha256,
-            file_mtime: entry.file_mtime,
-            file_ctime: entry.file_ctime,
-            maps: info.maps,
-            map_family,
+            file_mtime: pending.stamp.modified,
+            file_ctime: pending.stamp.changed,
+            maps: info.maps.clone(),
+            map_family: info.map_family(),
             map_scan_version: MAP_SCAN_VERSION,
             content_changed,
-        });
+        };
+        RefreshedModMetadata { update, info }
+    });
+    for (pending, refreshed) in pending.iter().zip(refreshed.iter()) {
+        let entry = &mut profile.mods[pending.index];
+        entry.size = refreshed.update.size;
+        entry.sha256 = refreshed.update.sha256.clone();
+        entry.file_mtime = refreshed.update.file_mtime;
+        entry.file_ctime = refreshed.update.file_ctime;
+        entry.maps = refreshed.update.maps.clone();
+        entry.map_family = refreshed.update.map_family;
+        entry.map_scan_version = refreshed.update.map_scan_version;
     }
-    updates
+    refreshed
+}
+
+/// Rehash mod files whose size or timestamps no longer match the metadata
+/// stored at import/last refresh. Intended for a background worker before
+/// compatibility scanning; returns only entries that changed.
+pub fn refresh_changed_mod_metadata(profile: &mut Profile) -> Vec<ModMetadataUpdate> {
+    refresh_changed_mod_metadata_with_info(profile)
+        .into_iter()
+        .map(|refreshed| refreshed.update)
+        .collect()
 }
 
 /// Synchronize the shared mod metadata library from profile entries, filling
