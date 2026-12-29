@@ -17,9 +17,9 @@ use crate::util::human_size;
 
 const MAX_WAD_LUMPS: usize = 1_000_000;
 const MAX_WAD_SIZE: u64 = 4 * 1024 * 1024 * 1024;
-const MAX_LUMP_SIZE: usize = 64 * 1024 * 1024;
-const MAX_SCRIPT_READ: usize = 8 * 1024 * 1024;
-const MAX_ZIP_ENTRIES: usize = 200_000;
+pub(crate) const MAX_LUMP_SIZE: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_SCRIPT_READ: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_ZIP_ENTRIES: usize = 200_000;
 const MAX_PK7_TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_PK7_MEMORY_KB: usize = 256 * 1024;
 
@@ -300,7 +300,7 @@ pub struct ZipInfo {
 
 /// Open a PK7 (7z) archive with WADlock's bounded read-only settings: single
 /// decoder thread, bounded decoder memory, entry count and declared total size.
-fn pk7_open(path: &Path) -> Result<sevenz_rust2::ArchiveReader<File>> {
+pub(crate) fn pk7_open(path: &Path) -> Result<sevenz_rust2::ArchiveReader<File>> {
     use sevenz_rust2::{ArchiveReader, Password};
 
     let file =
@@ -324,7 +324,7 @@ fn pk7_open(path: &Path) -> Result<sevenz_rust2::ArchiveReader<File>> {
     Ok(reader)
 }
 
-fn archive_has_titlepic(lumps: &[String]) -> bool {
+pub(crate) fn archive_has_titlepic(lumps: &[String]) -> bool {
     lumps.iter().any(|n| {
         n == "titlepic"
             || n.ends_with("/titlepic")
@@ -339,7 +339,7 @@ fn archive_has_titlepic(lumps: &[String]) -> bool {
     })
 }
 
-fn archive_has_m_doom(lumps: &[String]) -> bool {
+pub(crate) fn archive_has_m_doom(lumps: &[String]) -> bool {
     lumps.iter().any(|n| {
         n == "m_doom"
             || n.ends_with("/m_doom")
@@ -354,7 +354,7 @@ fn archive_has_m_doom(lumps: &[String]) -> bool {
     })
 }
 
-fn archive_script_entry(lower: &str) -> bool {
+pub(crate) fn archive_script_entry(lower: &str) -> bool {
     lower.ends_with(".zc")
         || lower.ends_with(".zs")
         || lower.ends_with(".dec")
@@ -1042,7 +1042,7 @@ pub fn family_from_maps(maps: &[String]) -> GameFamily {
     }
 }
 
-fn game_for(lumps: &[String], maps: &[String], path: &Path) -> GameFamily {
+pub(crate) fn game_for(lumps: &[String], maps: &[String], path: &Path) -> GameFamily {
     let from_name = GameFamily::from_filename(
         path.file_name()
             .and_then(|n| n.to_str())

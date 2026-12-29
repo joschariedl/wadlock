@@ -150,7 +150,7 @@ On first run, the setup wizard can install an engine, choose your monitor, insta
 
 `state.json` is written atomically with mode `0600` on Unix. A corrupt file is backed up beside it, and a library from a newer WADlock version is refused instead of overwritten.
 
-On Windows the same layout lives under `%APPDATA%\wadlock` (state) and `%LOCALAPPDATA%\wadlock` (profiles, engines, WADs, artwork, logs and cache). Set `WADLOCK_HOME=/path/to/folder` to keep everything under one portable folder (`config/`, `data/`, `cache/`) on any platform; it overrides the default locations and is what the isolated integration tests use.
+On Windows the same layout lives under `%APPDATA%\wadlock` (state) and `%LOCALAPPDATA%\wadlock` (profiles, engines, WADs, artwork, logs and cache). Set `WADLOCK_HOME=/path/to/folder` to keep everything under one portable folder (`config/`, `data/`, `cache/`) on any platform; it overrides the default locations and is what the isolated integration tests use. Set `WADLOCK_TIMING=1` when starting WADlock to print opt-in timing lines for startup, profile/archive scans, compatibility checks, artwork refreshes and option-scope switches.
 
 ### Freedoom and game IWADs
 

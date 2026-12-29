@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::model::{BannerChoice, ModKind};
 use crate::paths::AppPaths;
-use crate::util::{atomic_write, ensure_dir, parallel_map};
+use crate::util::{atomic_write, ensure_dir, log_timing, parallel_map};
 use crate::wad::{
     decode_picture, list_wad_lump_names, read_lump_limited, read_pk7_entries_matching,
     read_pk7_entry_matching, read_pk7_palette, read_wad_palette, read_zip_entries_matching,
@@ -434,6 +434,21 @@ fn render_candidate_banner(candidate: &CandidateImage) -> RgbaImage {
 /// enabled mods (reverse load order) and IWAD. `preferred_banner` is the id of
 /// a previously chosen extracted banner, if any.
 pub fn auto_art_for_profile(
+    paths: &AppPaths,
+    id: &str,
+    iwad: Option<&ArtSource>,
+    mods: &[ArtSource],
+    preferred_banner: Option<&str>,
+) -> Result<ProfileArtwork> {
+    let timing_start = std::time::Instant::now();
+    let result = auto_art_for_profile_inner(paths, id, iwad, mods, preferred_banner);
+    if result.is_ok() {
+        log_timing(&format!("artwork profile {id}"), timing_start);
+    }
+    result
+}
+
+fn auto_art_for_profile_inner(
     paths: &AppPaths,
     id: &str,
     iwad: Option<&ArtSource>,

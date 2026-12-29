@@ -21,6 +21,21 @@ use crate::widgets::{
     self, Btn, BtnKind, Icon, IconBtn, card_frame, h1, paint_icon, pill, pretty_path,
 };
 
+pub(crate) struct MapLibrarySnapshot {
+    pub entries: Vec<ModEntry>,
+    pub map_names: BTreeMap<PathBuf, String>,
+    pub playlists: Vec<MapPlaylist>,
+    /// Cached profile/playlist usage counts per map path, recomputed only
+    /// when `state_revision` changes instead of scanning state per card/frame.
+    pub usage_by_path: HashMap<PathBuf, (usize, usize)>,
+    /// Measured full-row advances (including the trailing 12 px gap) keyed by
+    /// path and layout width; used to cull off-screen cards after first layout.
+    pub entry_heights: std::sync::Mutex<HashMap<(PathBuf, u32), f32>>,
+    /// Same measured-advance cache for playlist cards, keyed by playlist id
+    /// and layout width.
+    pub playlist_heights: std::sync::Mutex<HashMap<(String, u32), f32>>,
+}
+
 fn family_color(family: GameFamily) -> egui::Color32 {
     match family {
         GameFamily::Doom1 => HIGHLIGHT,
@@ -62,6 +77,42 @@ fn map_slots_text(entry: &ModEntry) -> String {
 }
 
 impl WadlockApp {
+    fn map_library_snapshot(&mut self) -> std::sync::Arc<MapLibrarySnapshot> {
+        if let Some((revision, snapshot)) = &self.map_library_snapshot_cache
+            && *revision == self.state_revision
+        {
+            return std::sync::Arc::clone(snapshot);
+        }
+        let entries = library::map_library_entries(&self.state);
+        let map_names = entries
+            .iter()
+            .map(|entry| (entry.path.clone(), entry.display_name()))
+            .collect();
+        let usage_by_path = entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.path.clone(),
+                    (
+                        library::library_mod_usage(&self.state, &entry.path),
+                        library::map_playlist_usage(&self.state, &entry.path),
+                    ),
+                )
+            })
+            .collect();
+        let snapshot = std::sync::Arc::new(MapLibrarySnapshot {
+            entries,
+            map_names,
+            playlists: self.state.map_playlists.clone(),
+            usage_by_path,
+            entry_heights: std::sync::Mutex::new(HashMap::new()),
+            playlist_heights: std::sync::Mutex::new(HashMap::new()),
+        });
+        self.map_library_snapshot_cache =
+            Some((self.state_revision, std::sync::Arc::clone(&snapshot)));
+        snapshot
+    }
+
     pub(crate) fn maps_view(&mut self, ui: &mut Ui) {
         let (unscanned, changed_on_disk) = self.library_scan_status();
         let pending_scan = unscanned + changed_on_disk;
@@ -75,8 +126,9 @@ impl WadlockApp {
             self.start_library_refresh(None);
         }
         page_scroll(ui, "maps-scroll", |ui| {
-            let entries = library::map_library_entries(&self.state);
-            let playlist_count = self.state.map_playlists.len();
+            let snapshot = self.map_library_snapshot();
+            let entries = snapshot.entries.as_slice();
+            let playlist_count = snapshot.playlists.len();
             let total_slots: usize = entries.iter().map(|entry| entry.maps.len()).sum();
 
             let stats = {
@@ -243,11 +295,13 @@ impl WadlockApp {
             }
             ui.add_space(14.0);
 
-            let map_names: BTreeMap<PathBuf, String> = entries
-                .iter()
-                .map(|entry| (entry.path.clone(), entry.display_name()))
-                .collect();
-            self.map_playlists_card(ui, &entries, &map_names);
+            self.map_playlists_card(
+                ui,
+                entries,
+                &snapshot.map_names,
+                &snapshot.playlists,
+                &snapshot.playlist_heights,
+            );
             ui.add_space(14.0);
 
             if entries.is_empty() {
@@ -350,8 +404,8 @@ impl WadlockApp {
             }
 
             let query = self.ui.maps_search.trim().to_lowercase();
-            let visible: Vec<ModEntry> = entries
-                .into_iter()
+            let visible: Vec<&ModEntry> = entries
+                .iter()
                 .filter(|entry| map_matches_search(entry, &query))
                 .collect();
             if !query.is_empty() {
@@ -389,8 +443,34 @@ impl WadlockApp {
                 return;
             }
             let mut refresh_path: Option<PathBuf> = None;
+            let mut heights = snapshot
+                .entry_heights
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            let clip = ui.clip_rect();
+            let width_bucket = ui.available_width().max(1.0).round() as u32;
             for entry in &visible {
-                let action = self.map_entry_card(ui, entry);
+                let editing = self
+                    .ui
+                    .mod_edit
+                    .as_ref()
+                    .is_some_and(|draft| draft.path == entry.path);
+                let key = (entry.path.clone(), width_bucket);
+                let row_top = ui.cursor().min.y;
+                if !editing
+                    && let Some(&advance) = heights.get(&key)
+                    && (row_top > clip.max.y + 80.0 || row_top + advance < clip.min.y - 80.0)
+                {
+                    ui.add_space(advance);
+                    continue;
+                }
+                let before = ui.cursor().min.y;
+                let usage = snapshot
+                    .usage_by_path
+                    .get(&entry.path)
+                    .copied()
+                    .unwrap_or((0, 0));
+                let action = self.map_entry_card(ui, entry, usage);
                 match action {
                     MapEntryAction::None => {}
                     MapEntryAction::Open => {
@@ -425,6 +505,7 @@ impl WadlockApp {
                     self.mods_row_edit(ui, entry);
                 }
                 ui.add_space(12.0);
+                heights.insert(key, ui.cursor().min.y - before);
             }
             if let Some(path) = refresh_path {
                 self.start_library_refresh(Some(path));
@@ -432,9 +513,13 @@ impl WadlockApp {
         });
     }
 
-    fn map_entry_card(&mut self, ui: &mut Ui, entry: &ModEntry) -> MapEntryAction {
-        let usage = library::library_mod_usage(&self.state, &entry.path);
-        let playlist_uses = library::map_playlist_usage(&self.state, &entry.path);
+    fn map_entry_card(
+        &mut self,
+        ui: &mut Ui,
+        entry: &ModEntry,
+        usage_counts: (usize, usize),
+    ) -> MapEntryAction {
+        let (usage, playlist_uses) = usage_counts;
         let check = self.file_check(&entry.path);
         let missing = !check.present();
         let changed = !missing && check.needs_refresh(entry);
@@ -618,8 +703,9 @@ impl WadlockApp {
         ui: &mut Ui,
         entries: &[ModEntry],
         map_names: &BTreeMap<PathBuf, String>,
+        playlists: &[MapPlaylist],
+        playlist_heights: &std::sync::Mutex<HashMap<(String, u32), f32>>,
     ) {
-        let playlists = self.state.map_playlists.clone();
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -705,9 +791,31 @@ impl WadlockApp {
                     .unwrap_or_default();
             }
 
-            for playlist in &playlists {
+            let clip = ui.clip_rect();
+            let width_bucket = ui.available_width().max(1.0).round() as u32;
+            let mut heights = playlist_heights
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            for playlist in playlists {
+                let editing = self
+                    .ui
+                    .map_playlist_edit
+                    .as_ref()
+                    .is_some_and(|draft| draft.id.as_deref() == Some(playlist.id.as_str()));
+                let key = (playlist.id.clone(), width_bucket);
+                let row_top = ui.cursor().min.y;
+                if !editing
+                    && let Some(&advance) = heights.get(&key)
+                    && (row_top > clip.max.y + 80.0
+                        || row_top + advance < clip.min.y - 80.0)
+                {
+                    ui.add_space(advance);
+                    continue;
+                }
+                let before = ui.cursor().min.y;
                 self.map_playlist_card(ui, playlist, entries, map_names);
                 ui.add_space(8.0);
+                heights.insert(key, ui.cursor().min.y - before);
             }
         });
     }

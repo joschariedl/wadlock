@@ -237,20 +237,28 @@ impl ImageCache {
     pub fn new() -> Self {
         let (done_tx, done_rx) = mpsc::channel::<DecodedImage>();
         let queue = Arc::new(ImageQueue::new());
+        let source_cache = Arc::new(SourceCache::new());
         let workers = thread::available_parallelism()
             .map(|count| count.get().clamp(1, MAX_IMAGE_WORKERS))
             .unwrap_or(2);
         let mut spawned_any = false;
         for index in 0..workers {
             let worker_queue = Arc::clone(&queue);
+            let worker_source_cache = Arc::clone(&source_cache);
             let worker_done = done_tx.clone();
             let spawned = thread::Builder::new()
                 .name(format!("wadlock-image-{index}"))
                 .spawn(move || {
                     loop {
                         let job = worker_queue.pop();
-                        let image =
-                            decode(&job.path, job.max_width).map(|rgba| (job.transform)(rgba));
+                        let image = decode_with_source_cache(
+                            &job.path,
+                            job.modified,
+                            job.len,
+                            job.max_width,
+                            &worker_source_cache,
+                        )
+                        .map(|rgba| (job.transform)(rgba));
                         let _ = worker_done.send(DecodedImage {
                             key: job.key,
                             name_prefix: job.name_prefix,
@@ -921,7 +929,88 @@ fn path_matches_profile(path: &Path, prefix: &str, choice_dir: &str) -> bool {
             .any(|part| part.as_os_str().to_str() == Some(choice_dir))
 }
 
-fn decode(path: &Path, max_width: u32) -> Option<RgbaImage> {
+const MAX_SOURCE_CACHE_BYTES: u64 = 72 * 1024 * 1024;
+const MAX_SOURCE_CACHE_SLOTS: usize = 24;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SourceKey {
+    path: PathBuf,
+    modified_ns: Option<u128>,
+    len: u64,
+}
+
+struct SourceCacheState {
+    entries: HashMap<SourceKey, (Arc<RgbaImage>, u64)>,
+    tick: u64,
+    total_bytes: u64,
+}
+
+/// Shared decoded-source bitmap cache used by the image workers. Different
+/// size/transform variants of the same banner (card banner, album backdrop,
+/// background blur, hero, thumbnail) no longer decode the PNG independently.
+struct SourceCache {
+    state: Mutex<SourceCacheState>,
+}
+
+impl SourceCache {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(SourceCacheState {
+                entries: HashMap::new(),
+                tick: 0,
+                total_bytes: 0,
+            }),
+        }
+    }
+
+    fn get(&self, key: &SourceKey) -> Option<Arc<RgbaImage>> {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        let tick = state.tick + 1;
+        state.tick = tick;
+        if let Some((image, last_used)) = state.entries.get_mut(key) {
+            *last_used = tick;
+            return Some(Arc::clone(image));
+        }
+        None
+    }
+
+    fn insert(&self, key: SourceKey, image: Arc<RgbaImage>) {
+        let bytes = u64::from(image.width())
+            .saturating_mul(u64::from(image.height()))
+            .saturating_mul(4);
+        if bytes > MAX_SOURCE_CACHE_BYTES {
+            return;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        if state.entries.contains_key(&key) {
+            return;
+        }
+        let tick = state.tick + 1;
+        state.tick = tick;
+        state.entries.insert(key, (image, tick));
+        state.total_bytes = state.total_bytes.saturating_add(bytes);
+        while state.entries.len() > MAX_SOURCE_CACHE_SLOTS
+            || state.total_bytes > MAX_SOURCE_CACHE_BYTES
+        {
+            let Some(oldest) = state
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, last_used))| *last_used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            if let Some((image, _)) = state.entries.remove(&oldest) {
+                let bytes = u64::from(image.width())
+                    .saturating_mul(u64::from(image.height()))
+                    .saturating_mul(4);
+                state.total_bytes = state.total_bytes.saturating_sub(bytes);
+            }
+        }
+    }
+}
+
+fn decode_source(path: &Path) -> Option<Arc<RgbaImage>> {
     let reader = image::ImageReader::open(path)
         .ok()?
         .with_guessed_format()
@@ -934,16 +1023,52 @@ fn decode(path: &Path, max_width: u32) -> Option<RgbaImage> {
     {
         return None;
     }
-    let (w, h) = (image.width(), image.height());
-    let resized = if w > max_width || h > max_width * 2 {
+    Some(Arc::new(image.to_rgba8()))
+}
+
+fn resize_source(source: &RgbaImage, max_width: u32) -> RgbaImage {
+    let (w, h) = source.dimensions();
+    if w > max_width || h > max_width * 2 {
         let scale = (max_width as f32 / w as f32).min((max_width * 2) as f32 / h as f32);
         let nw = ((w as f32 * scale).round() as u32).max(1);
         let nh = ((h as f32 * scale).round() as u32).max(1);
-        image.resize_exact(nw, nh, FilterType::Lanczos3)
+        image::imageops::resize(source, nw, nh, FilterType::Lanczos3)
     } else {
-        image
+        source.clone()
+    }
+}
+
+fn source_key(path: &Path, modified: Option<SystemTime>, len: u64) -> SourceKey {
+    SourceKey {
+        path: path.to_path_buf(),
+        modified_ns: modified
+            .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_nanos()),
+        len,
+    }
+}
+
+fn decode_with_source_cache(
+    path: &Path,
+    modified: Option<SystemTime>,
+    len: u64,
+    max_width: u32,
+    cache: &SourceCache,
+) -> Option<RgbaImage> {
+    let key = source_key(path, modified, len);
+    let source = if let Some(cached) = cache.get(&key) {
+        cached
+    } else {
+        let decoded = decode_source(path)?;
+        cache.insert(key, Arc::clone(&decoded));
+        decoded
     };
-    Some(resized.to_rgba8())
+    Some(resize_source(&source, max_width))
+}
+
+fn decode(path: &Path, max_width: u32) -> Option<RgbaImage> {
+    let source = decode_source(path)?;
+    Some(resize_source(&source, max_width))
 }
 
 fn color_image(image: RgbaImage) -> ColorImage {
@@ -1295,5 +1420,25 @@ mod tests {
             prefix,
             choice_dir
         ));
+    }
+
+    #[test]
+    fn source_cache_reuses_decoded_bitmap_across_widths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.png");
+        let source = RgbaImage::from_pixel(64, 40, image::Rgba([200, 80, 20, 255]));
+        source.save(&path).unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        let modified = meta.modified().ok();
+        let len = meta.len();
+        let cache = SourceCache::new();
+        let large = decode_with_source_cache(&path, modified, len, 64, &cache).unwrap();
+        assert_eq!(large.dimensions(), (64, 40));
+        // Once the source is decoded, another variant can reuse it even if the
+        // file disappears (proving the bitmap cache, not the disk, was read).
+        std::fs::remove_file(&path).unwrap();
+        let thumb = decode_with_source_cache(&path, modified, len, 16, &cache).unwrap();
+        assert!(thumb.width() <= 16);
+        assert!(decode_with_source_cache(&path, modified, len, 16, &cache).is_some());
     }
 }

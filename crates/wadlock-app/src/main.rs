@@ -40,6 +40,7 @@ use crate::app::WadlockApp;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() -> ExitCode {
+    let startup_started = std::time::Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     let mut launch_id: Option<String> = None;
@@ -152,6 +153,7 @@ fn main() -> ExitCode {
         }
     };
 
+    let load_started = std::time::Instant::now();
     let mut loaded = match state::load_state(&paths) {
         Ok(loaded) => loaded,
         Err(err) => {
@@ -164,6 +166,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    util::log_timing("startup load state", load_started);
     if library::reconcile_unfinished_play_sessions(
         &mut loaded.state,
         util::now_unix(),
@@ -172,6 +175,7 @@ fn main() -> ExitCode {
     {
         eprintln!("WADlock: could not save recovered playtime: {err:#}");
     }
+    util::log_timing("startup before window", startup_started);
 
     match run_gui(paths, loaded, profile_id, screenshot_scene) {
         Ok(()) => ExitCode::SUCCESS,

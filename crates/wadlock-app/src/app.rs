@@ -448,6 +448,9 @@ pub struct OptionsUiState {
     pub keymap_custom_error: Option<String>,
     /// Live notice when a binding replaced an already-assigned key.
     pub keymap_warning: Option<KeymapBindNotice>,
+    /// Measured option-row advances (cvar + width bucket) used to cull
+    /// off-screen rows in long options lists after their first layout.
+    pub(crate) option_row_heights: std::collections::HashMap<(String, u32), f32>,
 }
 
 impl Default for OptionsUiState {
@@ -468,6 +471,7 @@ impl Default for OptionsUiState {
             keymap_custom_command: String::new(),
             keymap_custom_error: None,
             keymap_warning: None,
+            option_row_heights: std::collections::HashMap::new(),
         }
     }
 }
@@ -906,6 +910,8 @@ pub struct WadlockApp {
     /// background report/INI cache changes; lets views reuse per-frame copies.
     pub(crate) state_revision: u64,
     detail_snapshot: Option<(String, u64, Arc<Profile>)>,
+    pub(crate) mods_snapshot_cache: Option<(u64, Arc<crate::views::ModsViewSnapshot>)>,
+    pub(crate) map_library_snapshot_cache: Option<(u64, Arc<crate::views::MapLibrarySnapshot>)>,
     pub(crate) options_scope_cache:
         Option<(Option<String>, u64, crate::views::options::OptionsScope)>,
     pub view: View,
@@ -971,25 +977,14 @@ fn authoritative_report_key(state: &AppState, profile: &Profile) -> u64 {
 fn refresh_and_inspect_profile(
     profile: &mut Profile,
     previous: Option<&CompatibilityReport>,
-) -> (Vec<library::ModMetadataUpdate>, Vec<compat::CheckedMod>) {
-    let refreshed = library::refresh_changed_mod_metadata_with_info(profile);
-    let updates: Vec<library::ModMetadataUpdate> = refreshed
-        .iter()
-        .map(|refreshed| refreshed.update.clone())
-        .collect();
-    let preinspected: HashMap<PathBuf, wadlock_core::wad::ModInfo> = refreshed
-        .into_iter()
-        .map(|refreshed| (refreshed.update.path.clone(), refreshed.info))
-        .collect();
-    let changed_paths: HashSet<PathBuf> =
-        updates.iter().map(|update| update.path.clone()).collect();
-    let checked = compat::inspect_profile_reusing_with_info(
+    game: wadlock_core::model::GameFamily,
+) -> compat::ProfileScanResult {
+    let context = mod_options::ModMenuContext::for_game(game);
+    compat::scan_profile_with_mod_options(
         profile,
         previous.map(|report| report.checked.as_slice()),
-        &changed_paths,
-        &preinspected,
-    );
-    (updates, checked)
+        &context,
+    )
 }
 
 /// Shared modal action row: primary action on the right, Cancel on the left.
@@ -1034,6 +1029,7 @@ impl WadlockApp {
         initial_profile: Option<String>,
         screenshot_scene: Option<&'static ScreenshotScene>,
     ) -> Self {
+        let startup_started = Instant::now();
         theme::install(&cc.egui_ctx);
         let state = loaded.state;
         let mut app = Self {
@@ -1041,6 +1037,8 @@ impl WadlockApp {
             state,
             state_revision: 0,
             detail_snapshot: None,
+            mods_snapshot_cache: None,
+            map_library_snapshot_cache: None,
             options_scope_cache: None,
             view: View::Library,
             images: ImageCache::new(),
@@ -1107,6 +1105,7 @@ impl WadlockApp {
         app.sync_file_watches();
         app.cleanup_flatpak_overrides();
         app.prewarm_sidebar_text_cache();
+        wadlock_core::util::log_timing("startup app init", startup_started);
         app
     }
 
@@ -2392,6 +2391,7 @@ impl WadlockApp {
     /// current; otherwise starts inspecting mods on a worker thread and returns
     /// `Pending` immediately so opening a profile stays instant and responsive.
     pub(crate) fn report_for(&mut self, profile: &Profile) -> ReportState {
+        let report_timing = Instant::now();
         let key = self.report_key(profile);
         if let Some(cache) = &self.report_cache
             && cache.profile_id == profile.id
@@ -2422,6 +2422,10 @@ impl WadlockApp {
                 lump_overlaps: Arc::new(cached.lump_overlaps),
                 lump_overlap_count: cached.lump_overlap_count,
             });
+            wadlock_core::util::log_timing(
+                &format!("report cache hit {}", profile.id),
+                report_timing,
+            );
             return ReportState::Ready(report);
         }
 
@@ -2438,6 +2442,7 @@ impl WadlockApp {
             .cloned();
         let ctx = self.ctx.clone();
         let previous_for_worker = previous_report.clone();
+        let profile_id_for_log = profile.id.clone();
         let (sender, receiver) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("wadlock-compat".into())
@@ -2446,39 +2451,35 @@ impl WadlockApp {
                     .as_ref()
                     .map(|iwad| iwad.game)
                     .unwrap_or(GameFamily::Unknown);
-                // Mod option discovery and IWAD inspection only read files;
-                // overlap them with the compatibility/mod inspection pass so
-                // a large archive is not waited on twice in sequence.
-                let (mod_updates, checked, iwad_info, mod_options, mod_keybinds) =
-                    std::thread::scope(|scope| {
-                        let mods_for_options = profile_owned.mods.clone();
-                        let options_handle = scope.spawn(move || {
-                            mod_options::discover_mod_configuration_for_game(
-                                &mods_for_options,
-                                mod_game,
-                            )
-                        });
-                        let iwad_handle =
-                            scope.spawn(|| iwad.as_ref().map(|w| inspect_mod(&w.path)));
-                        let (mod_updates, checked) = refresh_and_inspect_profile(
-                            &mut profile_owned,
-                            previous_for_worker.as_deref(),
-                        );
-                        let iwad_info = match iwad_handle.join() {
-                            Ok(info) => info,
-                            Err(payload) => std::panic::resume_unwind(payload),
-                        };
-                        let (mod_options, mod_keybinds) = match options_handle.join() {
-                            Ok(pair) => pair,
-                            Err(payload) => std::panic::resume_unwind(payload),
-                        };
-                        (mod_updates, checked, iwad_info, mod_options, mod_keybinds)
-                    });
+                // Mod inspection and option discovery share one archive pass;
+                // the IWAD inspection runs alongside it on its own thread.
+                let (scan, iwad_info) = std::thread::scope(|scope| {
+                    let iwad_handle = scope.spawn(|| iwad.as_ref().map(|w| inspect_mod(&w.path)));
+                    let scan = refresh_and_inspect_profile(
+                        &mut profile_owned,
+                        previous_for_worker.as_deref(),
+                        mod_game,
+                    );
+                    let iwad_info = match iwad_handle.join() {
+                        Ok(info) => info,
+                        Err(payload) => std::panic::resume_unwind(payload),
+                    };
+                    (scan, iwad_info)
+                });
+                let mod_updates = scan.metadata_updates;
+                let checked = scan.checked;
+                let mod_options = scan.mod_options;
+                let mod_keybinds = scan.mod_keybinds;
+                let compat_started = Instant::now();
                 let report = compat::check_profile(
                     &profile_owned,
                     iwad.as_ref(),
                     iwad_info.as_ref(),
                     &checked,
+                );
+                wadlock_core::util::log_timing(
+                    &format!("compat check profile {}", profile_owned.id),
+                    compat_started,
                 );
                 let (lump_overlaps, lump_overlap_count) =
                     compat::loadout_lump_overlaps(&report.checked, compat::MAX_LUMP_OVERLAPS);
@@ -2490,6 +2491,10 @@ impl WadlockApp {
                     lump_overlaps,
                     lump_overlap_count,
                 ));
+                wadlock_core::util::log_timing(
+                    &format!("profile scan {}", profile_id_for_log),
+                    report_timing,
+                );
                 ctx.request_repaint();
             });
         match spawned {
@@ -2506,18 +2511,28 @@ impl WadlockApp {
                 // Thread creation failed (extremely rare): fall back to an
                 // inline scan rather than leaving the profile stuck checking.
                 let mut profile_owned = profile.clone();
-                let (mod_updates, checked) =
-                    refresh_and_inspect_profile(&mut profile_owned, previous_report.as_deref());
                 let iwad = profile
                     .iwad_id
                     .as_deref()
                     .and_then(|id| self.state.iwad(id));
                 let iwad_info = iwad.map(|w| inspect_mod(&w.path));
+                let mod_game = iwad.map(|iwad| iwad.game).unwrap_or(GameFamily::Unknown);
+                let scan = refresh_and_inspect_profile(
+                    &mut profile_owned,
+                    previous_report.as_deref(),
+                    mod_game,
+                );
+                let mod_updates = scan.metadata_updates;
+                let checked = scan.checked;
+                let mod_options = scan.mod_options;
+                let mod_keybinds = scan.mod_keybinds;
+                let compat_started = Instant::now();
                 let report =
                     compat::check_profile(&profile_owned, iwad, iwad_info.as_ref(), &checked);
-                let mod_game = iwad.map(|iwad| iwad.game).unwrap_or(GameFamily::Unknown);
-                let (mod_options, mod_keybinds) =
-                    mod_options::discover_mod_configuration_for_game(&profile_owned.mods, mod_game);
+                wadlock_core::util::log_timing(
+                    &format!("compat check profile {}", profile_owned.id),
+                    compat_started,
+                );
                 let (lump_overlaps, lump_overlap_count) =
                     compat::loadout_lump_overlaps(&report.checked, compat::MAX_LUMP_OVERLAPS);
                 let cached = compat::CachedReport {
@@ -2848,12 +2863,17 @@ impl WadlockApp {
         let spawned = std::thread::Builder::new()
             .name("wadlock-artwork".into())
             .spawn(move || {
+                let artwork_started = Instant::now();
                 let result = library::prepare_profile_art(
                     &worker_profile,
                     worker_iwad.as_ref(),
                     &worker_paths,
                 )
                 .map_err(|err| format!("{err:#}"));
+                wadlock_core::util::log_timing(
+                    &format!("artwork refresh {}", worker_profile.id),
+                    artwork_started,
+                );
                 let _ = sender.send(result);
                 ctx.request_repaint();
             });

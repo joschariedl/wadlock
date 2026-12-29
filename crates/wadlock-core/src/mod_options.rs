@@ -8,9 +8,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sevenz_rust2::{ArchiveReader, EntryDecision, Password};
 use zip::ZipArchive;
@@ -19,7 +20,11 @@ use crate::catalog::OptionKind;
 use crate::keymap::{self, ModKeybindAction, ModKeybindSource};
 use crate::model::{GameFamily, ModEntry, ModKind};
 use crate::settings::validate_cvar_name;
-use crate::wad::read_lump_limited;
+use crate::wad::{
+    MAX_LUMP_SIZE, MAX_SCRIPT_READ, MAX_ZIP_ENTRIES, ModInfo, WadKind, archive_has_m_doom,
+    archive_has_titlepic, archive_script_entry, game_for, parse_gameinfo, pk7_open,
+    read_lump_limited, scan_actor_names,
+};
 
 const MAX_CVARINFO_BYTES: usize = 512 * 1024;
 const MAX_MENUDEF_BYTES: usize = 2 * 1024 * 1024;
@@ -30,7 +35,6 @@ const MAX_KEYCONF_FILES: usize = 16;
 const MAX_ZSCRIPT_BYTES: usize = 512 * 1024;
 const MAX_ZSCRIPT_FILES: usize = 64;
 const MAX_ZSCRIPT_TOTAL_BYTES: usize = 4 * 1024 * 1024;
-const MAX_ZIP_ENTRIES: usize = 200_000;
 const MAX_PK7_TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_PK7_MEMORY_KB: usize = 256 * 1024;
 
@@ -119,81 +123,28 @@ pub fn discover_mod_configuration_in(
     mods: &[ModEntry],
     context: &ModMenuContext,
 ) -> (Vec<ModOptionSource>, Vec<ModKeybindSource>) {
-    struct ScannedMod {
-        mod_name: String,
-        mod_path: PathBuf,
-        options: Vec<ModOptionDef>,
-        actions: Vec<ModActionDef>,
-        keybinds: Vec<ModKeybindAction>,
-    }
+    let timing_start = std::time::Instant::now();
+    let result = discover_mod_configuration_inner(mods, context);
+    crate::util::log_timing(
+        &format!("mod options ({} entries)", mods.len()),
+        timing_start,
+    );
+    result
+}
+
+fn discover_mod_configuration_inner(
+    mods: &[ModEntry],
+    context: &ModMenuContext,
+) -> (Vec<ModOptionSource>, Vec<ModKeybindSource>) {
     let enabled: Vec<&ModEntry> = mods.iter().filter(|entry| entry.enabled).collect();
-    let scanned = crate::util::parallel_map(&enabled, |entry| -> Option<ScannedMod> {
-        let texts = match entry.kind {
-            ModKind::Wad => read_wad_texts(&entry.path),
-            ModKind::Archive => read_zip_texts(&entry.path),
-            ModKind::Pk7 => read_pk7_texts(&entry.path),
-            _ => None,
-        }?;
-        let mod_name = entry.display_name();
-        let (options, actions, mut keybinds) = parse_mod_texts_full(
-            &mod_name,
-            &texts.cvarinfo,
-            &texts.menudef,
-            &texts.languages,
-            &texts.zscript,
-            context,
-        );
-        for action in parse_keyconf_actions(&mod_name, &texts.keyconf, &texts.languages) {
-            push_keybind_action(
-                &mut keybinds,
-                action.label,
-                action.command,
-                action.group,
-                action.default_key,
-                action.automap,
-            );
-        }
-        if options.is_empty() && actions.is_empty() && keybinds.is_empty() {
+    let scanned = crate::util::parallel_map(&enabled, |entry| {
+        let config = scan_mod_configuration(entry, context, false, true);
+        if config.options.is_empty() && config.actions.is_empty() && config.keybinds.is_empty() {
             return None;
         }
-        Some(ScannedMod {
-            mod_name,
-            mod_path: entry.path.clone(),
-            options,
-            actions,
-            keybinds,
-        })
+        Some(config)
     });
-
-    let mut out = Vec::new();
-    let mut out_keybinds = Vec::new();
-    let mut claimed_cvars: HashSet<String> = HashSet::new();
-    for scanned in scanned.into_iter().flatten() {
-        let mut options = scanned.options;
-        // If two enabled mods declare the same cvar, keep the first mod's
-        // presentation so the profile override is only shown once. Flag rows
-        // within the current mod share their underlying cvar and are all kept.
-        options.retain(|option| !claimed_cvars.contains(&option.cvar.to_ascii_lowercase()));
-        if !options.is_empty() || !scanned.actions.is_empty() {
-            for option in &options {
-                claimed_cvars.insert(option.cvar.to_ascii_lowercase());
-            }
-            out.push(ModOptionSource {
-                mod_name: scanned.mod_name.clone(),
-                mod_path: scanned.mod_path.clone(),
-                options,
-                actions: scanned.actions,
-            });
-        }
-        if !scanned.keybinds.is_empty() {
-            out_keybinds.push(ModKeybindSource {
-                mod_name: scanned.mod_name,
-                mod_path: scanned.mod_path,
-                actions: scanned.keybinds,
-            });
-        }
-    }
-    (out, out_keybinds)
+    aggregate_mod_configurations(scanned)
 }
 
 struct ModTexts {
@@ -210,6 +161,8 @@ enum TextEntryKind {
     Menudef,
     Language,
     Keyconf,
+    /// Pseudo-kind used by the combined PK7 scanner for ZScript text entries.
+    Zscript,
 }
 
 impl TextEntryKind {
@@ -219,6 +172,7 @@ impl TextEntryKind {
             Self::Menudef => MAX_MENUDEF_BYTES,
             Self::Language => MAX_LANGUAGE_BYTES,
             Self::Keyconf => MAX_KEYCONF_BYTES,
+            Self::Zscript => MAX_ZSCRIPT_BYTES,
         }
     }
 }
@@ -461,6 +415,7 @@ fn read_pk7_texts(path: &Path) -> Option<ModTexts> {
             TextEntryKind::Menudef => texts.menudef.push(text),
             TextEntryKind::Language => texts.languages.push(text),
             TextEntryKind::Keyconf => texts.keyconf.push(text),
+            TextEntryKind::Zscript => {}
         }
         Ok(EntryDecision::Continue)
     });
@@ -476,6 +431,755 @@ fn read_pk7_texts(path: &Path) -> Option<ModTexts> {
         None
     } else {
         Some(texts)
+    }
+}
+
+// ── Combined archive inspection + option text extraction ──────────────────
+
+pub(crate) struct ScannedModConfig {
+    pub mod_name: String,
+    pub mod_path: PathBuf,
+    pub info: Option<ModInfo>,
+    pub options: Vec<ModOptionDef>,
+    pub actions: Vec<ModActionDef>,
+    pub keybinds: Vec<ModKeybindAction>,
+}
+
+/// Inspect a mod file and parse its mod-menu configuration in one pass where
+/// possible. `need_info` skips actor/GAMEINFO inspection when a previous
+/// compatibility report already has it; `need_texts` skips menu text reads for
+/// disabled mods. On malformed archives this falls back to the separate
+/// bounded readers so error messages stay compatible.
+pub(crate) fn scan_mod_configuration(
+    entry: &ModEntry,
+    context: &ModMenuContext,
+    need_info: bool,
+    need_texts: bool,
+) -> ScannedModConfig {
+    let mod_name = entry.display_name();
+    let (info, texts) = if !need_info && !need_texts {
+        (None, None)
+    } else {
+        match entry.kind {
+            ModKind::Wad => scan_wad_combined(&entry.path, need_info, need_texts),
+            ModKind::Archive => scan_zip_combined(&entry.path, need_info, need_texts),
+            ModKind::Pk7 => scan_pk7_combined(&entry.path, need_info, need_texts),
+            _ => (
+                need_info.then(|| crate::wad::inspect_mod(&entry.path)),
+                None,
+            ),
+        }
+    };
+    let (options, actions, keybinds) = if let Some(texts) = &texts {
+        let (options, actions, mut keybinds) = parse_mod_texts_full(
+            &mod_name,
+            &texts.cvarinfo,
+            &texts.menudef,
+            &texts.languages,
+            &texts.zscript,
+            context,
+        );
+        for action in parse_keyconf_actions(&mod_name, &texts.keyconf, &texts.languages) {
+            push_keybind_action(
+                &mut keybinds,
+                action.label,
+                action.command,
+                action.group,
+                action.default_key,
+                action.automap,
+            );
+        }
+        (options, actions, keybinds)
+    } else {
+        (Vec::new(), Vec::new(), Vec::new())
+    };
+    ScannedModConfig {
+        mod_name,
+        mod_path: entry.path.clone(),
+        info,
+        options,
+        actions,
+        keybinds,
+    }
+}
+
+/// Merge per-mod scan results in loadout order, dropping duplicate cvar
+/// presentations so the first mod wins (matching the previous discovery
+/// behavior).
+pub(crate) fn aggregate_mod_configurations(
+    scanned: Vec<Option<ScannedModConfig>>,
+) -> (Vec<ModOptionSource>, Vec<ModKeybindSource>) {
+    let mut out = Vec::new();
+    let mut out_keybinds = Vec::new();
+    let mut claimed_cvars: HashSet<String> = HashSet::new();
+    for scanned in scanned.into_iter().flatten() {
+        let mut options = scanned.options;
+        options.retain(|option| !claimed_cvars.contains(&option.cvar.to_ascii_lowercase()));
+        if !options.is_empty() || !scanned.actions.is_empty() {
+            for option in &options {
+                claimed_cvars.insert(option.cvar.to_ascii_lowercase());
+            }
+            out.push(ModOptionSource {
+                mod_name: scanned.mod_name.clone(),
+                mod_path: scanned.mod_path.clone(),
+                options,
+                actions: scanned.actions,
+            });
+        }
+        if !scanned.keybinds.is_empty() {
+            out_keybinds.push(ModKeybindSource {
+                mod_name: scanned.mod_name,
+                mod_path: scanned.mod_path,
+                actions: scanned.keybinds,
+            });
+        }
+    }
+    (out, out_keybinds)
+}
+
+struct WadDirectoryEntry {
+    name: String,
+    offset: u32,
+    size: u32,
+}
+
+fn read_wad_directory(file: &mut File, file_len: u64) -> Result<(WadKind, Vec<WadDirectoryEntry>)> {
+    let mut header = [0u8; 12];
+    file.read_exact(&mut header)?;
+    let header_kind = match &header[0..4] {
+        b"IWAD" => WadKind::Iwad,
+        b"PWAD" => WadKind::Pwad,
+        _ => anyhow::bail!("missing IWAD/PWAD signature"),
+    };
+    let num_lumps = i32::from_le_bytes(header[4..8].try_into().unwrap());
+    let dir_offset = i32::from_le_bytes(header[8..12].try_into().unwrap());
+    if num_lumps < 0 || num_lumps as usize > 1_000_000 {
+        anyhow::bail!("invalid lump count ({num_lumps})");
+    }
+    if dir_offset < 12 || dir_offset as u64 > file_len {
+        anyhow::bail!("invalid directory offset");
+    }
+    let num_lumps = num_lumps as usize;
+    if dir_offset as u64 + (num_lumps as u64) * 16 > file_len {
+        anyhow::bail!("WAD directory runs past end of file");
+    }
+    file.seek(SeekFrom::Start(dir_offset as u64))?;
+    let mut entries = Vec::with_capacity(num_lumps);
+    for _ in 0..num_lumps {
+        let mut raw = [0u8; 16];
+        file.read_exact(&mut raw)?;
+        let name = String::from_utf8_lossy(&raw[8..16])
+            .trim_end_matches('\0')
+            .to_ascii_uppercase();
+        let offset = i32::from_le_bytes(raw[0..4].try_into().unwrap());
+        let size = i32::from_le_bytes(raw[4..8].try_into().unwrap());
+        if offset < 0 || size < 0 {
+            continue;
+        }
+        entries.push(WadDirectoryEntry {
+            name,
+            offset: offset as u32,
+            size: size as u32,
+        });
+    }
+    Ok((header_kind, entries))
+}
+
+fn read_wad_lump_from_dir(
+    file: &mut File,
+    file_len: u64,
+    entries: &[WadDirectoryEntry],
+    wanted: &str,
+    limit: usize,
+) -> Option<Vec<u8>> {
+    let entry = entries.iter().find(|entry| entry.name == wanted)?;
+    let size = entry.size as usize;
+    if size > limit || entry.offset as u64 + size as u64 > file_len {
+        return None;
+    }
+    let mut data = vec![0u8; size];
+    file.seek(SeekFrom::Start(entry.offset as u64)).ok()?;
+    file.read_exact(&mut data).ok()?;
+    Some(data)
+}
+
+fn scan_wad_combined(
+    path: &Path,
+    need_info: bool,
+    need_texts: bool,
+) -> (Option<ModInfo>, Option<ModTexts>) {
+    let run = || -> Result<(Option<ModInfo>, Option<ModTexts>)> {
+        let mut file = File::open(path)?;
+        let file_len = file.metadata()?.len();
+        if !(12..=4 * 1024 * 1024 * 1024).contains(&file_len) {
+            anyhow::bail!("invalid WAD size");
+        }
+        let (header, entries) = read_wad_directory(&mut file, file_len)?;
+        let info = if need_info {
+            let lumps: Vec<String> = entries
+                .iter()
+                .filter(|entry| !entry.name.is_empty())
+                .map(|entry| entry.name.clone())
+                .collect();
+            let maps = crate::wad::find_maps(&lumps);
+            let has_titlepic = lumps.iter().any(|l| l == "TITLEPIC" || l == "TITLE");
+            let has_m_doom = lumps.iter().any(|l| l == "M_DOOM");
+            let game = game_for(&lumps, &maps, path);
+            let gameinfo_text =
+                read_wad_lump_from_dir(&mut file, file_len, &entries, "GAMEINFO", MAX_LUMP_SIZE)
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_default();
+            let (gameinfo_iwad, gameinfo_name) = parse_gameinfo(&gameinfo_text);
+            let mut script = String::new();
+            for lump in ["DECORATE", "ZSCRIPT"] {
+                if let Some(bytes) =
+                    read_wad_lump_from_dir(&mut file, file_len, &entries, lump, MAX_SCRIPT_READ)
+                {
+                    script.push_str(&String::from_utf8_lossy(&bytes));
+                    script.push('\n');
+                }
+            }
+            let actors = scan_actor_names(&script);
+            Some(ModInfo {
+                kind: ModKind::Wad,
+                size: file_len,
+                header: Some(header),
+                lumps,
+                maps,
+                game,
+                has_titlepic,
+                has_m_doom,
+                gameinfo_iwad,
+                gameinfo_name,
+                actors,
+                error: None,
+            })
+        } else {
+            None
+        };
+        let texts = if need_texts {
+            let mut read = |wanted: &str, limit: usize| {
+                read_wad_lump_from_dir(&mut file, file_len, &entries, wanted, limit)
+                    .map(|bytes| decode_utf8_text(&bytes))
+            };
+            let cvarinfo = read("CVARINFO", MAX_CVARINFO_BYTES);
+            let menudef = read("MENUDEF", MAX_MENUDEF_BYTES);
+            let language = read("LANGUAGE", MAX_LANGUAGE_BYTES);
+            let keyconf = read("KEYCONF", MAX_KEYCONF_BYTES);
+            let zscript = read("ZSCRIPT", MAX_ZSCRIPT_BYTES);
+            if cvarinfo.is_none()
+                && menudef.is_none()
+                && language.is_none()
+                && keyconf.is_none()
+                && zscript.is_none()
+            {
+                None
+            } else {
+                Some(ModTexts {
+                    cvarinfo: cvarinfo.into_iter().collect(),
+                    menudef: menudef.into_iter().collect(),
+                    languages: language.into_iter().collect(),
+                    keyconf: keyconf.into_iter().collect(),
+                    zscript: zscript.into_iter().collect(),
+                })
+            }
+        } else {
+            None
+        };
+        Ok((info, texts))
+    };
+    match run() {
+        Ok(result) => result,
+        Err(_) => (
+            need_info.then(|| crate::wad::inspect_mod(path)),
+            need_texts.then(|| read_wad_texts(path)).flatten(),
+        ),
+    }
+}
+
+fn read_zip_entry_bytes(
+    archive: &mut ZipArchive<File>,
+    index: usize,
+    limit: usize,
+) -> Result<Vec<u8>> {
+    let mut entry = archive.by_index(index)?;
+    if entry.size() > limit as u64 {
+        anyhow::bail!("entry too large");
+    }
+    let mut bytes = Vec::with_capacity(entry.size() as usize);
+    entry.by_ref().take(limit as u64).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn scan_zip_combined(
+    path: &Path,
+    need_info: bool,
+    need_texts: bool,
+) -> (Option<ModInfo>, Option<ModTexts>) {
+    let run = || -> Result<(Option<ModInfo>, Option<ModTexts>)> {
+        let file = File::open(path)?;
+        let mut archive = ZipArchive::new(file)?;
+        if archive.len() > MAX_ZIP_ENTRIES {
+            anyhow::bail!("archive contains too many entries");
+        }
+        let mut lumps = if need_info {
+            Vec::with_capacity(archive.len())
+        } else {
+            Vec::new()
+        };
+        let mut gameinfo_idx = None;
+        let mut script_indices = Vec::new();
+        let mut cvar_indices = Vec::new();
+        let mut menu_indices = Vec::new();
+        let mut language_indices = Vec::new();
+        let mut keyconf_indices = Vec::new();
+        let mut zscript_indices = Vec::new();
+        let mut zscript_total = 0usize;
+        for i in 0..archive.len() {
+            let entry = archive.by_index(i)?;
+            let name = entry.name()?.replace('\\', "/");
+            let lower = name.to_ascii_lowercase();
+            if need_info {
+                lumps.push(lower.clone());
+                if lower == "gameinfo" {
+                    gameinfo_idx = Some(i);
+                }
+                if archive_script_entry(&lower) && entry.size() <= MAX_SCRIPT_READ as u64 {
+                    script_indices.push(i);
+                }
+            }
+            if need_texts {
+                let base = lower.rsplit('/').next().unwrap_or(&lower);
+                if let Some(kind) = text_entry_kind(base) {
+                    if entry.size() <= kind.limit() as u64 {
+                        match kind {
+                            TextEntryKind::Cvarinfo => cvar_indices.push(i),
+                            TextEntryKind::Menudef => menu_indices.push(i),
+                            TextEntryKind::Language
+                                if language_indices.len() < MAX_LANGUAGE_FILES =>
+                            {
+                                language_indices.push(i)
+                            }
+                            TextEntryKind::Keyconf if keyconf_indices.len() < MAX_KEYCONF_FILES => {
+                                keyconf_indices.push(i)
+                            }
+                            _ => {}
+                        }
+                    }
+                } else if is_zscript_path(&lower)
+                    && zscript_indices.len() < MAX_ZSCRIPT_FILES
+                    && entry.size() <= MAX_ZSCRIPT_BYTES as u64
+                    && zscript_total.saturating_add(entry.size() as usize)
+                        <= MAX_ZSCRIPT_TOTAL_BYTES
+                {
+                    zscript_total += entry.size() as usize;
+                    zscript_indices.push(i);
+                }
+            }
+        }
+        let mut map_info = None;
+        if need_info {
+            let maps = crate::wad::find_maps(&lumps);
+            let has_titlepic = archive_has_titlepic(&lumps);
+            let has_m_doom = archive_has_m_doom(&lumps);
+            let game = game_for(&lumps, &maps, path);
+            map_info = Some((maps, has_titlepic, has_m_doom, game));
+        }
+        let mut gameinfo_iwad = None;
+        let mut gameinfo_name = None;
+        if let Some(i) = gameinfo_idx
+            && let Ok(mut entry) = archive.by_index(i)
+        {
+            let mut text = String::new();
+            let _ = entry.by_ref().take(256 * 1024).read_to_string(&mut text);
+            (gameinfo_iwad, gameinfo_name) = parse_gameinfo(&text);
+        }
+        let mut script = String::new();
+        let mut script_budget = if need_info { MAX_SCRIPT_READ } else { 0 };
+        let mut texts = need_texts.then(empty_texts);
+        let mut needed: Vec<usize> = Vec::new();
+        if need_info {
+            needed.extend(script_indices.iter().copied());
+        }
+        if need_texts {
+            needed.extend(cvar_indices.iter().copied());
+            needed.extend(menu_indices.iter().copied());
+            needed.extend(language_indices.iter().copied());
+            needed.extend(keyconf_indices.iter().copied());
+            needed.extend(zscript_indices.iter().copied());
+        }
+        needed.sort_unstable();
+        needed.dedup();
+        for index in needed {
+            let in_script = script_indices.binary_search(&index).is_ok();
+            let in_cvar = cvar_indices.binary_search(&index).is_ok();
+            let in_menu = menu_indices.binary_search(&index).is_ok();
+            let in_language = language_indices.binary_search(&index).is_ok();
+            let in_keyconf = keyconf_indices.binary_search(&index).is_ok();
+            let in_zscript = zscript_indices.binary_search(&index).is_ok();
+            let mut limit = 0usize;
+            if in_script {
+                limit = limit.max(MAX_SCRIPT_READ);
+            }
+            if in_zscript {
+                limit = limit.max(MAX_ZSCRIPT_BYTES);
+            }
+            if in_cvar {
+                limit = limit.max(MAX_CVARINFO_BYTES);
+            }
+            if in_menu {
+                limit = limit.max(MAX_MENUDEF_BYTES);
+            }
+            if in_language {
+                limit = limit.max(MAX_LANGUAGE_BYTES);
+            }
+            if in_keyconf {
+                limit = limit.max(MAX_KEYCONF_BYTES);
+            }
+            let Ok(bytes) = read_zip_entry_bytes(&mut archive, index, limit) else {
+                continue;
+            };
+            if in_script && script_budget > 0 {
+                let take = script_budget.min(bytes.len());
+                if let Ok(text) = std::str::from_utf8(&bytes[..take]) {
+                    script_budget = script_budget.saturating_sub(text.len());
+                    script.push_str(text);
+                    script.push('\n');
+                }
+            }
+            if let Some(texts) = texts.as_mut() {
+                if in_zscript {
+                    texts.zscript.push(decode_utf8_text(&bytes));
+                } else if in_cvar {
+                    texts.cvarinfo.push(decode_utf8_text(&bytes));
+                } else if in_menu {
+                    texts.menudef.push(decode_utf8_text(&bytes));
+                } else if in_language {
+                    texts.languages.push(decode_utf8_text(&bytes));
+                } else if in_keyconf {
+                    texts.keyconf.push(decode_utf8_text(&bytes));
+                }
+            }
+        }
+        let info = map_info.map(|(maps, has_titlepic, has_m_doom, game)| {
+            let actors = scan_actor_names(&script);
+            ModInfo {
+                kind: ModKind::Archive,
+                size: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+                header: None,
+                lumps,
+                maps,
+                game,
+                has_titlepic,
+                has_m_doom,
+                gameinfo_iwad,
+                gameinfo_name,
+                actors,
+                error: None,
+            }
+        });
+        let texts = texts.filter(|texts| {
+            !(texts.cvarinfo.is_empty()
+                && texts.menudef.is_empty()
+                && texts.languages.is_empty()
+                && texts.keyconf.is_empty()
+                && texts.zscript.is_empty())
+        });
+        Ok((info, texts))
+    };
+    match run() {
+        Ok(result) => result,
+        Err(_) => (
+            need_info.then(|| crate::wad::inspect_mod(path)),
+            need_texts.then(|| read_zip_texts(path)).flatten(),
+        ),
+    }
+}
+
+fn scan_pk7_combined(
+    path: &Path,
+    need_info: bool,
+    need_texts: bool,
+) -> (Option<ModInfo>, Option<ModTexts>) {
+    let run = || -> Result<(Option<ModInfo>, Option<ModTexts>)> {
+        let mut reader = pk7_open(path)?;
+        let (
+            lumps,
+            solid,
+            has_gameinfo_entry,
+            script_entries,
+            cvar_count,
+            menu_count,
+            lang_count,
+            key_count,
+            zscript_count,
+        ) = {
+            let archive = reader.archive();
+            let mut lumps = if need_info {
+                Vec::with_capacity(archive.files.len())
+            } else {
+                Vec::new()
+            };
+            let mut has_gameinfo_entry = false;
+            let mut script_entries = 0usize;
+            let mut cvar_count = 0usize;
+            let mut menu_count = 0usize;
+            let mut lang_count = 0usize;
+            let mut key_count = 0usize;
+            let mut zscript_count = 0usize;
+            let mut zscript_total = 0usize;
+            for entry in &archive.files {
+                if entry.is_directory() || entry.is_anti_item() || !entry.has_stream() {
+                    continue;
+                }
+                let lower = entry.name().replace('\\', "/").to_ascii_lowercase();
+                if need_info {
+                    if lower == "gameinfo" || lower.ends_with("/gameinfo") {
+                        has_gameinfo_entry = true;
+                    }
+                    if entry.size <= MAX_SCRIPT_READ as u64 && archive_script_entry(&lower) {
+                        script_entries += 1;
+                    }
+                    lumps.push(lower.clone());
+                }
+                if need_texts {
+                    let base = lower.rsplit('/').next().unwrap_or(&lower);
+                    if let Some(kind) = text_entry_kind(base) {
+                        if entry.size <= kind.limit() as u64 {
+                            match kind {
+                                TextEntryKind::Cvarinfo => cvar_count += 1,
+                                TextEntryKind::Menudef => menu_count += 1,
+                                TextEntryKind::Language if lang_count < MAX_LANGUAGE_FILES => {
+                                    lang_count += 1
+                                }
+                                TextEntryKind::Keyconf if key_count < MAX_KEYCONF_FILES => {
+                                    key_count += 1
+                                }
+                                _ => {}
+                            }
+                        }
+                    } else if is_zscript_path(&lower)
+                        && zscript_count < MAX_ZSCRIPT_FILES
+                        && entry.size <= MAX_ZSCRIPT_BYTES as u64
+                        && zscript_total.saturating_add(entry.size as usize)
+                            <= MAX_ZSCRIPT_TOTAL_BYTES
+                    {
+                        zscript_total += entry.size as usize;
+                        zscript_count += 1;
+                    }
+                }
+            }
+            (
+                lumps,
+                archive.is_solid,
+                has_gameinfo_entry,
+                script_entries,
+                cvar_count,
+                menu_count,
+                lang_count,
+                key_count,
+                zscript_count,
+            )
+        };
+        let mut gameinfo_text = String::new();
+        let mut gameinfo_seen = !need_info || !has_gameinfo_entry;
+        let mut script = String::new();
+        let mut script_budget = if need_info { MAX_SCRIPT_READ } else { 0 };
+        let mut scripts_remaining = if need_info { script_entries } else { 0 };
+        let mut cvar_rem = if need_texts { cvar_count } else { 0 };
+        let mut menu_rem = if need_texts { menu_count } else { 0 };
+        let mut lang_rem = if need_texts { lang_count } else { 0 };
+        let mut key_rem = if need_texts { key_count } else { 0 };
+        let mut zscript_rem = if need_texts { zscript_count } else { 0 };
+        let mut zscript_total_seen = 0usize;
+        let mut texts = need_texts.then(empty_texts);
+        let has_work = (need_info && (has_gameinfo_entry || script_entries > 0))
+            || (need_texts
+                && (cvar_rem > 0
+                    || menu_rem > 0
+                    || lang_rem > 0
+                    || key_rem > 0
+                    || zscript_rem > 0));
+        if has_work {
+            let result = reader.for_each_entries_with_decision(|entry, data| {
+                let skip = if solid {
+                    EntryDecision::Continue
+                } else {
+                    EntryDecision::SkipBlock
+                };
+                if entry.is_directory() || entry.is_anti_item() || !entry.has_stream() {
+                    return Ok(skip);
+                }
+                let lower = entry.name().replace('\\', "/").to_ascii_lowercase();
+                let base = lower.rsplit('/').next().unwrap_or(&lower);
+                let want_gameinfo = need_info
+                    && !gameinfo_seen
+                    && (lower == "gameinfo" || lower.ends_with("/gameinfo"));
+                let want_script = need_info
+                    && scripts_remaining > 0
+                    && script_budget > 0
+                    && entry.size <= MAX_SCRIPT_READ as u64
+                    && archive_script_entry(&lower);
+                let mut want_text_kind = None;
+                if need_texts {
+                    if let Some(kind) = text_entry_kind(base) {
+                        if entry.size <= kind.limit() as u64 {
+                            match kind {
+                                TextEntryKind::Cvarinfo if cvar_rem > 0 => {
+                                    want_text_kind = Some(TextEntryKind::Cvarinfo)
+                                }
+                                TextEntryKind::Menudef if menu_rem > 0 => {
+                                    want_text_kind = Some(TextEntryKind::Menudef)
+                                }
+                                TextEntryKind::Language if lang_rem > 0 => {
+                                    want_text_kind = Some(TextEntryKind::Language)
+                                }
+                                TextEntryKind::Keyconf if key_rem > 0 => {
+                                    want_text_kind = Some(TextEntryKind::Keyconf)
+                                }
+                                _ => {}
+                            }
+                        }
+                    } else if is_zscript_path(&lower)
+                        && zscript_rem > 0
+                        && entry.size <= MAX_ZSCRIPT_BYTES as u64
+                        && zscript_total_seen.saturating_add(entry.size as usize)
+                            <= MAX_ZSCRIPT_TOTAL_BYTES
+                    {
+                        want_text_kind = Some(TextEntryKind::Zscript);
+                    }
+                }
+                let wants_any = want_gameinfo || want_script || want_text_kind.is_some();
+                if !wants_any {
+                    let info_done = !need_info
+                        || (gameinfo_seen && (scripts_remaining == 0 || script_budget == 0));
+                    let texts_done = !need_texts
+                        || (cvar_rem == 0
+                            && menu_rem == 0
+                            && lang_rem == 0
+                            && key_rem == 0
+                            && zscript_rem == 0);
+                    if info_done && texts_done {
+                        return Ok(EntryDecision::Stop);
+                    }
+                    return Ok(skip);
+                }
+                let script_take = if want_script {
+                    script_budget.min(entry.size.min(MAX_SCRIPT_READ as u64) as usize)
+                } else {
+                    0
+                };
+                let gameinfo_take = if want_gameinfo {
+                    entry.size.min(256 * 1024) as usize
+                } else {
+                    0
+                };
+                let text_limit = match want_text_kind {
+                    Some(kind) => kind.limit().min(entry.size as usize),
+                    None => 0,
+                };
+                let max_take = script_take.max(gameinfo_take).max(text_limit);
+                let mut bytes = Vec::with_capacity(max_take);
+                data.take(max_take as u64)
+                    .read_to_end(&mut bytes)
+                    .map_err(sevenz_rust2::Error::from)?;
+                if want_gameinfo {
+                    let len = gameinfo_take.min(bytes.len());
+                    gameinfo_text = String::from_utf8_lossy(&bytes[..len]).into_owned();
+                    gameinfo_seen = true;
+                }
+                if want_script {
+                    let len = script_take.min(bytes.len());
+                    script_budget = script_budget.saturating_sub(len);
+                    script.push_str(&String::from_utf8_lossy(&bytes[..len]));
+                    script.push('\n');
+                    scripts_remaining = scripts_remaining.saturating_sub(1);
+                }
+                if let (Some(texts), Some(kind)) = (texts.as_mut(), want_text_kind) {
+                    let len = text_limit.min(bytes.len());
+                    let text = decode_utf8_text(&bytes[..len]);
+                    match kind {
+                        TextEntryKind::Cvarinfo => {
+                            texts.cvarinfo.push(text);
+                            cvar_rem = cvar_rem.saturating_sub(1);
+                        }
+                        TextEntryKind::Menudef => {
+                            texts.menudef.push(text);
+                            menu_rem = menu_rem.saturating_sub(1);
+                        }
+                        TextEntryKind::Language => {
+                            texts.languages.push(text);
+                            lang_rem = lang_rem.saturating_sub(1);
+                        }
+                        TextEntryKind::Keyconf => {
+                            texts.keyconf.push(text);
+                            key_rem = key_rem.saturating_sub(1);
+                        }
+                        TextEntryKind::Zscript => {
+                            texts.zscript.push(text);
+                            zscript_total_seen =
+                                zscript_total_seen.saturating_add(entry.size as usize);
+                            zscript_rem = zscript_rem.saturating_sub(1);
+                        }
+                    }
+                }
+                let info_done =
+                    !need_info || (gameinfo_seen && (scripts_remaining == 0 || script_budget == 0));
+                let texts_done = !need_texts
+                    || (cvar_rem == 0
+                        && menu_rem == 0
+                        && lang_rem == 0
+                        && key_rem == 0
+                        && zscript_rem == 0);
+                if info_done && texts_done {
+                    Ok(EntryDecision::Stop)
+                } else {
+                    Ok(skip)
+                }
+            });
+            if let Err(err) = result {
+                anyhow::bail!("{err}");
+            }
+        }
+        let info = if need_info {
+            let maps = crate::wad::find_maps(&lumps);
+            let has_titlepic = archive_has_titlepic(&lumps);
+            let has_m_doom = archive_has_m_doom(&lumps);
+            let game = game_for(&lumps, &maps, path);
+            let (gameinfo_iwad, gameinfo_name) = parse_gameinfo(&gameinfo_text);
+            let actors = scan_actor_names(&script);
+            Some(ModInfo {
+                kind: ModKind::Pk7,
+                size: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+                header: None,
+                lumps,
+                maps,
+                game,
+                has_titlepic,
+                has_m_doom,
+                gameinfo_iwad,
+                gameinfo_name,
+                actors,
+                error: None,
+            })
+        } else {
+            None
+        };
+        let texts = texts.filter(|texts| {
+            !(texts.cvarinfo.is_empty()
+                && texts.menudef.is_empty()
+                && texts.languages.is_empty()
+                && texts.keyconf.is_empty()
+                && texts.zscript.is_empty())
+        });
+        Ok((info, texts))
+    };
+    match run() {
+        Ok(result) => result,
+        Err(_) => (
+            need_info.then(|| crate::wad::inspect_mod(path)),
+            need_texts.then(|| read_pk7_texts(path)).flatten(),
+        ),
     }
 }
 
@@ -3426,6 +4130,117 @@ class PB_DynamicMenu : OptionMenu {
             .expect("dynamic map control");
         assert_eq!(zoom.label, "Dyn Zoom");
         assert!(zoom.automap);
+    }
+
+    #[test]
+    fn combined_scanners_match_separate_inspection_and_option_readers() {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let cvarinfo = b"user bool combo_toggle = false;\n";
+        let menudef = b"OptionMenu \"OptionsMenu\" { Submenu \"Combo\", \"ComboMenu\" }\n\
+OptionMenu \"ComboMenu\" { Title \"Combo\"; Option \"Combo Toggle\", \"combo_toggle\", \"YesNo\"; }\n";
+        let language = b"[enu default]\nCOMBO_TOGGLE = \"Combo Toggle\";\n";
+        let keyconf = b"addmenukey \"Combo Key\" +combokey\ndefaultbind K +combokey\n";
+
+        // WAD
+        let wad_path = dir.path().join("combo.wad");
+        write_wad(
+            &wad_path,
+            &[
+                ("CVARINFO", cvarinfo),
+                ("MENUDEF", menudef),
+                ("LANGUAGE", language),
+                ("KEYCONF", keyconf),
+                ("MAP01", b""),
+            ],
+        );
+        // PK3/ZIP
+        let zip_path = dir.path().join("combo.pk3");
+        {
+            let file = fs::File::create(&zip_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for (name, bytes) in [
+                ("CVARINFO", &cvarinfo[..]),
+                ("MENUDEF", &menudef[..]),
+                ("LANGUAGE", &language[..]),
+                ("KEYCONF", &keyconf[..]),
+                ("maps/map01/things", &b"x"[..]),
+            ] {
+                writer.start_file(name, options).unwrap();
+                use std::io::Write;
+                writer.write_all(bytes).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        // PK7
+        let pk7_src = dir.path().join("pk7src");
+        fs::create_dir_all(&pk7_src).unwrap();
+        fs::write(pk7_src.join("CVARINFO"), cvarinfo).unwrap();
+        fs::write(pk7_src.join("MENUDEF"), menudef).unwrap();
+        fs::write(pk7_src.join("LANGUAGE"), language).unwrap();
+        fs::write(pk7_src.join("KEYCONF"), keyconf).unwrap();
+        fs::write(pk7_src.join("map01.wad"), b"not a real map but named").unwrap();
+        let pk7_path = dir.path().join("combo.pk7");
+        sevenz_rust2::compress_to_path(&pk7_src, &pk7_path).unwrap();
+
+        for (path, kind) in [
+            (wad_path, ModKind::Wad),
+            (zip_path, ModKind::Archive),
+            (pk7_path, ModKind::Pk7),
+        ] {
+            let entry = ModEntry {
+                path: path.clone(),
+                enabled: true,
+                kind,
+                title: Some(format!("Combined {kind:?}")),
+                sha256: None,
+                size: 0,
+                file_mtime: None,
+                file_ctime: None,
+                note: String::new(),
+                maps: Vec::new(),
+                map_family: Default::default(),
+                map_scan_version: 1,
+            };
+            let context = ModMenuContext::default();
+            let combined = scan_mod_configuration(&entry, &context, true, true);
+            let separate_info = crate::wad::inspect_mod(&path);
+            let info = combined.info.expect("combined info");
+            assert_eq!(info.kind, separate_info.kind);
+            assert_eq!(info.maps, separate_info.maps);
+            assert_eq!(info.lumps, separate_info.lumps);
+            assert_eq!(info.actors, separate_info.actors);
+            assert_eq!(info.error, separate_info.error);
+            assert!(info.maps.iter().any(|map| map == "MAP01"));
+
+            let (expected_options, expected_keybinds) =
+                discover_mod_configuration(std::slice::from_ref(&entry));
+            assert!(
+                combined
+                    .options
+                    .iter()
+                    .any(|option| option.cvar == "combo_toggle")
+            );
+            assert!(
+                combined
+                    .keybinds
+                    .iter()
+                    .any(|action| action.command == "+combokey")
+            );
+            assert_eq!(expected_options.len(), 1);
+            assert_eq!(expected_keybinds.len(), 1);
+            assert_eq!(expected_options[0].options.len(), combined.options.len());
+            assert_eq!(expected_keybinds[0].actions.len(), combined.keybinds.len());
+
+            let texts_only = scan_mod_configuration(&entry, &context, false, true);
+            assert!(texts_only.info.is_none());
+            assert_eq!(texts_only.options.len(), combined.options.len());
+            let info_only = scan_mod_configuration(&entry, &context, true, false);
+            assert!(info_only.info.as_ref().is_some());
+            assert!(info_only.options.is_empty());
+        }
     }
 
     fn write_wad(path: &Path, lumps: &[(&str, &[u8])]) {

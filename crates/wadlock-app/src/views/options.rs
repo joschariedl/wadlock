@@ -447,7 +447,17 @@ impl WadlockApp {
         {
             return scope;
         }
-        self.build_options_scope(profile_id)
+        self.ui.options.option_row_heights.clear();
+        let timing_started = std::time::Instant::now();
+        let scope = self.build_options_scope(profile_id);
+        wadlock_core::util::log_timing(
+            &format!(
+                "options scope build {}",
+                scope.profile_id.as_deref().unwrap_or("global")
+            ),
+            timing_started,
+        );
+        scope
     }
 
     fn build_options_scope(&mut self, profile_id: Option<String>) -> OptionsScope {
@@ -1043,12 +1053,18 @@ fn options_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUi
     if opt_ui.category == MODS_CATEGORY {
         if scope.profile_id.is_some() {
             changed |= mods_content(ui, scope, opt_ui);
+            if changed {
+                opt_ui.option_row_heights.clear();
+            }
             return changed;
         }
         opt_ui.category = "video".to_string();
     }
     if opt_ui.category == WAD_CATEGORY {
         changed |= wad_content(ui, scope, opt_ui);
+        if changed {
+            opt_ui.option_row_heights.clear();
+        }
         return changed;
     }
     if cat.category(&opt_ui.category).is_none() {
@@ -1114,7 +1130,10 @@ fn options_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUi
         empty_changed_card(ui, opt_ui, "category");
         return false;
     }
-    changed |= render_option_list(ui, scope, &filtered);
+    changed |= render_option_list(ui, scope, &filtered, &mut opt_ui.option_row_heights);
+    if changed {
+        opt_ui.option_row_heights.clear();
+    }
     changed
 }
 
@@ -1338,20 +1357,26 @@ fn options_search_results(
             continue;
         }
         search_section_heading(ui, &format!("{}  ·  {}", category.name, matches.len()));
-        changed |= render_option_list(ui, scope, &matches);
+        changed |= render_option_list(ui, scope, &matches, &mut opt_ui.option_row_heights);
     }
 
     // Custom options declared by enabled mods.
     if !mod_matches.is_empty() {
         search_section_heading(ui, &format!("Mod options  ·  {}", mod_matches.len()));
-        changed |= render_mod_search_results(ui, scope, &mod_matches);
+        changed |=
+            render_mod_search_results(ui, scope, &mod_matches, &mut opt_ui.option_row_heights);
     }
     if !mod_action_matches.is_empty() {
         search_section_heading(
             ui,
             &format!("Mod menu actions  ·  {}", mod_action_matches.len()),
         );
-        changed |= render_mod_action_search_results(ui, scope, &mod_action_matches);
+        changed |= render_mod_action_search_results(
+            ui,
+            scope,
+            &mod_action_matches,
+            &mut opt_ui.option_row_heights,
+        );
     }
 
     // Key bindings.
@@ -1370,7 +1395,7 @@ fn options_search_results(
             ui,
             &format!("WAD, game & mod options  ·  {}", wad_matches.len()),
         );
-        changed |= render_wad_option_list(ui, scope, &wad_matches);
+        changed |= render_wad_option_list(ui, scope, &wad_matches, &mut opt_ui.option_row_heights);
     }
 
     // Custom overrides.
@@ -1389,6 +1414,9 @@ fn options_search_results(
             }
         });
         ui.add_space(12.0);
+    }
+    if changed {
+        opt_ui.option_row_heights.clear();
     }
     changed
 }
@@ -1424,7 +1452,32 @@ fn option_matches(def: &OptionDef, query: &str) -> bool {
         .any(|(value, label)| label.to_lowercase().contains(query) || value.to_lowercase() == query)
 }
 
-fn render_option_list(ui: &mut Ui, scope: &mut OptionsScope, indices: &[usize]) -> bool {
+fn virtual_row(
+    ui: &mut Ui,
+    heights: &mut std::collections::HashMap<(String, u32), f32>,
+    key: (String, u32),
+    clip: egui::Rect,
+    render: impl FnOnce(&mut Ui) -> bool,
+) -> bool {
+    let row_top = ui.cursor().min.y;
+    if let Some(&advance) = heights.get(&key)
+        && (row_top > clip.max.y + 80.0 || row_top + advance < clip.min.y - 80.0)
+    {
+        ui.add_space(advance);
+        return false;
+    }
+    let changed = render(ui);
+    let advance = ui.cursor().min.y - row_top;
+    heights.insert(key, advance);
+    changed
+}
+
+fn render_option_list(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    indices: &[usize],
+    heights: &mut std::collections::HashMap<(String, u32), f32>,
+) -> bool {
     let cat = catalog::catalog();
     let mut changed = false;
     // Consecutive options sharing a menu group stay in one card.
@@ -1436,6 +1489,7 @@ fn render_option_list(ui: &mut Ui, scope: &mut OptionsScope, indices: &[usize]) 
             _ => groups.push((group, vec![idx])),
         }
     }
+    let clip = ui.clip_rect();
     for (n, (group, members)) in groups.iter().enumerate() {
         if !group.is_empty() {
             if n > 0 {
@@ -1452,11 +1506,15 @@ fn render_option_list(ui: &mut Ui, scope: &mut OptionsScope, indices: &[usize]) 
         }
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let width_bucket = ui.available_width().max(1.0).round() as u32;
             for (j, &idx) in members.iter().enumerate() {
                 if j > 0 {
                     row_divider(ui);
                 }
-                changed |= option_row(ui, scope, &cat.options[idx]);
+                let key = (cat.options[idx].cvar.clone(), width_bucket);
+                changed |= virtual_row(ui, heights, key, clip, |ui| {
+                    option_row(ui, scope, &cat.options[idx])
+                });
             }
         });
         ui.add_space(12.0);
@@ -2455,16 +2513,41 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
                     .color(HIGHLIGHT),
             );
             ui.add_space(4.0);
+            let clip = ui.clip_rect();
+            let heights = &mut opt_ui.option_row_heights;
             card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                let width_bucket = ui.available_width().max(1.0).round() as u32;
                 for (index, row) in rows.iter().enumerate() {
                     if index > 0 {
                         row_divider(ui);
                     }
-                    changed |= match row {
+                    let key = match row {
+                        ModRowRef::Option(def) => (
+                            format!(
+                                "mod-option:{}:{}:{}:{}:{:?}",
+                                source.mod_path.display(),
+                                def.group,
+                                def.cvar,
+                                def.label,
+                                def.flag_bit
+                            ),
+                            width_bucket,
+                        ),
+                        ModRowRef::Action(action) => (
+                            format!(
+                                "mod-action:{}:{}:{}",
+                                source.mod_path.display(),
+                                action.group,
+                                action.command
+                            ),
+                            width_bucket,
+                        ),
+                    };
+                    changed |= virtual_row(ui, heights, key, clip, |ui| match row {
                         ModRowRef::Option(def) => mod_option_row(ui, scope, def),
                         ModRowRef::Action(action) => mod_action_row(ui, scope, action),
-                    };
+                    });
                 }
             });
             ui.add_space(12.0);
@@ -2504,9 +2587,11 @@ fn render_mod_search_results(
     ui: &mut Ui,
     scope: &mut OptionsScope,
     matches: &[(String, ModOptionDef)],
+    heights: &mut std::collections::HashMap<(String, u32), f32>,
 ) -> bool {
     let mut changed = false;
     let mut index = 0;
+    let clip = ui.clip_rect();
     while index < matches.len() {
         let (mod_name, group) = (&matches[index].0, matches[index].1.group.as_str());
         let mut members: Vec<&ModOptionDef> = Vec::new();
@@ -2525,11 +2610,19 @@ fn render_mod_search_results(
         ui.add_space(4.0);
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let width_bucket = ui.available_width().max(1.0).round() as u32;
             for (i, def) in members.iter().enumerate() {
                 if i > 0 {
                     row_divider(ui);
                 }
-                changed |= mod_option_row(ui, scope, def);
+                let key = (
+                    format!(
+                        "mod-search:{}:{}:{}:{}:{:?}",
+                        mod_name, def.group, def.cvar, def.label, def.flag_bit
+                    ),
+                    width_bucket,
+                );
+                changed |= virtual_row(ui, heights, key, clip, |ui| mod_option_row(ui, scope, def));
             }
         });
         ui.add_space(12.0);
@@ -2541,9 +2634,11 @@ fn render_mod_action_search_results(
     ui: &mut Ui,
     scope: &mut OptionsScope,
     matches: &[(String, ModActionDef)],
+    heights: &mut std::collections::HashMap<(String, u32), f32>,
 ) -> bool {
     let mut changed = false;
     let mut index = 0;
+    let clip = ui.clip_rect();
     while index < matches.len() {
         let (mod_name, group) = (&matches[index].0, matches[index].1.group.as_str());
         let mut members: Vec<&ModActionDef> = Vec::new();
@@ -2562,11 +2657,21 @@ fn render_mod_action_search_results(
         ui.add_space(4.0);
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let width_bucket = ui.available_width().max(1.0).round() as u32;
             for (i, action) in members.iter().enumerate() {
                 if i > 0 {
                     row_divider(ui);
                 }
-                changed |= mod_action_row(ui, scope, action);
+                let key = (
+                    format!(
+                        "mod-action-search:{}:{}:{}",
+                        mod_name, action.group, action.command
+                    ),
+                    width_bucket,
+                );
+                changed |= virtual_row(ui, heights, key, clip, |ui| {
+                    mod_action_row(ui, scope, action)
+                });
             }
         });
         ui.add_space(12.0);
@@ -3220,7 +3325,7 @@ fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiStat
         .cloned()
         .collect();
     if !filtered_wad.is_empty() {
-        changed |= render_wad_option_list(ui, scope, &filtered_wad);
+        changed |= render_wad_option_list(ui, scope, &filtered_wad, &mut opt_ui.option_row_heights);
     } else if scope.wad_cvars.is_empty() {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -3250,7 +3355,12 @@ fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiStat
     changed
 }
 
-fn render_wad_option_list(ui: &mut Ui, scope: &mut OptionsScope, wad_cvars: &[WadCvar]) -> bool {
+fn render_wad_option_list(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    wad_cvars: &[WadCvar],
+    heights: &mut std::collections::HashMap<(String, u32), f32>,
+) -> bool {
     let mut changed = false;
     // Group consecutive entries by their ini section.
     let mut groups: Vec<(&str, &str, Vec<&WadCvar>)> = Vec::new();
@@ -3260,6 +3370,7 @@ fn render_wad_option_list(ui: &mut Ui, scope: &mut OptionsScope, wad_cvars: &[Wa
             _ => groups.push((&cvar.section, cvar.section_label, vec![cvar])),
         }
     }
+    let clip = ui.clip_rect();
     for (section, label, members) in groups {
         ui.label(
             RichText::new(format!("{}  ·  [{}]", label.to_uppercase(), section))
@@ -3269,11 +3380,14 @@ fn render_wad_option_list(ui: &mut Ui, scope: &mut OptionsScope, wad_cvars: &[Wa
         ui.add_space(4.0);
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let width_bucket = ui.available_width().max(1.0).round() as u32;
             for (j, cvar) in members.iter().enumerate() {
                 if j > 0 {
                     row_divider(ui);
                 }
-                changed |= wad_option_row(ui, scope, cvar);
+                let key = (format!("wad:{}:{}", cvar.section, cvar.cvar), width_bucket);
+                changed |=
+                    virtual_row(ui, heights, key, clip, |ui| wad_option_row(ui, scope, cvar));
             }
         });
         ui.add_space(12.0);

@@ -11,11 +11,20 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use log::warn;
+
 use crate::keymap::ModKeybindSource;
-use crate::mod_options::ModOptionSource;
-use crate::model::{GameFamily, Iwad, ModKind, Profile};
+use crate::library::ModMetadataUpdate;
+use crate::mod_options::{
+    ModMenuContext, ModOptionSource, ScannedModConfig, aggregate_mod_configurations,
+    scan_mod_configuration,
+};
+use crate::model::{GameFamily, Iwad, MAP_SCAN_VERSION, ModKind, Profile};
 use crate::paths::AppPaths;
-use crate::util::{atomic_write, atomic_write_json, ensure_dir, parallel_map, valid_id};
+use crate::util::{
+    FileStamp, atomic_write, atomic_write_json, ensure_dir, file_stamp, hash_file, parallel_map,
+    valid_id,
+};
 use crate::wad::{ModInfo, inspect_mod};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -375,6 +384,188 @@ pub fn inspect_profile_reusing_with_info(
             sha256: entry.sha256.clone(),
         }
     })
+}
+
+/// Result of one combined background profile pass: metadata refreshes,
+/// compatibility inspection and mod option/keybind discovery. Each changed or
+/// newly seen archive is opened and parsed once for all three.
+#[derive(Debug, Clone)]
+pub struct ProfileScanResult {
+    pub metadata_updates: Vec<ModMetadataUpdate>,
+    pub checked: Vec<CheckedMod>,
+    pub mod_options: Vec<ModOptionSource>,
+    pub mod_keybinds: Vec<ModKeybindSource>,
+}
+
+struct PendingMetadata {
+    stamp: FileStamp,
+    hash_needed: bool,
+}
+
+struct ModScanOutcome {
+    info: Option<ModInfo>,
+    config: Option<ScannedModConfig>,
+    update: Option<ModMetadataUpdate>,
+}
+
+/// Refresh changed mod metadata, inspect the profile, and extract mod options
+/// in one bounded parallel pass. Unchanged files reuse [`ModInfo`] from the
+/// previous report; enabled files are opened once for both inspection and
+/// option/keybind text extraction. Disabled files are still inspected so the
+/// profile view can describe them, but their menu texts are not read.
+pub fn scan_profile_with_mod_options(
+    profile: &mut Profile,
+    previous: Option<&[CheckedMod]>,
+    context: &ModMenuContext,
+) -> ProfileScanResult {
+    let timing_started = std::time::Instant::now();
+    let known: HashMap<&PathBuf, &CheckedMod> = previous
+        .unwrap_or(&[])
+        .iter()
+        .filter(|checked| !checked.missing && checked.info.is_some())
+        .map(|checked| (&checked.path, checked))
+        .collect();
+    let stamps: Vec<Option<FileStamp>> = profile
+        .mods
+        .iter()
+        .map(|entry| file_stamp(&entry.path))
+        .collect();
+    let missing: Vec<bool> = profile
+        .mods
+        .iter()
+        .map(|entry| !entry.path.is_file())
+        .collect();
+    let pending: Vec<Option<PendingMetadata>> = profile
+        .mods
+        .iter()
+        .zip(stamps.iter())
+        .map(|(entry, stamp)| {
+            let stamp = (*stamp)?;
+            let legacy_unknown_mtime = entry.file_mtime.is_none() && entry.file_ctime.is_none();
+            let hash_needed = entry.sha256.is_none()
+                || entry.size != stamp.len
+                || (!legacy_unknown_mtime
+                    && (entry.file_mtime != stamp.modified || entry.file_ctime != stamp.changed));
+            let metadata_changed = entry.size != stamp.len
+                || entry.file_mtime != stamp.modified
+                || entry.file_ctime != stamp.changed;
+            (hash_needed || metadata_changed).then_some(PendingMetadata { stamp, hash_needed })
+        })
+        .collect();
+    let indices: Vec<usize> = (0..profile.mods.len()).collect();
+    let outcomes: Vec<ModScanOutcome> = parallel_map(&indices, |&index| {
+        let entry = &profile.mods[index];
+        if missing[index] {
+            return ModScanOutcome {
+                info: None,
+                config: None,
+                update: None,
+            };
+        }
+        let changed = pending[index].is_some();
+        let reused_info = if !changed {
+            known
+                .get(&entry.path)
+                .and_then(|checked| checked.info.clone())
+        } else {
+            None
+        };
+        let need_info = changed || reused_info.is_none();
+        let need_texts = entry.enabled;
+        let (info, config) = if need_info || need_texts {
+            let mut config = scan_mod_configuration(entry, context, need_info, need_texts);
+            let info = if need_info {
+                config.info.take()
+            } else {
+                reused_info
+            };
+            (info, need_texts.then_some(config))
+        } else {
+            (reused_info, None)
+        };
+        let update = pending[index].as_ref().map(|pending| {
+            let sha256 = if pending.hash_needed {
+                match hash_file(&entry.path) {
+                    Ok(hash) => Some(hash),
+                    Err(err) => {
+                        warn!(
+                            "Could not rehash modified mod {}: {err:#}",
+                            entry.path.display()
+                        );
+                        entry.sha256.clone()
+                    }
+                }
+            } else {
+                entry.sha256.clone()
+            };
+            let content_changed = pending.hash_needed && sha256 != entry.sha256;
+            let info_ref = info.as_ref();
+            ModMetadataUpdate {
+                path: entry.path.clone(),
+                size: pending.stamp.len,
+                sha256,
+                file_mtime: pending.stamp.modified,
+                file_ctime: pending.stamp.changed,
+                maps: info_ref.map(|info| info.maps.clone()).unwrap_or_default(),
+                map_family: info_ref.map(ModInfo::map_family).unwrap_or_default(),
+                map_scan_version: MAP_SCAN_VERSION,
+                content_changed,
+            }
+        });
+        ModScanOutcome {
+            info,
+            config,
+            update,
+        }
+    });
+
+    let mut metadata_updates = Vec::new();
+    let mut checked = Vec::with_capacity(profile.mods.len());
+    let mut configs: Vec<Option<ScannedModConfig>> = Vec::with_capacity(profile.mods.len());
+    for (index, outcome) in outcomes.into_iter().enumerate() {
+        if let Some(update) = &outcome.update {
+            let entry = &mut profile.mods[index];
+            entry.size = update.size;
+            entry.sha256 = update.sha256.clone();
+            entry.file_mtime = update.file_mtime;
+            entry.file_ctime = update.file_ctime;
+            entry.maps = update.maps.clone();
+            entry.map_family = update.map_family;
+            entry.map_scan_version = update.map_scan_version;
+            metadata_updates.push(update.clone());
+        }
+        let entry = &profile.mods[index];
+        checked.push(CheckedMod {
+            index,
+            path: entry.path.clone(),
+            name: entry.display_name(),
+            enabled: entry.enabled,
+            missing: missing[index],
+            info: outcome.info,
+            sha256: entry.sha256.clone(),
+        });
+        if let Some(config) = outcome.config {
+            configs.push(Some(config));
+        } else {
+            configs.push(None);
+        }
+    }
+    let (mod_options, mod_keybinds) = aggregate_mod_configurations(configs);
+    crate::util::log_timing(
+        &format!(
+            "profile scan+mod options {} ({} mods, {} option groups)",
+            profile.id,
+            profile.mods.len(),
+            mod_options.len()
+        ),
+        timing_started,
+    );
+    ProfileScanResult {
+        metadata_updates,
+        checked,
+        mod_options,
+        mod_keybinds,
+    }
 }
 
 pub fn check_profile(
@@ -1119,5 +1310,90 @@ mod tests {
         assert!(!report.issues.iter().any(|i| i.code == "pk7-uninspected"));
         assert!(report.issues.iter().any(|i| i.code == "actor-collision"));
         assert!(report.issues.iter().any(|i| i.code == "resource-overlap"));
+    }
+
+    #[test]
+    fn profile_scan_combines_inspection_and_mod_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let wad_path = dir.path().join("scanned.wad");
+        let lumps: [(&str, &[u8]); 5] = [
+            ("CVARINFO", b"user bool scan_toggle = false;\n"),
+            (
+                "MENUDEF",
+                b"OptionMenu \"OptionsMenu\" { Submenu \"Scan\", \"ScanMenu\" }\n\
+                  OptionMenu \"ScanMenu\" { Title \"Scan\"; Option \"Scan Toggle\", \"scan_toggle\", \"YesNo\"; }\n",
+            ),
+            ("LANGUAGE", b"[enu default]\nSCAN_TOGGLE = \"Scan Toggle\";\n"),
+            ("MAP01", b""),
+            ("ZSCRIPT", b"class ScanThing : Actor {}\n"),
+        ];
+        let mut data = Vec::new();
+        data.extend_from_slice(b"PWAD");
+        data.extend_from_slice(&(lumps.len() as i32).to_le_bytes());
+        let dir_offset = 12 + lumps.iter().map(|(_, b)| b.len()).sum::<usize>();
+        data.extend_from_slice(&(dir_offset as i32).to_le_bytes());
+        let mut entries = Vec::new();
+        for (name, bytes) in &lumps {
+            let offset = data.len() as i32;
+            data.extend_from_slice(bytes);
+            entries.push((offset, bytes.len() as i32, *name));
+        }
+        for (offset, size, name) in entries {
+            data.extend_from_slice(&offset.to_le_bytes());
+            data.extend_from_slice(&size.to_le_bytes());
+            let mut lump_name = [0u8; 8];
+            for (slot, byte) in lump_name.iter_mut().zip(name.bytes()) {
+                *slot = byte;
+            }
+            data.extend_from_slice(&lump_name);
+        }
+        std::fs::write(&wad_path, data).unwrap();
+
+        let mut p = profile(vec![ModEntry {
+            path: wad_path.clone(),
+            enabled: true,
+            kind: ModKind::Wad,
+            title: Some("Scanned Mod".into()),
+            sha256: None,
+            size: 0,
+            file_mtime: None,
+            file_ctime: None,
+            note: String::new(),
+            maps: Vec::new(),
+            map_family: Default::default(),
+            map_scan_version: 0,
+        }]);
+        let context = ModMenuContext::default();
+        let first = scan_profile_with_mod_options(&mut p, None, &context);
+        assert_eq!(first.metadata_updates.len(), 1);
+        assert_eq!(first.metadata_updates[0].maps, vec!["MAP01".to_string()]);
+        assert!(p.mods[0].sha256.is_some());
+        assert_eq!(first.checked.len(), 1);
+        assert!(
+            first.checked[0]
+                .info
+                .as_ref()
+                .unwrap()
+                .actors
+                .iter()
+                .any(|actor| actor.eq_ignore_ascii_case("scanthing"))
+        );
+        assert_eq!(first.mod_options.len(), 1);
+        assert!(
+            first.mod_options[0]
+                .options
+                .iter()
+                .any(|option| option.cvar == "scan_toggle")
+        );
+        // Same metadata on the next pass: no metadata rewrite, info reused,
+        // and mod options still discovered from the enabled file.
+        let previous_checked = first.checked.clone();
+        let second = scan_profile_with_mod_options(&mut p, Some(&previous_checked), &context);
+        assert!(second.metadata_updates.is_empty());
+        assert_eq!(
+            second.checked[0].info.as_ref().unwrap().maps,
+            vec!["MAP01".to_string()]
+        );
+        assert_eq!(second.mod_options.len(), 1);
     }
 }

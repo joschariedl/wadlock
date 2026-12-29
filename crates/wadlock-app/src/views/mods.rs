@@ -28,6 +28,86 @@ fn kind_color(kind: ModKind) -> Color32 {
     }
 }
 
+pub(crate) struct ModsViewSnapshot {
+    pub entries: Vec<ModEntry>,
+    pub usage_by_path: HashMap<PathBuf, Vec<(String, bool)>>,
+    pub used_total: usize,
+    pub total_bytes: u64,
+}
+
+struct ModRowSizing {
+    title_h: f32,
+    body_h: f32,
+    path_h: f32,
+    gap: f32,
+    text_w: f32,
+    hint_inline: bool,
+    checksum_row_h: f32,
+    text_h: f32,
+    row_h: f32,
+    outer_h: f32,
+}
+
+fn mod_row_sizing(
+    ctx: &egui::Context,
+    content_w: f32,
+    missing: bool,
+    has_checksum: bool,
+) -> ModRowSizing {
+    let title_font = theme::semibold(16.0);
+    let meta_font = theme::body(12.5);
+    let path_font = theme::mono(11.0);
+    let hash_font = theme::mono(11.0);
+    let hint_font = theme::semibold(9.0);
+    let hint_text = "CLICK CHECKSUM TO COPY TO CLIPBOARD";
+    let (title_h, body_h, path_h, hash_h, hint_h) = ctx.fonts_mut(|fonts| {
+        (
+            fonts.row_height(&title_font).max(21.0),
+            fonts.row_height(&meta_font),
+            fonts.row_height(&path_font),
+            fonts.row_height(&hash_font),
+            fonts.row_height(&hint_font),
+        )
+    });
+    let gap = 3.0;
+    let action_count = if missing { 5.0 } else { 4.0 };
+    let actions_w = action_count * 32.0 + 8.0 * action_count + 8.0;
+    let text_w = (content_w - 56.0 - actions_w).max(180.0);
+    let (hash_width, hint_width) = ctx.fonts_mut(|fonts| {
+        (
+            fonts
+                .layout_no_wrap("0".repeat(64), hash_font.clone(), HIGHLIGHT)
+                .size()
+                .x,
+            fonts
+                .layout_no_wrap(hint_text.to_owned(), hint_font.clone(), TEXT_FAINT)
+                .size()
+                .x,
+        )
+    });
+    let hint_inline = has_checksum && hash_width + 10.0 + hint_width <= text_w;
+    let checksum_row_h = if has_checksum && !hint_inline {
+        hash_h + 2.0 + hint_h
+    } else {
+        hash_h
+    };
+    let text_h = title_h + body_h * 2.0 + checksum_row_h + path_h + gap * 4.0;
+    let row_h = text_h.max(44.0).max(32.0);
+    ModRowSizing {
+        title_h,
+        body_h,
+        path_h,
+        gap,
+        text_w,
+        hint_inline,
+        checksum_row_h,
+        text_h,
+        row_h,
+        // Frame inner_margin is 14 horizontal / 12 vertical.
+        outer_h: row_h + 24.0,
+    }
+}
+
 fn mod_matches_search(entry: &ModEntry, query: &str) -> bool {
     if query.is_empty() {
         return true;
@@ -43,28 +123,49 @@ fn mod_matches_search(entry: &ModEntry, query: &str) -> bool {
 }
 
 impl WadlockApp {
-    pub(crate) fn mods_view(&mut self, ui: &mut Ui) {
-        page_scroll(ui, "mods-scroll", |ui| {
-            let mut entries = self.state.mod_library.clone();
-            entries.sort_by_cached_key(|entry| {
-                (entry.display_name().to_lowercase(), entry.path.clone())
-            });
-            let mut usage_by_path: HashMap<PathBuf, Vec<(String, bool)>> = HashMap::new();
-            for profile in &self.state.profiles {
-                let mut seen = HashSet::new();
-                for used in &profile.mods {
-                    if seen.insert(used.path.clone()) {
-                        usage_by_path
-                            .entry(used.path.clone())
-                            .or_default()
-                            .push((profile.title.clone(), used.enabled));
-                    }
+    fn mods_snapshot(&mut self) -> std::sync::Arc<ModsViewSnapshot> {
+        if let Some((revision, snapshot)) = &self.mods_snapshot_cache
+            && *revision == self.state_revision
+        {
+            return std::sync::Arc::clone(snapshot);
+        }
+        let mut entries = self.state.mod_library.clone();
+        entries
+            .sort_by_cached_key(|entry| (entry.display_name().to_lowercase(), entry.path.clone()));
+        let mut usage_by_path: HashMap<PathBuf, Vec<(String, bool)>> = HashMap::new();
+        for profile in &self.state.profiles {
+            let mut seen = HashSet::new();
+            for used in &profile.mods {
+                if seen.insert(used.path.clone()) {
+                    usage_by_path
+                        .entry(used.path.clone())
+                        .or_default()
+                        .push((profile.title.clone(), used.enabled));
                 }
             }
-            let used_total = entries
-                .iter()
-                .filter(|entry| usage_by_path.contains_key(&entry.path))
-                .count();
+        }
+        let used_total = entries
+            .iter()
+            .filter(|entry| usage_by_path.contains_key(&entry.path))
+            .count();
+        let total_bytes: u64 = entries.iter().map(|entry| entry.size).sum();
+        let snapshot = std::sync::Arc::new(ModsViewSnapshot {
+            entries,
+            usage_by_path,
+            used_total,
+            total_bytes,
+        });
+        self.mods_snapshot_cache = Some((self.state_revision, std::sync::Arc::clone(&snapshot)));
+        snapshot
+    }
+
+    pub(crate) fn mods_view(&mut self, ui: &mut Ui) {
+        page_scroll(ui, "mods-scroll", |ui| {
+            let snapshot = self.mods_snapshot();
+            let entries = snapshot.entries.as_slice();
+            let usage_by_path = &snapshot.usage_by_path;
+            let used_total = snapshot.used_total;
+            let total_bytes = snapshot.total_bytes;
             let changed_total = entries
                 .iter()
                 .filter(|entry| {
@@ -72,7 +173,6 @@ impl WadlockApp {
                     check.present() && check.needs_refresh(entry)
                 })
                 .count();
-            let total_bytes: u64 = entries.iter().map(|entry| entry.size).sum();
 
             let stats = {
                 let mut parts = vec![
@@ -229,8 +329,8 @@ impl WadlockApp {
 
             let query = self.ui.mods_search.trim().to_lowercase();
             let filtering = !query.is_empty();
-            let visible: Vec<ModEntry> = entries
-                .into_iter()
+            let visible: Vec<&ModEntry> = entries
+                .iter()
                 .filter(|entry| mod_matches_search(entry, &query))
                 .collect();
             if filtering {
@@ -272,13 +372,39 @@ impl WadlockApp {
                 return;
             }
 
+            let editing = self.ui.mod_edit.is_some();
+            let clip = ui.clip_rect();
+            let outer_w = ui.available_width();
             for entry in visible {
                 let usage = usage_by_path
                     .get(&entry.path)
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
-                self.mods_row(ui, &entry, usage);
-                ui.add_space(8.0);
+                let check = self.file_check(&entry.path);
+                let missing = !check.present();
+                let has_checksum = entry
+                    .sha256
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|hash| !hash.is_empty());
+                let outer_h =
+                    mod_row_sizing(ui.ctx(), (outer_w - 28.0).max(1.0), missing, has_checksum)
+                        .outer_h;
+                let row_top = ui.cursor().min.y;
+                // Keep a small overscan so rows entering the viewport while
+                // scrolling are already laid out; offscreen rows still reserve
+                // their exact height without building widgets/text layouts.
+                let near_viewport = editing
+                    || (row_top <= clip.max.y + 80.0 && row_top + outer_h >= clip.min.y - 80.0);
+                if near_viewport {
+                    self.mods_row(ui, entry, usage);
+                    ui.add_space(8.0);
+                } else {
+                    // A rendered Frame advances outer_h + item spacing (8),
+                    // then the loop adds 8; add_space advances without item
+                    // spacing, so reserve the full outer_h + 16 here.
+                    ui.add_space(outer_h + 16.0);
+                }
             }
         });
     }
@@ -370,40 +496,17 @@ impl WadlockApp {
                 let hash_font = theme::mono(11.0);
                 let hint_font = theme::semibold(9.0);
                 let hint_text = "CLICK CHECKSUM TO COPY TO CLIPBOARD";
-                let (title_h, body_h, path_h, hash_h, hint_h) = ui.ctx().fonts_mut(|fonts| {
-                    (
-                        fonts.row_height(&title_font).max(21.0),
-                        fonts.row_height(&meta_font),
-                        fonts.row_height(&path_font),
-                        fonts.row_height(&hash_font),
-                        fonts.row_height(&hint_font),
-                    )
-                });
-                let gap = 3.0;
                 let row_w = ui.available_width();
-                let action_count = if missing { 5.0 } else { 4.0 };
-                let actions_w = action_count * 32.0 + 8.0 * action_count + 8.0;
-                let text_w = (row_w - 56.0 - actions_w).max(180.0);
-                let (hash_width, hint_width) = ui.ctx().fonts_mut(|fonts| {
-                    (
-                        fonts
-                            .layout_no_wrap(hash_text.to_owned(), hash_font.clone(), HIGHLIGHT)
-                            .size()
-                            .x,
-                        fonts
-                            .layout_no_wrap(hint_text.to_owned(), hint_font.clone(), TEXT_FAINT)
-                            .size()
-                            .x,
-                    )
-                });
-                let hint_inline = checksum.is_some() && hash_width + 10.0 + hint_width <= text_w;
-                let checksum_row_h = if checksum.is_some() && !hint_inline {
-                    hash_h + 2.0 + hint_h
-                } else {
-                    hash_h
-                };
-                let text_h = title_h + body_h * 2.0 + checksum_row_h + path_h + gap * 4.0;
-                let row_h = text_h.max(44.0).max(32.0);
+                let sizing = mod_row_sizing(ui.ctx(), row_w, missing, checksum.is_some());
+                let title_h = sizing.title_h;
+                let body_h = sizing.body_h;
+                let path_h = sizing.path_h;
+                let gap = sizing.gap;
+                let text_w = sizing.text_w;
+                let hint_inline = sizing.hint_inline;
+                let checksum_row_h = sizing.checksum_row_h;
+                let text_h = sizing.text_h;
+                let row_h = sizing.row_h;
                 ui.allocate_ui_with_layout(
                     vec2(row_w, row_h),
                     Layout::left_to_right(Align::Center),
