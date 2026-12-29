@@ -1140,7 +1140,9 @@ impl WadlockApp {
                             .icon(Icon::Folder)
                             .height(38.0),
                     )
-                    .on_hover_text("Register doom2.wad, doom.wad, heretic.wad, hexen.wad or another game you own")
+                    .on_hover_text(
+                        "Register doom2.wad, doom.wad, heretic.wad, hexen.wad, another game you own, or a standalone .ipk3/.iwad game",
+                    )
                     .clicked()
                 {
                     self.import_iwads_dialog(true);

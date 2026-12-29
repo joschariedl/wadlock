@@ -256,6 +256,9 @@ pub struct Iwad {
     pub path: PathBuf,
     #[serde(default)]
     pub game: GameFamily,
+    /// True for standalone `.ipk3`/`.iwad` games recognized through IWADINFO.
+    #[serde(default)]
+    pub standalone: bool,
     #[serde(default)]
     pub source: IwadSource,
     #[serde(default)]

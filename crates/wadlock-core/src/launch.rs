@@ -97,7 +97,22 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
                 }
                 files.push(entry.path.clone());
             }
-            ModKind::Archive | ModKind::Pk7 => files.push(entry.path.clone()),
+            ModKind::Archive | ModKind::Pk7 => {
+                if matches!(
+                    crate::wad::path_extension_value(&entry.path).as_str(),
+                    "ipk3" | "iwad"
+                ) && crate::wad::archive_iwad_info(&entry.path)
+                    .ok()
+                    .flatten()
+                    .is_some()
+                {
+                    bail!(
+                        "{} is a standalone game IWAD, not a mod. Move it to the IWAD slot.",
+                        entry.path.display()
+                    );
+                }
+                files.push(entry.path.clone());
+            }
             ModKind::Dehacked => dehacked.push(entry.path.clone()),
             ModKind::Other => {
                 bail!(
@@ -853,6 +868,7 @@ mod tests {
             name: "Test IWAD".into(),
             path: iwad_path,
             game: crate::model::GameFamily::Doom2,
+            standalone: false,
             source: IwadSource::Imported,
             version: None,
             size: 12,
@@ -1453,5 +1469,71 @@ mod tests {
             &["-iwad".to_string(), "x.wad".to_string()]
         );
         assert_eq!(text.last().map(String::as_str), Some("x.wad"));
+    }
+
+    #[test]
+    fn build_plan_launches_standalone_ipk3_as_iwad_and_rejects_it_as_mod() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (paths, mut state, mut profile) = state_with_profile(root);
+        let ipk3_path = root.join("standalone.ipk3");
+        let file = fs::File::create(&ipk3_path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("iwadinfo.txt", options).unwrap();
+        writer
+            .write_all(b"IWad { Name = \"Standalone\" AutoName = \"Standalone\" Game = \"Doom\" }")
+            .unwrap();
+        writer.finish().unwrap();
+        let iwad_path = root.join("standalone-iwad.ipk3");
+        fs::copy(&ipk3_path, &iwad_path).unwrap();
+        state.iwads.push(Iwad {
+            id: "standalone1".into(),
+            name: "Standalone".into(),
+            path: iwad_path,
+            game: crate::model::GameFamily::Doom2,
+            standalone: true,
+            source: IwadSource::Imported,
+            version: None,
+            size: fs::metadata(&ipk3_path).unwrap().len(),
+            sha256: None,
+            banner: None,
+            icon: None,
+            artwork_version: 0,
+            added_at: 0,
+        });
+        profile.iwad_id = Some("standalone1".into());
+        profile.mods.clear();
+        let plan = build_plan(&state, &profile, &paths).unwrap();
+        let args: Vec<String> = plan
+            .args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let iwad_pos = args.iter().position(|arg| arg == "-iwad").unwrap();
+        assert_eq!(
+            args[iwad_pos + 1],
+            fs::canonicalize(root.join("standalone-iwad.ipk3"))
+                .unwrap()
+                .to_string_lossy()
+        );
+        assert!(!args.iter().any(|arg| arg == "-file"));
+
+        profile.mods.push(ModEntry {
+            path: ipk3_path,
+            enabled: true,
+            kind: ModKind::Archive,
+            ..Default::default()
+        });
+        let err = build_plan(&state, &profile, &paths)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("standalone game IWAD"),
+            "unexpected error: {err}"
+        );
     }
 }

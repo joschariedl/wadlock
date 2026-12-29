@@ -169,7 +169,7 @@ impl CompatibilityReport {
 
 /// Version of the on-disk compatibility/mod-options cache. Bump when the
 /// inspection or option-discovery format/logic changes so old caches refetch.
-pub const REPORT_CACHE_VERSION: u32 = 9;
+pub const REPORT_CACHE_VERSION: u32 = 10;
 pub const MAX_LUMP_OVERLAPS: usize = 300;
 
 /// One lump name contained in multiple enabled mods; the last mod in load
@@ -615,12 +615,12 @@ pub fn check_profile(
                 error.clone(),
             ));
         }
-        if info.header != Some(crate::wad::WadKind::Iwad) {
+        if !info.is_iwad() {
             report.issues.push(Issue::new(
                 Severity::Error,
                 "iwad-not-iwad",
                 "That file is not an IWAD",
-                "A profile must start from an IWAD. PWADs belong in the mod list.",
+                "A profile must start from an IWAD or a standalone .ipk3/.iwad game with IWADINFO. PWADs and mods belong in the mod list.",
             ));
         }
     }
@@ -654,12 +654,17 @@ pub fn check_profile(
                     error.clone(),
                 ));
             }
-            if info.header == Some(crate::wad::WadKind::Iwad) {
+            if info.is_iwad() {
+                let detail = if info.iwad_info.is_some() {
+                    "A standalone game IWAD (with IWADINFO) must not be loaded as a mod. Move it to the IWAD slot."
+                } else {
+                    "An IWAD must not be loaded as a mod. Move it to the IWAD slot."
+                };
                 report.issues.push(Issue::new(
                     Severity::Error,
                     "iwad-in-mods",
                     format!("IWAD in the mod list: {}", m.name),
-                    "An IWAD must not be loaded as a mod. Move it to the IWAD slot.",
+                    detail,
                 ));
             }
         }
@@ -939,6 +944,7 @@ mod tests {
             name: "Test".into(),
             path: PathBuf::from("/tmp/doom2.wad"),
             game,
+            standalone: false,
             source: IwadSource::Imported,
             version: None,
             size: 1,
@@ -1395,5 +1401,46 @@ mod tests {
             vec!["MAP01".to_string()]
         );
         assert_eq!(second.mod_options.len(), 1);
+    }
+
+    #[test]
+    fn custom_iwad_archive_is_accepted_and_rejected_in_mod_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("standalone.ipk3");
+        std::fs::write(&path, b"zip placeholder").unwrap();
+        let mut iw = iwad(GameFamily::Doom2);
+        iw.path = path.clone();
+        iw.name = "Standalone Game".into();
+        iw.standalone = true;
+        let info = ModInfo {
+            kind: ModKind::Archive,
+            header: None,
+            game: GameFamily::Doom2,
+            iwad_info: Some(crate::wad::IWadInfo {
+                name: Some("Standalone Game".into()),
+                auto_name: Some("Standalone".into()),
+                game: Some("Doom".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let p = profile(vec![]);
+        let report = check_profile(&p, Some(&iw), Some(&info), &[]);
+        assert!(
+            !report.issues.iter().any(|i| i.code == "iwad-not-iwad"),
+            "custom IWAD should be accepted: {:?}",
+            report.issues
+        );
+        let checked = vec![CheckedMod {
+            index: 0,
+            path,
+            name: "standalone.ipk3".into(),
+            enabled: true,
+            missing: false,
+            info: Some(info.clone()),
+            sha256: None,
+        }];
+        let report = check_profile(&p, Some(&iw), Some(&info), &checked);
+        assert!(report.issues.iter().any(|i| i.code == "iwad-in-mods"));
     }
 }

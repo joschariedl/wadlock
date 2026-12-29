@@ -72,9 +72,17 @@ pub fn prepare_iwad(
     let info = inspect_iwad(&canonical)?;
     let size = fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
     let sha256 = hash_file(&canonical).ok();
+    let standalone = info.iwad_info.is_some();
+    let info_name = info
+        .iwad_info
+        .as_ref()
+        .and_then(|iwad| iwad.display_name())
+        .map(|name| truncate_chars(name, 80));
 
     let game = if info.game != GameFamily::Unknown {
         info.game
+    } else if info.map_family() != GameFamily::Unknown {
+        info.map_family()
     } else {
         GameFamily::from_filename(&canonical.to_string_lossy())
     };
@@ -83,6 +91,7 @@ pub fn prepare_iwad(
     let label = name
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+        .or(info_name)
         .unwrap_or_else(|| friendly_iwad_name(&canonical));
 
     let (banner, icon) = match auto_art_for_iwad(paths, &id, &canonical) {
@@ -101,6 +110,7 @@ pub fn prepare_iwad(
         name: label,
         path: canonical,
         game,
+        standalone,
         source,
         version: version.map(str::to_string),
         size,
@@ -171,6 +181,12 @@ pub fn prepare_mod_entry(path: &Path) -> Result<ModEntry> {
                 canonical.display()
             );
         }
+    }
+    if info.iwad_info.is_some() && kind != ModKind::Wad {
+        bail!(
+            "{} is a standalone game IWAD, not a mod. Add it in Engine & IWADs.",
+            canonical.display()
+        );
     }
     let stamp = file_stamp(&canonical);
     let size = stamp
@@ -421,6 +437,7 @@ pub fn apply_relink_iwad(
     let old = &mut state.iwads[index];
     old.path = new_path;
     old.game = prepared.game;
+    old.standalone = prepared.standalone;
     old.size = prepared.size;
     old.sha256 = prepared.sha256;
     old.banner = prepared.banner;
@@ -1351,7 +1368,7 @@ pub enum RelinkFileKind {
 impl RelinkFileKind {
     fn accepts_extension(self, ext: &str) -> bool {
         match self {
-            Self::Iwad => ext == "wad",
+            Self::Iwad => matches!(ext, "wad" | "ipk3" | "iwad"),
             Self::Map => matches!(ext, "wad" | "pk3" | "ipk3" | "pke" | "zip" | "pk7"),
             Self::Mod => matches!(
                 ext,

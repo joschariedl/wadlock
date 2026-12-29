@@ -1184,7 +1184,7 @@ impl WadlockApp {
                 ui.add_space(-1.0);
                 ui.label(
                     RichText::new(
-                        "The core game files your profiles load. Freedoom is free and open source, or import games you already own.",
+                        "The core game files your profiles load. Freedoom is free and open source, or import games you already own — including standalone .ipk3/.iwad games like Blade of Agony or Hedon.",
                     )
                     .font(theme::body(13.5))
                     .color(TEXT_FAINT),
@@ -1197,7 +1197,9 @@ impl WadlockApp {
                             .icon(Icon::Folder)
                             .height(36.0),
                     )
-                    .on_hover_text("Register game IWADs from anywhere on this computer")
+                    .on_hover_text(
+                        "Register game IWADs or standalone .ipk3/.iwad games from anywhere on this computer",
+                    )
                     .clicked()
                 {
                     self.import_iwads_dialog(false);
@@ -1277,7 +1279,7 @@ impl WadlockApp {
                     ui.add(
                         Label::new(
                             RichText::new(
-                                "No game IWADs registered yet. Install Freedoom below, or import your own doom2.wad / doom.wad / heretic.wad / hexen.wad.",
+                                "No game IWADs registered yet. Install Freedoom below, import your own doom2.wad / doom.wad / heretic.wad / hexen.wad, or add a standalone .ipk3/.iwad game.",
                             )
                             .font(theme::body(13.5))
                             .color(TEXT_MUTED),
@@ -1400,7 +1402,11 @@ impl WadlockApp {
                                     );
                                     let mut meta = format!(
                                         "{}  ·  {}",
-                                        iwad.game.label(),
+                                        if iwad.standalone {
+                                            "Standalone game"
+                                        } else {
+                                            iwad.game.label()
+                                        },
                                         iwad.source.label()
                                     );
                                     if let Some(version) = &iwad.version {
@@ -1679,7 +1685,7 @@ impl WadlockApp {
             bullet(
                 ui,
                 Icon::Check,
-                "Own the game already? Import doom.wad, doom2.wad, TNT.WAD, PLUTONIA.WAD, heretic.wad, hexen.wad, strife1.wad or chex.wad from a GOG, Steam or CD install. Import IWADs only registers files already on this computer.",
+                "Own the game already? Import doom.wad, doom2.wad, TNT.WAD, PLUTONIA.WAD, heretic.wad, hexen.wad, strife1.wad or chex.wad from a GOG, Steam or CD install. Standalone .ipk3/.iwad games with an IWADINFO lump (for example Blade of Agony or Hedon) can be imported here too. Import IWADs only registers files already on this computer.",
             );
             bullet(
                 ui,

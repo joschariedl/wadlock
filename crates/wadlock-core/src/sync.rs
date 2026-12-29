@@ -1514,6 +1514,7 @@ mod tests {
             name: "Test".into(),
             path: PathBuf::from("/tmp/iwad.wad"),
             game: GameFamily::Doom2,
+            standalone: false,
             source: IwadSource::Imported,
             version: None,
             size: 12,

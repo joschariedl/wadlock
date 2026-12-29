@@ -254,6 +254,7 @@ fn profile_bundle_roundtrips_and_applies_configuration_and_loadout() {
         name: "DOOM II".into(),
         path: iwad_path.clone(),
         game: GameFamily::Doom2,
+        standalone: false,
         source: IwadSource::Imported,
         version: None,
         size: 4,

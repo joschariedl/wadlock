@@ -652,6 +652,7 @@ fn scan_wad_combined(
                 gameinfo_iwad,
                 gameinfo_name,
                 actors,
+                iwad_info: None,
                 error: None,
             })
         } else {
@@ -875,6 +876,7 @@ fn scan_zip_combined(
                 gameinfo_iwad,
                 gameinfo_name,
                 actors,
+                iwad_info: None,
                 error: None,
             }
         });
@@ -1160,6 +1162,7 @@ fn scan_pk7_combined(
                 gameinfo_iwad,
                 gameinfo_name,
                 actors,
+                iwad_info: None,
                 error: None,
             })
         } else {

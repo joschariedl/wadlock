@@ -1120,3 +1120,46 @@ fn finds_matching_relink_candidates_in_library_roots() {
             .contains(&fs::canonicalize(&wrong_ext).unwrap())
     );
 }
+
+#[test]
+fn standalone_ipk3_iwad_uses_iwadinfo_name_and_artwork() {
+    use std::io::Write;
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let archive_path = dir.path().join("standalone.ipk3");
+    let file = std::fs::File::create(&archive_path).unwrap();
+    let mut writer = zip::ZipWriter::new(file);
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    writer.start_file("iwadinfo.txt", options).unwrap();
+    writer
+        .write_all(
+            b"IWad {\n Name = \"My Standalone Game\"\n AutoName = \"MyStandalone\"\n Game = \"Doom\"\n Config = \"MyStandalone\"\n}\n",
+        )
+        .unwrap();
+    writer.finish().unwrap();
+
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &archive_path,
+        IwadSource::Imported,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(iwad.standalone);
+    assert_eq!(iwad.name, "My Standalone Game");
+    assert_eq!(iwad.game, GameFamily::Doom2);
+    assert!(iwad.banner.as_ref().unwrap().exists());
+    assert!(iwad.icon.as_ref().unwrap().exists());
+
+    // Loading it as a mod is rejected with a pointer to the IWAD slot.
+    let err = prepare_mod_entry(&archive_path).unwrap_err().to_string();
+    assert!(
+        err.contains("standalone game IWAD"),
+        "unexpected error: {err}"
+    );
+}

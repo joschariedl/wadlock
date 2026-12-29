@@ -3312,9 +3312,10 @@ impl WadlockApp {
                     "Doom map files (WAD, PK3, ZIP, PK7)",
                     &["wad", "pk3", "ipk3", "pke", "zip", "pk7"],
                 ),
-                library::RelinkFileKind::Iwad => {
-                    dialog.add_filter("Doom game IWADs (WAD)", &["wad"])
-                }
+                library::RelinkFileKind::Iwad => dialog.add_filter(
+                    "Game IWADs and standalone games (WAD, IPK3, IWAD)",
+                    &["wad", "ipk3", "iwad"],
+                ),
                 library::RelinkFileKind::Mod => dialog.add_filter(
                     "Doom mods (WAD, PK3, PK7, DEH, BEX)",
                     &["wad", "pk3", "ipk3", "pke", "zip", "pk7", "deh", "bex"],
@@ -5049,8 +5050,11 @@ impl WadlockApp {
     pub(crate) fn import_iwads_dialog(&mut self, from_onboarding: bool) {
         self.start_dialog(move || {
             let files = rfd::FileDialog::new()
-                .set_title("Import game IWADs")
-                .add_filter("Doom engine IWADs", &["wad"])
+                .set_title("Import game IWADs or standalone games")
+                .add_filter(
+                    "Game IWADs and standalone games (WAD, IPK3, IWAD)",
+                    &["wad", "ipk3", "iwad"],
+                )
                 .pick_files();
             move |app: &mut WadlockApp| {
                 if let Some(files) = files {
@@ -5144,7 +5148,7 @@ impl WadlockApp {
             self.alert(
                 "Some files are not usable IWADs",
                 format!(
-                    "{}\n\nAn IWAD is a core game file such as freedoom2.wad, doom2.wad, doom.wad, heretic.wad or hexen.wad. Mods (PWADs) are added to a profile's loadout instead.",
+                    "{}\n\nAn IWAD is a core game file such as freedoom2.wad, doom2.wad, doom.wad, heretic.wad or hexen.wad, or a standalone .ipk3/.iwad game with an IWADINFO lump such as Blade of Agony or Hedon. Mods and PWADs are added to a profile's loadout instead.",
                     errors.join("\n")
                 ),
             );

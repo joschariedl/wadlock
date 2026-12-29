@@ -362,7 +362,7 @@ fn candidate_from_bytes(
 }
 
 fn candidates_from_source(source: &ArtSource, palette_path: &Path) -> Vec<CandidateImage> {
-    let kind = ModKind::from_path(&source.path);
+    let kind = crate::wad::source_kind(&source.path);
     let palette = palette_for(palette_path);
     let mut candidates = Vec::new();
     match kind {
@@ -1189,13 +1189,13 @@ fn render_hero_composite(
 }
 
 fn extract_titlepic(source: &Path, palette_path: &Path) -> Option<RgbaImage> {
-    let kind = ModKind::from_path(source);
+    let kind = crate::wad::source_kind(source);
     let names = ["TITLEPIC", "TITLE", "INTERPIC"];
     extract_from_source(source, palette_path, kind, &names)
 }
 
 fn extract_logo(source: &Path, palette_path: &Path) -> Option<RgbaImage> {
-    let kind = ModKind::from_path(source);
+    let kind = crate::wad::source_kind(source);
     let names = ["M_DOOM", "M_HTIC", "M_HEXEN", "M_STRIFE", "M_CHEX"];
     extract_from_source(source, palette_path, kind, &names)
 }
@@ -1241,7 +1241,7 @@ fn decode_art_bytes(bytes: &[u8], palette_path: &Path) -> Option<RgbaImage> {
 }
 
 fn palette_for(path: &Path) -> Option<[[u8; 3]; 256]> {
-    match ModKind::from_path(path) {
+    match crate::wad::source_kind(path) {
         ModKind::Wad => read_wad_palette(path).ok().flatten(),
         ModKind::Archive => read_zip_palette(path).ok().flatten(),
         ModKind::Pk7 => read_pk7_palette(path).ok().flatten(),
