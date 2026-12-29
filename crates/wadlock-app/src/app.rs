@@ -6315,74 +6315,6 @@ impl WadlockApp {
             ctx.request_repaint();
         }
 
-        // ── Search shortcut (expanded layout) ────────────────────────────
-        if t > 0.01 {
-            let search_rect = egui::Rect::from_min_size(pos(12.0, 76.0), vec2(240.0, 32.0));
-            let search_interactive = t > 0.25;
-            let search_resp = search_interactive.then(|| {
-                ui.interact(
-                    search_rect,
-                    Id::unique("wadlock-sidebar-search"),
-                    Sense::click(),
-                )
-            });
-            let search_hovered = search_resp
-                .as_ref()
-                .is_some_and(|resp| resp.hovered() || resp.has_focus());
-            if search_resp.as_ref().is_some_and(|resp| resp.hovered()) {
-                ctx.set_cursor_icon(CursorIcon::PointingHand);
-            }
-            let search_alpha = fade_in(255);
-            painter.rect_filled(
-                search_rect,
-                CornerRadius::same(8),
-                Color32::from_rgba_unmultiplied(INPUT.r(), INPUT.g(), INPUT.b(), search_alpha),
-            );
-            painter.rect_stroke(
-                search_rect,
-                CornerRadius::same(8),
-                Stroke::new(
-                    1.0,
-                    if search_hovered {
-                        alpha(ACCENT, (180.0 * t) as u8)
-                    } else {
-                        alpha(BORDER, search_alpha)
-                    },
-                ),
-                StrokeKind::Inside,
-            );
-            paint_icon(
-                &painter,
-                egui::Rect::from_center_size(
-                    pos(12.0 + 10.0 + 7.5, 76.0 + 16.0),
-                    Vec2::splat(15.0),
-                ),
-                Icon::Search,
-                alpha(TEXT_FAINT, search_alpha),
-            );
-            painter.text(
-                pos(12.0 + 10.0 + 15.0 + 8.0, 76.0 + 16.0),
-                Align2::LEFT_CENTER,
-                "Search library…",
-                theme::body(11.5),
-                alpha(TEXT_FAINT, search_alpha),
-            );
-            if let Some(resp) = search_resp {
-                if resp.has_focus() {
-                    paint_focus_ring(&painter, search_rect, 8);
-                }
-                resp.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Search library")
-                });
-                let clicked = resp.clicked();
-                let _ = resp.on_hover_text("Search the Library (Ctrl+F)");
-                if clicked {
-                    self.go(View::Library);
-                    self.ui.focus_library_search = true;
-                }
-            }
-        }
-
         // ── Primary navigation ───────────────────────────────────────────
         let profiles_len = self.state.profiles.len();
         let library_selected = matches!(self.view, View::Library | View::Profile(_) | View::Create);
@@ -6434,18 +6366,18 @@ impl WadlockApp {
             ),
         ];
         let collapsed_tops = [120.0, 169.0, 218.0, 267.0, 316.0, 365.0];
-        let expanded_tops = [138.0, 176.0, 214.0, 252.0, 316.0, 354.0];
+        let expanded_tops = [112.0, 150.0, 188.0, 226.0, 290.0, 328.0];
         if t > 0.01 {
             let label_alpha = fade_in(255);
             painter.text(
-                pos(22.0, 122.0),
+                pos(22.0, 90.0),
                 Align2::LEFT_TOP,
                 "MAIN",
                 theme::semibold(10.0),
                 alpha(TEXT_FAINT, label_alpha),
             );
             painter.text(
-                pos(22.0, 300.0),
+                pos(22.0, 274.0),
                 Align2::LEFT_TOP,
                 "OPTIONS",
                 theme::semibold(10.0),
@@ -6565,7 +6497,7 @@ impl WadlockApp {
         }
         if t > 0.01 {
             painter.text(
-                pos(22.0, 406.0),
+                pos(22.0, 382.0),
                 Align2::LEFT_TOP,
                 "QUICK LAUNCH",
                 theme::semibold(10.0),
@@ -6578,7 +6510,7 @@ impl WadlockApp {
         if total_profiles > 0 {
             let visible = quick_launch_visible_count(
                 total_profiles,
-                (height - 424.0).max(0.0),
+                (height - 400.0).max(0.0),
                 ui.spacing().item_spacing.y,
             );
             let order = quick_launch_order(&self.state.profiles, visible);
@@ -6596,7 +6528,7 @@ impl WadlockApp {
             for (index, (id, title, icon)) in rows.iter().enumerate() {
                 let selected = self.view == View::Profile(id.clone());
                 let collapsed_top = 454.0 + index as f32 * 40.0;
-                let expanded_top = 424.0 + index as f32 * 39.0;
+                let expanded_top = 400.0 + index as f32 * 39.0;
                 let hit_left = lerp(19.0, 12.0);
                 let hit_top = lerp(collapsed_top - 2.0, expanded_top);
                 let hit_w = lerp(38.0, 240.0);
@@ -6680,7 +6612,7 @@ impl WadlockApp {
             if total_profiles > visible {
                 let more = total_profiles - visible;
                 let overflow_rect = egui::Rect::from_min_size(
-                    pos(22.0, 424.0 + visible as f32 * 39.0 + 4.0),
+                    pos(22.0, 400.0 + visible as f32 * 39.0 + 4.0),
                     vec2(220.0, 24.0),
                 );
                 if t > 0.45 {
