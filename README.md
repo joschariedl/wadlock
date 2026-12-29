@@ -40,32 +40,32 @@ Options you edit in WADlock are written as launch-time `+cvar value` pairs, and 
 
 ## Install
 
-WADlock is available as **prebuilt release packages** (a Linux tarball and a Windows zip) and as **source builds**. Development happens on `dev`; the protected `main` branch holds released source, and `release` is the staging branch. The maintainer prepares a release from **Actions → Release** on `dev` with a confirm value and a descriptive title: the workflow validates branches/version, runs formatting, Clippy and tests on Linux and Windows, builds both packages and website screenshots, fast-forwards `release`, and creates a **draft** GitHub release. The draft is then reviewed, merged to `main` via PR and published. There is no MSI and no tag-push trigger.
+WADlock is available as **prebuilt release packages** (a Linux tarball and a Windows zip) and as **source builds**. Development happens on `dev`; the protected `main` branch holds released source, and `release` is the staging branch. The maintainer adds the full release changelog in `docs/releases/<tag>.md`, then prepares a release from **Actions → Release** on `dev` with a confirm value and a descriptive title: the workflow validates branches/version/title/changelog, runs formatting, Clippy and tests on Linux and Windows, builds both packages and website screenshots, fast-forwards `release`, and creates a **draft** GitHub release. The draft is then reviewed, merged to `main` via PR and published. There is no MSI and no tag-push trigger.
 
 ### Download a release (beta)
 
-The latest release is **`0.1.0-beta.6` — an early beta that will have bugs**. There is no final or stable release yet; the GitHub Release is marked as a prerelease with this warning.
+The latest release is **`0.1.0-beta.7` — an early beta that will have bugs**. There is no final or stable release yet; the GitHub Release is marked as a prerelease with this warning.
 
 Download the release packages (and their `.sha256` checksum files) from the repository's [GitHub Releases page](../../releases):
 
-- `wadlock-0.1.0-beta.6-linux-x86_64.tar.gz`
-- `wadlock-0.1.0-beta.6-windows-x86_64.zip`
+- `wadlock-0.1.0-beta.7-linux-x86_64.tar.gz`
+- `wadlock-0.1.0-beta.7-windows-x86_64.zip`
 
 Each package contains the prebuilt binary, the installer script, icons, branding notice, README and LICENSE. The installers work entirely offline — they never download anything.
 
 **Linux:**
 
 ```bash
-tar -xzf wadlock-0.1.0-beta.6-linux-x86_64.tar.gz
-cd wadlock-0.1.0-beta.6-linux-x86_64
+tar -xzf wadlock-0.1.0-beta.7-linux-x86_64.tar.gz
+cd wadlock-0.1.0-beta.7-linux-x86_64
 ./install.sh
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-Expand-Archive .\wadlock-0.1.0-beta.6-windows-x86_64.zip -DestinationPath .
-cd .\wadlock-0.1.0-beta.6-windows-x86_64
+Expand-Archive .\wadlock-0.1.0-beta.7-windows-x86_64.zip -DestinationPath .
+cd .\wadlock-0.1.0-beta.7-windows-x86_64
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
@@ -165,7 +165,7 @@ cargo test --workspace
 
 Release builds use thin LTO, one codegen unit and stripped symbols. `wadlock-core` contains the GUI-free library (state, options catalog, WAD/PK3 inspection, artwork, compatibility, launch planning, downloads and desktop entries); `wadlock-app` is the eframe/egui front end.
 
-**Branching and release model:** `main` is the protected released branch; `dev` is where development happens (pushing to `dev` runs no CI); `release` is an unprotected staging branch. When the next version is ready, bump `Cargo.toml` on `dev`, optionally add release highlights in `docs/releases/<tag>.md`, and manually run **Release** (`.github/workflows/release.yml`) from `dev` with `confirm = publish` and a descriptive `title`. CI validates that `main` and `release` are ancestors of `dev` and that `v<version>` is unused, runs Linux + Windows checks/tests, builds the Linux tarball and Windows zip (plus `.sha256` sidecars), captures the 12 website screenshots, fast-forwards `release` to the tested commit, and creates a **draft** GitHub release titled `v<version> – <title>` with the packages and notes (beta disclaimer, optional `docs/releases/<tag>.md` highlights, packaging instructions, and generated notes; tags containing `-` are marked prerelease). Review and merge `release` into `main` via a protected PR, then publish the draft release (creating the tag) and fast-forward `dev` and `release` to the new `main` before the next cycle. The `screenshots-folder` job still updates `screenshots/` and `docs/images/wadlock-library.png` on `main` (or opens an `automated/screenshots-<tag>` PR if protection blocks a direct push).
+**Branching and release model:** `main` is the protected released branch; `dev` is where development happens (pushing to `dev` runs no CI); `release` is an unprotected staging branch. When the next version is ready, bump `Cargo.toml` on `dev`, add the full release changelog in `docs/releases/<tag>.md`, and manually run **Release** (`.github/workflows/release.yml`) from `dev` with `confirm = publish` and a descriptive `title`. CI validates that `main` and `release` are ancestors of `dev`, that `v<version>` is unused, and that the descriptive title and non-empty `docs/releases/<tag>.md` changelog are present; it runs Linux + Windows checks/tests, builds the Linux tarball and Windows zip (plus `.sha256` sidecars), captures the 12 website screenshots, fast-forwards `release` to the tested commit, and creates a **draft** GitHub release titled `v<version> – <title>` with the packages and notes (beta disclaimer, required `docs/releases/<tag>.md` changelog, packaging instructions, and generated notes; tags containing `-` are marked prerelease). Review and merge `release` into `main` via a protected PR, then publish the draft release (creating the tag) and fast-forward `dev` and `release` to the new `main` before the next cycle. The `screenshots-folder` job still updates `screenshots/` and `docs/images/wadlock-library.png` on `main` (or opens an `automated/screenshots-<tag>` PR if protection blocks a direct push).
 
 ### Windows
 

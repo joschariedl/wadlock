@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       title:
-        description: 'Descriptive release title (vX.Y.Z is prefixed automatically)'
+        description: 'Descriptive release title (required; vX.Y.Z is prefixed automatically)'
         required: true
         type: string
 
@@ -74,6 +74,11 @@ jobs:
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             || gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[].tag_name' 2>/dev/null | grep -Fxq "$tag"; then
             echo "::error::Release or draft ${tag} already exists."
+            exit 1
+          fi
+          notes_file="docs/releases/${tag}.md"
+          if [[ ! -f "${notes_file}" ]] || ! grep -q '[^[:space:]]' "${notes_file}"; then
+            echo "::error::Missing or empty release highlights ${notes_file}. Add the full user-facing changelog for ${tag} before running the release workflow."
             exit 1
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
