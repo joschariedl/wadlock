@@ -44,8 +44,8 @@ use crate::jobs::{self, JobBoard, JobLane, JobPoll};
 use crate::screenshots::ScreenshotScene;
 use crate::theme::{self, *};
 use crate::widgets::{
-    self, Btn, Icon, paint_cover_tinted, paint_focus_ring, paint_icon, paint_logo, pretty_path,
-    status_dot,
+    self, Btn, Icon, paint_cover_tinted, paint_focus_ring, paint_icon, paint_logo,
+    paint_sidebar_chevron, pretty_path, status_dot,
 };
 
 const REPO_URL: &str = "https://github.com/joschariedl/wadlock";
@@ -7246,21 +7246,36 @@ impl WadlockApp {
             Sense::click(),
         );
         let toggle_hovered = toggle_resp.hovered() || toggle_resp.has_focus();
+        let toggle_pressed = toggle_resp.is_pointer_button_down_on();
         if toggle_resp.hovered() {
             ctx.set_cursor_icon(CursorIcon::PointingHand);
         }
-        if toggle_hovered {
-            painter.rect_filled(toggle_rect, CornerRadius::same(9), alpha(ACCENT, 16));
-        }
-        paint_icon(
+        // Match the app's standard secondary button chrome.
+        let toggle_fill = if toggle_pressed {
+            CARD
+        } else if toggle_hovered {
+            CARD_HOVER
+        } else {
+            ELEVATED
+        };
+        let toggle_stroke = if toggle_hovered {
+            BORDER_STRONG
+        } else {
+            BORDER
+        };
+        painter.rect_filled(toggle_rect, CornerRadius::same(8), toggle_fill);
+        painter.rect_stroke(
+            toggle_rect,
+            CornerRadius::same(8),
+            Stroke::new(1.0, toggle_stroke),
+            StrokeKind::Inside,
+        );
+        paint_sidebar_chevron(
             &painter,
             egui::Rect::from_center_size(toggle_rect.center(), Vec2::splat(17.0)),
-            if expanded {
-                Icon::SidebarCollapse
-            } else {
-                Icon::SidebarExpand
-            },
+            !expanded,
             if toggle_hovered { ACCENT_HOVER } else { ACCENT },
+            toggle_resp.hovered(),
         );
         if toggle_resp.has_focus() {
             paint_focus_ring(&painter, toggle_rect, 8);

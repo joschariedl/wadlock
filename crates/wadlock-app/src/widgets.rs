@@ -56,8 +56,6 @@ pub enum Icon {
     Edit,
     GitHub,
     Globe,
-    SidebarCollapse,
-    SidebarExpand,
 }
 
 /// Row bitmasks for the WADlock pixel-W logo: 9 rows of 11 columns, each bit
@@ -488,18 +486,40 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 false,
             );
         }
-        Icon::SidebarCollapse | Icon::SidebarExpand => {
-            // Simple accent chevron: ‹ when expanded (collapse), › when
-            // collapsed (expand).
-            let chevron_stroke = Stroke::new((s * 0.13).clamp(1.7, 2.4), color);
-            let points = if icon == Icon::SidebarCollapse {
-                vec![p(0.62, 0.23), p(0.37, 0.50), p(0.62, 0.77)]
-            } else {
-                vec![p(0.38, 0.23), p(0.63, 0.50), p(0.38, 0.77)]
-            };
-            painter.add(Shape::line(points, chevron_stroke));
+    }
+}
+
+/// Paint the sidebar collapse/expand chevron: `›` when collapsed and `‹` when
+/// expanded. When `glow` is set, draw a small soft accent halo behind it for
+/// hover feedback.
+pub fn paint_sidebar_chevron(
+    painter: &Painter,
+    rect: Rect,
+    collapsed: bool,
+    color: Color32,
+    glow: bool,
+) {
+    let s = rect.width().min(rect.height()).max(4.0);
+    let rect = Rect::from_center_size(rect.center(), vec2(s, s));
+    let p = |x: f32, y: f32| pos2(rect.min.x + x * s, rect.min.y + y * s);
+    let stroke_width = (s * 0.13).clamp(1.7, 2.4);
+    let points = if collapsed {
+        vec![p(0.38, 0.23), p(0.63, 0.50), p(0.38, 0.77)]
+    } else {
+        vec![p(0.62, 0.23), p(0.37, 0.50), p(0.62, 0.77)]
+    };
+    if glow {
+        let center = rect.center();
+        painter.circle_filled(center, s * 0.66, alpha(color, 10));
+        painter.circle_filled(center, s * 0.46, alpha(color, 17));
+        for (multiplier, halo_alpha) in [(3.0, 12), (2.0, 20), (1.4, 32)] {
+            painter.add(Shape::line(
+                points.clone(),
+                Stroke::new(stroke_width * multiplier, alpha(color, halo_alpha)),
+            ));
         }
     }
+    painter.add(Shape::line(points, Stroke::new(stroke_width, color)));
 }
 
 // ── Brand mark ─────────────────────────────────────────────────────────────
