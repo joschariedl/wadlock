@@ -68,6 +68,29 @@ fn sidebar_width_for_progress(progress: f32) -> f32 {
     SIDEBAR_COLLAPSED_W + (SIDEBAR_EXPANDED_W - SIDEBAR_COLLAPSED_W) * t
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SidebarQuickAction {
+    None,
+    Open,
+    Play,
+}
+
+/// Left-click opens the profile; right-clicking a collapsed-rail icon starts
+/// the game directly (expanded rows have their own Play button).
+fn sidebar_quick_action(
+    primary_clicked: bool,
+    secondary_clicked: bool,
+    collapsed: bool,
+) -> SidebarQuickAction {
+    if secondary_clicked && collapsed {
+        SidebarQuickAction::Play
+    } else if primary_clicked {
+        SidebarQuickAction::Open
+    } else {
+        SidebarQuickAction::None
+    }
+}
+
 /// How many Quick Launch profiles fit above the engine/footer block, keeping
 /// room for the `+N in Library` overflow button when profiles remain.
 fn quick_launch_visible_count(total: usize, available_height: f32, item_spacing_y: f32) -> usize {
@@ -6780,7 +6803,13 @@ impl WadlockApp {
                     egui::WidgetInfo::selected(egui::Role::Button, true, selected, title)
                 });
                 let row_clicked = resp.clicked();
-                let _ = resp.on_hover_text(title);
+                let secondary_clicked = resp.secondary_clicked();
+                let collapsed_rail = t < 0.5;
+                let _ = resp.on_hover_text(if collapsed_rail {
+                    format!("{title}\nRight-click to play")
+                } else {
+                    title.clone()
+                });
                 let play_rect =
                     egui::Rect::from_min_size(pos(220.0, expanded_top + 6.0), Vec2::splat(24.0));
                 let play_resp = (t > 0.5).then(|| {
@@ -6832,8 +6861,12 @@ impl WadlockApp {
                 };
                 if play_clicked {
                     self.play_profile(id);
-                } else if row_clicked {
-                    self.go_profile(id);
+                } else {
+                    match sidebar_quick_action(row_clicked, secondary_clicked, collapsed_rail) {
+                        SidebarQuickAction::Play => self.play_profile(id),
+                        SidebarQuickAction::Open => self.go_profile(id),
+                        SidebarQuickAction::None => {}
+                    }
                 }
             }
             if total_profiles > visible {
@@ -8634,6 +8667,30 @@ mod tests {
         ];
         assert_eq!(latest_played_index(&unplayed), None);
         assert_eq!(quick_launch_order(&unplayed, 2), vec![1, 0]);
+    }
+
+    #[test]
+    fn sidebar_quick_action_right_click_plays_only_when_collapsed() {
+        assert_eq!(
+            sidebar_quick_action(false, true, true),
+            SidebarQuickAction::Play
+        );
+        assert_eq!(
+            sidebar_quick_action(false, true, false),
+            SidebarQuickAction::None
+        );
+        assert_eq!(
+            sidebar_quick_action(true, false, true),
+            SidebarQuickAction::Open
+        );
+        assert_eq!(
+            sidebar_quick_action(true, false, false),
+            SidebarQuickAction::Open
+        );
+        assert_eq!(
+            sidebar_quick_action(false, false, false),
+            SidebarQuickAction::None
+        );
     }
 
     #[test]
