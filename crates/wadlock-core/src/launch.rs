@@ -18,7 +18,7 @@ use crate::paths::AppPaths;
 use crate::settings::to_cvar_args;
 use crate::sync;
 use crate::util::{ensure_dir, now_unix, valid_id, valid_map_name};
-use crate::wad::{WadKind, inspect_iwad, read_wad_info};
+use crate::wad::{WadKind, read_wad_info, validate_iwad};
 
 #[derive(Debug, Clone)]
 pub struct LaunchPlan {
@@ -68,7 +68,7 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
     if !iwad.path.is_file() {
         bail!("The IWAD is missing: {}", iwad.path.display());
     }
-    inspect_iwad(&iwad.path)
+    validate_iwad(&iwad.path)
         .with_context(|| format!("The IWAD is not usable: {}", iwad.path.display()))?;
 
     let mut files: Vec<PathBuf> = Vec::new();

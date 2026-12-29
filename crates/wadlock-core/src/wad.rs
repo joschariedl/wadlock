@@ -548,6 +548,82 @@ fn inspect_wad_iwad(path: &Path, ext: &str) -> Result<ModInfo> {
     Ok(info)
 }
 
+fn validate_wad_iwad_header(path: &Path) -> Result<()> {
+    let mut file =
+        File::open(path).with_context(|| format!("Cannot open WAD {}", path.display()))?;
+    let file_len = file.metadata()?.len();
+    if file_len > MAX_WAD_SIZE {
+        bail!("WAD is larger than 4 GiB");
+    }
+    if file_len < 12 {
+        bail!("file is too short to be a WAD");
+    }
+    let mut header = [0u8; 12];
+    file.read_exact(&mut header)?;
+    let header_kind = match &header[0..4] {
+        b"IWAD" => WadKind::Iwad,
+        b"PWAD" => WadKind::Pwad,
+        _ => bail!("missing IWAD/PWAD signature"),
+    };
+    if header_kind != WadKind::Iwad {
+        bail!(
+            "{} is a PWAD, not an IWAD. Choose a core game IWAD (doom.wad, doom2.wad, freedoom1.wad, ...) or a standalone .ipk3/.iwad game.",
+            path.display()
+        );
+    }
+    let num_lumps = i32::from_le_bytes(header[4..8].try_into().unwrap());
+    let dir_offset = i32::from_le_bytes(header[8..12].try_into().unwrap());
+    if num_lumps < 0 || num_lumps as usize > MAX_WAD_LUMPS {
+        bail!("invalid lump count ({num_lumps})");
+    }
+    if dir_offset < 12 || dir_offset as u64 > file_len {
+        bail!("invalid directory offset");
+    }
+    let dir_len = (num_lumps as u64)
+        .checked_mul(16)
+        .context("WAD directory size overflow")?;
+    if dir_offset as u64 + dir_len > file_len {
+        bail!("WAD directory runs past end of file");
+    }
+    Ok(())
+}
+
+/// Fast launch-time IWAD validation. Classic WADs only need their header and
+/// directory bounds checked; standalone archives only need a readable zip
+/// directory containing IWADINFO, without scanning every archive entry/script
+/// (important for large multi-hundred-MB `.ipk3` games).
+pub fn validate_iwad(path: &Path) -> Result<()> {
+    let ext = path_extension(path);
+    if file_is_wad(path) {
+        if ext == "iwad" {
+            // Custom .iwad WADs may be PWADs with an IWADINFO lump; use the
+            // full validator for that rare compatibility case.
+            inspect_iwad(path)?;
+            return Ok(());
+        }
+        return validate_wad_iwad_header(path);
+    }
+    if ext == "ipk3" || ext == "iwad" {
+        if !file_is_zip(path) {
+            bail!(
+                "{} is not a readable WAD or standalone .ipk3/.iwad archive.",
+                path.display()
+            );
+        }
+        if archive_iwad_info(path)?.is_some() {
+            return Ok(());
+        }
+        bail!(
+            "{} is not a standalone game IWAD: it has no IWADINFO lump. Standalone .ipk3/.iwad games must include an IWADINFO declaration; regular PK3 mods belong in a profile loadout.",
+            path.display()
+        );
+    }
+    bail!(
+        "{} is not a supported game IWAD. Use a .wad IWAD, or a standalone .ipk3/.iwad game archive containing IWADINFO.",
+        path.display()
+    )
+}
+
 /// Inspect a game IWAD. Accepts classic WAD IWADs and standalone `.ipk3` /
 /// `.iwad` archives containing an `IWADINFO` lump.
 pub fn inspect_iwad(path: &Path) -> Result<ModInfo> {
@@ -1810,5 +1886,30 @@ mod tests {
             info.iwad_info.and_then(|i| i.name),
             Some("Custom WAD Game".to_string())
         );
+    }
+    #[test]
+    fn validate_iwad_accepts_classic_and_standalone_fast_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let wad_path = dir.path().join("classic.wad");
+        synthetic_wad_at(&wad_path, b"IWAD", &[("MAP01", b"")]);
+        validate_iwad(&wad_path).unwrap();
+
+        let pwad_path = dir.path().join("patch.wad");
+        synthetic_wad_at(&pwad_path, b"PWAD", &[("MAP01", b"")]);
+        assert!(validate_iwad(&pwad_path).is_err());
+
+        let ipk3 = dir.path().join("standalone.ipk3");
+        write_zip(
+            &ipk3,
+            &[(
+                "iwadinfo.txt",
+                br#"IWad { Name = "Standalone" Game = "Doom" }"#,
+            )],
+        );
+        validate_iwad(&ipk3).unwrap();
+
+        let no_info = dir.path().join("no-info.ipk3");
+        write_zip(&no_info, &[("readme.txt", b"not a standalone game")]);
+        assert!(validate_iwad(&no_info).is_err());
     }
 }

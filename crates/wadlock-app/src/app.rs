@@ -83,6 +83,20 @@ enum SidebarQuickAction {
     Play,
 }
 
+/// One cached sidebar Quick Launch row (profile id, title, cover icon).
+pub(crate) struct QuickLaunchEntry {
+    id: String,
+    title: String,
+    icon: Option<PathBuf>,
+}
+
+/// Cached Quick Launch ordering keyed by state revision and visible count.
+pub(crate) struct QuickLaunchCache {
+    revision: u64,
+    visible: usize,
+    entries: Vec<QuickLaunchEntry>,
+}
+
 /// Left-click opens the profile; right-clicking a collapsed-rail icon starts
 /// the game directly (expanded rows have their own Play button).
 fn sidebar_quick_action(
@@ -529,6 +543,9 @@ pub struct UiState {
     /// Measured Loadout row advances keyed by profile id and width bucket for
     /// off-screen culling when no drag is active.
     pub(crate) loadout_row_heights: std::collections::HashMap<(String, u32), f32>,
+    /// Cached sidebar Quick Launch rows keyed by `state_revision` and visible
+    /// row count so profile sorting/cloning only runs when state changes.
+    pub(crate) quick_launch_rows: Option<QuickLaunchCache>,
 }
 
 impl Default for UiState {
@@ -559,6 +576,7 @@ impl Default for UiState {
             last_onboarding_step: None,
             reset_scroll: true,
             loadout_row_heights: std::collections::HashMap::new(),
+            quick_launch_rows: None,
         }
     }
 }
@@ -708,23 +726,50 @@ struct CachedReportKey {
 const FILE_CHECK_TTL: Duration = Duration::from_millis(4000);
 
 /// Snapshot of one library file used by the Mod/Map Library views.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CachedFileCheck {
     stamp: Option<util::FileStamp>,
     parent_exists: bool,
+    /// True for a first-seen path while the background worker stats it.
+    /// Optimistically treated as present so opening a large library does not
+    /// flash every entry as missing (and does not stat synchronously).
+    pending: bool,
+}
+
+fn stat_file_check(path: &Path) -> CachedFileCheck {
+    let stamp = util::file_stamp(path);
+    // A readable regular file implies its parent directory exists; only a
+    // missing path needs the extra directory stat for the Open folder button.
+    let parent_exists = stamp.is_some() || path.parent().is_some_and(|parent| parent.is_dir());
+    CachedFileCheck {
+        stamp,
+        parent_exists,
+        pending: false,
+    }
 }
 
 impl CachedFileCheck {
+    fn optimistic() -> Self {
+        Self {
+            stamp: None,
+            parent_exists: true,
+            pending: true,
+        }
+    }
+
     pub(crate) fn present(self) -> bool {
-        self.stamp.is_some()
+        self.pending || self.stamp.is_some()
     }
 
     pub(crate) fn parent_exists(self) -> bool {
-        self.parent_exists
+        self.pending || self.parent_exists
     }
 
     /// Matches `library::mod_changed_on_disk` semantics without touching disk.
     pub(crate) fn changed(self, entry: &ModEntry) -> bool {
+        if self.pending {
+            return false;
+        }
         let Some(stamp) = self.stamp else {
             return false;
         };
@@ -743,39 +788,125 @@ impl CachedFileCheck {
     }
 }
 
+struct FileCheckEntry {
+    check: CachedFileCheck,
+    checked_at: Instant,
+    stale: bool,
+    /// Token of the in-flight background refresh, if any, so stale replies are
+    /// ignored after invalidation.
+    pending_token: Option<u64>,
+}
+
 /// Per-path cache for the stat calls used by Mod Library, Map Library and
 /// profile map/loadout rows. Keeps the last file stamp and parent-directory
-/// state for `FILE_CHECK_TTL`; mutations and focus return clear affected paths.
+/// state for `FILE_CHECK_TTL`. TTL expiry, focus return and invalidations are
+/// revalidated on the background `FileCheckWorker`; stale values stay visible
+/// until the worker replies so the UI thread never stats every library entry.
 #[derive(Default)]
 struct FileCheckCache {
-    entries: HashMap<PathBuf, (CachedFileCheck, Instant)>,
+    entries: HashMap<PathBuf, FileCheckEntry>,
     /// Bumped when a check is refreshed, removed or cleared so derived views
     /// (for example Map Library scan counts) can cache by generation.
     generation: u64,
+    next_token: u64,
 }
 
 impl FileCheckCache {
-    fn get(&mut self, path: &Path) -> CachedFileCheck {
-        self.get_at(path, Instant::now())
-    }
-
+    /// Synchronous stat used by tests and as a fallback if the worker thread
+    /// cannot be started.
     fn get_at(&mut self, path: &Path, now: Instant) -> CachedFileCheck {
-        if let Some((check, checked_at)) = self.entries.get(path)
-            && now.saturating_duration_since(*checked_at) < FILE_CHECK_TTL
+        if let Some(entry) = self.entries.get_mut(path)
+            && !entry.stale
+            && now.saturating_duration_since(entry.checked_at) < FILE_CHECK_TTL
         {
-            return *check;
+            let check = entry.check;
+            entry.pending_token = None;
+            return check;
         }
-        let stamp = util::file_stamp(path);
-        // A readable regular file implies its parent directory exists; only a
-        // missing path needs the extra directory stat for the Open folder button.
-        let parent_exists = stamp.is_some() || path.parent().is_some_and(|parent| parent.is_dir());
-        let check = CachedFileCheck {
-            stamp,
-            parent_exists,
-        };
-        self.entries.insert(path.to_path_buf(), (check, now));
+        let check = stat_file_check(path);
+        self.entries.insert(
+            path.to_path_buf(),
+            FileCheckEntry {
+                check,
+                checked_at: now,
+                stale: false,
+                pending_token: None,
+            },
+        );
         self.generation = self.generation.wrapping_add(1);
         check
+    }
+
+    /// Returns the best known check immediately and, when a background stat is
+    /// needed, a refresh token to send to the worker.
+    fn lookup_async(&mut self, path: &Path, now: Instant) -> (CachedFileCheck, Option<u64>) {
+        if let Some(entry) = self.entries.get_mut(path) {
+            let fresh = !entry.check.pending
+                && !entry.stale
+                && now.saturating_duration_since(entry.checked_at) < FILE_CHECK_TTL;
+            if fresh {
+                return (entry.check, None);
+            }
+            let check = entry.check;
+            if entry.pending_token.is_some() {
+                return (check, None);
+            }
+            let token = self.next_token;
+            self.next_token = self.next_token.wrapping_add(1);
+            entry.pending_token = Some(token);
+            return (check, Some(token));
+        }
+        let token = self.next_token;
+        self.next_token = self.next_token.wrapping_add(1);
+        let check = CachedFileCheck::optimistic();
+        self.entries.insert(
+            path.to_path_buf(),
+            FileCheckEntry {
+                check,
+                checked_at: now,
+                stale: false,
+                pending_token: Some(token),
+            },
+        );
+        (check, Some(token))
+    }
+
+    /// Applies a worker result. Returns true when the visible check changed.
+    fn apply_refresh(
+        &mut self,
+        path: &Path,
+        token: u64,
+        check: CachedFileCheck,
+        now: Instant,
+    ) -> bool {
+        let Some(entry) = self.entries.get_mut(path) else {
+            return false;
+        };
+        if entry.pending_token != Some(token) {
+            return false;
+        }
+        let changed = entry.check != check;
+        entry.check = check;
+        entry.checked_at = now;
+        entry.stale = false;
+        entry.pending_token = None;
+        if changed {
+            self.generation = self.generation.wrapping_add(1);
+        }
+        changed
+    }
+
+    /// Marks every cached path stale while keeping its last known value
+    /// visible; the next lookups queue background revalidation.
+    fn mark_all_stale(&mut self) {
+        if self.entries.is_empty() {
+            return;
+        }
+        for entry in self.entries.values_mut() {
+            entry.stale = true;
+            entry.pending_token = None;
+        }
+        self.generation = self.generation.wrapping_add(1);
     }
 
     fn remove(&mut self, path: &Path) {
@@ -790,6 +921,91 @@ impl FileCheckCache {
             self.generation = self.generation.wrapping_add(1);
         }
     }
+}
+
+struct FileCheckRequest {
+    path: PathBuf,
+    token: u64,
+}
+
+struct FileCheckResult {
+    path: PathBuf,
+    token: u64,
+    check: CachedFileCheck,
+}
+
+/// Single background worker that stats paths in batches so TTL expiry and
+/// invalidation never block the UI thread on large or slow filesystems.
+struct FileCheckWorker {
+    requests: mpsc::Sender<FileCheckRequest>,
+    results: mpsc::Receiver<FileCheckResult>,
+}
+
+impl FileCheckWorker {
+    fn new(ctx: egui::Context) -> Self {
+        let (request_tx, request_rx) = mpsc::channel::<FileCheckRequest>();
+        let (result_tx, result_rx) = mpsc::channel::<FileCheckResult>();
+        let _ = std::thread::Builder::new()
+            .name("wadlock-file-check".into())
+            .spawn(move || {
+                while let Ok(first) = request_rx.recv() {
+                    let mut batch = vec![first];
+                    while let Ok(next) = request_rx.try_recv() {
+                        batch.push(next);
+                        if batch.len() >= 256 {
+                            break;
+                        }
+                    }
+                    let results = util::parallel_map(&batch, |request| FileCheckResult {
+                        path: request.path.clone(),
+                        token: request.token,
+                        check: stat_file_check(&request.path),
+                    });
+                    for result in results {
+                        if result_tx.send(result).is_err() {
+                            return;
+                        }
+                    }
+                    ctx.request_repaint();
+                }
+            });
+        Self {
+            requests: request_tx,
+            results: result_rx,
+        }
+    }
+
+    fn enqueue(&self, path: &Path, token: u64) -> bool {
+        self.requests
+            .send(FileCheckRequest {
+                path: path.to_path_buf(),
+                token,
+            })
+            .is_ok()
+    }
+
+    fn drain(&self) -> Vec<FileCheckResult> {
+        let mut results = Vec::new();
+        while let Ok(result) = self.results.try_recv() {
+            results.push(result);
+        }
+        results
+    }
+}
+
+fn resolve_file_check(
+    cache: &mut FileCheckCache,
+    worker: &FileCheckWorker,
+    path: &Path,
+    now: Instant,
+) -> CachedFileCheck {
+    let (check, token) = cache.lookup_async(path, now);
+    if let Some(token) = token
+        && !worker.enqueue(path, token)
+    {
+        return cache.get_at(path, Instant::now());
+    }
+    check
 }
 
 /// Quiet-period debounce queue for opt-in automatic library refreshes.
@@ -967,6 +1183,7 @@ pub struct WadlockApp {
     pending_artwork_choice_scans: HashSet<String>,
     report_key_cache: HashMap<String, CachedReportKey>,
     file_checks: FileCheckCache,
+    file_check_worker: FileCheckWorker,
     library_scan_cache: Option<(u64, u64, (usize, usize))>,
     file_watcher: crate::watcher::FileWatcher,
     auto_refresh: AutoRefreshQueue,
@@ -1093,6 +1310,7 @@ impl WadlockApp {
             pending_artwork_choice_scans: HashSet::new(),
             report_key_cache: HashMap::new(),
             file_checks: FileCheckCache::default(),
+            file_check_worker: FileCheckWorker::new(cc.egui_ctx.clone()),
             library_scan_cache: None,
             file_watcher: crate::watcher::FileWatcher::new(&cc.egui_ctx),
             auto_refresh: AutoRefreshQueue::default(),
@@ -2097,9 +2315,15 @@ impl WadlockApp {
     }
 
     /// Cached filesystem check for a Mod/Map Library path; avoids statting
-    /// every entry on every frame.
+    /// every entry on every frame. Expiry and invalidation are revalidated by
+    /// the background `FileCheckWorker` so large libraries never block here.
     pub(crate) fn file_check(&mut self, path: &Path) -> CachedFileCheck {
-        self.file_checks.get(path)
+        resolve_file_check(
+            &mut self.file_checks,
+            &self.file_check_worker,
+            path,
+            Instant::now(),
+        )
     }
 
     /// Count Map Library files that need a map scan or a metadata refresh
@@ -2113,10 +2337,16 @@ impl WadlockApp {
         {
             return counts;
         }
+        let now = Instant::now();
         let mut unscanned = 0usize;
         let mut changed = 0usize;
         for entry in &self.state.mod_library {
-            let check = self.file_checks.get(&entry.path);
+            let check = resolve_file_check(
+                &mut self.file_checks,
+                &self.file_check_worker,
+                &entry.path,
+                now,
+            );
             if !check.present() {
                 continue;
             }
@@ -2137,6 +2367,31 @@ impl WadlockApp {
 
     pub(crate) fn invalidate_file_checks(&mut self) {
         self.file_checks.clear();
+    }
+
+    /// Keep cached stamps visible but queue background revalidation for all of
+    /// them (used when window focus returns).
+    pub(crate) fn mark_file_checks_stale(&mut self) {
+        self.file_checks.mark_all_stale();
+    }
+
+    /// Apply completed background file stats and wake the UI when a badge
+    /// changes.
+    fn poll_file_checks(&mut self) {
+        let results = self.file_check_worker.drain();
+        if results.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut changed = false;
+        for result in results {
+            changed |=
+                self.file_checks
+                    .apply_refresh(&result.path, result.token, result.check, now);
+        }
+        if changed {
+            self.ctx.request_repaint();
+        }
     }
 
     /// Every file path the Mod/Map Library and profile views care about.
@@ -4897,6 +5152,7 @@ impl WadlockApp {
                 self.pending_report = None;
                 self.report_key_cache.clear();
                 self.file_checks = FileCheckCache::default();
+                self.file_check_worker = FileCheckWorker::new(self.ctx.clone());
                 self.library_scan_cache = None;
                 self.pending_artwork.clear();
                 self.artwork_job = None;
@@ -6794,20 +7050,39 @@ impl WadlockApp {
                 .min(collapsed_fit)
                 .max(1)
                 .min(total_profiles);
-            let order = quick_launch_order(&self.state.profiles, visible);
-            let rows: Vec<(String, String, Option<PathBuf>)> = order
-                .into_iter()
-                .map(|index| {
-                    let profile = &self.state.profiles[index];
-                    (
-                        profile.id.clone(),
-                        profile.title.clone(),
-                        profile.icon.clone(),
-                    )
-                })
-                .collect();
-            for (index, (id, title, icon)) in rows.iter().enumerate() {
-                let selected = self.view == View::Profile(id.clone());
+            let cache_hit = self.ui.quick_launch_rows.as_ref().is_some_and(|cache| {
+                cache.revision == self.state_revision && cache.visible == visible
+            });
+            if !cache_hit {
+                let entries = quick_launch_order(&self.state.profiles, visible)
+                    .into_iter()
+                    .map(|index| {
+                        let profile = &self.state.profiles[index];
+                        QuickLaunchEntry {
+                            id: profile.id.clone(),
+                            title: profile.title.clone(),
+                            icon: profile.icon.clone(),
+                        }
+                    })
+                    .collect();
+                self.ui.quick_launch_rows = Some(QuickLaunchCache {
+                    revision: self.state_revision,
+                    visible,
+                    entries,
+                });
+            }
+            let rows = &self
+                .ui
+                .quick_launch_rows
+                .as_ref()
+                .expect("quick launch cache populated above")
+                .entries;
+            let mut quick_action: Option<(SidebarQuickAction, String)> = None;
+            for (index, row) in rows.iter().enumerate() {
+                let id = &row.id;
+                let title = &row.title;
+                let icon = &row.icon;
+                let selected = matches!(&self.view, View::Profile(profile_id) if profile_id == id);
                 let collapsed_top = 454.0 + index as f32 * 38.0;
                 let expanded_top = 400.0 + index as f32 * 39.0;
                 let hit_left = lerp(19.0, 12.0);
@@ -6944,13 +7219,24 @@ impl WadlockApp {
                     false
                 };
                 if play_clicked {
-                    self.play_profile(id);
+                    quick_action = Some((SidebarQuickAction::Play, id.clone()));
                 } else {
                     match sidebar_quick_action(row_clicked, secondary_clicked, collapsed_rail) {
-                        SidebarQuickAction::Play => self.play_profile(id),
-                        SidebarQuickAction::Open => self.go_profile(id),
+                        SidebarQuickAction::Play => {
+                            quick_action = Some((SidebarQuickAction::Play, id.clone()));
+                        }
+                        SidebarQuickAction::Open => {
+                            quick_action = Some((SidebarQuickAction::Open, id.clone()));
+                        }
                         SidebarQuickAction::None => {}
                     }
+                }
+            }
+            if let Some((action, id)) = quick_action {
+                match action {
+                    SidebarQuickAction::Play => self.play_profile(&id),
+                    SidebarQuickAction::Open => self.go_profile(&id),
+                    SidebarQuickAction::None => {}
                 }
             }
             if total_profiles > visible {
@@ -8436,6 +8722,7 @@ impl eframe::App for WadlockApp {
         self.poll_jobs();
         self.poll_games();
         self.poll_file_watcher();
+        self.poll_file_checks();
         self.poll_auto_refresh();
         self.poll_artwork_job();
         self.maybe_start_artwork_job();
@@ -8453,7 +8740,7 @@ impl eframe::App for WadlockApp {
         let focused = ctx.input(|i| i.focused);
         if focused && !self.window_focused {
             self.window_focused = true;
-            self.invalidate_file_checks();
+            self.mark_file_checks_stale();
             self.sync_file_watches();
             self.sync_runtime_changes();
             if self.merge_external_play_stats() {
@@ -8902,6 +9189,48 @@ mod tests {
         let missing = cache.get_at(&missing_path, t0);
         assert!(!missing.present());
         assert!(missing.parent_exists());
+    }
+
+    #[test]
+    fn async_file_checks_optimistically_return_and_ignore_stale_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mod.pk3");
+        std::fs::write(&path, b"abc").unwrap();
+        let mut cache = FileCheckCache::default();
+        let t0 = Instant::now();
+
+        let (first, token) = cache.lookup_async(&path, t0);
+        assert!(token.is_some());
+        assert!(first.present());
+        let (pending, duplicate) = cache.lookup_async(&path, t0);
+        assert!(pending.present());
+        assert!(duplicate.is_none(), "a pending path is not queued twice");
+
+        let real = stat_file_check(&path);
+        let token = token.unwrap();
+        assert!(cache.apply_refresh(&path, token, real, t0));
+        assert!(!cache.apply_refresh(&path, token, real, t0));
+
+        let (stale, refresh) =
+            cache.lookup_async(&path, t0 + FILE_CHECK_TTL + Duration::from_millis(1));
+        assert!(stale.present());
+        let refresh = refresh.unwrap();
+        cache.remove(&path);
+        assert!(!cache.apply_refresh(&path, refresh, real, t0));
+
+        let missing_path = dir.path().join("gone.pk3");
+        let (optimistic, missing_token) = cache.lookup_async(&missing_path, t0);
+        assert!(optimistic.present());
+        let missing_token = missing_token.unwrap();
+        let real_missing = stat_file_check(&missing_path);
+        assert!(cache.apply_refresh(&missing_path, missing_token, real_missing, t0));
+        assert!(!cache.lookup_async(&missing_path, t0).0.present());
+
+        cache.mark_all_stale();
+        let (still_missing, requeued) =
+            cache.lookup_async(&missing_path, t0 + Duration::from_millis(1));
+        assert!(!still_missing.present());
+        assert!(requeued.is_some());
     }
 
     #[test]
