@@ -733,6 +733,10 @@ struct CachedReportKey {
 /// directory) are cached before re-statting. Long enough to avoid syscalls on
 /// every frame; short enough that external edits surface on the next repaint.
 const FILE_CHECK_TTL: Duration = Duration::from_millis(4000);
+/// Fallback refresh interval for cached per-profile report keys. File-check
+/// changes, loadout/settings edits and focus return invalidate keys directly,
+/// so this is only a safety net for missed external changes.
+const REPORT_KEY_TTL: Duration = Duration::from_secs(15);
 
 /// Snapshot of one library file used by the Mod/Map Library views.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1022,6 +1026,86 @@ fn resolve_file_check(
     check
 }
 
+struct StateWriteJob {
+    paths: AppPaths,
+    state: AppState,
+}
+
+/// Serializes and writes `state.json` snapshots on a dedicated thread so the
+/// debounced autosave never blocks the UI thread on JSON encoding or fsync.
+/// The UI sends at most one job at a time and coalesces newer saves into a
+/// pending flag; the latest snapshot is dispatched when the current write
+/// completes.
+struct StateWriter {
+    requests: mpsc::Sender<StateWriteJob>,
+    results: mpsc::Receiver<Result<(), String>>,
+    in_flight: bool,
+}
+
+impl StateWriter {
+    fn new(ctx: egui::Context) -> Self {
+        let (request_tx, request_rx) = mpsc::channel::<StateWriteJob>();
+        let (result_tx, result_rx) = mpsc::channel::<Result<(), String>>();
+        let _ = std::thread::Builder::new()
+            .name("wadlock-state-writer".into())
+            .spawn(move || {
+                while let Ok(mut job) = request_rx.recv() {
+                    let result = state::save_state(&job.paths, &mut job.state)
+                        .map_err(|err| format!("{err:#}"));
+                    if result_tx.send(result).is_err() {
+                        return;
+                    }
+                    ctx.request_repaint();
+                }
+            });
+        Self {
+            requests: request_tx,
+            results: result_rx,
+            in_flight: false,
+        }
+    }
+
+    fn dispatch(&mut self, paths: &AppPaths, state: &AppState) -> bool {
+        let job = StateWriteJob {
+            paths: paths.clone(),
+            state: state.clone(),
+        };
+        if self.requests.send(job).is_ok() {
+            self.in_flight = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn poll_results(&mut self) -> Vec<Result<(), String>> {
+        let mut results = Vec::new();
+        while let Ok(result) = self.results.try_recv() {
+            self.in_flight = false;
+            results.push(result);
+        }
+        results
+    }
+
+    fn wait_idle(&mut self) -> Option<String> {
+        let mut error = None;
+        while self.in_flight {
+            match self.results.recv() {
+                Ok(Ok(())) => self.in_flight = false,
+                Ok(Err(err)) => {
+                    self.in_flight = false;
+                    error = Some(err);
+                }
+                Err(_) => {
+                    self.in_flight = false;
+                    error = Some("The state writer stopped unexpectedly.".to_string());
+                }
+            }
+        }
+        error
+    }
+}
+
 /// Quiet-period debounce queue for opt-in automatic library refreshes.
 const AUTO_REFRESH_QUIET: Duration = Duration::from_millis(1500);
 
@@ -1161,7 +1245,8 @@ pub struct WadlockApp {
     /// background report/INI cache changes; lets views reuse per-frame copies.
     pub(crate) state_revision: u64,
     detail_snapshot: Option<(String, u64, Arc<Profile>)>,
-    pub(crate) library_snapshot_cache: Option<(u64, u64, Arc<crate::views::LibraryViewSnapshot>)>,
+    pub(crate) library_snapshot_cache:
+        Option<(u64, u64, u64, Arc<crate::views::LibraryViewSnapshot>)>,
     pub(crate) mods_snapshot_cache: Option<(u64, Arc<crate::views::ModsViewSnapshot>)>,
     pub(crate) map_library_snapshot_cache: Option<(u64, Arc<crate::views::MapLibrarySnapshot>)>,
     pub(crate) map_view_heights: Arc<crate::views::MapLibraryRowHeights>,
@@ -1203,6 +1288,8 @@ pub struct WadlockApp {
     report_key_cache: HashMap<String, CachedReportKey>,
     file_checks: FileCheckCache,
     file_check_worker: FileCheckWorker,
+    state_writer: StateWriter,
+    state_save_queued: bool,
     library_scan_cache: Option<(u64, u64, (usize, usize))>,
     mods_changed_cache: Option<(u64, u64, usize)>,
     file_watcher: crate::watcher::FileWatcher,
@@ -1368,6 +1455,8 @@ impl WadlockApp {
             report_key_cache: HashMap::new(),
             file_checks: FileCheckCache::default(),
             file_check_worker: FileCheckWorker::new(cc.egui_ctx.clone()),
+            state_writer: StateWriter::new(cc.egui_ctx.clone()),
+            state_save_queued: false,
             library_scan_cache: None,
             mods_changed_cache: None,
             file_watcher: crate::watcher::FileWatcher::new(&cc.egui_ctx),
@@ -1813,15 +1902,30 @@ impl WadlockApp {
     pub(crate) fn save_now(&mut self) {
         self.merge_external_play_stats();
         self.cleanup_flatpak_overrides();
-        match state::save_state(&self.paths, &mut self.state) {
-            Ok(()) => {
-                self.dirty = false;
-            }
-            Err(err) => {
-                self.dirty = false;
-                self.toast_error(format!("Couldn't save the library: {err:#}"));
+        self.dirty = false;
+        self.state_save_queued = true;
+        self.dispatch_queued_state_save();
+    }
+
+    fn dispatch_queued_state_save(&mut self) {
+        if !self.state_save_queued || self.state_writer.in_flight {
+            return;
+        }
+        self.state_save_queued = false;
+        self.state.updated_at = util::now_unix();
+        if !self.state_writer.dispatch(&self.paths, &self.state) {
+            self.toast_error("Couldn't start saving the library: the state writer is unavailable.");
+        }
+    }
+
+    fn poll_state_writer(&mut self) {
+        let results = self.state_writer.poll_results();
+        for result in results {
+            if let Err(err) = result {
+                self.toast_error(format!("Couldn't save the library: {err}"));
             }
         }
+        self.dispatch_queued_state_save();
     }
 
     fn flush_save(&mut self) {
@@ -2377,6 +2481,20 @@ impl WadlockApp {
         if self.dirty {
             self.save_now();
         }
+        // Wait for any in-flight snapshot, then synchronously write the latest
+        // state if a newer save was queued while the writer was busy.
+        let mut error = self.state_writer.wait_idle();
+        if self.state_save_queued {
+            self.state_save_queued = false;
+            self.dirty = false;
+            self.state.updated_at = util::now_unix();
+            if let Err(err) = state::save_state(&self.paths, &mut self.state) {
+                error = Some(format!("{err:#}"));
+            }
+        }
+        if let Some(err) = error {
+            eprintln!("Couldn't finish saving the library on exit: {err}");
+        }
     }
 
     // ── Compatibility report cache ─────────────────────────────────────────
@@ -2699,10 +2817,9 @@ impl WadlockApp {
     }
 
     fn report_key(&mut self, profile: &Profile) -> ReportKeyState {
-        const KEY_TTL: Duration = Duration::from_millis(2000);
         let now = Instant::now();
         if let Some(cached) = self.report_key_cache.get(&profile.id)
-            && now.duration_since(cached.checked_at) < KEY_TTL
+            && now.duration_since(cached.checked_at) < REPORT_KEY_TTL
         {
             return ReportKeyState::Ready(cached.key);
         }
@@ -2729,10 +2846,9 @@ impl WadlockApp {
     /// Same loadout fingerprint as `report_key`, looked up by profile id so
     /// option views can avoid cloning the whole profile just to get it.
     fn report_key_by_id(&mut self, profile_id: &str) -> Option<ReportKeyState> {
-        const KEY_TTL: Duration = Duration::from_millis(2000);
         let now = Instant::now();
         if let Some(cached) = self.report_key_cache.get(profile_id)
-            && now.duration_since(cached.checked_at) < KEY_TTL
+            && now.duration_since(cached.checked_at) < REPORT_KEY_TTL
         {
             return Some(ReportKeyState::Ready(cached.key));
         }
@@ -9048,6 +9164,7 @@ impl eframe::App for WadlockApp {
         if focused && !self.window_focused {
             self.window_focused = true;
             self.mark_file_checks_stale();
+            self.report_key_cache.clear();
             self.sync_file_watches();
             self.sync_runtime_changes();
             if self.merge_external_play_stats() {
@@ -9056,6 +9173,7 @@ impl eframe::App for WadlockApp {
         } else {
             self.window_focused = focused;
         }
+        self.poll_state_writer();
         self.flush_save();
         if self
             .active_games
@@ -9538,6 +9656,27 @@ mod tests {
             cache.lookup_async(&missing_path, t0 + Duration::from_millis(1));
         assert!(!still_missing.present());
         assert!(requeued.is_some());
+    }
+
+    #[test]
+    fn state_writer_serializes_snapshots_and_writes_latest_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        let mut writer = StateWriter::new(egui::Context::default());
+        let state = AppState::default();
+        assert!(writer.dispatch(&paths, &state));
+        assert!(writer.wait_idle().is_none());
+        let loaded = state::load_state(&paths).unwrap();
+        assert!(!loaded.state.first_run_complete);
+
+        let mut updated = state;
+        updated.first_run_complete = true;
+        updated.ui.sidebar_expanded = false;
+        assert!(writer.dispatch(&paths, &updated));
+        assert!(writer.wait_idle().is_none());
+        let loaded = state::load_state(&paths).unwrap();
+        assert!(loaded.state.first_run_complete);
+        assert!(!loaded.state.ui.sidebar_expanded);
     }
 
     #[test]

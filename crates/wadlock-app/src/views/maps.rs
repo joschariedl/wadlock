@@ -11,7 +11,7 @@ use eframe::egui::{
 };
 use wadlock_core::compat::CompatibilityReport;
 use wadlock_core::library;
-use wadlock_core::model::{GameFamily, MapPlaylist, ModEntry, Profile};
+use wadlock_core::model::{AppState, GameFamily, MapPlaylist, ModEntry, Profile};
 use wadlock_core::util;
 
 use crate::app::{
@@ -24,12 +24,16 @@ use crate::widgets::{
 };
 
 pub(crate) struct MapLibrarySnapshot {
-    pub entries: Vec<ModEntry>,
-    pub map_names: BTreeMap<PathBuf, String>,
-    pub playlists: Vec<MapPlaylist>,
+    pub entries: Arc<Vec<ModEntry>>,
+    pub map_names: Arc<BTreeMap<PathBuf, String>>,
+    pub playlists: Arc<Vec<MapPlaylist>>,
     /// Cached profile/playlist usage counts per map path, recomputed only
-    /// when `state_revision` changes instead of scanning state per card/frame.
-    pub usage_by_path: HashMap<PathBuf, (usize, usize)>,
+    /// when usage inputs change instead of scanning state per card/frame.
+    pub usage_by_path: Arc<HashMap<PathBuf, (usize, usize)>>,
+    entries_fingerprint: u64,
+    playlists_fingerprint: u64,
+    usage_fingerprint: u64,
+    layout_fingerprint: u64,
     /// Cached filtered index list for the current map search query.
     search_cache: Mutex<Option<(String, Arc<Vec<usize>>)>>,
 }
@@ -174,6 +178,104 @@ fn map_slots_text(entry: &ModEntry) -> String {
     }
 }
 
+fn map_entries_fingerprint(state: &AppState) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for entry in &state.mod_library {
+        if entry.maps.is_empty() {
+            continue;
+        }
+        entry.path.hash(&mut hasher);
+        entry.title.hash(&mut hasher);
+        entry.note.hash(&mut hasher);
+        entry.kind.label().hash(&mut hasher);
+        entry.map_family.label().hash(&mut hasher);
+        entry.size.hash(&mut hasher);
+        entry.maps.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn map_playlists_fingerprint(state: &AppState) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for playlist in &state.map_playlists {
+        playlist.id.hash(&mut hasher);
+        playlist.name.hash(&mut hasher);
+        playlist.description.hash(&mut hasher);
+        playlist.entries.len().hash(&mut hasher);
+        for entry in &playlist.entries {
+            entry.path.hash(&mut hasher);
+            entry.map.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+fn map_usage_fingerprint(state: &AppState) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for profile in &state.profiles {
+        for entry in &profile.mods {
+            entry.path.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+fn map_usage_by_path(state: &AppState, entries: &[ModEntry]) -> HashMap<PathBuf, (usize, usize)> {
+    let mut profile_usage: HashMap<PathBuf, usize> = HashMap::new();
+    for profile in &state.profiles {
+        let mut seen = HashSet::new();
+        for entry in &profile.mods {
+            if seen.insert(entry.path.as_path()) {
+                *profile_usage.entry(entry.path.clone()).or_default() += 1;
+            }
+        }
+    }
+    let mut playlist_usage: HashMap<PathBuf, usize> = HashMap::new();
+    for playlist in &state.map_playlists {
+        let mut seen = HashSet::new();
+        for entry in &playlist.entries {
+            if seen.insert(entry.path.as_path()) {
+                *playlist_usage.entry(entry.path.clone()).or_default() += 1;
+            }
+        }
+    }
+    entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.path.clone(),
+                (
+                    profile_usage.get(&entry.path).copied().unwrap_or(0),
+                    playlist_usage.get(&entry.path).copied().unwrap_or(0),
+                ),
+            )
+        })
+        .collect()
+}
+
+fn map_layout_fingerprint(entries: &[ModEntry], playlists: &[MapPlaylist]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for entry in entries {
+        entry.path.hash(&mut hasher);
+        entry.display_name().hash(&mut hasher);
+        entry.note.hash(&mut hasher);
+        entry.kind.label().hash(&mut hasher);
+        entry.map_family.label().hash(&mut hasher);
+        entry.maps.hash(&mut hasher);
+    }
+    for playlist in playlists {
+        playlist.id.hash(&mut hasher);
+        playlist.name.hash(&mut hasher);
+        playlist.description.hash(&mut hasher);
+        playlist.entries.len().hash(&mut hasher);
+        for entry in &playlist.entries {
+            entry.path.hash(&mut hasher);
+            entry.map.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
 impl WadlockApp {
     fn map_library_snapshot(&mut self) -> std::sync::Arc<MapLibrarySnapshot> {
         if let Some((revision, snapshot)) = &self.map_library_snapshot_cache
@@ -181,66 +283,68 @@ impl WadlockApp {
         {
             return std::sync::Arc::clone(snapshot);
         }
-        let entries = library::map_library_entries(&self.state);
-        let map_names = entries
-            .iter()
-            .map(|entry| (entry.path.clone(), entry.display_name()))
-            .collect();
-        let mut profile_usage: HashMap<PathBuf, usize> = HashMap::new();
-        for profile in &self.state.profiles {
-            let mut seen = HashSet::new();
-            for entry in &profile.mods {
-                if seen.insert(entry.path.clone()) {
-                    *profile_usage.entry(entry.path.clone()).or_default() += 1;
-                }
-            }
+        let entries_fingerprint = map_entries_fingerprint(&self.state);
+        let playlists_fingerprint = map_playlists_fingerprint(&self.state);
+        let usage_fingerprint = map_usage_fingerprint(&self.state);
+        let previous = self
+            .map_library_snapshot_cache
+            .as_ref()
+            .map(|(_, snapshot)| std::sync::Arc::clone(snapshot));
+        if let Some(previous) = &previous
+            && previous.entries_fingerprint == entries_fingerprint
+            && previous.playlists_fingerprint == playlists_fingerprint
+            && previous.usage_fingerprint == usage_fingerprint
+        {
+            self.map_library_snapshot_cache =
+                Some((self.state_revision, std::sync::Arc::clone(previous)));
+            return std::sync::Arc::clone(previous);
         }
-        let mut playlist_usage: HashMap<PathBuf, usize> = HashMap::new();
-        for playlist in &self.state.map_playlists {
-            let mut seen = HashSet::new();
-            for entry in &playlist.entries {
-                if seen.insert(entry.path.clone()) {
-                    *playlist_usage.entry(entry.path.clone()).or_default() += 1;
-                }
-            }
-        }
-        let usage_by_path = entries
-            .iter()
-            .map(|entry| {
-                (
-                    entry.path.clone(),
-                    (
-                        profile_usage.get(&entry.path).copied().unwrap_or(0),
-                        playlist_usage.get(&entry.path).copied().unwrap_or(0),
-                    ),
+        let reuse_entries = previous
+            .as_ref()
+            .filter(|previous| previous.entries_fingerprint == entries_fingerprint);
+        let entries = reuse_entries
+            .map(|previous| std::sync::Arc::clone(&previous.entries))
+            .unwrap_or_else(|| std::sync::Arc::new(library::map_library_entries(&self.state)));
+        let map_names = reuse_entries
+            .map(|previous| std::sync::Arc::clone(&previous.map_names))
+            .unwrap_or_else(|| {
+                std::sync::Arc::new(
+                    entries
+                        .iter()
+                        .map(|entry| (entry.path.clone(), entry.display_name()))
+                        .collect(),
                 )
-            })
-            .collect();
-        let mut layout_hasher = DefaultHasher::new();
-        for entry in &entries {
-            entry.path.hash(&mut layout_hasher);
-            entry.display_name().hash(&mut layout_hasher);
-            entry.note.hash(&mut layout_hasher);
-            entry.kind.label().hash(&mut layout_hasher);
-            entry.map_family.label().hash(&mut layout_hasher);
-            entry.maps.hash(&mut layout_hasher);
-        }
-        for playlist in &self.state.map_playlists {
-            playlist.id.hash(&mut layout_hasher);
-            playlist.name.hash(&mut layout_hasher);
-            playlist.description.hash(&mut layout_hasher);
-            playlist.entries.len().hash(&mut layout_hasher);
-            for entry in &playlist.entries {
-                entry.path.hash(&mut layout_hasher);
-                entry.map.hash(&mut layout_hasher);
-            }
-        }
-        self.map_view_heights.prepare_layout(layout_hasher.finish());
+            });
+        let reuse_playlists = previous
+            .as_ref()
+            .filter(|previous| previous.playlists_fingerprint == playlists_fingerprint);
+        let playlists = reuse_playlists
+            .map(|previous| std::sync::Arc::clone(&previous.playlists))
+            .unwrap_or_else(|| std::sync::Arc::new(self.state.map_playlists.clone()));
+        let reuse_usage = previous
+            .as_ref()
+            .filter(|previous| previous.usage_fingerprint == usage_fingerprint);
+        let usage_by_path = reuse_usage
+            .map(|previous| std::sync::Arc::clone(&previous.usage_by_path))
+            .unwrap_or_else(|| std::sync::Arc::new(map_usage_by_path(&self.state, &entries)));
+        let layout_fingerprint = if reuse_entries.is_some() && reuse_playlists.is_some() {
+            previous
+                .as_ref()
+                .map(|previous| previous.layout_fingerprint)
+                .unwrap_or_else(|| map_layout_fingerprint(&entries, &playlists))
+        } else {
+            map_layout_fingerprint(&entries, &playlists)
+        };
+        self.map_view_heights.prepare_layout(layout_fingerprint);
         let snapshot = std::sync::Arc::new(MapLibrarySnapshot {
             entries,
             map_names,
-            playlists: self.state.map_playlists.clone(),
+            playlists,
             usage_by_path,
+            entries_fingerprint,
+            playlists_fingerprint,
+            usage_fingerprint,
+            layout_fingerprint,
             search_cache: Mutex::new(None),
         });
         self.map_library_snapshot_cache =
@@ -434,8 +538,8 @@ impl WadlockApp {
             self.map_playlists_card(
                 ui,
                 entries,
-                &snapshot.map_names,
-                &snapshot.playlists,
+                snapshot.map_names.as_ref(),
+                snapshot.playlists.as_slice(),
                 &row_heights.playlist_heights,
                 &row_heights.playlist_entry_heights,
             );
@@ -542,14 +646,13 @@ impl WadlockApp {
 
             let query = self.ui.maps_search.trim().to_lowercase();
             let indices = snapshot.filtered_indices(query.clone());
-            let visible: Vec<&ModEntry> = indices.iter().map(|&index| &entries[index]).collect();
             if !query.is_empty() {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!(
                             "{} match{} for \u{201c}{}\u{201d}",
-                            visible.len(),
-                            if visible.len() == 1 { "" } else { "es" },
+                            indices.len(),
+                            if indices.len() == 1 { "" } else { "es" },
                             self.ui.maps_search.trim()
                         ))
                         .font(theme::medium(12.5))
@@ -561,7 +664,7 @@ impl WadlockApp {
                 });
                 ui.add_space(8.0);
             }
-            if visible.is_empty() {
+            if indices.is_empty() {
                 widgets::inset_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.add(
@@ -584,7 +687,8 @@ impl WadlockApp {
                 .unwrap_or_else(|err| err.into_inner());
             let clip = ui.clip_rect();
             let width_bucket = ui.available_width().max(1.0).round() as u32;
-            for entry in &visible {
+            for &index in indices.iter() {
+                let entry = &entries[index];
                 let editing = self
                     .ui
                     .mod_edit
@@ -1516,15 +1620,16 @@ impl WadlockApp {
                         }
                         let pending_map_count = selected_entry
                             .map(|entry| {
+                                let existing: std::collections::HashSet<&str> = playlist
+                                    .entries
+                                    .iter()
+                                    .filter(|existing| existing.path == entry.path)
+                                    .map(|existing| existing.map.as_str())
+                                    .collect();
                                 entry
                                     .maps
                                     .iter()
-                                    .filter(|map| {
-                                        !playlist.entries.iter().any(|existing| {
-                                            existing.path == entry.path
-                                                && existing.map.eq_ignore_ascii_case(map)
-                                        })
-                                    })
+                                    .filter(|map| !existing.contains(map.as_str()))
                                     .count()
                             })
                             .unwrap_or(0);
@@ -1664,7 +1769,7 @@ impl WadlockApp {
             .map(|entry| entry.path.as_path())
             .collect();
         let mut playlist_missing_counts = HashMap::with_capacity(snapshot.playlists.len());
-        for playlist in &snapshot.playlists {
+        for playlist in snapshot.playlists.iter() {
             let mut missing = 0usize;
             for entry in &playlist.entries {
                 if !known_paths.contains(entry.path.as_path())
@@ -2197,11 +2302,7 @@ impl WadlockApp {
                     ui.add_space(6.0);
                     let query = self.ui.profile_map_add_search.trim().to_lowercase();
                     let visible_indices = snapshot.filtered_indices(query);
-                    let visible: Vec<&ModEntry> = visible_indices
-                        .iter()
-                        .map(|&index| &map_entries[index])
-                        .collect();
-                    if visible.is_empty() {
+                    if visible_indices.is_empty() {
                         ui.label(
                             RichText::new("No Map Library files match this filter.")
                                 .font(theme::body(12.0))
@@ -2218,7 +2319,8 @@ impl WadlockApp {
                                     .unwrap_or_else(|err| err.into_inner());
                                 let clip = ui.clip_rect();
                                 let width_bucket = ui.available_width().max(1.0).round() as u32;
-                                for entry in visible {
+                                for &index in visible_indices.iter() {
+                                    let entry = &map_entries[index];
                                     let key = (entry.path.clone(), width_bucket);
                                     let row_top = ui.cursor().min.y;
                                     if let Some(&advance) = heights.get(&key)

@@ -3,6 +3,7 @@
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -117,17 +118,59 @@ impl LibraryViewSnapshot {
     }
 }
 
-fn latest_played_visible_index(views: &[&ProfileViewData]) -> Option<usize> {
-    views
+fn latest_played_visible_position(entries: &[ProfileViewData], indices: &[usize]) -> Option<usize> {
+    indices
         .iter()
         .enumerate()
         .max_by(|(_, a), (_, b)| {
+            let a = &entries[**a];
+            let b = &entries[**b];
             a.last_played
                 .cmp(&b.last_played)
                 .then_with(|| b.id.cmp(&a.id))
         })
-        .filter(|(_, view)| view.last_played.is_some())
-        .map(|(index, _)| index)
+        .filter(|(_, index)| entries[**index].last_played.is_some())
+        .map(|(position, _)| position)
+}
+
+fn library_snapshot_fingerprint(state: &AppState, running_key: u64) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    let sort = match state.ui.sort {
+        LibrarySort::RecentlyPlayed => 0u8,
+        LibrarySort::Title => 1,
+        LibrarySort::RecentlyAdded => 2,
+    };
+    sort.hash(&mut hasher);
+    running_key.hash(&mut hasher);
+    for profile in &state.profiles {
+        profile.id.hash(&mut hasher);
+        profile.title.hash(&mut hasher);
+        profile.description.hash(&mut hasher);
+        profile.tags.hash(&mut hasher);
+        profile.banner.hash(&mut hasher);
+        profile.background.hash(&mut hasher);
+        profile.icon.hash(&mut hasher);
+        profile.favorite.hash(&mut hasher);
+        profile.last_played.hash(&mut hasher);
+        profile.created_at.hash(&mut hasher);
+        profile.playtime_secs.hash(&mut hasher);
+        profile.iwad_id.hash(&mut hasher);
+        profile
+            .mods
+            .iter()
+            .filter(|entry| entry.enabled)
+            .count()
+            .hash(&mut hasher);
+        if let Some(name) = profile
+            .iwad_id
+            .as_deref()
+            .and_then(|id| state.iwad(id))
+            .map(|iwad| &iwad.name)
+        {
+            name.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
 }
 
 impl ProfileViewData {
@@ -205,11 +248,26 @@ fn centered_section_heading(ui: &mut Ui, text: &str) {
 impl WadlockApp {
     fn library_snapshot(&mut self) -> std::sync::Arc<LibraryViewSnapshot> {
         let running_key = self.active_games_running_key();
-        if let Some((revision, cached_running, snapshot)) = &self.library_snapshot_cache
+        if let Some((revision, cached_running, _, snapshot)) = &self.library_snapshot_cache
             && *revision == self.state_revision
             && *cached_running == running_key
         {
             return std::sync::Arc::clone(snapshot);
+        }
+        let fingerprint = library_snapshot_fingerprint(&self.state, running_key);
+        if let Some((_, cached_running, cached_fingerprint, snapshot)) =
+            &self.library_snapshot_cache
+            && *cached_running == running_key
+            && *cached_fingerprint == fingerprint
+        {
+            let snapshot = std::sync::Arc::clone(snapshot);
+            self.library_snapshot_cache = Some((
+                self.state_revision,
+                running_key,
+                fingerprint,
+                std::sync::Arc::clone(&snapshot),
+            ));
+            return snapshot;
         }
         let sort = self.state.ui.sort;
         let mut entries: Vec<ProfileViewData> = self
@@ -237,6 +295,7 @@ impl WadlockApp {
         self.library_snapshot_cache = Some((
             self.state_revision,
             running_key,
+            fingerprint,
             std::sync::Arc::clone(&snapshot),
         ));
         snapshot
@@ -254,13 +313,12 @@ impl WadlockApp {
                 return;
             }
             let selected_id = self.state.ui.selected_profile.clone();
-            let all_tags = snapshot.all_tags.clone();
-            if self
-                .ui
-                .library_tag_filter
-                .as_ref()
-                .is_some_and(|tag| !all_tags.iter().any(|known| known.eq_ignore_ascii_case(tag)))
-            {
+            if self.ui.library_tag_filter.as_ref().is_some_and(|tag| {
+                !snapshot
+                    .all_tags
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(tag))
+            }) {
                 self.ui.library_tag_filter = None;
             }
             let favorite_count = snapshot.favorite_count;
@@ -270,10 +328,6 @@ impl WadlockApp {
             let filtering = !query.is_empty() || favorites_only || tag_filter.is_some();
             let indices =
                 snapshot.filtered_indices(query.clone(), favorites_only, tag_filter.clone());
-            let views: Vec<&ProfileViewData> = indices
-                .iter()
-                .map(|&index| &snapshot.entries[index])
-                .collect();
 
             // Engine reminder when profiles exist but no engine resolves.
             if !filtering && !self.engine.ready() && !self.engine_probing {
@@ -302,21 +356,21 @@ impl WadlockApp {
                 ui.add_space(14.0);
             }
 
-            let hero: Option<&ProfileViewData> = if filtering || views.is_empty() {
+            let hero_index = if filtering || indices.is_empty() {
                 None
             } else {
-                let index = latest_played_visible_index(&views)
+                let position = latest_played_visible_position(&snapshot.entries, &indices)
                     .or_else(|| {
-                        selected_id
-                            .as_deref()
-                            .and_then(|id| views.iter().position(|profile| profile.id == id))
+                        selected_id.as_deref().and_then(|id| {
+                            indices
+                                .iter()
+                                .position(|&index| snapshot.entries[index].id == id)
+                        })
                     })
                     .unwrap_or(0);
-                // Keep the spotlight profile in the "All profiles" grid too,
-                // so the last played game is listed in the library rather than
-                // living only in the spotlight card.
-                views.get(index).copied()
+                indices.get(position).copied()
             };
+            let hero: Option<&ProfileViewData> = hero_index.map(|index| &snapshot.entries[index]);
 
             if let Some(hero) = hero {
                 self.library_hero(ui, hero);
@@ -335,32 +389,20 @@ impl WadlockApp {
                 };
                 centered_section_heading(ui, title);
                 ui.add_space(2.0);
+                let count = if filtering {
+                    indices.len()
+                } else {
+                    total_profiles
+                };
                 let subtitle = if !query.is_empty() {
                     format!(
                         "{} match{} for \u{201c}{}\u{201d}",
-                        views.len(),
-                        if views.len() == 1 { "" } else { "es" },
+                        count,
+                        if count == 1 { "" } else { "es" },
                         self.ui.search.trim()
                     )
                 } else {
-                    format!(
-                        "{} profile{}",
-                        if filtering {
-                            views.len()
-                        } else {
-                            total_profiles
-                        },
-                        if (if filtering {
-                            views.len()
-                        } else {
-                            total_profiles
-                        }) == 1
-                        {
-                            ""
-                        } else {
-                            "s"
-                        }
-                    )
+                    format!("{} profile{}", count, if count == 1 { "" } else { "s" })
                 };
                 ui.label(
                     RichText::new(subtitle)
@@ -368,7 +410,7 @@ impl WadlockApp {
                         .color(TEXT_FAINT),
                 );
                 if grid_w >= 980.0 {
-                    self.library_filter_controls(ui, favorite_count, &all_tags);
+                    self.library_filter_controls(ui, favorite_count, &snapshot.all_tags);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         self.library_sort_controls(ui, filtering);
                     });
@@ -377,7 +419,7 @@ impl WadlockApp {
             if grid_w < 980.0 {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    self.library_filter_controls(ui, favorite_count, &all_tags);
+                    self.library_filter_controls(ui, favorite_count, &snapshot.all_tags);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         self.library_sort_controls(ui, filtering);
                     });
@@ -386,7 +428,7 @@ impl WadlockApp {
             ui.add_space(12.0);
 
             if filtering {
-                if views.is_empty() {
+                if indices.is_empty() {
                     empty_hint(
                         ui,
                         Icon::Search,
@@ -395,21 +437,18 @@ impl WadlockApp {
                     );
                     return;
                 }
-                let items: Vec<GridItem> =
-                    views.iter().map(|view| GridItem::Profile(view)).collect();
-                self.render_grid(ui, &items);
+                self.render_grid(ui, &snapshot.entries, &indices, &[]);
                 return;
             }
 
             // All profiles (including the spotlight profile) plus quick-action tiles.
-            let only_spotlight = views.len() <= 1;
-            let mut items: Vec<GridItem> =
-                views.iter().map(|view| GridItem::Profile(view)).collect();
-            items.push(GridItem::NewProfile);
-            if only_spotlight {
-                items.push(GridItem::EngineSetup);
-            }
-            self.render_grid(ui, &items);
+            let only_spotlight = indices.len() <= 1;
+            let extras: &[GridAction] = if only_spotlight {
+                &[GridAction::NewProfile, GridAction::EngineSetup]
+            } else {
+                &[GridAction::NewProfile]
+            };
+            self.render_grid(ui, &snapshot.entries, &indices, extras);
             ui.add_space(6.0);
         });
     }
@@ -1037,7 +1076,13 @@ impl WadlockApp {
         }
     }
 
-    fn render_grid(&mut self, ui: &mut Ui, items: &[GridItem<'_>]) {
+    fn render_grid(
+        &mut self,
+        ui: &mut Ui,
+        entries: &[ProfileViewData],
+        indices: &[usize],
+        extras: &[GridAction],
+    ) {
         let gap = 18.0;
         let avail = ui.available_width();
         let target = self
@@ -1048,38 +1093,42 @@ impl WadlockApp {
         let cols = (((avail + gap) / (target + gap)).floor() as usize).max(1);
         let card_w =
             ((avail - gap * (cols.saturating_sub(1)) as f32) / cols as f32 - 1.0).max(160.0);
-        for chunk in items.chunks(cols) {
+        let total = indices.len() + extras.len();
+        for row_start in (0..total).step_by(cols) {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                for item in chunk {
-                    match item {
-                        GridItem::Profile(profile) => self.profile_card(ui, profile, card_w),
-                        GridItem::NewProfile => {
-                            if action_tile(
-                                ui,
-                                "Create or import",
-                                "New profile or profile bundle",
-                                Icon::Plus,
-                                card_w,
-                                "new-profile",
-                            )
-                            .clicked()
-                            {
-                                self.start_new_profile();
+                for slot in row_start..(row_start + cols).min(total) {
+                    if let Some(&index) = indices.get(slot) {
+                        self.profile_card(ui, &entries[index], card_w);
+                    } else if let Some(extra) = extras.get(slot - indices.len()) {
+                        match extra {
+                            GridAction::NewProfile => {
+                                if action_tile(
+                                    ui,
+                                    "Create or import",
+                                    "New profile or profile bundle",
+                                    Icon::Plus,
+                                    card_w,
+                                    "new-profile",
+                                )
+                                .clicked()
+                                {
+                                    self.start_new_profile();
+                                }
                             }
-                        }
-                        GridItem::EngineSetup => {
-                            if action_tile(
-                                ui,
-                                "Engine & IWADs",
-                                "Install UZDoom, Freedoom and import IWADs",
-                                Icon::Download,
-                                card_w,
-                                "engine-setup",
-                            )
-                            .clicked()
-                            {
-                                self.go(View::Engine);
+                            GridAction::EngineSetup => {
+                                if action_tile(
+                                    ui,
+                                    "Engine & IWADs",
+                                    "Install UZDoom, Freedoom and import IWADs",
+                                    Icon::Download,
+                                    card_w,
+                                    "engine-setup",
+                                )
+                                .clicked()
+                                {
+                                    self.go(View::Engine);
+                                }
                             }
                         }
                     }
@@ -1357,8 +1406,7 @@ impl WadlockApp {
     }
 }
 
-enum GridItem<'a> {
-    Profile(&'a ProfileViewData),
+enum GridAction {
     NewProfile,
     EngineSetup,
 }
@@ -1492,15 +1540,16 @@ mod tests {
 
     #[test]
     fn library_spotlight_keeps_the_last_played_profile() {
-        let views = [
+        let entries = [
             view("selected", Some(10)),
             view("never", None),
             view("last-played", Some(50)),
         ];
-        let refs: Vec<&ProfileViewData> = views.iter().collect();
-        assert_eq!(latest_played_visible_index(&refs), Some(2));
+        assert_eq!(
+            latest_played_visible_position(&entries, &[0, 1, 2]),
+            Some(2)
+        );
         let never = [view("never", None)];
-        let never_refs: Vec<&ProfileViewData> = never.iter().collect();
-        assert_eq!(latest_played_visible_index(&never_refs), None);
+        assert_eq!(latest_played_visible_position(&never, &[0]), None);
     }
 }

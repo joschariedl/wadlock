@@ -3,6 +3,7 @@
 //! rehashing and non-destructive "forget" removal from the cache.
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -12,7 +13,7 @@ use eframe::egui::{
 };
 
 use wadlock_core::library;
-use wadlock_core::model::{ModEntry, ModKind};
+use wadlock_core::model::{AppState, ModEntry, ModKind};
 use wadlock_core::util;
 
 use crate::app::{ModEditDraft, ModalState, RelinkTarget, WadlockApp, page_scroll};
@@ -30,16 +31,44 @@ fn kind_color(kind: ModKind) -> Color32 {
 }
 
 pub(crate) struct ModsViewSnapshot {
-    pub entries: Vec<ModEntry>,
-    pub usage_by_path: HashMap<PathBuf, Vec<(String, bool)>>,
+    pub entries: Arc<Vec<ModEntry>>,
+    pub usage_by_path: Arc<HashMap<PathBuf, Vec<(String, bool)>>>,
     pub used_total: usize,
     pub total_bytes: u64,
+    entries_fingerprint: u64,
+    usage_fingerprint: u64,
     /// Cached filtered index list for the current search query so repaints and
     /// scrolling never re-run lowercase path/note/hash matching over every mod.
     filter_cache: Mutex<Option<(String, Arc<Vec<usize>>)>>,
+    /// Cached text/font measurements keyed by exact content width + row flags.
+    sizing_cache: Mutex<HashMap<(u32, bool, bool), ModRowSizing>>,
 }
 
 impl ModsViewSnapshot {
+    fn row_sizing(
+        &self,
+        ctx: &egui::Context,
+        content_w: f32,
+        missing: bool,
+        has_checksum: bool,
+    ) -> ModRowSizing {
+        let key = (content_w.max(1.0).to_bits(), missing, has_checksum);
+        if let Some(&sizing) = self
+            .sizing_cache
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .get(&key)
+        {
+            return sizing;
+        }
+        let sizing = mod_row_sizing(ctx, content_w, missing, has_checksum);
+        self.sizing_cache
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .insert(key, sizing);
+        sizing
+    }
+
     fn filtered_indices(&self, query: String) -> Arc<Vec<usize>> {
         if let Some((cached, indices)) = self
             .filter_cache
@@ -66,6 +95,7 @@ impl ModsViewSnapshot {
     }
 }
 
+#[derive(Clone, Copy)]
 struct ModRowSizing {
     title_h: f32,
     body_h: f32,
@@ -153,6 +183,32 @@ fn mod_matches_search(entry: &ModEntry, query: &str) -> bool {
             .is_some_and(|hash| hash.to_lowercase().starts_with(query))
 }
 
+fn mods_entries_fingerprint(entries: &[ModEntry]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for entry in entries {
+        entry.path.hash(&mut hasher);
+        entry.title.hash(&mut hasher);
+        entry.note.hash(&mut hasher);
+        entry.kind.label().hash(&mut hasher);
+        entry.size.hash(&mut hasher);
+        entry.sha256.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn mods_usage_fingerprint(state: &AppState) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for profile in &state.profiles {
+        profile.id.hash(&mut hasher);
+        profile.title.hash(&mut hasher);
+        for entry in &profile.mods {
+            entry.path.hash(&mut hasher);
+            entry.enabled.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
 impl WadlockApp {
     fn mods_snapshot(&mut self) -> std::sync::Arc<ModsViewSnapshot> {
         if let Some((revision, snapshot)) = &self.mods_snapshot_cache
@@ -160,21 +216,51 @@ impl WadlockApp {
         {
             return std::sync::Arc::clone(snapshot);
         }
-        let mut entries = self.state.mod_library.clone();
-        entries
-            .sort_by_cached_key(|entry| (entry.display_name().to_lowercase(), entry.path.clone()));
-        let mut usage_by_path: HashMap<PathBuf, Vec<(String, bool)>> = HashMap::new();
-        for profile in &self.state.profiles {
-            let mut seen = HashSet::new();
-            for used in &profile.mods {
-                if seen.insert(used.path.clone()) {
-                    usage_by_path
-                        .entry(used.path.clone())
-                        .or_default()
-                        .push((profile.title.clone(), used.enabled));
+        let entries_fingerprint = mods_entries_fingerprint(&self.state.mod_library);
+        let usage_fingerprint = mods_usage_fingerprint(&self.state);
+        if let Some((_, previous)) = &self.mods_snapshot_cache
+            && previous.entries_fingerprint == entries_fingerprint
+            && previous.usage_fingerprint == usage_fingerprint
+        {
+            let snapshot = std::sync::Arc::clone(previous);
+            self.mods_snapshot_cache =
+                Some((self.state_revision, std::sync::Arc::clone(&snapshot)));
+            return snapshot;
+        }
+        let (reuse_entries, reuse_usage) = self
+            .mods_snapshot_cache
+            .as_ref()
+            .map(|(_, previous)| {
+                (
+                    (previous.entries_fingerprint == entries_fingerprint)
+                        .then(|| std::sync::Arc::clone(&previous.entries)),
+                    (previous.usage_fingerprint == usage_fingerprint)
+                        .then(|| std::sync::Arc::clone(&previous.usage_by_path)),
+                )
+            })
+            .unwrap_or((None, None));
+        let entries = reuse_entries.unwrap_or_else(|| {
+            let mut entries = self.state.mod_library.clone();
+            entries.sort_by_cached_key(|entry| {
+                (entry.display_name().to_lowercase(), entry.path.clone())
+            });
+            std::sync::Arc::new(entries)
+        });
+        let usage_by_path = reuse_usage.unwrap_or_else(|| {
+            let mut usage_by_path: HashMap<PathBuf, Vec<(String, bool)>> = HashMap::new();
+            for profile in &self.state.profiles {
+                let mut seen = HashSet::new();
+                for used in &profile.mods {
+                    if seen.insert(used.path.clone()) {
+                        usage_by_path
+                            .entry(used.path.clone())
+                            .or_default()
+                            .push((profile.title.clone(), used.enabled));
+                    }
                 }
             }
-        }
+            std::sync::Arc::new(usage_by_path)
+        });
         let used_total = entries
             .iter()
             .filter(|entry| usage_by_path.contains_key(&entry.path))
@@ -185,7 +271,10 @@ impl WadlockApp {
             usage_by_path,
             used_total,
             total_bytes,
+            entries_fingerprint,
+            usage_fingerprint,
             filter_cache: Mutex::new(None),
+            sizing_cache: Mutex::new(HashMap::new()),
         });
         self.mods_snapshot_cache = Some((self.state_revision, std::sync::Arc::clone(&snapshot)));
         snapshot
@@ -356,14 +445,13 @@ impl WadlockApp {
             let query = self.ui.mods_search.trim().to_lowercase();
             let filtering = !query.is_empty();
             let indices = snapshot.filtered_indices(query);
-            let visible: Vec<&ModEntry> = indices.iter().map(|&index| &entries[index]).collect();
             if filtering {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!(
                             "{} match{} for \u{201c}{}\u{201d}",
-                            visible.len(),
-                            if visible.len() == 1 { "" } else { "es" },
+                            indices.len(),
+                            if indices.len() == 1 { "" } else { "es" },
                             self.ui.mods_search.trim()
                         ))
                         .font(theme::medium(12.5))
@@ -375,7 +463,7 @@ impl WadlockApp {
                 });
                 ui.add_space(8.0);
             }
-            if visible.is_empty() {
+            if indices.is_empty() {
                 widgets::inset_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
@@ -399,7 +487,8 @@ impl WadlockApp {
             let editing = self.ui.mod_edit.is_some();
             let clip = ui.clip_rect();
             let outer_w = ui.available_width();
-            for entry in visible {
+            for &index in indices.iter() {
+                let entry = &entries[index];
                 let usage = usage_by_path
                     .get(&entry.path)
                     .map(Vec::as_slice)
@@ -411,9 +500,9 @@ impl WadlockApp {
                     .as_deref()
                     .map(str::trim)
                     .is_some_and(|hash| !hash.is_empty());
-                let outer_h =
-                    mod_row_sizing(ui.ctx(), (outer_w - 28.0).max(1.0), missing, has_checksum)
-                        .outer_h;
+                let sizing =
+                    snapshot.row_sizing(ui.ctx(), (outer_w - 28.0).max(1.0), missing, has_checksum);
+                let outer_h = sizing.outer_h;
                 let row_top = ui.cursor().min.y;
                 // Keep a small overscan so rows entering the viewport while
                 // scrolling are already laid out; offscreen rows still reserve
@@ -421,7 +510,7 @@ impl WadlockApp {
                 let near_viewport = editing
                     || (row_top <= clip.max.y + 80.0 && row_top + outer_h >= clip.min.y - 80.0);
                 if near_viewport {
-                    self.mods_row(ui, entry, usage);
+                    self.mods_row(ui, entry, usage, sizing);
                     ui.add_space(8.0);
                 } else {
                     // A rendered Frame advances outer_h + item spacing (8),
@@ -433,7 +522,13 @@ impl WadlockApp {
         });
     }
 
-    fn mods_row(&mut self, ui: &mut Ui, entry: &ModEntry, usage: &[(String, bool)]) {
+    fn mods_row(
+        &mut self,
+        ui: &mut Ui,
+        entry: &ModEntry,
+        usage: &[(String, bool)],
+        sizing: ModRowSizing,
+    ) {
         if self
             .ui
             .mod_edit
@@ -521,7 +616,6 @@ impl WadlockApp {
                 let hint_font = theme::semibold(9.0);
                 let hint_text = "CLICK CHECKSUM TO COPY TO CLIPBOARD";
                 let row_w = ui.available_width();
-                let sizing = mod_row_sizing(ui.ctx(), row_w, missing, checksum.is_some());
                 let title_h = sizing.title_h;
                 let body_h = sizing.body_h;
                 let path_h = sizing.path_h;

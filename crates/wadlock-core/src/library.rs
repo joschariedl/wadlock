@@ -2443,17 +2443,16 @@ pub fn map_playlist_add_all_maps(
         .iter_mut()
         .find(|playlist| playlist.id == playlist_id)
         .context("That playlist no longer exists.")?;
+    let mut existing: std::collections::HashSet<String> = playlist
+        .entries
+        .iter()
+        .filter(|entry| entry.path == canonical)
+        .map(|entry| entry.map.to_ascii_uppercase())
+        .collect();
     let mut added = 0usize;
     for raw_map in maps {
         let map = raw_map.trim().to_ascii_uppercase();
-        if !crate::util::valid_map_name(&map) {
-            continue;
-        }
-        if playlist
-            .entries
-            .iter()
-            .any(|entry| entry.path == canonical && entry.map.eq_ignore_ascii_case(&map))
-        {
+        if !crate::util::valid_map_name(&map) || !existing.insert(map.clone()) {
             continue;
         }
         playlist.entries.push(MapPlaylistEntry {
