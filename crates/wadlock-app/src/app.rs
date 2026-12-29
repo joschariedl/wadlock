@@ -29,7 +29,7 @@ use wadlock_core::library_backup::{self, LibraryArchiveSummary};
 use wadlock_core::mod_options::{self, ModOptionSource};
 use wadlock_core::model::{
     AppState, EngineConfig, EngineKind, GameFamily, GameSettings, Iwad, IwadSource, LibrarySort,
-    ModEntry, Profile, ProfileSource,
+    MapPlaylistEntry, ModEntry, Profile, ProfileSource,
 };
 use wadlock_core::paths::AppPaths;
 use wadlock_core::saves;
@@ -371,6 +371,7 @@ pub struct MapPlaylistDraft {
     pub id: Option<String>,
     pub name: String,
     pub description: String,
+    pub entries: Vec<MapPlaylistEntry>,
 }
 
 #[derive(Debug, Clone)]
@@ -1948,8 +1949,14 @@ impl WadlockApp {
         }
     }
 
-    pub(crate) fn update_map_playlist(&mut self, id: &str, name: &str, description: &str) -> bool {
-        match library::update_map_playlist(&mut self.state, id, name, description) {
+    pub(crate) fn apply_map_playlist_edit(&mut self, id: &str, draft: &MapPlaylistDraft) -> bool {
+        match library::apply_map_playlist_edit(
+            &mut self.state,
+            id,
+            &draft.name,
+            &draft.description,
+            &draft.entries,
+        ) {
             Ok(()) => {
                 self.dirty();
                 self.save_now();
@@ -1974,67 +1981,6 @@ impl WadlockApp {
                 self.toast_error(format!("Couldn't remove playlist: {err:#}"));
                 false
             }
-        }
-    }
-
-    pub(crate) fn map_playlist_add_entry(&mut self, playlist_id: &str, path: &Path, map: &str) {
-        match library::map_playlist_add_entry(&mut self.state, playlist_id, path, map) {
-            Ok(()) => {
-                self.dirty();
-                self.save_now();
-            }
-            Err(err) => self.toast_error(format!("Couldn't add map to playlist: {err:#}")),
-        }
-    }
-
-    pub(crate) fn map_playlist_add_all_maps(&mut self, playlist_id: &str, path: &Path) {
-        match library::map_playlist_add_all_maps(&mut self.state, playlist_id, path) {
-            Ok(0) => self.toast_info("All maps from that file are already in this playlist."),
-            Ok(added) => {
-                self.dirty();
-                self.save_now();
-                self.toast_success(format!(
-                    "Added {added} map{} to the playlist.",
-                    if added == 1 { "" } else { "s" }
-                ));
-            }
-            Err(err) => self.toast_error(format!("Couldn't add maps to playlist: {err:#}")),
-        }
-    }
-
-    pub(crate) fn map_playlist_remove_entry(&mut self, playlist_id: &str, index: usize) {
-        if let Err(err) = library::map_playlist_remove_entry(&mut self.state, playlist_id, index) {
-            self.toast_error(format!("Couldn't remove map from playlist: {err:#}"));
-        } else {
-            self.dirty();
-            self.save_now();
-        }
-    }
-
-    pub(crate) fn map_playlist_move_entry(
-        &mut self,
-        playlist_id: &str,
-        index: usize,
-        delta: isize,
-    ) {
-        if let Err(err) =
-            library::map_playlist_move_entry(&mut self.state, playlist_id, index, delta)
-        {
-            self.toast_error(format!("Couldn't reorder playlist: {err:#}"));
-        } else {
-            self.dirty();
-            self.save_now();
-        }
-    }
-
-    pub(crate) fn map_playlist_move_to_entry(&mut self, playlist_id: &str, from: usize, to: usize) {
-        if let Err(err) =
-            library::map_playlist_move_to_entry(&mut self.state, playlist_id, from, to)
-        {
-            self.toast_error(format!("Couldn't reorder playlist: {err:#}"));
-        } else {
-            self.dirty();
-            self.save_now();
         }
     }
 
@@ -3967,6 +3913,13 @@ impl WadlockApp {
                 self.invalidate_file_checks();
                 self.sync_file_watches();
                 self.ui.launch_preview = None;
+                if let Some(draft) = self.ui.map_playlist_edit.as_mut() {
+                    for entry in &mut draft.entries {
+                        if entry.path == old_path {
+                            entry.path = outcome.new_path.clone();
+                        }
+                    }
+                }
                 for profile_id in &outcome.profiles {
                     self.schedule_artwork_refresh(profile_id, false);
                 }

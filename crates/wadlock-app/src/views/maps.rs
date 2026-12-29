@@ -11,7 +11,7 @@ use eframe::egui::{
 };
 use wadlock_core::compat::CompatibilityReport;
 use wadlock_core::library;
-use wadlock_core::model::{AppState, GameFamily, MapPlaylist, ModEntry, Profile};
+use wadlock_core::model::{AppState, GameFamily, MapPlaylist, MapPlaylistEntry, ModEntry, Profile};
 use wadlock_core::util;
 
 use crate::app::{
@@ -77,9 +77,6 @@ pub(crate) struct MapLibraryRowHeights {
     /// Same measured-advance cache for playlist cards, keyed by playlist id
     /// and layout width.
     pub playlist_heights: Mutex<HashMap<(String, u32), f32>>,
-    /// Measured advance of one playlist entry row, keyed by playlist id and
-    /// layout width, for culling long playlists.
-    pub playlist_entry_heights: Mutex<HashMap<(String, u32), f32>>,
     /// Measured advance of one row in the profile Maps tab's Map Library
     /// picker, keyed by path and layout width.
     pub profile_picker_heights: Mutex<HashMap<(PathBuf, u32), f32>>,
@@ -101,10 +98,6 @@ impl MapLibraryRowHeights {
             .unwrap_or_else(|err| err.into_inner())
             .clear();
         self.playlist_heights
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clear();
-        self.playlist_entry_heights
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .clear();
@@ -172,15 +165,13 @@ enum PlaylistFormAction {
     Cancel,
 }
 
-fn playlist_edit_fields(
-    ui: &mut Ui,
-    draft: &mut MapPlaylistDraft,
-    title: &str,
-    submit_label: &str,
-) -> PlaylistFormAction {
-    let mut action = PlaylistFormAction::Idle;
-    ui.label(RichText::new(title).font(theme::semibold(14.5)).color(TEXT));
-    ui.add_space(6.0);
+fn playlist_edit_fields(ui: &mut Ui, draft: &mut MapPlaylistDraft) {
+    ui.label(
+        RichText::new("PLAYLIST NAME")
+            .font(theme::semibold(10.5))
+            .color(TEXT_FAINT),
+    );
+    ui.add_space(2.0);
     ui.add(
         TextEdit::singleline(&mut draft.name)
             .id(egui::Id::unique("map-playlist-name"))
@@ -190,7 +181,13 @@ fn playlist_edit_fields(
             .desired_width(ui.available_width())
             .margin(egui::Margin::symmetric(8, 6)),
     );
-    ui.add_space(5.0);
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new("DESCRIPTION / NOTE")
+            .font(theme::semibold(10.5))
+            .color(TEXT_FAINT),
+    );
+    ui.add_space(2.0);
     ui.add(
         TextEdit::singleline(&mut draft.description)
             .id(egui::Id::unique("map-playlist-description"))
@@ -200,24 +197,6 @@ fn playlist_edit_fields(
             .desired_width(ui.available_width())
             .margin(egui::Margin::symmetric(8, 6)),
     );
-    ui.add_space(7.0);
-    ui.horizontal(|ui| {
-        if ui
-            .add(
-                Btn::primary(submit_label)
-                    .icon(Icon::Check)
-                    .small()
-                    .height(30.0),
-            )
-            .clicked()
-        {
-            action = PlaylistFormAction::Submit;
-        }
-        if ui.add(Btn::ghost("Cancel").small().height(30.0)).clicked() {
-            action = PlaylistFormAction::Cancel;
-        }
-    });
-    action
 }
 
 fn map_slots_text(entry: &ModEntry) -> String {
@@ -596,7 +575,6 @@ impl WadlockApp {
                 snapshot.map_names.as_ref(),
                 snapshot.playlists.as_slice(),
                 &row_heights.playlist_heights,
-                &row_heights.playlist_entry_heights,
             );
             ui.add_space(14.0);
 
@@ -998,7 +976,6 @@ impl WadlockApp {
         map_names: &BTreeMap<PathBuf, String>,
         playlists: &[MapPlaylist],
         playlist_heights: &std::sync::Mutex<HashMap<(String, u32), f32>>,
-        playlist_entry_heights: &std::sync::Mutex<HashMap<(String, u32), f32>>,
     ) {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1121,13 +1098,7 @@ impl WadlockApp {
                     continue;
                 }
                 let before = ui.cursor().min.y;
-                self.map_playlist_card(
-                    ui,
-                    playlist,
-                    entries,
-                    map_names,
-                    playlist_entry_heights,
-                );
+                self.map_playlist_card(ui, playlist, entries, map_names);
                 ui.add_space(8.0);
                 heights.insert(key, ui.cursor().min.y - before);
             }
@@ -1135,17 +1106,6 @@ impl WadlockApp {
     }
 
     fn map_playlist_edit_form(&mut self, ui: &mut Ui, mut draft: MapPlaylistDraft) {
-        let submitting = draft.id.is_some();
-        let title = if submitting {
-            "Edit playlist"
-        } else {
-            "New playlist"
-        };
-        let submit_label = if submitting {
-            "Apply"
-        } else {
-            "Create playlist"
-        };
         let mut action = PlaylistFormAction::Idle;
         egui::Frame::new()
             .fill(INPUT)
@@ -1154,47 +1114,38 @@ impl WadlockApp {
             .inner_margin(egui::Margin::symmetric(12, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                action = playlist_edit_fields(ui, &mut draft, title, submit_label);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("New playlist")
+                            .font(theme::semibold(14.5))
+                            .color(TEXT),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                Btn::primary("Create playlist")
+                                    .icon(Icon::Check)
+                                    .small()
+                                    .height(30.0),
+                            )
+                            .clicked()
+                        {
+                            action = PlaylistFormAction::Submit;
+                        }
+                        if ui.add(Btn::ghost("Cancel").small().height(30.0)).clicked() {
+                            action = PlaylistFormAction::Cancel;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                playlist_edit_fields(ui, &mut draft);
             });
         match action {
             PlaylistFormAction::Submit => {
-                if let Some(id) = draft.id.as_deref() {
-                    if self.update_map_playlist(id, &draft.name, &draft.description) {
-                        self.ui.map_playlist_edit = None;
-                    } else {
-                        self.ui.map_playlist_edit = Some(draft);
-                    }
-                } else if self
+                if self
                     .create_map_playlist(&draft.name, &draft.description)
                     .is_some()
                 {
-                    self.ui.map_playlist_edit = None;
-                } else {
-                    self.ui.map_playlist_edit = Some(draft);
-                }
-            }
-            PlaylistFormAction::Cancel => self.ui.map_playlist_edit = None,
-            PlaylistFormAction::Idle => self.ui.map_playlist_edit = Some(draft),
-        }
-    }
-
-    fn map_playlist_inline_edit_card(&mut self, ui: &mut Ui, playlist: &MapPlaylist) {
-        let Some(mut draft) = self.ui.map_playlist_edit.clone() else {
-            return;
-        };
-        let mut action = PlaylistFormAction::Idle;
-        egui::Frame::new()
-            .fill(INPUT)
-            .stroke(Stroke::new(1.0, alpha(ACCENT, 130)))
-            .corner_radius(CornerRadius::same(12))
-            .inner_margin(egui::Margin::symmetric(12, 10))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                action = playlist_edit_fields(ui, &mut draft, "Edit playlist", "Apply");
-            });
-        match action {
-            PlaylistFormAction::Submit => {
-                if self.update_map_playlist(&playlist.id, &draft.name, &draft.description) {
                     self.ui.map_playlist_edit = None;
                 } else {
                     self.ui.map_playlist_edit = Some(draft);
@@ -1209,43 +1160,28 @@ impl WadlockApp {
         &mut self,
         ui: &mut Ui,
         playlist: &MapPlaylist,
-        entries: &[ModEntry],
+        library_entries: &[ModEntry],
         map_names: &BTreeMap<PathBuf, String>,
-        entry_heights: &std::sync::Mutex<HashMap<(String, u32), f32>>,
     ) {
-        let filename_by_path = |path: &std::path::Path| {
-            map_names.get(path).cloned().unwrap_or_else(|| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or("file")
-                    .to_string()
-            })
-        };
         let editing = self
             .ui
             .map_playlist_edit
             .as_ref()
             .is_some_and(|draft| draft.id.as_deref() == Some(playlist.id.as_str()));
         if editing {
-            self.map_playlist_inline_edit_card(ui, playlist);
+            self.map_playlist_edit_card(ui, playlist, library_entries, map_names);
             return;
         }
+
         let mut edit = false;
         let mut delete = false;
-        let mut move_entry: Option<(usize, isize)> = None;
-        let mut move_to_entry: Option<(usize, usize)> = None;
-        let mut remove_entry: Option<usize> = None;
-        let mut add_entry: Option<(PathBuf, String)> = None;
-        let mut add_all_entry: Option<PathBuf> = None;
-        let mut relink_entry: Option<PathBuf> = None;
-        let selected_path = self.ui.map_playlist_add_path.clone();
-        let selected_slot = self.ui.map_playlist_add_slot.clone();
-        let entry_present: Vec<bool> = playlist
+        let missing = playlist
             .entries
             .iter()
-            .map(|entry| self.file_check(&entry.path).present())
-            .collect();
-
+            .filter(|entry| {
+                !self.file_check(&entry.path).present() || !map_names.contains_key(&entry.path)
+            })
+            .count();
         egui::Frame::new()
             .fill(INPUT)
             .stroke(Stroke::new(1.0, BORDER))
@@ -1256,6 +1192,7 @@ impl WadlockApp {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
                             ui.label(
                                 RichText::new(&playlist.name)
                                     .font(theme::semibold(15.5))
@@ -1267,6 +1204,17 @@ impl WadlockApp {
                                 ACCENT_HOVER,
                                 alpha(ACCENT, 28),
                             );
+                            if missing > 0 {
+                                pill(
+                                    ui,
+                                    &format!("{missing} missing"),
+                                    DANGER,
+                                    alpha(DANGER, 26),
+                                )
+                                .on_hover_text(
+                                    "Some map files in this playlist are missing or no longer in the Map Library. Edit the playlist to relink or remove them.",
+                                );
+                            }
                         });
                         if !playlist.description.trim().is_empty() {
                             ui.add(
@@ -1275,7 +1223,7 @@ impl WadlockApp {
                                         .font(theme::body(12.0))
                                         .color(TEXT_MUTED),
                                 )
-                                .wrap(),
+                                .truncate(),
                             );
                         }
                     });
@@ -1295,44 +1243,127 @@ impl WadlockApp {
                         }
                     });
                 });
+            });
+        if edit {
+            self.ui.map_playlist_edit = Some(MapPlaylistDraft {
+                id: Some(playlist.id.clone()),
+                name: playlist.name.clone(),
+                description: playlist.description.clone(),
+                entries: playlist.entries.clone(),
+            });
+        }
+        if delete {
+            let linked_profiles = self
+                .state
+                .profiles
+                .iter()
+                .filter(|profile| profile.launch.map_playlist_id.as_deref() == Some(&playlist.id))
+                .count();
+            self.ui.modal = Some(ModalState::DeleteMapPlaylist {
+                id: playlist.id.clone(),
+                name: playlist.name.clone(),
+                entry_count: playlist.entries.len(),
+                linked_profiles,
+            });
+        }
+    }
+
+    fn map_playlist_edit_card(
+        &mut self,
+        ui: &mut Ui,
+        playlist: &MapPlaylist,
+        library_entries: &[ModEntry],
+        map_names: &BTreeMap<PathBuf, String>,
+    ) {
+        let Some(mut draft) = self.ui.map_playlist_edit.clone() else {
+            return;
+        };
+        let filename_by_path = |path: &std::path::Path| {
+            map_names.get(path).cloned().unwrap_or_else(|| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("file")
+                    .to_string()
+            })
+        };
+        let mut action = PlaylistFormAction::Idle;
+        let mut move_entry: Option<(usize, isize)> = None;
+        let mut move_to_entry: Option<(usize, usize)> = None;
+        let mut remove_entry: Option<usize> = None;
+        let mut add_entry: Option<(PathBuf, String)> = None;
+        let mut add_all_entry: Option<PathBuf> = None;
+        let mut relink_entry: Option<PathBuf> = None;
+        let selected_path = self.ui.map_playlist_add_path.clone();
+        let selected_slot = self.ui.map_playlist_add_slot.clone();
+        let selected_entry = selected_path
+            .as_ref()
+            .and_then(|path| library_entries.iter().find(|entry| &entry.path == path));
+
+        egui::Frame::new()
+            .fill(INPUT)
+            .stroke(Stroke::new(1.0, alpha(ACCENT, 130)))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(egui::Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                        ui.label(
+                            RichText::new("Edit playlist")
+                                .font(theme::semibold(15.5))
+                                .color(TEXT),
+                        );
+                        pill(
+                            ui,
+                            &format!("{} maps", draft.entries.len()),
+                            ACCENT_HOVER,
+                            alpha(ACCENT, 28),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                Btn::primary("Apply")
+                                    .icon(Icon::Check)
+                                    .small()
+                                    .height(28.0),
+                            )
+                            .clicked()
+                        {
+                            action = PlaylistFormAction::Submit;
+                        }
+                        if ui.add(Btn::ghost("Cancel").small().height(28.0)).clicked() {
+                            action = PlaylistFormAction::Cancel;
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+                playlist_edit_fields(ui, &mut draft);
+                ui.add_space(8.0);
+                row_divider(ui);
                 ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!("MAPS IN THIS PLAYLIST ({})", draft.entries.len()))
+                        .font(theme::semibold(10.5))
+                        .color(TEXT_FAINT),
+                );
+                ui.add_space(4.0);
 
                 let dragged_payload = egui::DragAndDrop::payload::<PlaylistDrag>(ui.ctx());
-                let drag_active = dragged_payload
-                    .as_deref()
-                    .is_some_and(|drag| drag.playlist_id == playlist.id);
-                let clip = ui.clip_rect();
-                let width_bucket = ui.available_width().max(1.0).round() as u32;
-                let row_height_key = (playlist.id.clone(), width_bucket);
-                let cached_row_advance = entry_heights
-                    .lock()
-                    .unwrap_or_else(|err| err.into_inner())
-                    .get(&row_height_key)
-                    .copied();
-                let mut measured_row_advance = None;
-                let mut row_rects: Vec<egui::Rect> = Vec::with_capacity(playlist.entries.len());
-                if playlist.entries.is_empty() {
+                let mut row_rects: Vec<egui::Rect> = Vec::with_capacity(draft.entries.len());
+                if draft.entries.is_empty() {
                     ui.add(
                         Label::new(
-                            RichText::new("No maps in this playlist yet.")
+                            RichText::new("No maps in this playlist yet. Add one below.")
                                 .font(theme::body(12.5))
                                 .color(TEXT_FAINT),
                         )
                         .wrap(),
                     );
                 } else {
-                    for (index, entry) in playlist.entries.iter().enumerate() {
-                        let row_top = ui.cursor().min.y;
-                        if !drag_active
-                            && let Some(advance) = cached_row_advance
-                            && (row_top > clip.max.y + 80.0
-                                || row_top + advance < clip.min.y - 80.0)
-                        {
-                            ui.add_space(advance);
-                            continue;
-                        }
-                        let row_before = ui.cursor().min.y;
-                        let missing = !entry_present.get(index).copied().unwrap_or(false)
+                    for (index, entry) in draft.entries.iter().enumerate() {
+                        let missing = !self.file_check(&entry.path).present()
                             || !map_names.contains_key(&entry.path);
                         let being_dragged = dragged_payload.as_deref().is_some_and(|drag| {
                             drag.playlist_id == playlist.id && drag.index == index
@@ -1438,7 +1469,7 @@ impl WadlockApp {
                                     {
                                         remove_entry = Some(index);
                                     }
-                                    if index + 1 < playlist.entries.len()
+                                    if index + 1 < draft.entries.len()
                                         && ui
                                             .add(
                                                 IconBtn::ghost(Icon::ArrowDown)
@@ -1479,15 +1510,6 @@ impl WadlockApp {
                         }
                         row_rects.push(row_response.response.rect);
                         ui.add_space(2.0);
-                        if measured_row_advance.is_none() {
-                            measured_row_advance = Some(ui.cursor().min.y - row_before);
-                        }
-                    }
-                    if let Some(advance) = measured_row_advance {
-                        entry_heights
-                            .lock()
-                            .unwrap_or_else(|err| err.into_inner())
-                            .insert(row_height_key, advance);
                     }
 
                     if let Some(drag) = dragged_payload
@@ -1496,8 +1518,8 @@ impl WadlockApp {
                         && drag.index < row_rects.len()
                     {
                         if let Some(pointer) = ui.ctx().pointer_interact_pos() {
-                            let title = filename_by_path(&playlist.entries[drag.index].path);
-                            let map = &playlist.entries[drag.index].map;
+                            let title = filename_by_path(&draft.entries[drag.index].path);
+                            let map = &draft.entries[drag.index].map;
                             egui::Area::new(egui::Id::unique("map-playlist-drag-preview"))
                                 .order(egui::Order::Tooltip)
                                 .fixed_pos(pointer + vec2(14.0, 16.0))
@@ -1606,12 +1628,9 @@ impl WadlockApp {
                 }
                 ui.add_space(6.0);
 
-                if !entries.is_empty() {
+                if !library_entries.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                        let selected_entry = selected_path
-                            .as_ref()
-                            .and_then(|path| entries.iter().find(|entry| &entry.path == path));
                         let selected_text = selected_entry
                             .map(|entry| util::truncate_chars(&entry.display_name(), 28))
                             .unwrap_or_else(|| "Choose map file".to_string());
@@ -1624,7 +1643,7 @@ impl WadlockApp {
                         .width(230.0)
                         .menu_width(320.0)
                         .show(ui, |ui| {
-                            for entry in entries {
+                            for entry in library_entries {
                                 let selected = selected_path
                                     .as_ref()
                                     .is_some_and(|path| path == &entry.path);
@@ -1664,7 +1683,8 @@ impl WadlockApp {
                             }
                         });
                         if let Some(path) = new_path {
-                            if let Some(entry) = entries.iter().find(|entry| entry.path == path) {
+                            if let Some(entry) = library_entries.iter().find(|entry| entry.path == path)
+                            {
                                 self.ui.map_playlist_add_path = Some(path);
                                 self.ui.map_playlist_add_slot =
                                     entry.maps.first().cloned().unwrap_or_default();
@@ -1672,10 +1692,17 @@ impl WadlockApp {
                         } else if let Some(slot) = new_slot {
                             self.ui.map_playlist_add_slot = slot;
                         }
+                        let selected_slot_upper = selected_slot.to_ascii_uppercase();
+                        let duplicate = selected_path.as_ref().is_some_and(|path| {
+                            draft.entries.iter().any(|entry| {
+                                &entry.path == path && entry.map.eq_ignore_ascii_case(&selected_slot_upper)
+                            })
+                        });
                         let can_add = !selected_slot.is_empty()
+                            && !duplicate
                             && selected_path.is_some()
                             && selected_path.as_ref().is_some_and(|path| {
-                                entries.iter().any(|entry| {
+                                library_entries.iter().any(|entry| {
                                     &entry.path == path && entry.maps.contains(&selected_slot)
                                 })
                             });
@@ -1684,6 +1711,11 @@ impl WadlockApp {
                                 can_add,
                                 Btn::new("Add map").icon(Icon::Plus).small().height(28.0),
                             )
+                            .on_disabled_hover_text(if duplicate {
+                                "That map is already in this playlist."
+                            } else {
+                                "Choose a map file and slot first."
+                            })
                             .clicked()
                             && let Some(path) = selected_path.clone()
                         {
@@ -1691,7 +1723,7 @@ impl WadlockApp {
                         }
                         let pending_map_count = selected_entry
                             .map(|entry| {
-                                let existing: std::collections::HashSet<&str> = playlist
+                                let existing: HashSet<&str> = draft
                                     .entries
                                     .iter()
                                     .filter(|existing| existing.path == entry.path)
@@ -1738,50 +1770,72 @@ impl WadlockApp {
                     });
                 }
                 ui.add_space(4.0);
-                // Keep the shared selection synchronized with controls just edited.
                 if self.ui.map_playlist_add_path.is_none() {
-                    self.ui.map_playlist_add_path = entries.first().map(|entry| entry.path.clone());
+                    self.ui.map_playlist_add_path =
+                        library_entries.first().map(|entry| entry.path.clone());
                 }
             });
 
-        if edit {
-            self.ui.map_playlist_edit = Some(MapPlaylistDraft {
-                id: Some(playlist.id.clone()),
-                name: playlist.name.clone(),
-                description: playlist.description.clone(),
-            });
-        }
-        if delete {
-            let linked_profiles = self
-                .state
-                .profiles
-                .iter()
-                .filter(|profile| profile.launch.map_playlist_id.as_deref() == Some(&playlist.id))
-                .count();
-            self.ui.modal = Some(ModalState::DeleteMapPlaylist {
-                id: playlist.id.clone(),
-                name: playlist.name.clone(),
-                entry_count: playlist.entries.len(),
-                linked_profiles,
-            });
-        }
         if let Some((from, to)) = move_to_entry {
-            self.map_playlist_move_to_entry(&playlist.id, from, to);
+            if from < draft.entries.len() && to < draft.entries.len() && from != to {
+                let entry = draft.entries.remove(from);
+                draft.entries.insert(to, entry);
+            }
+        } else if let Some((index, delta)) = move_entry
+            && let Some(target) = index.checked_add_signed(delta)
+            && index < draft.entries.len()
+            && target < draft.entries.len()
+        {
+            draft.entries.swap(index, target);
         }
-        if let Some((index, delta)) = move_entry {
-            self.map_playlist_move_entry(&playlist.id, index, delta);
+        if let Some(index) = remove_entry
+            && index < draft.entries.len()
+        {
+            draft.entries.remove(index);
+        }
+        if let Some((path, map)) = add_entry {
+            let map = map.trim().to_ascii_uppercase();
+            if !map.is_empty()
+                && !draft
+                    .entries
+                    .iter()
+                    .any(|entry| entry.path == path && entry.map.eq_ignore_ascii_case(&map))
+            {
+                draft.entries.push(MapPlaylistEntry { path, map });
+            }
+        }
+        if let Some(path) = add_all_entry
+            && let Some(entry) = library_entries.iter().find(|entry| entry.path == path)
+        {
+            let mut existing: HashSet<String> = draft
+                .entries
+                .iter()
+                .filter(|existing| existing.path == entry.path)
+                .map(|existing| existing.map.to_ascii_uppercase())
+                .collect();
+            for raw_map in &entry.maps {
+                let map = raw_map.trim().to_ascii_uppercase();
+                if util::valid_map_name(&map) && existing.insert(map.clone()) {
+                    draft.entries.push(MapPlaylistEntry {
+                        path: entry.path.clone(),
+                        map,
+                    });
+                }
+            }
         }
         if let Some(path) = relink_entry {
             self.start_relink_mod_dialog(path, true);
         }
-        if let Some(index) = remove_entry {
-            self.map_playlist_remove_entry(&playlist.id, index);
-        }
-        if let Some((path, map)) = add_entry {
-            self.map_playlist_add_entry(&playlist.id, &path, &map);
-        }
-        if let Some(path) = add_all_entry {
-            self.map_playlist_add_all_maps(&playlist.id, &path);
+        match action {
+            PlaylistFormAction::Submit => {
+                if self.apply_map_playlist_edit(&playlist.id, &draft) {
+                    self.ui.map_playlist_edit = None;
+                } else {
+                    self.ui.map_playlist_edit = Some(draft);
+                }
+            }
+            PlaylistFormAction::Cancel => self.ui.map_playlist_edit = None,
+            PlaylistFormAction::Idle => self.ui.map_playlist_edit = Some(draft),
         }
     }
 

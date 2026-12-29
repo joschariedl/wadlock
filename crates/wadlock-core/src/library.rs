@@ -1,6 +1,7 @@
 //! Library mutations: adding IWADs, building profiles, managing load order
 //! and keeping automatic artwork in sync.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -2352,6 +2353,46 @@ pub fn update_map_playlist(
         .context("That playlist no longer exists.")?;
     playlist.name = name;
     playlist.description = description;
+    Ok(())
+}
+
+/// Apply an inline playlist edit atomically: name, description and the edited
+/// ordered map list are validated first and committed together on Apply.
+pub fn apply_map_playlist_edit(
+    state: &mut AppState,
+    playlist_id: &str,
+    name: &str,
+    description: &str,
+    entries: &[MapPlaylistEntry],
+) -> Result<()> {
+    let name = crate::util::single_line(name, 80);
+    if name.is_empty() {
+        bail!("A playlist needs a name.");
+    }
+    let description = crate::util::single_line(description, 300);
+    let mut seen = HashSet::new();
+    let mut normalized = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let map = entry.map.trim().to_ascii_uppercase();
+        if !crate::util::valid_map_name(&map) {
+            bail!("Map names may only contain letters, digits, '_' or '-'.");
+        }
+        if !seen.insert((entry.path.clone(), map.clone())) {
+            bail!("That map is already in the playlist.");
+        }
+        normalized.push(MapPlaylistEntry {
+            path: entry.path.clone(),
+            map,
+        });
+    }
+    let playlist = state
+        .map_playlists
+        .iter_mut()
+        .find(|playlist| playlist.id == playlist_id)
+        .context("That playlist no longer exists.")?;
+    playlist.name = name;
+    playlist.description = description;
+    playlist.entries = normalized;
     Ok(())
 }
 

@@ -1106,6 +1106,23 @@ fn map_playlist_edit_apply_and_delete_clears_profile_link() {
     assert_eq!(playlist.name, "Episode favourites");
     assert_eq!(playlist.description, "A short tour");
     assert_eq!(playlist.entries.len(), 2);
+    let staged = playlist.entries.clone();
+    apply_map_playlist_edit(
+        &mut state,
+        &playlist_id,
+        "Inline edited",
+        "Staged note",
+        &staged,
+    )
+    .unwrap();
+    let playlist = &state.map_playlists[0];
+    assert_eq!(playlist.name, "Inline edited");
+    assert_eq!(playlist.description, "Staged note");
+    assert_eq!(playlist.entries, staged);
+    let duplicate = vec![staged[0].clone(), staged[0].clone()];
+    assert!(apply_map_playlist_edit(&mut state, &playlist_id, "", "", &staged).is_err());
+    assert!(apply_map_playlist_edit(&mut state, &playlist_id, "Dup", "", &duplicate).is_err());
+    assert_eq!(state.map_playlists[0].entries, staged);
 
     apply_map_playlist_to_profile(&mut state, &profile_id, Some(&playlist_id)).unwrap();
     {
