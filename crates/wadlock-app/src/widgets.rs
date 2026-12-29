@@ -1316,6 +1316,182 @@ pub fn favorite_button(ui: &mut Ui, favorite: bool) -> Response {
     response
 }
 
+/// Painted dropdown trigger matching the hero glass controls. Shows a
+/// chevron that flips while the menu is open and full hover/pressed states.
+pub fn dropdown_trigger(ui: &mut Ui, label: &str, open: bool, height: f32) -> Response {
+    let enabled = ui.is_enabled();
+    let font = theme::semibold(13.0);
+    let text_w = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), TEXT)
+        .size()
+        .x;
+    let chevron = 12.0;
+    let gap = 7.0;
+    let pad = 12.0;
+    let width = text_w + gap + chevron + pad * 2.0;
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    if enabled && response.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let hovering = enabled && (response.hovered() || response.has_focus());
+    let active = open || pressed;
+    let (fill, stroke, fg) = if !enabled {
+        (alpha(TEXT, 8), alpha(TEXT, 30), alpha(TEXT_MUTED, 180))
+    } else if active {
+        (alpha(ACCENT, 28), ACCENT, HIGHLIGHT)
+    } else if hovering {
+        (alpha(TEXT, 26), alpha(TEXT, 105), TEXT)
+    } else {
+        (scrim(150), alpha(TEXT, 46), TEXT)
+    };
+    let painter = ui.painter_at(rect.expand(6.0));
+    let corner = CornerRadius::same(10);
+    painter.rect_filled(rect, corner, fill);
+    painter.rect_stroke(rect, corner, Stroke::new(1.0, stroke), StrokeKind::Inside);
+    if response.has_focus() && enabled {
+        paint_focus_ring(&painter, rect, 10);
+    }
+    let center = rect.center();
+    let galley = painter.layout_no_wrap(label.to_owned(), font, fg);
+    painter.galley(
+        pos2(rect.min.x + pad, center.y - galley.size().y / 2.0),
+        galley,
+        fg,
+    );
+    paint_icon(
+        &painter,
+        Rect::from_center_size(
+            pos2(rect.max.x - pad - chevron / 2.0, center.y),
+            Vec2::splat(chevron),
+        ),
+        if open { Icon::ArrowUp } else { Icon::ArrowDown },
+        if active || hovering {
+            HIGHLIGHT
+        } else {
+            TEXT_MUTED
+        },
+    );
+    response
+}
+
+/// Frame for app-styled dropdown menus (matches cards, with a deeper shadow).
+pub fn menu_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0, BORDER_STRONG))
+        .corner_radius(CornerRadius::same(14))
+        .inner_margin(Margin::same(8))
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 10],
+            blur: 26,
+            spread: 2,
+            color: Color32::from_rgba_unmultiplied(0, 0, 0, 150),
+        })
+}
+
+/// A two-line dropdown menu row with icon tile, hover/focus fill and focus
+/// ring. Returns a normal `Response` so callers can react to `clicked()`.
+pub fn menu_item(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    description: &str,
+    danger: bool,
+) -> Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 54.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let active = response.hovered() || response.has_focus();
+    let tint = if danger { DANGER } else { ACCENT };
+    let painter = ui.painter_at(rect.expand(6.0));
+    let corner = CornerRadius::same(10);
+    if active {
+        let fill = if danger {
+            alpha(DANGER, 22)
+        } else {
+            alpha(ACCENT, 16)
+        };
+        let stroke = if danger {
+            alpha(DANGER, 110)
+        } else {
+            alpha(ACCENT, 85)
+        };
+        painter.rect_filled(rect, corner, fill);
+        painter.rect_stroke(rect, corner, Stroke::new(1.0, stroke), StrokeKind::Inside);
+    }
+    if response.has_focus() {
+        paint_focus_ring(&painter, rect, 10);
+    }
+    let tile = Rect::from_center_size(pos2(rect.min.x + 24.0, rect.center().y), Vec2::splat(32.0));
+    painter.rect_filled(
+        tile,
+        CornerRadius::same(9),
+        alpha(tint, if active { 30 } else { 16 }),
+    );
+    paint_icon(
+        &painter,
+        Rect::from_center_size(tile.center(), Vec2::splat(16.0)),
+        icon,
+        tint,
+    );
+    let text_x = rect.min.x + 50.0;
+    let max_text_w = (rect.max.x - text_x - 10.0).max(40.0);
+    let label_color = if danger {
+        if active {
+            Color32::from_rgb(255, 170, 170)
+        } else {
+            DANGER
+        }
+    } else if active {
+        HIGHLIGHT
+    } else {
+        TEXT
+    };
+    let desc_color = if danger {
+        alpha(DANGER, 195)
+    } else if active {
+        TEXT_MUTED
+    } else {
+        TEXT_FAINT
+    };
+    let label_font = theme::semibold(13.5);
+    let desc_font = theme::body(11.5);
+    let label_text = truncate_to_width(&painter, label, label_font.clone(), max_text_w);
+    let desc_text = truncate_to_width(&painter, description, desc_font.clone(), max_text_w);
+    let label_galley = painter.layout_no_wrap(label_text, label_font, label_color);
+    let desc_galley = painter.layout_no_wrap(desc_text, desc_font, desc_color);
+    let label_h = label_galley.size().y;
+    let desc_h = desc_galley.size().y;
+    let gap = 2.0;
+    let top = rect.center().y - (label_h + gap + desc_h) / 2.0;
+    painter.galley(pos2(text_x, top), label_galley, label_color);
+    painter.galley(pos2(text_x, top + label_h + gap), desc_galley, desc_color);
+    response
+}
+
+/// Inset divider between groups of dropdown rows.
+pub fn menu_divider(ui: &mut Ui) {
+    ui.add_space(4.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(
+        (rect.min.x + 6.0)..=(rect.max.x - 6.0),
+        rect.center().y,
+        Stroke::new(1.0, BORDER),
+    );
+    ui.add_space(4.0);
+}
+
 /// Truncate painted text to fit `max_width`, adding an ellipsis when needed.
 /// Uses the actual font metrics instead of character-count guesses so
 /// proportional and condensed text never spills out of cards or sidebars.

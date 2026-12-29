@@ -172,63 +172,98 @@ impl WadlockApp {
                     fav_clicked = true;
                 }
                 ui.add_space(6.0);
-                let menu_button = egui::Button::new(
-                    RichText::new("Profile actions")
-                        .font(theme::medium(13.0))
-                        .color(TEXT),
-                )
-                .fill(alpha(TEXT, 14))
-                .stroke(Stroke::new(1.0, BORDER_STRONG))
-                .corner_radius(CornerRadius::same(11))
-                .min_size(vec2(0.0, 31.0));
-                let _ = egui::containers::menu::MenuButton::from_button(menu_button).ui(ui, |ui| {
-                    ui.set_min_width(210.0);
-                    if ui
-                        .button(
-                            RichText::new("Duplicate profile")
-                                .font(theme::body(13.5))
-                                .color(TEXT),
+                let popup_id = egui::Id::unique("profile-actions-menu").with(profile.id.as_str());
+                let press_key = popup_id.with("press-opened");
+                let was_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
+                let trigger = widgets::dropdown_trigger(ui, "Profile actions", was_open, 31.0);
+                let mut open_command: Option<egui::SetOpenCommand> = None;
+                if !was_open && trigger.is_pointer_button_down_on() {
+                    // Open on pointer-down like a native menu so the click
+                    // reacts immediately instead of waiting for release.
+                    open_command = Some(egui::SetOpenCommand::Bool(true));
+                    ui.data_mut(|data| data.insert_temp(press_key, true));
+                } else if trigger.clicked() {
+                    let opened_on_press = ui
+                        .data_mut(|data| data.remove_temp::<bool>(press_key))
+                        .unwrap_or(false);
+                    if !opened_on_press {
+                        open_command = Some(egui::SetOpenCommand::Toggle);
+                    }
+                } else if !ui.input(|input| input.pointer.any_down()) {
+                    ui.data_mut(|data| data.remove_temp::<bool>(press_key));
+                }
+                let _ = egui::Popup::from_response(&trigger)
+                    .id(popup_id)
+                    .kind(egui::PopupKind::Menu)
+                    .layout(Layout::top_down(Align::Min))
+                    .align(egui::RectAlign::BOTTOM_END)
+                    .gap(6.0)
+                    .open_memory(open_command)
+                    .frame(widgets::menu_frame())
+                    .show(|ui| {
+                        ui.set_width(316.0);
+                        ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new("PROFILE ACTIONS")
+                                    .font(theme::semibold(9.5))
+                                    .color(TEXT_FAINT),
+                            );
+                        });
+                        ui.add_space(3.0);
+                        if widgets::menu_item(
+                            ui,
+                            Icon::Plus,
+                            "Duplicate profile",
+                            "Copy setup and loadout with fresh saves",
+                            false,
                         )
                         .clicked()
-                    {
-                        duplicate_clicked = true;
-                        ui.close();
-                    }
-                    if ui
-                        .button(
-                            RichText::new("Export bundle…")
-                                .font(theme::body(13.5))
-                                .color(TEXT),
+                        {
+                            duplicate_clicked = true;
+                            ui.close();
+                        }
+                        if widgets::menu_item(
+                            ui,
+                            Icon::Backup,
+                            "Export bundle…",
+                            "Save setup and loadout list as JSON",
+                            false,
                         )
                         .clicked()
-                    {
-                        export_clicked = true;
-                        ui.close();
-                    }
-                    if ui
-                        .button(
-                            RichText::new("Import bundle…")
-                                .font(theme::body(13.5))
-                                .color(TEXT),
+                        {
+                            export_clicked = true;
+                            ui.close();
+                        }
+                        if widgets::menu_item(
+                            ui,
+                            Icon::Restore,
+                            "Import bundle…",
+                            "Apply a bundle after confirmation",
+                            false,
                         )
                         .clicked()
-                    {
-                        import_clicked = true;
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui
-                        .button(
-                            RichText::new("Delete profile…")
-                                .font(theme::body(13.5))
-                                .color(DANGER),
+                        {
+                            import_clicked = true;
+                            ui.close();
+                        }
+                        widgets::menu_divider(ui);
+                        if widgets::menu_item(
+                            ui,
+                            Icon::Trash,
+                            "Delete profile…",
+                            "Remove from WADlock; files stay on disk",
+                            true,
                         )
                         .clicked()
-                    {
-                        delete_clicked = true;
-                        ui.close();
-                    }
-                });
+                        {
+                            delete_clicked = true;
+                            ui.close();
+                        }
+                        ui.add_space(2.0);
+                    });
                 ui.add_space(6.0);
                 if ui
                     .add(Btn::danger("Delete").icon(Icon::Trash).small().height(31.0))
