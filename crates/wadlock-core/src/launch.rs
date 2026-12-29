@@ -279,6 +279,48 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
     })
 }
 
+/// Reconcile WADlock's managed Flatpak filesystem entries with the current
+/// library after profiles, loadouts or IWADs change, so removed profiles and
+/// disabled mods do not leave stale sandbox grants behind. Only entries
+/// WADlock previously wrote are touched; unrelated user overrides stay as-is.
+pub fn reconcile_flatpak_overrides(state: &AppState, paths: &AppPaths) -> Result<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut read_only: Vec<PathBuf> = Vec::new();
+        for iwad in &state.iwads {
+            read_only.push(iwad.path.clone());
+        }
+        for profile in &state.profiles {
+            for entry in &profile.mods {
+                if entry.enabled {
+                    read_only.push(entry.path.clone());
+                }
+            }
+        }
+        let mut read_write: Vec<PathBuf> = Vec::new();
+        for profile in &state.profiles {
+            read_write.push(paths.profile_dir(&profile.id));
+            read_write.push(paths.profile_saves(&profile.id));
+        }
+        let id = if state.engine.flatpak_id.trim().is_empty() {
+            crate::model::FLATPAK_APP_ID
+        } else {
+            state.engine.flatpak_id.as_str()
+        };
+        crate::engine::flatpak_reconcile_managed_overrides(
+            id,
+            &read_only,
+            &read_write,
+            &paths.flatpak_overrides_file(),
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (state, paths);
+        Ok(0)
+    }
+}
+
 /// Extra `+cvar value` launch arguments that keep UZDoom's SDL window aligned
 /// with the display (the Wayland fractional-scaling cut-off fix).
 ///

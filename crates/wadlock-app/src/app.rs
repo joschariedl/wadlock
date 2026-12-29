@@ -1058,6 +1058,7 @@ impl WadlockApp {
         }
         app.start_engine_probe();
         app.sync_file_watches();
+        app.cleanup_flatpak_overrides();
         app
     }
 
@@ -1293,6 +1294,18 @@ impl WadlockApp {
         self.ctx.request_repaint();
     }
 
+    /// Prune stale Flatpak filesystem entries previously written by WADlock
+    /// after profiles, loadouts or IWADs were removed. Cheap no-op when no
+    /// managed override record exists (and on non-Linux platforms).
+    fn cleanup_flatpak_overrides(&mut self) {
+        if !self.paths.flatpak_overrides_file().is_file() {
+            return;
+        }
+        if let Err(err) = launch::reconcile_flatpak_overrides(&self.state, &self.paths) {
+            eprintln!("Could not reconcile Flatpak sandbox access: {err:#}");
+        }
+    }
+
     /// Merge play timestamps/playtime written by a headless shortcut launch
     /// (or another process) before persisting the GUI's state, so opening
     /// WADlock cannot clobber stats recorded while it was open.
@@ -1347,6 +1360,7 @@ impl WadlockApp {
 
     pub(crate) fn save_now(&mut self) {
         self.merge_external_play_stats();
+        self.cleanup_flatpak_overrides();
         match state::save_state(&self.paths, &mut self.state) {
             Ok(()) => {
                 self.dirty = false;

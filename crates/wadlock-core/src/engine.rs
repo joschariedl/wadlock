@@ -16,7 +16,8 @@ use crate::util::is_executable;
 
 pub use crate::platform::engine::{
     flatpak_apply_overrides, flatpak_binary_available, flatpak_is_user_installed,
-    flatpak_reset_overrides, flatpak_version, install_flatpak, uninstall_flatpak, update_flatpak,
+    flatpak_reconcile_managed_overrides, flatpak_reset_overrides, flatpak_version, install_flatpak,
+    uninstall_flatpak, update_flatpak,
 };
 
 pub const FLATHUB_REPO: &str = "https://flathub.org/repo/flathub.flatpakrepo";
