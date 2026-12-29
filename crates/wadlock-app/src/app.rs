@@ -241,6 +241,24 @@ pub enum ModalState {
         total_bytes: u64,
         from_snapshot: bool,
     },
+    RestoreSaveFile {
+        profile_id: String,
+        profile_title: String,
+        archive: PathBuf,
+        entry: String,
+        size: u64,
+    },
+    DeleteSaveFile {
+        profile_id: String,
+        profile_title: String,
+        relative: String,
+    },
+    DeleteSnapshot {
+        profile_id: String,
+        profile_title: String,
+        path: PathBuf,
+        name: String,
+    },
     ImportProfileBundle {
         profile_id: String,
         profile_title: String,
@@ -881,6 +899,7 @@ pub struct WadlockApp {
     file_watcher: crate::watcher::FileWatcher,
     auto_refresh: AutoRefreshQueue,
     ini_cache: Option<CachedIni>,
+    snapshot_entries_cache: HashMap<PathBuf, Vec<saves::SaveArchiveEntry>>,
     runtime_seen: HashMap<String, Option<u64>>,
     window_focused: bool,
     dirty: bool,
@@ -1001,6 +1020,7 @@ impl WadlockApp {
             file_watcher: crate::watcher::FileWatcher::new(&cc.egui_ctx),
             auto_refresh: AutoRefreshQueue::default(),
             ini_cache: None,
+            snapshot_entries_cache: HashMap::new(),
             runtime_seen: HashMap::new(),
             window_focused: cc.egui_ctx.input(|i| i.focused),
             dirty: false,
@@ -4013,6 +4033,120 @@ impl WadlockApp {
         }
     }
 
+    pub(crate) fn snapshot_file_entries(
+        &mut self,
+        snapshot_path: &Path,
+    ) -> Vec<saves::SaveArchiveEntry> {
+        if let Some(entries) = self.snapshot_entries_cache.get(snapshot_path) {
+            return entries.clone();
+        }
+        let entries = saves::list_save_archive_entries(snapshot_path).unwrap_or_default();
+        self.snapshot_entries_cache
+            .insert(snapshot_path.to_path_buf(), entries.clone());
+        entries
+    }
+
+    pub(crate) fn request_restore_save_file(
+        &mut self,
+        profile_id: &str,
+        archive: &Path,
+        entry: &str,
+        size: u64,
+    ) {
+        let Some(profile) = self.state.profile(profile_id) else {
+            return;
+        };
+        self.ui.modal = Some(ModalState::RestoreSaveFile {
+            profile_id: profile_id.to_owned(),
+            profile_title: profile.title.clone(),
+            archive: archive.to_path_buf(),
+            entry: entry.to_owned(),
+            size,
+        });
+    }
+
+    pub(crate) fn request_delete_save_file(&mut self, profile_id: &str, relative: &str) {
+        let Some(profile) = self.state.profile(profile_id) else {
+            return;
+        };
+        self.ui.modal = Some(ModalState::DeleteSaveFile {
+            profile_id: profile_id.to_owned(),
+            profile_title: profile.title.clone(),
+            relative: relative.to_owned(),
+        });
+    }
+
+    pub(crate) fn request_delete_snapshot(&mut self, profile_id: &str, path: &Path) {
+        let Some(profile) = self.state.profile(profile_id) else {
+            return;
+        };
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("snapshot.zip")
+            .to_owned();
+        self.ui.modal = Some(ModalState::DeleteSnapshot {
+            profile_id: profile_id.to_owned(),
+            profile_title: profile.title.clone(),
+            path: path.to_path_buf(),
+            name,
+        });
+    }
+
+    fn delete_save_file_execute(&mut self, profile_id: &str, relative: &str) {
+        match saves::delete_save_file(&self.paths, profile_id, relative) {
+            Ok(()) => {
+                self.ctx.request_repaint();
+                self.toast_success(format!("Deleted save file {relative}."));
+            }
+            Err(err) => self.toast_error(format!("Couldn't delete save file: {err:#}")),
+        }
+    }
+
+    fn delete_snapshot_execute(&mut self, profile_id: &str, path: &Path) {
+        match saves::delete_snapshot(&self.paths, profile_id, path) {
+            Ok(()) => {
+                self.snapshot_entries_cache.remove(path);
+                self.ctx.request_repaint();
+                self.toast_info("Deleted the automatic save snapshot.");
+            }
+            Err(err) => self.toast_error(format!("Couldn't delete snapshot: {err:#}")),
+        }
+    }
+
+    fn restore_save_file_execute(&mut self, profile_id: &str, archive: PathBuf, entry: String) {
+        if !self.can_start_job(JobLane::Library) {
+            return;
+        }
+        let paths = self.paths.clone();
+        let id = profile_id.to_owned();
+        let entry_for_job = entry.clone();
+        let ctx = self.ctx.clone();
+        let handle = jobs::spawn_job(
+            &ctx,
+            "Restoring save file",
+            false,
+            move |progress, _cancel| {
+                progress.set_stage(format!("Restoring {entry_for_job}"));
+                let result =
+                    saves::restore_save_file_from_zip(&paths, &id, &archive, &entry_for_job)
+                        .map_err(|err| format!("{err:#}"));
+                move |app: &mut WadlockApp| app.finish_restore_save_file(entry, result)
+            },
+        );
+        self.jobs.start(JobLane::Library, handle);
+    }
+
+    fn finish_restore_save_file(&mut self, entry: String, result: Result<u64, String>) {
+        match result {
+            Ok(_) => {
+                self.ctx.request_repaint();
+                self.toast_success(format!("Restored save file {entry}."));
+            }
+            Err(err) => self.toast_error(format!("Couldn't restore save file: {err}")),
+        }
+    }
+
     fn restore_saves_execute(&mut self, profile_id: &str, path: PathBuf) {
         if !self.can_start_job(JobLane::Library) {
             return;
@@ -6135,6 +6269,106 @@ impl WadlockApp {
                             true,
                         );
                     }
+                    ModalState::RestoreSaveFile {
+                        profile_title,
+                        archive,
+                        entry,
+                        size,
+                        ..
+                    } => {
+                        let archive_name = archive
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("save archive");
+                        ui.label(
+                            RichText::new("Restore save file?")
+                                .font(theme::display(23.0))
+                                .color(TEXT),
+                        );
+                        ui.add_space(8.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!(
+                                    "Restore \u{201c}{entry}\u{201d} ({}) from {archive_name} into \u{201c}{profile_title}\u{201d}? Existing saves are snapshotted first when the folder is not empty; other files stay untouched.",
+                                    util::human_size(*size)
+                                ))
+                                .font(theme::body(14.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(16.0);
+                        modal_actions(
+                            ui,
+                            fresh_modal,
+                            &mut decision,
+                            Btn::primary("Restore file").icon(Icon::Restore),
+                            true,
+                            true,
+                        );
+                    }
+                    ModalState::DeleteSaveFile {
+                        profile_title,
+                        relative,
+                        ..
+                    } => {
+                        ui.label(
+                            RichText::new("Delete save file?")
+                                .font(theme::display(23.0))
+                                .color(TEXT),
+                        );
+                        ui.add_space(8.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!(
+                                    "\u{201c}{relative}\u{201d} will be deleted from \u{201c}{profile_title}\u{201d}'s saves folder. Existing automatic snapshots stay available."
+                                ))
+                                .font(theme::body(14.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(16.0);
+                        modal_actions(
+                            ui,
+                            fresh_modal,
+                            &mut decision,
+                            Btn::danger_solid("Delete save file").icon(Icon::Trash),
+                            true,
+                            true,
+                        );
+                    }
+                    ModalState::DeleteSnapshot {
+                        profile_title,
+                        name,
+                        ..
+                    } => {
+                        ui.label(
+                            RichText::new("Delete automatic snapshot?")
+                                .font(theme::display(23.0))
+                                .color(TEXT),
+                        );
+                        ui.add_space(8.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!(
+                                    "Remove {name} from \u{201c}{profile_title}\u{201d}'s snapshot history? The current saves folder is untouched; other snapshots stay available."
+                                ))
+                                .font(theme::body(14.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(16.0);
+                        modal_actions(
+                            ui,
+                            fresh_modal,
+                            &mut decision,
+                            Btn::danger_solid("Delete snapshot").icon(Icon::Trash),
+                            true,
+                            true,
+                        );
+                    }
                     ModalState::RestoreSaves {
                         profile_title,
                         path,
@@ -6148,7 +6382,7 @@ impl WadlockApp {
                             .and_then(|name| name.to_str())
                             .unwrap_or("saves.zip");
                         let source = if *from_snapshot {
-                            format!("the latest automatic snapshot ({file})")
+                            format!("the automatic snapshot {file}")
                         } else {
                             format!("the archive {file}")
                         };
@@ -6580,6 +6814,20 @@ impl WadlockApp {
                     ModalState::RestoreSaves {
                         profile_id, path, ..
                     } => self.restore_saves_execute(&profile_id, path),
+                    ModalState::RestoreSaveFile {
+                        profile_id,
+                        archive,
+                        entry,
+                        ..
+                    } => self.restore_save_file_execute(&profile_id, archive, entry),
+                    ModalState::DeleteSaveFile {
+                        profile_id,
+                        relative,
+                        ..
+                    } => self.delete_save_file_execute(&profile_id, &relative),
+                    ModalState::DeleteSnapshot {
+                        profile_id, path, ..
+                    } => self.delete_snapshot_execute(&profile_id, &path),
                     ModalState::ImportProfileBundle {
                         profile_id,
                         bundle,

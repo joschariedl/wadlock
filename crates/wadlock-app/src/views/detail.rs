@@ -4,8 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    self, Align, Align2, Color32, ComboBox, CornerRadius, CursorIcon, Label, Layout, RichText,
-    Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2,
+    self, Align, Align2, CollapsingHeader, Color32, ComboBox, CornerRadius, CursorIcon, Frame,
+    Label, Layout, Margin, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui,
+    UiBuilder, Vec2, pos2, vec2,
 };
 use wadlock_core::compat::{CheckedMod, CompatibilityReport, LaunchStatus, Severity};
 use wadlock_core::desktop;
@@ -2098,13 +2099,17 @@ impl WadlockApp {
         let saves_dir = self.paths.profile_saves(&profile.id);
         let profile_dir = self.paths.profile_dir(&profile.id);
         let save_summary = saves::saves_summary(&self.paths, &profile.id);
+        let save_files = saves::list_save_files(&self.paths, &profile.id);
         let snapshots = saves::list_snapshots(&self.paths, &profile.id);
         let latest_snapshot = snapshots.first().cloned();
         let auto_snapshots = self.state.auto_save_snapshots;
         let mut open_folder: Option<PathBuf> = None;
         let mut backup_clicked = false;
         let mut restore_clicked = false;
-        let mut restore_latest: Option<PathBuf> = None;
+        let mut restore_snapshot: Option<PathBuf> = None;
+        let mut delete_snapshot: Option<PathBuf> = None;
+        let mut delete_save: Option<String> = None;
+        let mut restore_file: Option<(PathBuf, String, u64)> = None;
 
         panel_card(
             ui,
@@ -2150,17 +2155,105 @@ impl WadlockApp {
                             .font(theme::body(12.5))
                             .color(TEXT_MUTED),
                     );
+                    ui.add_space(6.0);
+                    let shown_max = 100usize;
+                    ScrollArea::vertical()
+                        .id_salt(("profile-save-files", profile.id.as_str()))
+                        .max_height(210.0)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 5.0;
+                            for entry in save_files.iter().take(shown_max) {
+                                Frame::new()
+                                    .fill(INPUT)
+                                    .stroke(Stroke::new(1.0, BORDER))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(9, 7))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.label(
+                                                    RichText::new(&entry.relative)
+                                                        .font(theme::medium(12.5))
+                                                        .color(TEXT),
+                                                );
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{}  ·  {}",
+                                                        util::human_size(entry.size),
+                                                        util::relative_time(entry.modified)
+                                                    ))
+                                                    .font(theme::body(11.5))
+                                                    .color(TEXT_FAINT),
+                                                );
+                                            });
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .add(
+                                                            Btn::new("Delete")
+                                                                .icon(Icon::Trash)
+                                                                .small()
+                                                                .height(26.0),
+                                                        )
+                                                        .on_hover_text(
+                                                            "Delete this single save file after confirmation",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        delete_save =
+                                                            Some(entry.relative.clone());
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    });
+                            }
+                        });
+                    if save_files.len() > shown_max {
+                        ui.label(
+                            RichText::new(format!(
+                                "and {} more save file{} (use Open saves folder to inspect all).",
+                                save_files.len() - shown_max,
+                                if save_files.len() - shown_max == 1 {
+                                    ""
+                                } else {
+                                    "s"
+                                }
+                            ))
+                            .font(theme::body(11.8))
+                            .color(TEXT_FAINT),
+                        );
+                    }
                 }
-                ui.add_space(3.0);
+                ui.add_space(8.0);
+                row_divider(ui);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("AUTOMATIC SNAPSHOTS")
+                            .font(theme::semibold(10.5))
+                            .color(TEXT_FAINT),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{} of 8 kept", snapshots.len()))
+                                .font(theme::body(11.5))
+                                .color(TEXT_FAINT),
+                        );
+                    });
+                });
+                ui.add_space(2.0);
                 let snapshot_line = match &latest_snapshot {
                     Some(snapshot) => format!(
-                        "{} automatic snapshot{} · latest {} ({})",
+                        "{} automatic snapshot{} · latest {} ({} files, {})",
                         snapshots.len(),
                         if snapshots.len() == 1 { "" } else { "s" },
                         snapshot
                             .modified
                             .map(|modified| util::relative_time(Some(modified / 1_000_000_000)))
                             .unwrap_or_else(|| "unknown time".to_string()),
+                        snapshot.file_count,
                         util::human_size(snapshot.size)
                     ),
                     None => "No automatic snapshots yet.".to_string(),
@@ -2170,7 +2263,151 @@ impl WadlockApp {
                         .font(theme::body(12.0))
                         .color(TEXT_FAINT),
                 );
-                ui.add_space(2.0);
+                if !snapshots.is_empty() {
+                    ui.add_space(6.0);
+                    ScrollArea::vertical()
+                        .id_salt(("profile-save-snapshots", profile.id.as_str()))
+                        .max_height(300.0)
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            for snapshot in &snapshots {
+                                let when = snapshot
+                                    .modified
+                                    .map(|modified| {
+                                        util::relative_time(Some(modified / 1_000_000_000))
+                                    })
+                                    .unwrap_or_else(|| "unknown time".to_string());
+                                Frame::new()
+                                    .fill(INPUT)
+                                    .stroke(Stroke::new(1.0, BORDER))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(9, 7))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{when}  ·  {} file{}  ·  {}",
+                                                        snapshot.file_count,
+                                                        if snapshot.file_count == 1 {
+                                                            ""
+                                                        } else {
+                                                            "s"
+                                                        },
+                                                        util::human_size(snapshot.size)
+                                                    ))
+                                                    .font(theme::medium(12.5))
+                                                    .color(TEXT),
+                                                );
+                                                ui.label(
+                                                    RichText::new(util::truncate_chars(
+                                                        &snapshot.name,
+                                                        42,
+                                                    ))
+                                                    .font(theme::body(11.5))
+                                                    .color(TEXT_FAINT),
+                                                );
+                                            });
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .add(
+                                                            Btn::new("Delete")
+                                                                .icon(Icon::Trash)
+                                                                .small()
+                                                                .height(26.0),
+                                                        )
+                                                        .on_hover_text(
+                                                            "Delete this snapshot after confirmation",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        delete_snapshot =
+                                                            Some(snapshot.path.clone());
+                                                    }
+                                                    if ui
+                                                        .add(
+                                                            Btn::new("Restore")
+                                                                .icon(Icon::Restore)
+                                                                .small()
+                                                                .height(26.0),
+                                                        )
+                                                        .on_hover_text(
+                                                            "Restore all files from this snapshot after confirmation",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        restore_snapshot =
+                                                            Some(snapshot.path.clone());
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        let entries =
+                                            self.snapshot_file_entries(&snapshot.path);
+                                        if !entries.is_empty() {
+                                            ui.add_space(2.0);
+                                            CollapsingHeader::new(
+                                                RichText::new(format!(
+                                                    "Files in this snapshot ({})",
+                                                    entries.len()
+                                                ))
+                                                .font(theme::body(11.8))
+                                                .color(TEXT_FAINT),
+                                            )
+                                            .id_salt(("snapshot-files", snapshot.name.as_str()))
+                                            .show(ui, |ui| {
+                                                for entry in &entries {
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(
+                                                            RichText::new(&entry.name)
+                                                                .font(theme::body(12.0))
+                                                                .color(TEXT_MUTED),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(
+                                                                util::human_size(entry.size),
+                                                            )
+                                                            .font(theme::body(11.5))
+                                                            .color(TEXT_FAINT),
+                                                        );
+                                                        ui.with_layout(
+                                                            Layout::right_to_left(
+                                                                Align::Center,
+                                                            ),
+                                                            |ui| {
+                                                                if ui
+                                                                    .add(
+                                                                        Btn::new("Restore file")
+                                                                            .icon(
+                                                                                Icon::Restore,
+                                                                            )
+                                                                            .small()
+                                                                            .height(24.0),
+                                                                    )
+                                                                    .on_hover_text(
+                                                                        "Restore only this save file from the snapshot",
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    restore_file = Some((
+                                                                        snapshot.path.clone(),
+                                                                        entry.name.clone(),
+                                                                        entry.size,
+                                                                    ));
+                                                                }
+                                                            },
+                                                        );
+                                                    });
+                                                }
+                                            });
+                                        }
+                                    });
+                            }
+                        });
+                }
+                ui.add_space(4.0);
                 ui.label(
                     RichText::new(format!(
                         "Auto-snapshot before loadout changes and restores: {} (WADlock Settings → Storage & logs · keeps up to 8).",
@@ -2236,7 +2473,7 @@ impl WadlockApp {
                             .clicked()
                         && let Some(snapshot) = &latest_snapshot
                     {
-                        restore_latest = Some(snapshot.path.clone());
+                        restore_snapshot = Some(snapshot.path.clone());
                     }
                 });
                 ui.add_space(8.0);
@@ -2278,8 +2515,17 @@ impl WadlockApp {
         if restore_clicked {
             self.start_restore_saves_dialog(&profile.id);
         }
-        if let Some(snapshot) = restore_latest {
+        if let Some(snapshot) = restore_snapshot {
             self.request_restore_snapshot(&profile.id, &snapshot);
+        }
+        if let Some(relative) = delete_save {
+            self.request_delete_save_file(&profile.id, &relative);
+        }
+        if let Some(path) = delete_snapshot {
+            self.request_delete_snapshot(&profile.id, &path);
+        }
+        if let Some((archive, entry, size)) = restore_file {
+            self.request_restore_save_file(&profile.id, &archive, &entry, size);
         }
     }
 
