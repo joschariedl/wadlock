@@ -85,17 +85,51 @@ output * bg #111111 solid_color
 default_border none
 default_floating_border none
 EOF
-XDG_RUNTIME_DIR="$RT" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=gles2 \
-  sway -c "$TMP/sway.conf" -d > "$TMP/sway.log" 2>&1 &
-SWAY_PID=$!
-for _ in $(seq 1 100); do
-  [[ -S "$RT/wayland-1" ]] && break
-  sleep 0.1
-done
-if [[ ! -S "$RT/wayland-1" ]]; then
-  echo "Headless sway did not create a Wayland socket." >&2
-  tail -n 40 "$TMP/sway.log" >&2 || true
-  exit 1
+
+start_sway() {
+  local renderer="$1"
+  local log="$TMP/sway-${renderer}.log"
+  XDG_RUNTIME_DIR="$RT" WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER="$renderer" \
+    sway -c "$TMP/sway.conf" -d > "$log" 2>&1 &
+  SWAY_PID=$!
+  for _ in $(seq 1 100); do
+    [[ -S "$RT/wayland-1" ]] && return 0
+    if ! kill -0 "$SWAY_PID" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+  done
+  kill "$SWAY_PID" 2>/dev/null || true
+  wait "$SWAY_PID" 2>/dev/null || true
+  SWAY_PID=""
+  return 1
+}
+
+renderer="${WADLOCK_SCREENSHOT_RENDERER:-}"
+if [[ -z "$renderer" ]]; then
+  # wlroots 0.19's GLES2 headless backend needs a DRM render node; GPU-less CI
+  # runners have none, so use the software pixman renderer there (and retry
+  # with it if a detected render node still fails).
+  if compgen -G "/dev/dri/renderD*" >/dev/null; then
+    renderer="gles2"
+  else
+    renderer="pixman"
+  fi
+fi
+if ! start_sway "$renderer"; then
+  if [[ "$renderer" != "pixman" ]]; then
+    echo "Headless sway failed with WLR_RENDERER=${renderer}; retrying with pixman." >&2
+    rm -f "$RT/wayland-1"
+    if ! start_sway pixman; then
+      echo "Headless sway did not create a Wayland socket." >&2
+      tail -n 40 "$TMP/sway-pixman.log" >&2 || true
+      exit 1
+    fi
+  else
+    echo "Headless sway did not create a Wayland socket." >&2
+    tail -n 40 "$TMP/sway-${renderer}.log" >&2 || true
+    exit 1
+  fi
 fi
 export XDG_RUNTIME_DIR="$RT"
 export WAYLAND_DISPLAY="wayland-1"

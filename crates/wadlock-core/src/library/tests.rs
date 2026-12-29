@@ -933,8 +933,11 @@ fn relink_missing_mod_updates_profiles_library_and_playlists() {
         None,
     )
     .unwrap();
-    let old_path = dir.path().join("maps_old.wad");
-    write_map_wad(&old_path, &["MAP01"]);
+    let old_path_raw = dir.path().join("maps_old.wad");
+    write_map_wad(&old_path_raw, &["MAP01"]);
+    // Match the canonical paths stored by prepare_mod_entry/add_mod on Windows
+    // (which carry the \\?\ prefix).
+    let old_path = fs::canonicalize(&old_path_raw).unwrap();
     let profile = create_profile(
         &mut state,
         &paths,
