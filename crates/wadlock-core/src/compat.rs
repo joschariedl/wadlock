@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -418,6 +418,18 @@ pub fn scan_profile_with_mod_options(
     previous: Option<&[CheckedMod]>,
     context: &ModMenuContext,
 ) -> ProfileScanResult {
+    scan_profile_with_mod_options_cached(profile, previous, context, None)
+}
+
+/// Like [`scan_profile_with_mod_options`], optionally reusing per-mod parsed
+/// option/keybind results from `cache_dir/mod-config/` while file stamps stay
+/// unchanged. This avoids re-reading every enabled archive on loadout changes.
+pub fn scan_profile_with_mod_options_cached(
+    profile: &mut Profile,
+    previous: Option<&[CheckedMod]>,
+    context: &ModMenuContext,
+    cache_dir: Option<&Path>,
+) -> ProfileScanResult {
     let timing_started = std::time::Instant::now();
     let known: HashMap<&PathBuf, &CheckedMod> = previous
         .unwrap_or(&[])
@@ -472,13 +484,55 @@ pub fn scan_profile_with_mod_options(
         };
         let need_info = changed || reused_info.is_none();
         let need_texts = entry.enabled;
-        let (info, config) = if need_info || need_texts {
+        let cached_config = if need_texts {
+            cache_dir.and_then(|dir| {
+                let stamp = stamps[index]?;
+                let (options, actions, keybinds) = crate::mod_options::load_cached_mod_config(
+                    dir,
+                    &entry.path,
+                    stamp,
+                    context.game,
+                )?;
+                Some((options, actions, keybinds))
+            })
+        } else {
+            None
+        };
+        let (info, config) = if let Some((options, actions, keybinds)) = cached_config {
+            let info = if need_info {
+                scan_mod_configuration(entry, context, true, false).info
+            } else {
+                reused_info
+            };
+            (
+                info,
+                Some(ScannedModConfig {
+                    mod_name: entry.display_name(),
+                    mod_path: entry.path.clone(),
+                    info: None,
+                    options,
+                    actions,
+                    keybinds,
+                }),
+            )
+        } else if need_info || need_texts {
             let mut config = scan_mod_configuration(entry, context, need_info, need_texts);
             let info = if need_info {
                 config.info.take()
             } else {
                 reused_info
             };
+            if need_texts && let (Some(dir), Some(stamp)) = (cache_dir, stamps[index]) {
+                crate::mod_options::store_cached_mod_config(
+                    dir,
+                    &entry.path,
+                    stamp,
+                    context.game,
+                    &config.options,
+                    &config.actions,
+                    &config.keybinds,
+                );
+            }
             (info, need_texts.then_some(config))
         } else {
             (reused_info, None)
@@ -1442,5 +1496,73 @@ mod tests {
         }];
         let report = check_profile(&p, Some(&iw), Some(&info), &checked);
         assert!(report.issues.iter().any(|i| i.code == "iwad-in-mods"));
+    }
+
+    #[test]
+    fn cached_scan_reuses_unchanged_mod_configuration_without_reopening_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cached.pk3");
+        std::fs::write(&path, b"not a zip archive").unwrap();
+        let stamp = file_stamp(&path).unwrap();
+        let cache_dir = dir.path().join("cache");
+        let option = crate::mod_options::ModOptionDef {
+            cvar: "cached_toggle".into(),
+            label: "Cached toggle".into(),
+            desc: "Cached option".into(),
+            group: "Cached menu".into(),
+            kind: crate::catalog::OptionKind::Enum,
+            choices: vec![("false".into(), "No".into()), ("true".into(), "Yes".into())],
+            min: 0.0,
+            max: 1.0,
+            step: 1.0,
+            decimals: 0,
+            default: "false".into(),
+            flag_bit: None,
+        };
+        crate::mod_options::store_cached_mod_config(
+            &cache_dir,
+            &path,
+            stamp,
+            GameFamily::Doom2,
+            std::slice::from_ref(&option),
+            &[],
+            &[],
+        );
+        let mut p = profile(vec![ModEntry {
+            path: path.clone(),
+            enabled: true,
+            kind: ModKind::Archive,
+            title: Some("Cached Mod".into()),
+            sha256: Some("cached-hash".into()),
+            size: stamp.len,
+            file_mtime: stamp.modified,
+            file_ctime: stamp.changed,
+            note: String::new(),
+            maps: Vec::new(),
+            map_family: Default::default(),
+            map_scan_version: 1,
+        }]);
+        let previous = vec![CheckedMod {
+            index: 0,
+            path,
+            name: "Cached Mod".into(),
+            enabled: true,
+            missing: false,
+            info: Some(ModInfo {
+                kind: ModKind::Archive,
+                ..Default::default()
+            }),
+            sha256: Some("cached-hash".into()),
+        }];
+        let result = scan_profile_with_mod_options_cached(
+            &mut p,
+            Some(&previous),
+            &ModMenuContext::for_game(GameFamily::Doom2),
+            Some(&cache_dir),
+        );
+        assert!(result.metadata_updates.is_empty());
+        assert_eq!(result.mod_options.len(), 1);
+        assert_eq!(result.mod_options[0].options[0].cvar, "cached_toggle");
+        assert!(result.mod_options[0].options[0].label == "Cached toggle");
     }
 }

@@ -70,6 +70,9 @@ pub(crate) struct OptionsScope {
     /// LANGUAGE), discovered by the profile's background scan.
     mod_options: Arc<Vec<ModOptionSource>>,
     mod_options_loading: bool,
+    /// Validation errors for the effective layered settings, computed once
+    /// per scope build instead of cloning/overlaying settings every frame.
+    validation_errors: Arc<Vec<String>>,
 }
 
 impl WadlockApp {
@@ -491,6 +494,13 @@ impl WadlockApp {
         let (mod_options, mod_options_loading) = self.mod_options_for_id(&id);
         let (mod_keybinds, mod_keybinds_loading) = self.mod_keybinds_for_id(&id);
         let global = inherit.then(|| self.state.global_settings.clone());
+        let validation_errors = {
+            let effective = match &global {
+                Some(global) if inherit => global.overlay(&settings),
+                _ => settings.clone(),
+            };
+            Arc::new(validate_cvar_settings(&effective))
+        };
         OptionsScope {
             profile_id: Some(id),
             title,
@@ -511,18 +521,21 @@ impl WadlockApp {
             mod_keybinds_loading,
             mod_options,
             mod_options_loading,
+            validation_errors,
         }
     }
 
     fn global_options_scope(&mut self) -> OptionsScope {
         let config_path = self.paths.global_config.clone();
         let (ini, wad_cvars) = self.cached_ini(&config_path, None);
+        let edit = self.state.global_settings.clone();
+        let validation_errors = Arc::new(validate_cvar_settings(&edit));
         OptionsScope {
             profile_id: None,
             title: "Global defaults".to_string(),
             is_global: true,
             inherit_global: false,
-            edit: self.state.global_settings.clone(),
+            edit,
             global: None,
             config_name: "vanilla UZDoom catalogue defaults".to_string(),
             config_path,
@@ -537,6 +550,7 @@ impl WadlockApp {
             mod_keybinds_loading: false,
             mod_options: Arc::new(Vec::new()),
             mod_options_loading: false,
+            validation_errors,
         }
     }
 
@@ -1023,18 +1037,13 @@ fn options_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUi
         let baseline = keymap_baseline(scope);
         changed |= process_keymap_capture(ui, scope, opt_ui, &baseline);
     }
-    let effective = match &scope.global {
-        Some(global) if scope.inherit_global => global.overlay(&scope.edit),
-        _ => scope.edit.clone(),
-    };
-    let errors = validate_cvar_settings(&effective);
-    if !errors.is_empty() {
+    if !scope.validation_errors.is_empty() {
         widgets::callout(
             ui,
             DANGER,
             Icon::Warning,
             "Fix these options before launching",
-            &errors.join("\n"),
+            &scope.validation_errors.join("\n"),
         );
         ui.add_space(12.0);
     }
@@ -5248,6 +5257,9 @@ fn keymap_content(
         ui.add_space(2.0);
         changed |= keymap_custom_binding_card(ui, scope, opt_ui, &baseline);
     }
+    if changed {
+        opt_ui.option_row_heights.clear();
+    }
     changed
 }
 
@@ -5288,6 +5300,8 @@ fn render_keymap_groups(
     baseline: &Keymap,
 ) -> bool {
     let mut changed = false;
+    let mut heights = std::mem::take(&mut opt_ui.option_row_heights);
+    let clip = ui.clip_rect();
     let mut index = 0;
     while index < rows.len() {
         let group = rows[index].group.as_str();
@@ -5306,16 +5320,24 @@ fn render_keymap_groups(
         ui.add_space(4.0);
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let width_bucket = ui.available_width().max(1.0).round() as u32;
             for (offset, row) in rows[index..end].iter().enumerate() {
                 if offset > 0 {
                     row_divider(ui);
                 }
-                changed |= keymap_row(ui, scope, row, opt_ui, baseline);
+                let key = (
+                    format!("keymap:{}:{}", row.kind.section_suffix(), row.command),
+                    width_bucket,
+                );
+                changed |= virtual_row(ui, &mut heights, key, clip, |ui| {
+                    keymap_row(ui, scope, row, opt_ui, baseline)
+                });
             }
         });
         ui.add_space(12.0);
         index = end;
     }
+    opt_ui.option_row_heights = heights;
     changed
 }
 

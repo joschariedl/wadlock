@@ -990,10 +990,25 @@ impl WadlockApp {
 
             let total = report.checked.len();
             let mut row_rects: Vec<egui::Rect> = Vec::with_capacity(total);
+            let clip = ui.clip_rect();
+            let width_bucket = ui.available_width().max(1.0).round() as u32;
+            let row_height_key = (profile.id.clone(), width_bucket);
+            let cached_row_advance = self.ui.loadout_row_heights.get(&row_height_key).copied();
+            let mut measured_row_advance = cached_row_advance;
+            let drag_active = egui::DragAndDrop::payload::<usize>(ui.ctx()).is_some();
             for m in &report.checked {
                 let Some(entry) = profile.mods.get(m.index) else {
                     continue;
                 };
+                let row_top = ui.cursor().min.y;
+                if !drag_active
+                    && let Some(advance) = cached_row_advance
+                    && (row_top > clip.max.y + 80.0 || row_top + advance < clip.min.y - 80.0)
+                {
+                    ui.add_space(advance);
+                    continue;
+                }
+                let row_before = ui.cursor().min.y;
                 let changed_on_disk = !m.missing && self.file_check(&entry.path).changed(entry);
                 let dragged_index = egui::DragAndDrop::payload::<usize>(ui.ctx())
                     .map(|payload| *payload);
@@ -1202,6 +1217,12 @@ impl WadlockApp {
                 }
                 row_rects.push(row_response.response.rect);
                 ui.add_space(7.0);
+                if measured_row_advance.is_none() {
+                    measured_row_advance = Some(ui.cursor().min.y - row_before);
+                }
+            }
+            if let Some(advance) = measured_row_advance {
+                self.ui.loadout_row_heights.insert(row_height_key, advance);
             }
 
             let dragged_payload =
@@ -1244,7 +1265,8 @@ impl WadlockApp {
                             });
                     });
             }
-            if !row_rects.is_empty()
+            if row_rects.len() == total
+                && !row_rects.is_empty()
                 && let Some(dragged) = dragged_payload
                 && dragged < row_rects.len()
             {

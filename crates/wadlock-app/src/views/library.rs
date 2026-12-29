@@ -52,9 +52,13 @@ struct ProfileViewData {
     running: bool,
 }
 
-/// Index of the most recently played profile in the already-sorted library
-/// views, using the same tie-break as the sidebar Quick Launch pin.
-fn latest_played_view_index(views: &[ProfileViewData]) -> Option<usize> {
+pub(crate) struct LibraryViewSnapshot {
+    entries: Vec<ProfileViewData>,
+    all_tags: Vec<String>,
+    favorite_count: usize,
+}
+
+fn latest_played_visible_index(views: &[&ProfileViewData]) -> Option<usize> {
     views
         .iter()
         .enumerate()
@@ -139,33 +143,57 @@ fn centered_section_heading(ui: &mut Ui, text: &str) {
 }
 
 impl WadlockApp {
+    fn library_snapshot(&mut self) -> std::sync::Arc<LibraryViewSnapshot> {
+        let running_key = self.active_games_running_key();
+        if let Some((revision, cached_running, snapshot)) = &self.library_snapshot_cache
+            && *revision == self.state_revision
+            && *cached_running == running_key
+        {
+            return std::sync::Arc::clone(snapshot);
+        }
+        let sort = self.state.ui.sort;
+        let mut entries: Vec<ProfileViewData> = self
+            .state
+            .profiles
+            .iter()
+            .map(|profile| {
+                ProfileViewData::new(profile, &self.state, self.is_profile_running(&profile.id))
+            })
+            .collect();
+        entries.sort_by(|a, b| a.cmp_for(b, sort));
+        let all_tags: Vec<String> = entries
+            .iter()
+            .flat_map(|profile| profile.tags.iter().cloned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let favorite_count = entries.iter().filter(|profile| profile.favorite).count();
+        let snapshot = std::sync::Arc::new(LibraryViewSnapshot {
+            entries,
+            all_tags,
+            favorite_count,
+        });
+        self.library_snapshot_cache = Some((
+            self.state_revision,
+            running_key,
+            std::sync::Arc::clone(&snapshot),
+        ));
+        snapshot
+    }
+
     pub(crate) fn library_view(&mut self, ui: &mut Ui) {
         page_scroll(ui, "library-scroll", |ui| {
             self.library_header(ui);
             ui.add_space(16.0);
 
-            let total_profiles = self.state.profiles.len();
+            let snapshot = self.library_snapshot();
+            let total_profiles = snapshot.entries.len();
             if total_profiles == 0 {
                 self.library_empty(ui);
                 return;
             }
-            let sort = self.state.ui.sort;
             let selected_id = self.state.ui.selected_profile.clone();
-            let mut views: Vec<ProfileViewData> = self
-                .state
-                .profiles
-                .iter()
-                .map(|profile| {
-                    ProfileViewData::new(profile, &self.state, self.is_profile_running(&profile.id))
-                })
-                .collect();
-            views.sort_by(|a, b| a.cmp_for(b, sort));
-            let all_tags: Vec<String> = views
-                .iter()
-                .flat_map(|profile| profile.tags.iter().cloned())
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
+            let all_tags = snapshot.all_tags.clone();
             if self
                 .ui
                 .library_tag_filter
@@ -174,11 +202,12 @@ impl WadlockApp {
             {
                 self.ui.library_tag_filter = None;
             }
-            let favorite_count = views.iter().filter(|profile| profile.favorite).count();
+            let favorite_count = snapshot.favorite_count;
             let favorites_only = self.ui.library_favorites_only;
             let tag_filter = self.ui.library_tag_filter.clone();
             let query = self.ui.search.trim().to_lowercase();
             let filtering = !query.is_empty() || favorites_only || tag_filter.is_some();
+            let mut views: Vec<&ProfileViewData> = snapshot.entries.iter().collect();
             views.retain(|profile| {
                 (!favorites_only || profile.favorite)
                     && tag_filter.as_ref().is_none_or(|tag| {
@@ -217,10 +246,10 @@ impl WadlockApp {
                 ui.add_space(14.0);
             }
 
-            let hero: Option<ProfileViewData> = if filtering || views.is_empty() {
+            let hero: Option<&ProfileViewData> = if filtering || views.is_empty() {
                 None
             } else {
-                let index = latest_played_view_index(&views)
+                let index = latest_played_visible_index(&views)
                     .or_else(|| {
                         selected_id
                             .as_deref()
@@ -230,10 +259,10 @@ impl WadlockApp {
                 // Keep the spotlight profile in the "All profiles" grid too,
                 // so the last played game is listed in the library rather than
                 // living only in the spotlight card.
-                views.get(index).cloned()
+                views.get(index).copied()
             };
 
-            if let Some(hero) = &hero {
+            if let Some(hero) = hero {
                 self.library_hero(ui, hero);
                 ui.add_space(24.0);
             }
@@ -310,20 +339,16 @@ impl WadlockApp {
                     );
                     return;
                 }
-                let items: Vec<GridItem> = views
-                    .into_iter()
-                    .map(|view| GridItem::Profile(Box::new(view)))
-                    .collect();
+                let items: Vec<GridItem> =
+                    views.iter().map(|view| GridItem::Profile(view)).collect();
                 self.render_grid(ui, &items);
                 return;
             }
 
             // All profiles (including the spotlight profile) plus quick-action tiles.
             let only_spotlight = views.len() <= 1;
-            let mut items: Vec<GridItem> = views
-                .into_iter()
-                .map(|view| GridItem::Profile(Box::new(view)))
-                .collect();
+            let mut items: Vec<GridItem> =
+                views.iter().map(|view| GridItem::Profile(view)).collect();
             items.push(GridItem::NewProfile);
             if only_spotlight {
                 items.push(GridItem::EngineSetup);
@@ -957,7 +982,7 @@ impl WadlockApp {
         }
     }
 
-    fn render_grid(&mut self, ui: &mut Ui, items: &[GridItem]) {
+    fn render_grid(&mut self, ui: &mut Ui, items: &[GridItem<'_>]) {
         let gap = 18.0;
         let avail = ui.available_width();
         let target = self
@@ -1277,8 +1302,8 @@ impl WadlockApp {
     }
 }
 
-enum GridItem {
-    Profile(Box<ProfileViewData>),
+enum GridItem<'a> {
+    Profile(&'a ProfileViewData),
     NewProfile,
     EngineSetup,
 }
@@ -1411,12 +1436,15 @@ mod tests {
 
     #[test]
     fn library_spotlight_keeps_the_last_played_profile() {
-        let views = vec![
+        let views = [
             view("selected", Some(10)),
             view("never", None),
             view("last-played", Some(50)),
         ];
-        assert_eq!(latest_played_view_index(&views), Some(2));
-        assert_eq!(latest_played_view_index(&[view("never", None)]), None);
+        let refs: Vec<&ProfileViewData> = views.iter().collect();
+        assert_eq!(latest_played_visible_index(&refs), Some(2));
+        let never = [view("never", None)];
+        let never_refs: Vec<&ProfileViewData> = never.iter().collect();
+        assert_eq!(latest_played_visible_index(&never_refs), None);
     }
 }

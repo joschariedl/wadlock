@@ -1824,20 +1824,36 @@ pub fn truncate_to_width(
     if full.size().x <= max_width {
         return text.to_owned();
     }
-    let mut chars: Vec<char> = text.chars().collect();
-    while chars.len() > 1 {
-        chars.pop();
-        let candidate = format!("{}…", chars.iter().collect::<String>());
+    let chars: Vec<char> = text.chars().collect();
+    if chars.is_empty() {
+        return "…".to_string();
+    }
+    // Binary-search the longest prefix that fits with the ellipsis instead of
+    // laying out every one-character-shorter candidate in sequence.
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi).div_ceil(2);
+        let mut candidate: String = chars[..mid].iter().collect();
+        candidate.push('…');
         if painter
-            .layout_no_wrap(candidate.clone(), font.clone(), TEXT)
+            .layout_no_wrap(candidate, font.clone(), TEXT)
             .size()
             .x
             <= max_width
         {
-            return candidate;
+            lo = mid;
+        } else {
+            hi = mid - 1;
         }
     }
-    "…".to_string()
+    if lo == 0 {
+        "…".to_string()
+    } else {
+        let mut out: String = chars[..lo].iter().collect();
+        out.push('…');
+        out
+    }
 }
 
 /// Render a path for display, replacing the user's home directory with `~`.

@@ -1,6 +1,6 @@
 //! Map Library and per-profile map selection/playlists.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use eframe::egui::{
@@ -88,14 +88,32 @@ impl WadlockApp {
             .iter()
             .map(|entry| (entry.path.clone(), entry.display_name()))
             .collect();
+        let mut profile_usage: HashMap<PathBuf, usize> = HashMap::new();
+        for profile in &self.state.profiles {
+            let mut seen = HashSet::new();
+            for entry in &profile.mods {
+                if seen.insert(entry.path.clone()) {
+                    *profile_usage.entry(entry.path.clone()).or_default() += 1;
+                }
+            }
+        }
+        let mut playlist_usage: HashMap<PathBuf, usize> = HashMap::new();
+        for playlist in &self.state.map_playlists {
+            let mut seen = HashSet::new();
+            for entry in &playlist.entries {
+                if seen.insert(entry.path.clone()) {
+                    *playlist_usage.entry(entry.path.clone()).or_default() += 1;
+                }
+            }
+        }
         let usage_by_path = entries
             .iter()
             .map(|entry| {
                 (
                     entry.path.clone(),
                     (
-                        library::library_mod_usage(&self.state, &entry.path),
-                        library::map_playlist_usage(&self.state, &entry.path),
+                        profile_usage.get(&entry.path).copied().unwrap_or(0),
+                        playlist_usage.get(&entry.path).copied().unwrap_or(0),
                     ),
                 )
             })

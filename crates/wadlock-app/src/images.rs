@@ -48,6 +48,10 @@ const MAX_LAST_ICON_THUMBS: usize = 128;
 /// Keep a small decode worker pool rather than one serialized worker; full
 /// artwork has priority over thumbnail grids.
 const MAX_IMAGE_WORKERS: usize = 4;
+/// Bound texture conversion/upload work per UI frame so a burst of decoded
+/// artwork does not cause one long frame.
+const MAX_INGEST_PER_WINDOW: usize = 4;
+const INGEST_WINDOW: Duration = Duration::from_millis(8);
 
 /// Trilinear filtering with mipmaps keeps artwork and downscaled icons smooth
 /// in the sidebar, quick launch and profile cards (no harsh downscale edges).
@@ -193,6 +197,8 @@ struct DecodedImage {
     modified: Option<SystemTime>,
     len: u64,
     image: Option<RgbaImage>,
+    /// Set when the source file changed/disappeared while decoding.
+    discard: bool,
 }
 
 struct FailedImage {
@@ -225,6 +231,8 @@ pub struct ImageCache {
     done: Receiver<DecodedImage>,
     pending: HashSet<CacheKey>,
     failed: HashMap<CacheKey, FailedImage>,
+    ingest_window: Instant,
+    ingest_count: usize,
 }
 
 impl Default for ImageCache {
@@ -259,12 +267,18 @@ impl ImageCache {
                             &worker_source_cache,
                         )
                         .map(|rgba| (job.transform)(rgba));
+                        let still_same = std::fs::metadata(&job.path).ok().is_some_and(|meta| {
+                            meta.is_file()
+                                && meta.len() == job.len
+                                && meta.modified().ok() == job.modified
+                        });
                         let _ = worker_done.send(DecodedImage {
                             key: job.key,
                             name_prefix: job.name_prefix,
                             modified: job.modified,
                             len: job.len,
                             image,
+                            discard: !still_same,
                         });
                         job.ctx.request_repaint();
                     }
@@ -291,6 +305,8 @@ impl ImageCache {
             done: done_rx,
             pending: HashSet::new(),
             failed: HashMap::new(),
+            ingest_window: Instant::now(),
+            ingest_count: 0,
         }
     }
 
@@ -841,15 +857,19 @@ impl ImageCache {
     }
 
     fn ingest_completed(&mut self, ctx: &egui::Context) {
-        while let Ok(done) = self.done.try_recv() {
-            if !self.pending.remove(&done.key) {
-                // Invalidated while the worker was decoding: drop the stale result.
-                continue;
-            }
-            let still_same = std::fs::metadata(done.key.path()).ok().is_some_and(|meta| {
-                meta.is_file() && meta.len() == done.len && meta.modified().ok() == done.modified
-            });
-            if !still_same {
+        let now = Instant::now();
+        if now.duration_since(self.ingest_window) >= INGEST_WINDOW {
+            self.ingest_window = now;
+            self.ingest_count = 0;
+        }
+        while self.ingest_count < MAX_INGEST_PER_WINDOW {
+            let Ok(done) = self.done.try_recv() else {
+                break;
+            };
+            self.ingest_count += 1;
+            if !self.pending.remove(&done.key) || done.discard {
+                // Invalidated while the worker was decoding, or the file was
+                // replaced mid-decode: drop the stale result.
                 continue;
             }
             match done.image {
@@ -874,6 +894,9 @@ impl ImageCache {
                     );
                 }
             }
+        }
+        if self.ingest_count >= MAX_INGEST_PER_WINDOW {
+            ctx.request_repaint();
         }
     }
 

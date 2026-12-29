@@ -21,6 +21,7 @@ fn mod_scope(global: Option<GameSettings>) -> OptionsScope {
         mod_keybinds_loading: false,
         mod_options: Arc::new(Vec::new()),
         mod_options_loading: false,
+        validation_errors: Arc::new(Vec::new()),
     }
 }
 

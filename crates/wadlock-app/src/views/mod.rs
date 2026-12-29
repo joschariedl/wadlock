@@ -9,6 +9,7 @@ mod maps;
 mod mods;
 mod onboarding;
 pub(crate) mod options;
+pub(crate) use library::LibraryViewSnapshot;
 pub(crate) use maps::MapLibrarySnapshot;
 pub(crate) use mods::ModsViewSnapshot;
 mod settings;

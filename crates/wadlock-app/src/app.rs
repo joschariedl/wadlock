@@ -526,6 +526,9 @@ pub struct UiState {
     pub last_onboarding_step: Option<OnboardingStep>,
     /// Ask the detail page to jump back to the top (profile or tab change).
     pub reset_scroll: bool,
+    /// Measured Loadout row advances keyed by profile id and width bucket for
+    /// off-screen culling when no drag is active.
+    pub(crate) loadout_row_heights: std::collections::HashMap<(String, u32), f32>,
 }
 
 impl Default for UiState {
@@ -555,6 +558,7 @@ impl Default for UiState {
             relink_drop_target: None,
             last_onboarding_step: None,
             reset_scroll: true,
+            loadout_row_heights: std::collections::HashMap::new(),
         }
     }
 }
@@ -701,7 +705,7 @@ struct CachedReportKey {
 /// How long per-path filesystem checks (existence, change stamp and parent
 /// directory) are cached before re-statting. Long enough to avoid syscalls on
 /// every frame; short enough that external edits surface on the next repaint.
-const FILE_CHECK_TTL: Duration = Duration::from_millis(1500);
+const FILE_CHECK_TTL: Duration = Duration::from_millis(4000);
 
 /// Snapshot of one library file used by the Mod/Map Library views.
 #[derive(Debug, Clone, Copy)]
@@ -745,6 +749,9 @@ impl CachedFileCheck {
 #[derive(Default)]
 struct FileCheckCache {
     entries: HashMap<PathBuf, (CachedFileCheck, Instant)>,
+    /// Bumped when a check is refreshed, removed or cleared so derived views
+    /// (for example Map Library scan counts) can cache by generation.
+    generation: u64,
 }
 
 impl FileCheckCache {
@@ -767,15 +774,21 @@ impl FileCheckCache {
             parent_exists,
         };
         self.entries.insert(path.to_path_buf(), (check, now));
+        self.generation = self.generation.wrapping_add(1);
         check
     }
 
     fn remove(&mut self, path: &Path) {
-        self.entries.remove(path);
+        if self.entries.remove(path).is_some() {
+            self.generation = self.generation.wrapping_add(1);
+        }
     }
 
     fn clear(&mut self) {
-        self.entries.clear();
+        if !self.entries.is_empty() {
+            self.entries.clear();
+            self.generation = self.generation.wrapping_add(1);
+        }
     }
 }
 
@@ -918,6 +931,7 @@ pub struct WadlockApp {
     /// background report/INI cache changes; lets views reuse per-frame copies.
     pub(crate) state_revision: u64,
     detail_snapshot: Option<(String, u64, Arc<Profile>)>,
+    pub(crate) library_snapshot_cache: Option<(u64, u64, Arc<crate::views::LibraryViewSnapshot>)>,
     pub(crate) mods_snapshot_cache: Option<(u64, Arc<crate::views::ModsViewSnapshot>)>,
     pub(crate) map_library_snapshot_cache: Option<(u64, Arc<crate::views::MapLibrarySnapshot>)>,
     pub(crate) options_scope_cache:
@@ -953,6 +967,7 @@ pub struct WadlockApp {
     pending_artwork_choice_scans: HashSet<String>,
     report_key_cache: HashMap<String, CachedReportKey>,
     file_checks: FileCheckCache,
+    library_scan_cache: Option<(u64, u64, (usize, usize))>,
     file_watcher: crate::watcher::FileWatcher,
     auto_refresh: AutoRefreshQueue,
     ini_cache: Option<CachedIni>,
@@ -986,12 +1001,14 @@ fn refresh_and_inspect_profile(
     profile: &mut Profile,
     previous: Option<&CompatibilityReport>,
     game: wadlock_core::model::GameFamily,
+    cache_dir: &Path,
 ) -> compat::ProfileScanResult {
     let context = mod_options::ModMenuContext::for_game(game);
-    compat::scan_profile_with_mod_options(
+    compat::scan_profile_with_mod_options_cached(
         profile,
         previous.map(|report| report.checked.as_slice()),
         &context,
+        Some(cache_dir),
     )
 }
 
@@ -1045,6 +1062,7 @@ impl WadlockApp {
             state,
             state_revision: 0,
             detail_snapshot: None,
+            library_snapshot_cache: None,
             mods_snapshot_cache: None,
             map_library_snapshot_cache: None,
             options_scope_cache: None,
@@ -1075,6 +1093,7 @@ impl WadlockApp {
             pending_artwork_choice_scans: HashSet::new(),
             report_key_cache: HashMap::new(),
             file_checks: FileCheckCache::default(),
+            library_scan_cache: None,
             file_watcher: crate::watcher::FileWatcher::new(&cc.egui_ctx),
             auto_refresh: AutoRefreshQueue::default(),
             ini_cache: None,
@@ -2086,6 +2105,14 @@ impl WadlockApp {
     /// Count Map Library files that need a map scan or a metadata refresh
     /// without cloning `state.mod_library` on every frame.
     pub(crate) fn library_scan_status(&mut self) -> (usize, usize) {
+        let revision = self.state_revision;
+        let generation = self.file_checks.generation;
+        if let Some((cached_revision, cached_generation, counts)) = self.library_scan_cache
+            && cached_revision == revision
+            && cached_generation == generation
+        {
+            return counts;
+        }
         let mut unscanned = 0usize;
         let mut changed = 0usize;
         for entry in &self.state.mod_library {
@@ -2099,7 +2126,9 @@ impl WadlockApp {
                 changed += 1;
             }
         }
-        (unscanned, changed)
+        let counts = (unscanned, changed);
+        self.library_scan_cache = Some((revision, self.file_checks.generation, counts));
+        counts
     }
 
     pub(crate) fn invalidate_file_check(&mut self, path: &Path) {
@@ -2460,6 +2489,7 @@ impl WadlockApp {
         let ctx = self.ctx.clone();
         let previous_for_worker = previous_report.clone();
         let profile_id_for_log = profile.id.clone();
+        let cache_dir = self.paths.cache_dir.clone();
         let (sender, receiver) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("wadlock-compat".into())
@@ -2476,6 +2506,7 @@ impl WadlockApp {
                         &mut profile_owned,
                         previous_for_worker.as_deref(),
                         mod_game,
+                        &cache_dir,
                     );
                     let iwad_info = match iwad_handle.join() {
                         Ok(info) => info,
@@ -2538,6 +2569,7 @@ impl WadlockApp {
                     &mut profile_owned,
                     previous_report.as_deref(),
                     mod_game,
+                    &self.paths.cache_dir,
                 );
                 let mod_updates = scan.metadata_updates;
                 let checked = scan.checked;
@@ -2674,6 +2706,16 @@ impl WadlockApp {
         self.active_games
             .iter()
             .any(|game| game.profile_id == profile_id)
+    }
+
+    /// Fingerprint of which profiles currently have a tracked game process,
+    /// used to invalidate the Library snapshot without bumping state_revision.
+    pub(crate) fn active_games_running_key(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        for game in &self.active_games {
+            game.profile_id.hash(&mut hasher);
+        }
+        hasher.finish()
     }
 
     fn poll_games(&mut self) {
@@ -4855,6 +4897,7 @@ impl WadlockApp {
                 self.pending_report = None;
                 self.report_key_cache.clear();
                 self.file_checks = FileCheckCache::default();
+                self.library_scan_cache = None;
                 self.pending_artwork.clear();
                 self.artwork_job = None;
                 self.ini_cache = None;

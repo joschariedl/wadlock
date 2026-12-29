@@ -20,6 +20,7 @@ use crate::catalog::OptionKind;
 use crate::keymap::{self, ModKeybindAction, ModKeybindSource};
 use crate::model::{GameFamily, ModEntry, ModKind};
 use crate::settings::validate_cvar_name;
+use crate::util::{FileStamp, atomic_write_json, ensure_dir, sha256_bytes};
 use crate::wad::{
     MAX_LUMP_SIZE, MAX_SCRIPT_READ, MAX_ZIP_ENTRIES, ModInfo, WadKind, archive_has_m_doom,
     archive_has_titlepic, archive_script_entry, game_for, parse_gameinfo, pk7_open,
@@ -432,6 +433,91 @@ fn read_pk7_texts(path: &Path) -> Option<ModTexts> {
     } else {
         Some(texts)
     }
+}
+
+/// Version of the on-disk per-mod option/keybind cache. Bump whenever parsed
+/// mod configuration output changes so stale entries are ignored.
+const MOD_CONFIG_CACHE_VERSION: u32 = 1;
+const MAX_CACHED_MOD_CONFIG_JSON: u64 = 16 * 1024 * 1024;
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CachedModConfiguration {
+    version: u32,
+    path: PathBuf,
+    len: u64,
+    modified: Option<u64>,
+    changed: Option<u64>,
+    game: GameFamily,
+    options: Vec<ModOptionDef>,
+    actions: Vec<ModActionDef>,
+    keybinds: Vec<ModKeybindAction>,
+}
+
+pub(crate) type ModConfigurationParts =
+    (Vec<ModOptionDef>, Vec<ModActionDef>, Vec<ModKeybindAction>);
+
+fn mod_config_cache_path(cache_dir: &Path, path: &Path, game: GameFamily) -> PathBuf {
+    let key = format!("{}\n{game:?}\nv{MOD_CONFIG_CACHE_VERSION}", path.display());
+    let hash = sha256_bytes(key.as_bytes());
+    cache_dir.join("mod-config").join(format!("{hash}.json"))
+}
+
+/// Load parsed options/actions/keybinds for one mod keyed by its filesystem
+/// stamp and menu game context. Unchanged archives can be reused across
+/// loadout reorders, toggles and app restarts without opening them again.
+pub(crate) fn load_cached_mod_config(
+    cache_dir: &Path,
+    path: &Path,
+    stamp: FileStamp,
+    game: GameFamily,
+) -> Option<ModConfigurationParts> {
+    let cache_path = mod_config_cache_path(cache_dir, path, game);
+    let meta = std::fs::metadata(&cache_path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_CACHED_MOD_CONFIG_JSON {
+        return None;
+    }
+    let bytes = std::fs::read(&cache_path).ok()?;
+    let cached: CachedModConfiguration = serde_json::from_slice(&bytes).ok()?;
+    if cached.version != MOD_CONFIG_CACHE_VERSION
+        || cached.path != path
+        || cached.len != stamp.len
+        || cached.modified != stamp.modified
+        || cached.changed != stamp.changed
+        || cached.game != game
+    {
+        return None;
+    }
+    Some((cached.options, cached.actions, cached.keybinds))
+}
+
+/// Store a mod's parsed configuration for reuse while its stamp is unchanged.
+pub(crate) fn store_cached_mod_config(
+    cache_dir: &Path,
+    path: &Path,
+    stamp: FileStamp,
+    game: GameFamily,
+    options: &[ModOptionDef],
+    actions: &[ModActionDef],
+    keybinds: &[ModKeybindAction],
+) {
+    let cache_path = mod_config_cache_path(cache_dir, path, game);
+    if let Some(parent) = cache_path.parent()
+        && ensure_dir(parent).is_err()
+    {
+        return;
+    }
+    let cached = CachedModConfiguration {
+        version: MOD_CONFIG_CACHE_VERSION,
+        path: path.to_path_buf(),
+        len: stamp.len,
+        modified: stamp.modified,
+        changed: stamp.changed,
+        game,
+        options: options.to_vec(),
+        actions: actions.to_vec(),
+        keybinds: keybinds.to_vec(),
+    };
+    let _ = atomic_write_json(&cache_path, &cached);
 }
 
 // ── Combined archive inspection + option text extraction ──────────────────
@@ -4268,5 +4354,49 @@ OptionMenu \"ComboMenu\" { Title \"Combo\"; Option \"Combo Toggle\", \"combo_tog
             data.extend_from_slice(&lump_name);
         }
         std::fs::write(path, data).unwrap();
+    }
+    #[test]
+    fn mod_config_cache_roundtrips_and_rejects_stale_timestamps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cached.ipk3");
+        let stamp = FileStamp {
+            len: 123,
+            modified: Some(10),
+            changed: Some(11),
+        };
+        let options = vec![ModOptionDef {
+            cvar: "cached_toggle".into(),
+            label: "Cached toggle".into(),
+            desc: "From cache".into(),
+            group: "Cached menu".into(),
+            kind: OptionKind::Enum,
+            choices: vec![("false".into(), "No".into()), ("true".into(), "Yes".into())],
+            min: 0.0,
+            max: 1.0,
+            step: 1.0,
+            decimals: 0,
+            default: "false".into(),
+            flag_bit: None,
+        }];
+        store_cached_mod_config(
+            dir.path(),
+            &path,
+            stamp,
+            GameFamily::Doom2,
+            &options,
+            &[],
+            &[],
+        );
+        let loaded =
+            load_cached_mod_config(dir.path(), &path, stamp, GameFamily::Doom2).expect("cache hit");
+        assert_eq!(loaded.0.len(), 1);
+        assert_eq!(loaded.0[0].cvar, "cached_toggle");
+        assert!(loaded.1.is_empty() && loaded.2.is_empty());
+        let stale = FileStamp {
+            modified: Some(12),
+            ..stamp
+        };
+        assert!(load_cached_mod_config(dir.path(), &path, stale, GameFamily::Doom2).is_none());
+        assert!(load_cached_mod_config(dir.path(), &path, stamp, GameFamily::Doom1).is_none());
     }
 }
