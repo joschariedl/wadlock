@@ -42,7 +42,7 @@ impl WadlockApp {
                 ui.add_space(-2.0);
                 ui.label(
                     RichText::new(
-                        "UZDoom runs your games. Game IWADs are the core game files each profile loads.",
+                        "UZDoom runs your games, and game IWADs are the core game files each profile loads.",
                     )
                     .font(theme::body(13.5))
                     .color(TEXT_FAINT),
@@ -398,7 +398,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Installs per-user from Flathub — no root password needed. At launch, the sandbox gets read-only access to the needed game files and read-write access only to this profile's config and saves; WADlock replaces its managed paths on each launch so access doesn't pile up across profiles, and unrelated overrides you added by hand are kept. The Flathub remote is added if missing.",
+                        "Installs per-user from Flathub — no root password needed. At launch, UZDoom can read the game files it needs and write only to this profile's config and saves. WADlock replaces its managed paths on each launch so access doesn't pile up, while keeping unrelated overrides you added by hand. The Flathub remote is added if missing.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -620,7 +620,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Downloads UZDoom's official AppImage from GitHub, verifies GitHub's published SHA-256 digest, marks it executable and selects it. Portable and independent of Flatpak.",
+                        "Downloads UZDoom's official AppImage from GitHub, verifies its published SHA-256 digest, marks it executable and selects it. Portable and independent of Flatpak.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -825,7 +825,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Downloads UZDoom's official Windows x86_64 zip from GitHub, verifies GitHub's published SHA-256 digest, extracts it safely into WADlock's engines folder and selects it.",
+                        "Downloads UZDoom's official Windows x86_64 zip from GitHub, verifies its published SHA-256 digest, extracts it safely into WADlock's engines folder and selects it.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -1151,7 +1151,7 @@ impl WadlockApp {
         ui.add_space(2.0);
         ui.label(
             RichText::new(
-                "Freedoom is a complete, free Doom-compatible game. Pick Phase 2 for most Doom 2 mods, Phase 1 for Doom 1 / Ultimate Doom episodes, or FreeDM for deathmatch. Each download is unpacked in memory; only the verified IWAD is written to WADlock's IWAD folder.",
+                "Freedoom is a complete, free Doom-compatible game. Pick Phase 2 for most Doom 2 mods, Phase 1 for Doom 1 / Ultimate Doom episodes, or FreeDM for deathmatch. Each download is unpacked in memory, and only the verified IWAD is written to WADlock's IWAD folder.",
             )
             .font(theme::body(12.5))
             .color(TEXT_FAINT),

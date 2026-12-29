@@ -317,7 +317,7 @@ impl WadlockApp {
         }
         let (usage_line, usage_color) = if usage.is_empty() {
             (
-                "Not used in any profile yet — reuse it from a profile's Loadout with Reuse from mod library."
+                "Not used in any profile yet. Open a profile's Loadout and choose Reuse from mod library to add it."
                     .to_string(),
                 TEXT_MUTED,
             )
@@ -622,7 +622,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "Title replaces the filename in the Mod Library, Map Library and profile loadouts; note appears on this row. Path, hash, timestamps and the file stay unchanged. Profiles using this mod are updated too.",
+                            "The title replaces the filename in the Mod Library, Map Library and profile loadouts. The note appears on this row. The path, hash, timestamps and file stay unchanged, and profiles using this mod update too.",
                         )
                         .font(theme::body(12.0))
                         .color(TEXT_FAINT),
@@ -745,7 +745,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "The Mod Library caches size, timestamp and SHA-256 metadata for the WAD, PK3/ZIP, PK7 and DeHackEd mods you use. Add mods here, drop files or folders onto this page, or add them from a profile loadout; unchanged files are reused without rehashing.",
+                            "The Mod Library stores size, timestamp and SHA-256 metadata for the WAD, PK3/ZIP, PK7 and DeHackEd files you use. Add mods here, drop files or folders onto this page, or add them from a profile loadout. Unchanged files are reused without rehashing.",
                         )
                         .font(theme::body(13.5))
                         .color(TEXT_MUTED),

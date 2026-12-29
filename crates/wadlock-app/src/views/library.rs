@@ -678,7 +678,7 @@ impl WadlockApp {
                 });
                 ui.add_space(12.0);
                 ui.label(
-                    RichText::new("No engine or IWADs yet? Setup can download Freedoom and UZDoom for you.")
+                    RichText::new("No engine or game IWADs yet? Setup can download Freedoom and UZDoom for you.")
                         .font(theme::body(12.5))
                         .color(TEXT_FAINT),
                 );

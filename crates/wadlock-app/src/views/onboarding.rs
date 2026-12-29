@@ -208,7 +208,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "WADlock turns UZDoom games, mods and settings into tidy, self-contained profiles — then launches them with one click, from here or from a shortcut.",
+                            "WADlock turns UZDoom games, mods and settings into tidy, self-contained profiles, then launches them with one click from here or a shortcut.",
                         )
                         .font(theme::body(14.5))
                         .color(TEXT_MUTED),
@@ -229,13 +229,13 @@ impl WadlockApp {
                         ui,
                         Icon::Lock,
                         "Profiles keep saves, settings and keybinds separate",
-                        "Each profile gets its own saves folder, settings layer and keymaps, plus optional shortcuts. Share Global defaults when you want them.",
+                        "Each profile gets its own saves folder, settings and key bindings, plus optional shortcuts. Share Global defaults when you want them.",
                     );
                     feature_row(
                         ui,
                         Icon::Picture,
                         "Automatic banners and icons from your WADs",
-                        "TITLEPIC and M_DOOM are read straight from your files and rendered into a clean 8:5 banner and launcher icon — no image hunting.",
+                        "WADlock reads TITLEPIC and M_DOOM straight from your files and turns them into a clean 8:5 banner and launcher icon.",
                     );
                     feature_row(
                         ui,
@@ -248,9 +248,9 @@ impl WadlockApp {
                         Icon::Check,
                         "Free engine and game, or bring your own",
                         if cfg!(windows) {
-                            "WADlock can download the official UZDoom Windows build and Freedoom, all verified. Already own Doom, Heretic or Hexen? Import those files instead."
+                            "WADlock can download the official UZDoom Windows build and Freedoom, both verified. Already own Doom, Heretic or Hexen? Import those files instead."
                         } else {
-                            "WADlock can install the UZDoom Flatpak or official AppImage and download Freedoom, all verified. Already own Doom, Heretic or Hexen? Import those files instead."
+                            "WADlock can install the UZDoom Flatpak or official AppImage and download Freedoom, both verified. Already own Doom, Heretic or Hexen? Import those files instead."
                         },
                     );
                 });
@@ -429,7 +429,7 @@ impl WadlockApp {
                         if installed.is_some() {
                             ui.label(
                             RichText::new(
-                                "Already installed for your user. WADlock grants the sandbox read-only access to the game files it needs and read-write access only to the profile config and saves.",
+                                "Already installed for your user. UZDoom can read the game files it needs, and write only to the profile config and saves.",
                             )
                             .font(theme::body(13.0))
                             .color(TEXT_MUTED),
@@ -449,7 +449,7 @@ impl WadlockApp {
                             ui.add(
                             Label::new(
                                 RichText::new(if flatpak_bin {
-                                    "Installs UZDoom per-user from Flathub — no root password needed. Adds the Flathub remote if missing; needs an internet connection."
+                                    "Installs UZDoom per-user from Flathub — no root password needed. Adds the Flathub remote if missing and needs an internet connection."
                                 } else {
                                     "Flatpak is not installed on this system, so this option is unavailable. Install Flatpak first, or use the official AppImage below."
                                 })
@@ -538,7 +538,7 @@ impl WadlockApp {
                             ui.add(
                             Label::new(
                                 RichText::new(
-                                    "Downloads the latest Linux x86_64 release from UZDoom's GitHub repository, verifies GitHub's published SHA-256 digest, marks it executable and stores it in WADlock's data folder.",
+                                    "Downloads the latest Linux x86_64 release from UZDoom on GitHub, verifies its published SHA-256 digest, marks it executable and stores it in WADlock's data folder.",
                                 )
                                 .font(theme::body(13.0))
                                 .color(TEXT_MUTED),
@@ -626,7 +626,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(
-                                    "Downloads the latest Windows x86_64 release from UZDoom's GitHub repository, verifies GitHub's published SHA-256 digest, extracts it safely into WADlock's data folder and selects it.",
+                                    "Downloads the latest Windows x86_64 release from UZDoom on GitHub, verifies its published SHA-256 digest, extracts it safely into WADlock's data folder and selects it.",
                                 )
                                 .font(theme::body(13.0))
                                 .color(TEXT_MUTED),
@@ -771,7 +771,7 @@ impl WadlockApp {
                     RichText::new(if ready {
                         "UZDoom is set up. Next you'll pick a game."
                     } else if busy {
-                        "A task is running — watch the progress card in the corner. You can also skip ahead; setup will finish in the background."
+                        "A task is running — watch the progress card in the corner. You can skip ahead; setup will finish in the background."
                     } else {
                         "You can skip ahead and set up an engine later from Engine & IWADs."
                     })
@@ -807,7 +807,7 @@ impl WadlockApp {
         ui.add_space(2.0);
         ui.label(
             RichText::new(
-                "Pick which monitor UZDoom should open on. WADlock detects the available displays and remembers this choice for every launch; you can change it later in WADlock Settings.",
+                "Pick which monitor UZDoom should open on. WADlock detects available displays and remembers this choice for every launch. You can change it later in WADlock Settings.",
             )
             .font(theme::body(14.0))
             .color(TEXT_FAINT),
@@ -922,7 +922,7 @@ impl WadlockApp {
         ui.add_space(2.0);
         ui.label(
             RichText::new(
-                "A game IWAD is the core game file of every profile. Freedoom is free, open source and works with most Doom mods — download it below or bring a game you already own.",
+                "A game IWAD is the core game file of every profile. Freedoom is free, open source and works with most Doom mods. Download it below, or bring a game you already own.",
             )
             .font(theme::body(14.0))
             .color(TEXT_FAINT),
@@ -1149,7 +1149,7 @@ impl WadlockApp {
         ui.add_space(6.0);
         ui.label(
             RichText::new(
-                "WADlock never downloads games from third-party sites. Imports only register files that are already on this computer. For a free Heretic-style game, look up the Blasphemer project separately on GitHub.",
+                "WADlock never downloads games from third-party sites; importing only registers files already on this computer. For a free Heretic-style game, look up the Blasphemer project on GitHub.",
             )
             .font(theme::body(11.5))
             .color(TEXT_FAINT),

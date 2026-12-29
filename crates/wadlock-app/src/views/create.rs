@@ -42,7 +42,7 @@ impl WadlockApp {
                     ui.add(
                         Label::new(
                             RichText::new(
-                                "Start with a game IWAD, add optional mods, then name the profile. It gets its own settings and saves.",
+                                "Start with a game IWAD, add optional mods, then name the profile. It gets its own settings, saves and artwork.",
                             )
                             .font(theme::body(14.0))
                             .color(TEXT_FAINT),
@@ -100,10 +100,10 @@ impl WadlockApp {
                             Label::new(
                                 RichText::new(if let Some(name) = &loaded {
                                     format!(
-                                        "{name} is loaded. Its UZDoom options, overrides, keymaps, launch options, tags, shortcut preference and ordered loadout list will be applied when the profile is created. Matching game IWAD and mod files were prefilled below; bundle files themselves are not included, so missing files stay listed for relinking. Saves and artwork are not included."
+                                        "{name} is loaded. Its settings, loadout list and other profile options will be applied when you create the profile. Matching IWAD and mod files were prefilled below; missing files stay listed for relinking. Bundles never include actual files, saves or artwork."
                                     )
                                 } else {
-                                    "Bringing a profile from another library? Load an exported bundle to prefill UZDoom options, keymaps, launch options, tags, shortcut preference and the ordered loadout list (game IWAD + mods). WADlock matches local files by path or hash; actual game/mod files, saves and artwork are not included."
+                                    "Bringing a profile from another library? Load a bundle to prefill its settings, loadout list and other profile options. WADlock matches local IWAD and mod files by path or hash; actual files, saves and artwork are not included."
                                         .to_string()
                                 })
                                 .font(theme::body(12.2))
@@ -179,7 +179,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "Install Freedoom (free and open source) or import a game IWAD you already own, such as doom.wad, doom2.wad, heretic.wad or hexen.wad. You'll find Freedoom in Engine & IWADs.",
+                            "Install Freedoom (free and open source) or import a game IWAD you already own, such as doom.wad, doom2.wad, heretic.wad or hexen.wad. Freedoom is available in Engine & IWADs.",
                         )
                         .font(theme::body(13.5))
                         .color(TEXT_MUTED),
@@ -388,14 +388,14 @@ impl WadlockApp {
             });
             ui.add_space(1.0);
             ui.label(
-                RichText::new("They load in the order listed. Reorder, disable or add more later in the Loadout tab.")
+                RichText::new("Mods load in the order listed. You can reorder, disable or add more later in the Loadout tab.")
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
             );
             ui.add_space(8.0);
             if self.ui.create.mods.is_empty() {
                 ui.label(
-                    RichText::new("None yet — the game IWAD on its own is a complete profile.")
+                    RichText::new("None yet. The game IWAD alone makes a complete profile.")
                         .font(theme::body(13.0))
                         .color(TEXT_FAINT),
                 );
@@ -476,9 +476,9 @@ impl WadlockApp {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let note = if onboarding {
-                    "Banner and icon are generated automatically from the WAD art."
+                    "Banner and icon are generated automatically from the game and mod art."
                 } else {
-                    "Banner and icon are generated automatically — change them in the Artwork tab."
+                    "Banner and icon are generated automatically; you can change them in the Artwork tab."
                 };
                 ui.add(
                     Label::new(

@@ -346,7 +346,7 @@ impl WadlockApp {
                             ui.add(
                                 Label::new(
                                     RichText::new(
-                                        "Gather WAD, PK3, ZIP and PK7 files that contain maps here. Map selection and playlists live in each profile's Maps tab.",
+                                        "Keep WAD, PK3, ZIP and PK7 files that contain maps here. Map selection and playlists live in each profile's Maps tab.",
                                     )
                                     .font(theme::body(13.5))
                                     .color(TEXT_MUTED),
@@ -653,7 +653,7 @@ impl WadlockApp {
                     ui.add_space(1.0);
                     ui.label(
                         RichText::new(
-                            "Ordered map queues for a profile: applying a playlist enables its map files in order and starts on the first map. Edit the order or remove maps here.",
+                            "Map playlists let a profile start with a chosen queue of maps. Applying a playlist enables its map files in order and starts on the first map. Edit the order or remove entries here.",
                         )
                         .font(theme::body(12.5))
                         .color(TEXT_FAINT),
@@ -1404,13 +1404,13 @@ impl WadlockApp {
         panel_card(
             ui,
             "Start map & playlist",
-            "Pick a Map Library playlist or a single start map for this profile. Playlists also reorder and enable their map files in Loadout when applied.",
+            "Pick a Map Library playlist or a single start map for this profile. Applying a playlist enables its map files in Loadout and sets the start map.",
             |ui| {
                 let mut chosen_playlist: Option<Option<String>> = None;
                 setting_row(
                     ui,
                     "Map playlist",
-                    "Applying a playlist enables its map files in order and sets the first map as the start map. Manual map selection keeps your current maps and start map.",
+                    "Applying a playlist enables its map files in order and sets the first map as the start map. Choosing a map manually keeps your current map files.",
                     |ui| {
                         ComboBox::from_id_salt("profile-map-playlist")
                             .selected_text(
@@ -1654,7 +1654,7 @@ impl WadlockApp {
                     ui.add_space(1.0);
                     ui.label(
                         RichText::new(
-                            "Choose map files from your Map Library for this profile and pick a slot to play or set as the start map. Later files in the load order win when two files define the same slot.",
+                            "Choose map files from your Map Library and pick a slot to play or set as the start map. If two files define the same slot, the later file in the load order wins.",
                         )
                         .font(theme::body(12.5))
                         .color(TEXT_FAINT),
