@@ -173,37 +173,8 @@ impl WadlockApp {
                 }
                 ui.add_space(6.0);
                 let popup_id = egui::Id::unique("profile-actions-menu").with(profile.id.as_str());
-                let press_key = popup_id.with("press-opened");
-                let was_open = egui::Popup::is_id_open(ui.ctx(), popup_id);
-                let trigger = widgets::dropdown_trigger(ui, "Profile actions", was_open, 31.0);
-                let mut open_command: Option<egui::SetOpenCommand> = None;
-                if !was_open && trigger.is_pointer_button_down_on() {
-                    // Open on pointer-down like a native menu so the click
-                    // reacts immediately instead of waiting for release.
-                    open_command = Some(egui::SetOpenCommand::Bool(true));
-                    ui.data_mut(|data| data.insert_temp(press_key, true));
-                } else if trigger.clicked() {
-                    let opened_on_press = ui
-                        .data_mut(|data| data.remove_temp::<bool>(press_key))
-                        .unwrap_or(false);
-                    if !opened_on_press {
-                        open_command = Some(egui::SetOpenCommand::Toggle);
-                    }
-                } else if !ui.input(|input| input.pointer.any_down()) {
-                    ui.data_mut(|data| data.remove_temp::<bool>(press_key));
-                }
-                let _ = egui::Popup::from_response(&trigger)
-                    .id(popup_id)
-                    .kind(egui::PopupKind::Menu)
-                    .layout(Layout::top_down(Align::Min))
-                    .align(egui::RectAlign::BOTTOM_END)
-                    .gap(6.0)
-                    .open_memory(open_command)
-                    .frame(widgets::menu_frame())
-                    .show(|ui| {
-                        ui.set_width(316.0);
-                        ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
-                        ui.add_space(2.0);
+                let _ =
+                    widgets::dropdown_menu(ui, popup_id, "Profile actions", 31.0, 316.0, |ui| {
                         ui.horizontal(|ui| {
                             ui.add_space(8.0);
                             ui.label(
@@ -262,7 +233,6 @@ impl WadlockApp {
                             delete_clicked = true;
                             ui.close();
                         }
-                        ui.add_space(2.0);
                     });
                 ui.add_space(6.0);
                 if ui

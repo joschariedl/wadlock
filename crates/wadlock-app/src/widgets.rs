@@ -1382,6 +1382,56 @@ pub fn dropdown_trigger(ui: &mut Ui, label: &str, open: bool, height: f32) -> Re
     response
 }
 
+/// Combined dropdown trigger and app-styled popup. Opens immediately on
+/// pointer-down (clicking toggles), keeps the trigger highlighted while open
+/// and renders `add_contents` inside [`menu_frame`], right-aligned beneath the
+/// trigger. `id` identifies the popup in egui memory.
+pub fn dropdown_menu<R>(
+    ui: &mut Ui,
+    id: egui::Id,
+    label: &str,
+    height: f32,
+    menu_width: f32,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> (Response, Option<egui::InnerResponse<R>>) {
+    let press_key = id.with("press-opened");
+    let was_open = egui::Popup::is_id_open(ui.ctx(), id);
+    let trigger = dropdown_trigger(ui, label, was_open, height);
+    let mut open_command: Option<egui::SetOpenCommand> = None;
+    if !was_open && trigger.is_pointer_button_down_on() {
+        // Open on pointer-down like a native menu so the click reacts
+        // immediately instead of waiting for release.
+        open_command = Some(egui::SetOpenCommand::Bool(true));
+        ui.data_mut(|data| data.insert_temp(press_key, true));
+    } else if trigger.clicked() {
+        let opened_on_press = ui
+            .data_mut(|data| data.remove_temp::<bool>(press_key))
+            .unwrap_or(false);
+        if !opened_on_press {
+            open_command = Some(egui::SetOpenCommand::Toggle);
+        }
+    } else if !ui.input(|input| input.pointer.any_down()) {
+        ui.data_mut(|data| data.remove_temp::<bool>(press_key));
+    }
+    let inner = egui::Popup::from_response(&trigger)
+        .id(id)
+        .kind(egui::PopupKind::Menu)
+        .layout(egui::Layout::top_down(egui::Align::Min))
+        .align(egui::RectAlign::BOTTOM_END)
+        .gap(6.0)
+        .open_memory(open_command)
+        .frame(menu_frame())
+        .show(|ui| {
+            ui.set_width(menu_width);
+            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+            ui.add_space(2.0);
+            let result = add_contents(ui);
+            ui.add_space(2.0);
+            result
+        });
+    (trigger, inner)
+}
+
 /// Frame for app-styled dropdown menus (matches cards, with a deeper shadow).
 pub fn menu_frame() -> egui::Frame {
     egui::Frame::new()
@@ -1566,5 +1616,191 @@ mod tests {
             assert!(measured <= 90.0, "truncated text measured {measured}px");
         });
         output.textures_delta.clear();
+    }
+
+    struct DropdownTestState {
+        trigger_rect: Option<Rect>,
+        trigger_id: Option<egui::Id>,
+        item_rects: Vec<Rect>,
+        hovered_item: Option<usize>,
+        clicked_action: Option<&'static str>,
+    }
+
+    fn run_dropdown_frame(
+        ctx: &egui::Context,
+        popup_id: egui::Id,
+        state: &mut DropdownTestState,
+        events: Vec<egui::Event>,
+    ) {
+        state.hovered_item = None;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 420.0))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let (trigger, _) = dropdown_menu(ui, popup_id, "Profile actions", 31.0, 316.0, |ui| {
+                state.item_rects.clear();
+                let duplicate = menu_item(ui, Icon::Plus, "Duplicate profile", "Copy setup", false);
+                if duplicate.hovered() {
+                    state.hovered_item = Some(0);
+                }
+                state.item_rects.push(duplicate.rect);
+                if duplicate.clicked() {
+                    state.clicked_action = Some("duplicate");
+                    ui.close();
+                }
+                let export = menu_item(ui, Icon::Backup, "Export bundle…", "Save setup", false);
+                if export.hovered() {
+                    state.hovered_item = Some(1);
+                }
+                state.item_rects.push(export.rect);
+                if export.clicked() {
+                    state.clicked_action = Some("export");
+                    ui.close();
+                }
+                let import = menu_item(ui, Icon::Restore, "Import bundle…", "Apply bundle", false);
+                if import.hovered() {
+                    state.hovered_item = Some(2);
+                }
+                state.item_rects.push(import.rect);
+                if import.clicked() {
+                    state.clicked_action = Some("import");
+                    ui.close();
+                }
+                menu_divider(ui);
+                let delete = menu_item(ui, Icon::Trash, "Delete profile…", "Remove it", true);
+                if delete.hovered() {
+                    state.hovered_item = Some(3);
+                }
+                state.item_rects.push(delete.rect);
+                if delete.clicked() {
+                    state.clicked_action = Some("delete");
+                    ui.close();
+                }
+            });
+            state.trigger_rect = Some(trigger.rect);
+            state.trigger_id = Some(trigger.id);
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn dropdown_menu_opens_on_press_selects_items_and_closes() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let popup_id = egui::Id::unique("test-dropdown-menu");
+        let mut state = DropdownTestState {
+            trigger_rect: None,
+            trigger_id: None,
+            item_rects: Vec::new(),
+            hovered_item: None,
+            clicked_action: None,
+        };
+        let pointer = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let key = |key: egui::Key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        run_dropdown_frame(&ctx, popup_id, &mut state, Vec::new());
+        let trigger_rect = state.trigger_rect.expect("trigger allocated");
+        let trigger_id = state.trigger_id.expect("trigger id");
+        let center = trigger_rect.center();
+        assert!(!egui::Popup::is_id_open(&ctx, popup_id));
+
+        // Hovering and pressing the trigger opens immediately on the press
+        // frame; releasing keeps it open instead of toggling it back closed.
+        run_dropdown_frame(
+            &ctx,
+            popup_id,
+            &mut state,
+            vec![egui::Event::PointerMoved(center)],
+        );
+        run_dropdown_frame(&ctx, popup_id, &mut state, vec![pointer(center, true)]);
+        assert!(
+            egui::Popup::is_id_open(&ctx, popup_id),
+            "dropdown should open on pointer-down"
+        );
+        run_dropdown_frame(&ctx, popup_id, &mut state, vec![pointer(center, false)]);
+        assert!(egui::Popup::is_id_open(&ctx, popup_id));
+        assert_eq!(state.item_rects.len(), 4);
+
+        // Keyboard-focused trigger toggles closed again via Enter, then opens
+        // via Enter; Escape closes the menu.
+        ctx.memory_mut(|memory| memory.request_focus(trigger_id));
+        run_dropdown_frame(&ctx, popup_id, &mut state, Vec::new());
+        run_dropdown_frame(&ctx, popup_id, &mut state, vec![key(egui::Key::Enter)]);
+        assert!(!egui::Popup::is_id_open(&ctx, popup_id));
+        run_dropdown_frame(&ctx, popup_id, &mut state, vec![key(egui::Key::Enter)]);
+        assert!(egui::Popup::is_id_open(&ctx, popup_id));
+        run_dropdown_frame(&ctx, popup_id, &mut state, vec![key(egui::Key::Escape)]);
+        assert!(!egui::Popup::is_id_open(&ctx, popup_id));
+
+        // Clicking the trigger while open closes it, and clicking outside also
+        // closes it.
+        run_dropdown_frame(
+            &ctx,
+            popup_id,
+            &mut state,
+            vec![egui::Event::PointerMoved(center)],
+        );
+        run_dropdown_frame(&ctx, popup_id, &mut state, vec![pointer(center, true)]);
+        run_dropdown_frame(&ctx, popup_id, &mut state, vec![pointer(center, false)]);
+        assert!(egui::Popup::is_id_open(&ctx, popup_id));
+        run_dropdown_frame(&ctx, popup_id, &mut state, vec![pointer(center, true)]);
+        run_dropdown_frame(&ctx, popup_id, &mut state, vec![pointer(center, false)]);
+        assert!(!egui::Popup::is_id_open(&ctx, popup_id));
+        run_dropdown_frame(&ctx, popup_id, &mut state, vec![pointer(center, true)]);
+        run_dropdown_frame(&ctx, popup_id, &mut state, vec![pointer(center, false)]);
+        assert!(egui::Popup::is_id_open(&ctx, popup_id));
+        let outside = pos2(560.0, 380.0);
+        run_dropdown_frame(&ctx, popup_id, &mut state, vec![pointer(outside, true)]);
+        run_dropdown_frame(&ctx, popup_id, &mut state, vec![pointer(outside, false)]);
+        assert!(!egui::Popup::is_id_open(&ctx, popup_id));
+
+        // Reopen with the pointer, hover and click an item; the action fires
+        // once and the menu closes after the click.
+        run_dropdown_frame(
+            &ctx,
+            popup_id,
+            &mut state,
+            vec![egui::Event::PointerMoved(center)],
+        );
+        run_dropdown_frame(&ctx, popup_id, &mut state, vec![pointer(center, true)]);
+        run_dropdown_frame(&ctx, popup_id, &mut state, vec![pointer(center, false)]);
+        assert!(egui::Popup::is_id_open(&ctx, popup_id));
+        let item_center = state.item_rects[0].center();
+        run_dropdown_frame(
+            &ctx,
+            popup_id,
+            &mut state,
+            vec![egui::Event::PointerMoved(item_center)],
+        );
+        run_dropdown_frame(
+            &ctx,
+            popup_id,
+            &mut state,
+            vec![egui::Event::PointerMoved(item_center)],
+        );
+        assert_eq!(state.hovered_item, Some(0));
+        run_dropdown_frame(&ctx, popup_id, &mut state, vec![pointer(item_center, true)]);
+        run_dropdown_frame(
+            &ctx,
+            popup_id,
+            &mut state,
+            vec![pointer(item_center, false)],
+        );
+        assert_eq!(state.clicked_action, Some("duplicate"));
+        run_dropdown_frame(&ctx, popup_id, &mut state, Vec::new());
+        assert!(!egui::Popup::is_id_open(&ctx, popup_id));
     }
 }
