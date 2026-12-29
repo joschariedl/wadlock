@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{
     self, Align2, Area, Color32, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin, Order,
-    Panel, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Panel, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use wadlock_core::artwork::ProfileArtwork;
 use wadlock_core::backup::{self, SettingsBackup};
@@ -57,6 +57,16 @@ const QUICK_LAUNCH_ROW_H: f32 = 36.0;
 const QUICK_LAUNCH_ROW_GAP: f32 = 2.0;
 const QUICK_LAUNCH_OVERFLOW_H: f32 = 30.0;
 const QUICK_LAUNCH_FOOTER_RESERVE: f32 = 24.0 + 8.0 + 62.0 + 16.0;
+
+/// Sidebar dimensions and expansion animation (matches sidebar mockups #1/#8).
+const SIDEBAR_COLLAPSED_W: f32 = 76.0;
+const SIDEBAR_EXPANDED_W: f32 = 264.0;
+const SIDEBAR_ANIMATION_SECS: f32 = 0.20;
+
+fn sidebar_width_for_progress(progress: f32) -> f32 {
+    let t = progress.clamp(0.0, 1.0);
+    SIDEBAR_COLLAPSED_W + (SIDEBAR_EXPANDED_W - SIDEBAR_COLLAPSED_W) * t
+}
 
 /// How many Quick Launch profiles fit above the engine/footer block, keeping
 /// room for the `+N in Library` overflow button when profiles remain.
@@ -6121,15 +6131,18 @@ impl WadlockApp {
     // ── Main layout: sidebar + central view + overlays ─────────────────────
 
     fn main_view(&mut self, ui: &mut egui::Ui) {
+        let progress = ui.ctx().animate_bool_with_time_and_easing(
+            Id::unique("wadlock-sidebar-expanded"),
+            self.state.ui.sidebar_expanded,
+            SIDEBAR_ANIMATION_SECS,
+            egui::emath::easing::quadratic_out,
+        );
+        let sidebar_width = sidebar_width_for_progress(progress);
         Panel::left("wadlock-sidebar")
-            .exact_size(236.0)
+            .exact_size(sidebar_width)
             .resizable(false)
-            .frame(
-                Frame::new()
-                    .fill(SIDEBAR)
-                    .inner_margin(Margin::symmetric(14, 16)),
-            )
-            .show(ui, |ui| self.sidebar(ui));
+            .frame(Frame::new().fill(SIDEBAR).inner_margin(Margin::ZERO))
+            .show(ui, |ui| self.sidebar(ui, progress));
 
         egui::CentralPanel::default()
             .frame(Frame::new().fill(BG))
@@ -6149,149 +6162,423 @@ impl WadlockApp {
             });
     }
 
-    fn sidebar(&mut self, ui: &mut egui::Ui) {
-        ui.set_width(ui.available_width());
+    fn sidebar(&mut self, ui: &mut Ui, progress: f32) {
+        let t = progress.clamp(0.0, 1.0);
+        let expanded = self.state.ui.sidebar_expanded;
+        let panel = ui.max_rect();
+        let width = sidebar_width_for_progress(t);
+        let height = panel.height();
+        let panel_rect = egui::Rect::from_min_size(panel.min, vec2(width, height));
+        let origin = panel_rect.min;
+        let pos = |x: f32, y: f32| pos2(origin.x + x, origin.y + y);
+        let lerp = |a: f32, b: f32| a + (b - a) * t;
+        let fade_in = |alpha: u8| (alpha as f32 * t).round() as u8;
+        let fade_out = |alpha: u8| (alpha as f32 * (1.0 - t)).round() as u8;
+        let painter = ui.painter().with_clip_rect(panel_rect);
+        let ctx = ui.ctx().clone();
+        let mut url_click: Option<&'static str> = None;
+        let version_short = env!("CARGO_PKG_VERSION")
+            .split("-beta.")
+            .nth(1)
+            .map(|n| format!("b{n}"))
+            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
 
-        // Brand ────────────────────────────────────────────────────────────
-        let (brand_rect, brand_resp) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
+        // Subtle sidebar edge line, like the mockup's hairline border.
+        painter.line_segment(
+            [pos(width - 0.5, 0.0), pos(width - 0.5, height)],
+            Stroke::new(1.0, alpha(BORDER, 180)),
+        );
+
+        // ── Brand mark ───────────────────────────────────────────────────
+        let logo_rect = egui::Rect::from_min_size(pos(14.0, 16.0), Vec2::splat(48.0));
+        paint_logo(&painter, logo_rect);
+        let brand_rect =
+            egui::Rect::from_min_size(pos(0.0, 10.0), vec2((width - 46.0).max(70.0), 60.0));
+        let brand_resp = ui.interact(
+            brand_rect,
+            Id::unique("wadlock-sidebar-brand"),
+            Sense::click(),
+        );
         if brand_resp.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
         }
         brand_resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, true, "WADlock — open Library")
         });
         if brand_resp.has_focus() {
-            paint_focus_ring(ui.painter(), brand_rect.shrink(1.0), 10);
+            paint_focus_ring(&painter, brand_rect.shrink(4.0), 10);
         }
-        let logo_size = 48.0;
-        let logo_rect = egui::Rect::from_min_size(
-            pos2(brand_rect.min.x, brand_rect.center().y - logo_size / 2.0),
-            Vec2::splat(logo_size),
-        );
-        paint_logo(ui.painter(), logo_rect);
-        let subtitle = ui.painter().layout_no_wrap(
-            "UZDOOM LIBRARY & LAUNCHER".to_string(),
-            theme::semibold(10.0),
-            TEXT_FAINT,
-        );
-        let probe =
-            ui.painter()
-                .layout_no_wrap("WADlock".to_string(), theme::display_bold(10.0), TEXT);
-        // Scale the "WADlock" wordmark so its width matches the subtitle
-        // line exactly.
-        let title_size = 10.0 * subtitle.size().x / probe.size().x;
-        let title = ui.painter().layout_no_wrap(
-            "WADlock".to_string(),
-            theme::display_bold(title_size),
-            TEXT,
-        );
-        // Center the visible glyph bounds (not line boxes) of the stacked
-        // title + subtitle against the logo tile, with a small visual gap.
-        let visual_gap = 5.0;
-        let title_bounds = title.mesh_bounds;
-        let subtitle_bounds = subtitle.mesh_bounds;
-        let block_height = title_bounds.height() + visual_gap + subtitle_bounds.height();
-        let block_top = brand_rect.center().y - block_height / 2.0;
-        let text_x = brand_rect.min.x + logo_size + 9.0;
-        ui.painter()
-            .galley(pos2(text_x, block_top - title_bounds.min.y), title, TEXT);
-        ui.painter().galley(
-            pos2(
-                text_x,
-                block_top + title_bounds.height() + visual_gap - subtitle_bounds.min.y,
-            ),
-            subtitle,
-            TEXT_FAINT,
-        );
+        if t > 0.01 {
+            let word_alpha = fade_in(255);
+            let text_x = 14.0 + 48.0 + 9.0 + (1.0 - t) * 4.0;
+            let subtitle = painter.layout_no_wrap(
+                "UZDOOM LIBRARY & LAUNCHER".to_string(),
+                theme::semibold(10.0),
+                alpha(TEXT_FAINT, word_alpha),
+            );
+            let probe =
+                painter.layout_no_wrap("WADlock".to_string(), theme::display_bold(10.0), TEXT);
+            let title_size = 10.0 * subtitle.size().x / probe.size().x;
+            let title = painter.layout_no_wrap(
+                "WADlock".to_string(),
+                theme::display_bold(title_size),
+                alpha(TEXT, word_alpha),
+            );
+            let visual_gap = 5.0;
+            let title_bounds = title.mesh_bounds;
+            let subtitle_bounds = subtitle.mesh_bounds;
+            let block_height = title_bounds.height() + visual_gap + subtitle_bounds.height();
+            let block_top = 16.0 + 24.0 - block_height / 2.0;
+            painter.galley(pos(text_x, block_top - title_bounds.min.y), title, TEXT);
+            painter.galley(
+                pos(
+                    text_x,
+                    block_top + title_bounds.height() + visual_gap - subtitle_bounds.min.y,
+                ),
+                subtitle,
+                TEXT_FAINT,
+            );
+        }
         if brand_resp.clicked() {
             self.go(View::Library);
         }
 
-        ui.add_space(22.0);
+        // ── Sidebar expand/collapse button ───────────────────────────────
+        let toggle_size = 30.0;
+        let collapsed_toggle_x = (width - toggle_size) / 2.0;
+        let expanded_toggle_x = width - 14.0 - toggle_size;
+        let toggle_x = collapsed_toggle_x + (expanded_toggle_x - collapsed_toggle_x) * t;
+        let toggle_y = lerp(74.0, 25.0);
+        let toggle_rect =
+            egui::Rect::from_min_size(pos(toggle_x, toggle_y), Vec2::splat(toggle_size));
+        let toggle_action = if expanded {
+            "Collapse sidebar"
+        } else {
+            "Expand sidebar"
+        };
+        let toggle_resp = ui.interact(
+            toggle_rect,
+            Id::unique("wadlock-sidebar-toggle"),
+            Sense::click(),
+        );
+        let toggle_hovered = toggle_resp.hovered() || toggle_resp.has_focus();
+        if toggle_resp.hovered() {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+        }
+        painter.rect_filled(
+            toggle_rect,
+            CornerRadius::same(9),
+            if toggle_hovered {
+                CARD_HOVER
+            } else {
+                alpha(CARD, 210)
+            },
+        );
+        painter.rect_stroke(
+            toggle_rect,
+            CornerRadius::same(9),
+            Stroke::new(
+                1.0,
+                if toggle_hovered {
+                    BORDER_STRONG
+                } else {
+                    alpha(BORDER, 190)
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        paint_icon(
+            &painter,
+            egui::Rect::from_center_size(toggle_rect.center(), Vec2::splat(15.0)),
+            if expanded {
+                Icon::SidebarCollapse
+            } else {
+                Icon::SidebarExpand
+            },
+            if toggle_hovered {
+                ACCENT_HOVER
+            } else {
+                TEXT_MUTED
+            },
+        );
+        if toggle_resp.has_focus() {
+            paint_focus_ring(&painter, toggle_rect, 8);
+        }
+        toggle_resp
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, toggle_action));
+        let toggle_clicked = toggle_resp.clicked();
+        let _ = toggle_resp.on_hover_text(toggle_action);
+        if toggle_clicked {
+            self.state.ui.sidebar_expanded = !self.state.ui.sidebar_expanded;
+            self.dirty();
+            self.save_now();
+            ctx.request_repaint();
+        }
 
-        // Primary navigation ───────────────────────────────────────────────
+        // ── Search shortcut (expanded layout) ────────────────────────────
+        if t > 0.01 {
+            let search_rect = egui::Rect::from_min_size(pos(12.0, 76.0), vec2(240.0, 32.0));
+            let search_interactive = t > 0.25;
+            let search_resp = search_interactive.then(|| {
+                ui.interact(
+                    search_rect,
+                    Id::unique("wadlock-sidebar-search"),
+                    Sense::click(),
+                )
+            });
+            let search_hovered = search_resp
+                .as_ref()
+                .is_some_and(|resp| resp.hovered() || resp.has_focus());
+            if search_resp.as_ref().is_some_and(|resp| resp.hovered()) {
+                ctx.set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let search_alpha = fade_in(255);
+            painter.rect_filled(
+                search_rect,
+                CornerRadius::same(8),
+                Color32::from_rgba_unmultiplied(INPUT.r(), INPUT.g(), INPUT.b(), search_alpha),
+            );
+            painter.rect_stroke(
+                search_rect,
+                CornerRadius::same(8),
+                Stroke::new(
+                    1.0,
+                    if search_hovered {
+                        alpha(ACCENT, (180.0 * t) as u8)
+                    } else {
+                        alpha(BORDER, search_alpha)
+                    },
+                ),
+                StrokeKind::Inside,
+            );
+            paint_icon(
+                &painter,
+                egui::Rect::from_center_size(
+                    pos(12.0 + 10.0 + 7.5, 76.0 + 16.0),
+                    Vec2::splat(15.0),
+                ),
+                Icon::Search,
+                alpha(TEXT_FAINT, search_alpha),
+            );
+            painter.text(
+                pos(12.0 + 10.0 + 15.0 + 8.0, 76.0 + 16.0),
+                Align2::LEFT_CENTER,
+                "Search library…",
+                theme::body(11.5),
+                alpha(TEXT_FAINT, search_alpha),
+            );
+            if let Some(resp) = search_resp {
+                if resp.has_focus() {
+                    paint_focus_ring(&painter, search_rect, 8);
+                }
+                resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Search library")
+                });
+                let clicked = resp.clicked();
+                let _ = resp.on_hover_text("Search the Library (Ctrl+F)");
+                if clicked {
+                    self.go(View::Library);
+                    self.ui.focus_library_search = true;
+                }
+            }
+        }
+
+        // ── Primary navigation ───────────────────────────────────────────
         let profiles_len = self.state.profiles.len();
         let library_selected = matches!(self.view, View::Library | View::Profile(_) | View::Create);
-        if nav_item(
-            ui,
-            Icon::Library,
-            "Library",
-            library_selected,
-            (profiles_len > 60)
-                .then(|| "60+".to_string())
-                .or_else(|| (profiles_len > 0).then(|| profiles_len.to_string())),
-        )
-        .clicked()
-        {
-            self.go(View::Library);
+        let library_badge = (profiles_len > 60)
+            .then(|| "60+".to_string())
+            .or_else(|| (profiles_len > 0).then(|| profiles_len.to_string()));
+        let nav_items = [
+            (
+                Icon::Library,
+                "Library",
+                library_selected,
+                library_badge,
+                View::Library,
+            ),
+            (
+                Icon::Engine,
+                "Engine & IWADs",
+                self.view == View::Engine,
+                None,
+                View::Engine,
+            ),
+            (
+                Icon::Mods,
+                "Mod Library",
+                self.view == View::Mods,
+                None,
+                View::Mods,
+            ),
+            (
+                Icon::Map,
+                "Map Library",
+                self.view == View::Maps,
+                None,
+                View::Maps,
+            ),
+            (
+                Icon::Options,
+                "UZDoom Options",
+                self.view == View::Options,
+                None,
+                View::Options,
+            ),
+            (
+                Icon::Settings,
+                "WADlock Settings",
+                self.view == View::Settings,
+                None,
+                View::Settings,
+            ),
+        ];
+        let collapsed_tops = [120.0, 169.0, 218.0, 267.0, 316.0, 365.0];
+        let expanded_tops = [138.0, 176.0, 214.0, 252.0, 316.0, 354.0];
+        if t > 0.01 {
+            let label_alpha = fade_in(255);
+            painter.text(
+                pos(22.0, 122.0),
+                Align2::LEFT_TOP,
+                "MAIN",
+                theme::semibold(10.0),
+                alpha(TEXT_FAINT, label_alpha),
+            );
+            painter.text(
+                pos(22.0, 300.0),
+                Align2::LEFT_TOP,
+                "OPTIONS",
+                theme::semibold(10.0),
+                alpha(TEXT_FAINT, label_alpha),
+            );
         }
-        ui.add_space(2.0);
-        if nav_item(
-            ui,
-            Icon::Engine,
-            "Engine & IWADs",
-            self.view == View::Engine,
-            None,
-        )
-        .clicked()
-        {
-            self.go(View::Engine);
-        }
-        ui.add_space(2.0);
-        if nav_item(ui, Icon::Mods, "Mod Library", self.view == View::Mods, None).clicked() {
-            self.go(View::Mods);
-        }
-        ui.add_space(2.0);
-        if nav_item(ui, Icon::Map, "Map Library", self.view == View::Maps, None).clicked() {
-            self.go(View::Maps);
-        }
-        ui.add_space(2.0);
-        if nav_item(
-            ui,
-            Icon::Options,
-            "UZDoom Options",
-            self.view == View::Options,
-            None,
-        )
-        .clicked()
-        {
-            self.go(View::Options);
-        }
-        ui.add_space(2.0);
-        if nav_item(
-            ui,
-            Icon::Settings,
-            "WADlock Settings",
-            self.view == View::Settings,
-            None,
-        )
-        .clicked()
-        {
-            self.go(View::Settings);
+        for (index, (icon, label, selected, badge, target)) in nav_items.iter().enumerate() {
+            let top = lerp(collapsed_tops[index], expanded_tops[index]);
+            let left = lerp(17.0, 12.0);
+            let item_w = lerp(42.0, 240.0);
+            let item_h = lerp(42.0, 36.0);
+            let rect = egui::Rect::from_min_size(pos(left, top), vec2(item_w, item_h));
+            let resp = ui.interact(
+                rect,
+                Id::unique(("wadlock-sidebar-nav", *label)),
+                Sense::click(),
+            );
+            let hovered = resp.hovered() || resp.has_focus();
+            if resp.hovered() {
+                ctx.set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let corner_r = lerp(12.0, 7.0).round() as u8;
+            let corner = CornerRadius::same(corner_r);
+            if *selected {
+                painter.rect_filled(rect, corner, alpha(ACCENT, 30));
+                let bar_h = lerp(18.0, 18.0);
+                let bar = egui::Rect::from_min_size(
+                    pos(
+                        rect.min.x - origin.x + 1.0,
+                        rect.center().y - origin.y - bar_h / 2.0,
+                    ),
+                    vec2(3.0, bar_h),
+                );
+                painter.rect_filled(bar, CornerRadius::same(2), ACCENT);
+            } else if hovered {
+                painter.rect_filled(rect, corner, alpha(TEXT, 12));
+            }
+            if resp.has_focus() {
+                paint_focus_ring(&painter, rect, corner_r);
+            }
+            let icon_size = lerp(20.0, 18.0);
+            let icon_center_x = lerp(38.0, 31.0);
+            let icon_rect = egui::Rect::from_center_size(
+                pos(icon_center_x, rect.center().y - origin.y),
+                Vec2::splat(icon_size),
+            );
+            paint_icon(
+                &painter,
+                icon_rect,
+                *icon,
+                if *selected {
+                    ACCENT_HOVER
+                } else if hovered {
+                    TEXT
+                } else {
+                    TEXT_MUTED
+                },
+            );
+            if t > 0.01 {
+                let label_color = if *selected || hovered {
+                    TEXT
+                } else {
+                    TEXT_MUTED
+                };
+                painter.text(
+                    pos(50.0, rect.center().y - origin.y),
+                    Align2::LEFT_CENTER,
+                    *label,
+                    if *selected {
+                        theme::semibold(14.5)
+                    } else {
+                        theme::medium(14.5)
+                    },
+                    alpha(label_color, fade_in(255)),
+                );
+                if let Some(badge) = badge {
+                    painter.text(
+                        pos(rect.max.x - origin.x - 14.0, rect.center().y - origin.y),
+                        Align2::RIGHT_CENTER,
+                        badge,
+                        theme::semibold(11.5),
+                        alpha(
+                            if *selected { ACCENT_HOVER } else { TEXT_FAINT },
+                            fade_in(if *selected { 220 } else { 255 }),
+                        ),
+                    );
+                }
+            }
+            let accessible = match badge {
+                Some(badge) => format!("{label} ({badge})"),
+                None => (*label).to_owned(),
+            };
+            resp.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, true, *selected, &accessible)
+            });
+            let clicked = resp.clicked();
+            let _ = resp.on_hover_text(*label);
+            if clicked {
+                self.go(target.clone());
+            }
         }
 
-        ui.add_space(20.0);
-        let (line_rect, _) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-        ui.painter().rect_filled(line_rect, 0, alpha(BORDER, 150));
-        ui.add_space(14.0);
-
-        // Quick launch list ───────────────────────────────────────────────
-        if !self.state.profiles.is_empty() {
-            ui.painter().text(
-                pos2(ui.cursor().min.x + 4.0, ui.cursor().min.y),
+        // Collapsed divider and "PLAY" kicker fade out as the sidebar opens.
+        if t < 0.99 {
+            let divider_alpha = fade_out(150);
+            painter.line_segment(
+                [pos(23.0, 423.0), pos(53.0, 423.0)],
+                Stroke::new(1.0, alpha(BORDER, divider_alpha)),
+            );
+            painter.text(
+                pos(38.0, 438.0),
+                Align2::CENTER_TOP,
+                "PLAY",
+                theme::semibold(8.0),
+                alpha(TEXT_FAINT, fade_out(255)),
+            );
+        }
+        if t > 0.01 {
+            painter.text(
+                pos(22.0, 406.0),
                 Align2::LEFT_TOP,
                 "QUICK LAUNCH",
-                theme::semibold(10.5),
-                TEXT_FAINT,
+                theme::semibold(10.0),
+                alpha(TEXT_FAINT, fade_in(255)),
             );
-            ui.add_space(22.0);
+        }
 
-            let total_profiles = self.state.profiles.len();
+        // ── Quick Launch (morphs between avatar rail and titled rows) ────
+        let total_profiles = self.state.profiles.len();
+        if total_profiles > 0 {
             let visible = quick_launch_visible_count(
                 total_profiles,
-                ui.available_height(),
+                (height - 424.0).max(0.0),
                 ui.spacing().item_spacing.y,
             );
             let order = quick_launch_order(&self.state.profiles, visible);
@@ -6306,130 +6593,428 @@ impl WadlockApp {
                     )
                 })
                 .collect();
-            for (id, title, icon) in rows {
+            for (index, (id, title, icon)) in rows.iter().enumerate() {
                 let selected = self.view == View::Profile(id.clone());
-                let ctx = ui.ctx().clone();
-                let texture = self.images.sidebar_icon(&ctx, icon.as_deref(), &id);
-                if sidebar_profile_row(ui, &title, selected, Some(&texture)).clicked() {
-                    self.go_profile(&id);
+                let collapsed_top = 454.0 + index as f32 * 40.0;
+                let expanded_top = 424.0 + index as f32 * 39.0;
+                let hit_left = lerp(19.0, 12.0);
+                let hit_top = lerp(collapsed_top - 2.0, expanded_top);
+                let hit_w = lerp(38.0, 240.0);
+                let hit_rect = egui::Rect::from_min_size(pos(hit_left, hit_top), vec2(hit_w, 36.0));
+                let resp = ui.interact(
+                    hit_rect,
+                    Id::unique(("wadlock-sidebar-quick", id.as_str())),
+                    Sense::click(),
+                );
+                let hovered = resp.hovered() || resp.has_focus();
+                if resp.hovered() {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
                 }
-                ui.add_space(QUICK_LAUNCH_ROW_GAP);
+                let row_rect =
+                    egui::Rect::from_min_size(pos(12.0, expanded_top), vec2(240.0, 36.0));
+                if t > 0.01 {
+                    if selected {
+                        painter.rect_filled(
+                            row_rect,
+                            CornerRadius::same(9),
+                            alpha(ACCENT, (24.0 * t).round() as u8),
+                        );
+                    } else if hovered {
+                        painter.rect_filled(
+                            row_rect,
+                            CornerRadius::same(9),
+                            alpha(TEXT, (10.0 * t).round() as u8),
+                        );
+                    }
+                }
+                let icon_size = lerp(32.0, 28.0);
+                let icon_x = lerp(22.0, 18.0);
+                let icon_y = lerp(collapsed_top, expanded_top + 4.0);
+                let icon_rect =
+                    egui::Rect::from_min_size(pos(icon_x, icon_y), Vec2::splat(icon_size));
+                let texture = self.images.sidebar_icon(&ctx, icon.as_deref(), id, 32.0);
+                widgets::paint_cover(ui, icon_rect, &texture, 8);
+                if selected {
+                    painter.rect_stroke(
+                        icon_rect.expand(1.0),
+                        CornerRadius::same(9),
+                        Stroke::new(1.5, alpha(ACCENT, 200)),
+                        StrokeKind::Middle,
+                    );
+                }
+                if t > 0.01 {
+                    let label_font = if selected {
+                        theme::semibold(12.5)
+                    } else {
+                        theme::medium(12.5)
+                    };
+                    let shown =
+                        widgets::truncate_to_width(&painter, title, label_font.clone(), 184.0);
+                    painter.text(
+                        pos(55.0, row_rect.center().y - origin.y),
+                        Align2::LEFT_CENTER,
+                        shown,
+                        label_font,
+                        alpha(
+                            if selected || hovered {
+                                TEXT
+                            } else {
+                                TEXT_MUTED
+                            },
+                            fade_in(255),
+                        ),
+                    );
+                }
+                if resp.has_focus() {
+                    paint_focus_ring(&painter, hit_rect, 9);
+                }
+                resp.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Button, true, selected, title)
+                });
+                let clicked = resp.clicked();
+                let _ = resp.on_hover_text(title);
+                if clicked {
+                    self.go_profile(id);
+                }
             }
             if total_profiles > visible {
-                ui.add_space(4.0);
                 let more = total_profiles - visible;
-                let resp = ui
-                    .add(
-                        Btn::ghost(format!("+{more} in Library"))
-                            .small()
-                            .font_size(12.5),
-                    )
-                    .on_hover_text(format!("Show all {total_profiles} profiles in the Library"));
-                if resp.clicked() {
-                    self.go(View::Library);
+                let overflow_rect = egui::Rect::from_min_size(
+                    pos(22.0, 424.0 + visible as f32 * 39.0 + 4.0),
+                    vec2(220.0, 24.0),
+                );
+                if t > 0.45 {
+                    let resp = ui.interact(
+                        overflow_rect,
+                        Id::unique("wadlock-sidebar-quick-more"),
+                        Sense::click(),
+                    );
+                    let hovered = resp.hovered() || resp.has_focus();
+                    if resp.hovered() {
+                        ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    }
+                    if resp.has_focus() {
+                        paint_focus_ring(&painter, overflow_rect, 6);
+                    }
+                    painter.text(
+                        pos(26.0, overflow_rect.center().y - origin.y),
+                        Align2::LEFT_CENTER,
+                        format!("+{more} in Library"),
+                        theme::semibold(11.5),
+                        alpha(if hovered { ACCENT_HOVER } else { ACCENT }, fade_in(255)),
+                    );
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::Role::Button,
+                            true,
+                            format!("Show all {total_profiles} profiles in the Library"),
+                        )
+                    });
+                    let clicked = resp.clicked();
+                    let _ = resp.on_hover_text(format!(
+                        "Show all {total_profiles} profiles in the Library"
+                    ));
+                    if clicked {
+                        self.go(View::Library);
+                    }
+                } else if t > 0.01 {
+                    painter.text(
+                        pos(26.0, overflow_rect.center().y - origin.y),
+                        Align2::LEFT_CENTER,
+                        format!("+{more} in Library"),
+                        theme::semibold(11.5),
+                        alpha(ACCENT, fade_in(255)),
+                    );
                 }
             }
         }
 
-        // Footer: version + repository link, then the engine card above it ──
-        ui.with_layout(Layout::bottom_up(egui::Align::Min), |ui| {
-            ui.horizontal(|ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                        .font(theme::medium(11.0))
-                        .color(TEXT_FAINT),
-                );
-                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                    let github = sidebar_footer_link(ui, "GitHub", "GitHub repository", REPO_URL);
-                    if github.clicked() {
-                        self.open_url_or_toast(REPO_URL);
-                    }
-                    ui.add_space(10.0);
-                    let website = sidebar_footer_link(ui, "Website", "WADlock website", SITE_URL);
-                    if website.clicked() {
-                        self.open_url_or_toast(SITE_URL);
-                    }
-                });
-            });
-            ui.add_space(8.0);
-
-            let ready = self.engine.ready();
-            let dot_color = if self.engine_probing {
-                TEXT_FAINT
-            } else if ready {
-                SUCCESS
-            } else {
-                WARNING
-            };
-            let (rect, resp) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
-            let focused = resp.has_focus();
-            let hovered = resp.hovered() || focused;
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
-            let painter = ui.painter();
-            let summary = widgets::truncate_to_width(
-                painter,
-                &self.engine.summary,
-                theme::medium(13.5),
-                (rect.width() - 36.0 - 30.0).max(40.0),
-            );
-            let summary_truncated = summary != self.engine.summary;
-            let corner = CornerRadius::same(12);
-            painter.rect_filled(rect, corner, if hovered { CARD_HOVER } else { CARD });
+        // ── Engine card (morphs from status tile to full card) ───────────
+        let ready = self.engine.ready();
+        let dot_color = if self.engine_probing {
+            TEXT_FAINT
+        } else if ready {
+            SUCCESS
+        } else {
+            WARNING
+        };
+        let engine_collapsed = egui::Rect::from_min_size(
+            pos((SIDEBAR_COLLAPSED_W - 34.0) / 2.0, height - 98.0),
+            Vec2::splat(34.0),
+        );
+        let engine_expanded =
+            egui::Rect::from_min_size(pos(12.0, height - 92.0), vec2(240.0, 52.0));
+        let engine_rect = egui::Rect::from_min_size(
+            pos(
+                lerp(
+                    engine_collapsed.min.x - origin.x,
+                    engine_expanded.min.x - origin.x,
+                ),
+                lerp(
+                    engine_collapsed.min.y - origin.y,
+                    engine_expanded.min.y - origin.y,
+                ),
+            ),
+            vec2(
+                lerp(engine_collapsed.width(), engine_expanded.width()),
+                lerp(engine_collapsed.height(), engine_expanded.height()),
+            ),
+        );
+        let engine_resp = ui.interact(
+            engine_rect,
+            Id::unique("wadlock-sidebar-engine"),
+            Sense::click(),
+        );
+        let engine_hovered = engine_resp.hovered() || engine_resp.has_focus();
+        if engine_resp.hovered() {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+        }
+        painter.rect_filled(
+            engine_rect,
+            CornerRadius::same(10),
+            if engine_hovered { CARD_HOVER } else { CARD },
+        );
+        painter.rect_stroke(
+            engine_rect,
+            CornerRadius::same(10),
+            Stroke::new(
+                1.0,
+                if engine_hovered {
+                    BORDER_STRONG
+                } else {
+                    BORDER
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        let collapsed_dot = engine_collapsed.center() - origin.to_vec2();
+        let expanded_dot = pos2(
+            engine_expanded.min.x + 14.0 - origin.x,
+            engine_expanded.center().y - origin.y,
+        );
+        let dot_local = pos(
+            lerp(collapsed_dot.x, expanded_dot.x),
+            lerp(collapsed_dot.y, expanded_dot.y),
+        );
+        status_dot(&painter, dot_local, dot_color);
+        let pill_label = match self.state.engine.kind {
+            EngineKind::Auto => "AUTO",
+            EngineKind::Flatpak => "FLATPAK",
+            EngineKind::AppImage => "APPIMAGE",
+            EngineKind::WindowsZip => "WINDOWS",
+            EngineKind::System => "SYSTEM",
+        };
+        let pill_font = theme::semibold(8.5);
+        let pill_w = (painter
+            .layout_no_wrap(pill_label.to_string(), pill_font.clone(), ACCENT)
+            .size()
+            .x
+            + 12.0)
+            .max(34.0);
+        let pill_rect = egui::Rect::from_min_size(
+            pos(
+                engine_expanded.max.x - origin.x - 10.0 - pill_w,
+                engine_expanded.center().y - origin.y - 9.0,
+            ),
+            vec2(pill_w, 18.0),
+        );
+        if t > 0.01 {
+            let card_alpha = fade_in(255);
             painter.rect_stroke(
-                rect,
-                corner,
-                Stroke::new(1.0, if hovered { BORDER_STRONG } else { BORDER }),
+                pill_rect,
+                CornerRadius::same(9),
+                Stroke::new(1.0, alpha(ACCENT, (72.0 * t) as u8)),
                 StrokeKind::Inside,
             );
-            status_dot(painter, pos2(rect.min.x + 20.0, rect.center().y), dot_color);
             painter.text(
-                pos2(rect.min.x + 36.0, rect.min.y + 12.0),
-                Align2::LEFT_TOP,
-                "ENGINE",
-                theme::semibold(10.5),
-                TEXT_FAINT,
+                pill_rect.center(),
+                Align2::CENTER_CENTER,
+                pill_label,
+                pill_font,
+                alpha(ACCENT, card_alpha),
             );
-            painter.text(
-                pos2(rect.min.x + 36.0, rect.min.y + 28.0),
-                Align2::LEFT_TOP,
-                summary,
-                theme::medium(13.5),
-                if ready && !self.engine_probing {
-                    TEXT
-                } else {
-                    TEXT_MUTED
-                },
-            );
-            paint_icon(
-                painter,
-                egui::Rect::from_center_size(
-                    pos2(rect.max.x - 19.0, rect.center().y),
-                    Vec2::splat(14.0),
-                ),
-                Icon::ArrowRight,
-                TEXT_FAINT,
-            );
-            if focused {
-                paint_focus_ring(painter, rect, 12);
-            }
-            let accessible = format!("Engine: {}", self.engine.summary);
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &accessible));
-            let resp = resp.on_hover_text(if summary_truncated {
-                format!(
-                    "Engine: {}\nClick to open Engine & IWADs",
-                    self.engine.summary
-                )
+            let title = if self.engine_probing {
+                "Checking engine…".to_string()
             } else {
-                "Open Engine & IWADs".to_string()
-            });
-            if resp.clicked() {
-                self.go(View::Engine);
-            }
+                self.engine.summary.clone()
+            };
+            let meta = if self.engine_probing {
+                "Looking for installed engines…"
+            } else if ready {
+                "Ready to launch"
+            } else {
+                "Not set up yet"
+            };
+            let title_font = theme::semibold(11.5);
+            let title_avail = (pill_rect.min.x - origin.x - 8.0 - 39.0).max(24.0);
+            let title =
+                widgets::truncate_to_width(&painter, &title, title_font.clone(), title_avail);
+            painter.text(
+                pos(39.0, engine_expanded.min.y - origin.y + 12.0),
+                Align2::LEFT_TOP,
+                title,
+                title_font,
+                alpha(TEXT, card_alpha),
+            );
+            painter.text(
+                pos(39.0, engine_expanded.min.y - origin.y + 28.0),
+                Align2::LEFT_TOP,
+                meta,
+                theme::body(9.5),
+                alpha(TEXT_FAINT, card_alpha),
+            );
+        }
+        if engine_resp.has_focus() {
+            paint_focus_ring(&painter, engine_rect, 10);
+        }
+        let engine_accessible = format!("Engine: {}", self.engine.summary);
+        engine_resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, &engine_accessible)
         });
+        let engine_clicked = engine_resp.clicked();
+        let _ = engine_resp.on_hover_text(format!(
+            "Engine: {}\nClick to open Engine & IWADs",
+            self.engine.summary
+        ));
+        if engine_clicked {
+            self.go(View::Engine);
+        }
+
+        // ── Footer links + version (compact icons ↔ labelled row) ────────
+        if t < 0.99 {
+            let compact_alpha = fade_out(255);
+            let foot_y = height - 54.0;
+            let links: [(egui::Rect, Icon, &'static str, &'static str); 2] = [
+                (
+                    egui::Rect::from_min_size(pos(12.0, foot_y), Vec2::splat(24.0)),
+                    Icon::Link,
+                    REPO_URL,
+                    "GitHub repository",
+                ),
+                (
+                    egui::Rect::from_min_size(pos(40.0, foot_y), Vec2::splat(24.0)),
+                    Icon::Globe,
+                    SITE_URL,
+                    "WADlock website",
+                ),
+            ];
+            for (rect, icon, url, accessible) in links {
+                let interactive = t <= 0.5;
+                let resp = interactive.then(|| {
+                    ui.interact(
+                        rect,
+                        Id::unique(("wadlock-sidebar-foot-icon", accessible)),
+                        Sense::click(),
+                    )
+                });
+                let hovered = resp.as_ref().is_some_and(|r| r.hovered() || r.has_focus());
+                if resp.as_ref().is_some_and(|r| r.hovered()) {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if hovered {
+                    painter.rect_filled(rect, CornerRadius::same(6), alpha(TEXT, 12));
+                }
+                paint_icon(
+                    &painter,
+                    egui::Rect::from_center_size(rect.center(), Vec2::splat(14.0)),
+                    icon,
+                    alpha(
+                        if hovered { ACCENT_HOVER } else { TEXT_FAINT },
+                        compact_alpha,
+                    ),
+                );
+                if let Some(resp) = resp {
+                    if resp.has_focus() {
+                        paint_focus_ring(&painter, rect, 6);
+                    }
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Link, true, accessible)
+                    });
+                    let clicked = resp.clicked();
+                    let _ = resp.on_hover_text(format!("Open {url}"));
+                    if clicked {
+                        url_click = Some(url);
+                    }
+                }
+            }
+            painter.text(
+                pos(38.0, height - 24.0),
+                Align2::CENTER_TOP,
+                version_short,
+                theme::semibold(8.5),
+                alpha(TEXT_FAINT, compact_alpha),
+            );
+        }
+        if t > 0.01 {
+            let full_alpha = fade_in(255);
+            let footer_y = height - 30.0;
+            let label_font = theme::semibold(10.0);
+            let links: [(Icon, &str, &'static str, &'static str); 2] = [
+                (Icon::Link, "GitHub", REPO_URL, "GitHub repository"),
+                (Icon::Globe, "Website", SITE_URL, "WADlock website"),
+            ];
+            let mut x = 14.0;
+            for (icon, label, url, accessible) in links {
+                let link_w = 13.0
+                    + 5.0
+                    + painter
+                        .layout_no_wrap(label.to_string(), label_font.clone(), TEXT_FAINT)
+                        .size()
+                        .x;
+                let rect = egui::Rect::from_min_size(pos(x, footer_y - 2.0), vec2(link_w, 20.0));
+                let interactive = t > 0.5;
+                let resp = interactive.then(|| {
+                    ui.interact(
+                        rect,
+                        Id::unique(("wadlock-sidebar-foot-link", label)),
+                        Sense::click(),
+                    )
+                });
+                let hovered = resp.as_ref().is_some_and(|r| r.hovered() || r.has_focus());
+                if resp.as_ref().is_some_and(|r| r.hovered()) {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let color = if hovered { ACCENT_HOVER } else { TEXT_FAINT };
+                paint_icon(
+                    &painter,
+                    egui::Rect::from_center_size(pos(x + 6.5, footer_y + 8.0), Vec2::splat(13.0)),
+                    icon,
+                    alpha(color, full_alpha),
+                );
+                painter.text(
+                    pos(x + 18.0, footer_y + 8.0),
+                    Align2::LEFT_CENTER,
+                    label,
+                    label_font.clone(),
+                    alpha(color, full_alpha),
+                );
+                if let Some(resp) = resp {
+                    if resp.has_focus() {
+                        paint_focus_ring(&painter, rect, 5);
+                    }
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Link, true, accessible)
+                    });
+                    let clicked = resp.clicked();
+                    let _ = resp.on_hover_text(format!("Open {url}"));
+                    if clicked {
+                        url_click = Some(url);
+                    }
+                }
+                x += link_w + 12.0;
+            }
+            painter.text(
+                pos(width - 14.0, footer_y + 8.0),
+                Align2::RIGHT_CENTER,
+                format!("v{}", env!("CARGO_PKG_VERSION")),
+                theme::body(8.5),
+                alpha(TEXT_FAINT, full_alpha),
+            );
+        }
+
+        if let Some(url) = url_click {
+            self.open_url_or_toast(url);
+        }
     }
 
     // ── Overlays: modal, job card, toasts ──────────────────────────────────
@@ -7674,195 +8259,6 @@ pub enum LoadoutAction {
 
 // ── Sidebar helper widgets ─────────────────────────────────────────────────
 
-fn nav_item(
-    ui: &mut Ui,
-    icon: Icon,
-    label: &str,
-    selected: bool,
-    badge: Option<String>,
-) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
-    let accessible = match &badge {
-        Some(badge) => format!("{label} ({badge})"),
-        None => label.to_owned(),
-    };
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, true, selected, &accessible)
-    });
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let painter = ui.painter();
-    let corner = CornerRadius::same(11);
-    if selected {
-        painter.rect_filled(rect, corner, alpha(ACCENT, 30));
-        let bar = egui::Rect::from_min_size(
-            pos2(rect.min.x + 1.0, rect.center().y - 9.0),
-            vec2(3.0, 18.0),
-        );
-        painter.rect_filled(bar, CornerRadius::same(2), ACCENT);
-    } else if response.hovered() || response.has_focus() {
-        painter.rect_filled(rect, corner, alpha(TEXT, 12));
-    }
-    if response.has_focus() {
-        paint_focus_ring(painter, rect, 11);
-    }
-    let icon_rect =
-        egui::Rect::from_center_size(pos2(rect.min.x + 24.5, rect.center().y), Vec2::splat(17.0));
-    paint_icon(
-        painter,
-        icon_rect,
-        icon,
-        if selected {
-            ACCENT_HOVER
-        } else if response.hovered() {
-            TEXT
-        } else {
-            TEXT_MUTED
-        },
-    );
-    painter.text(
-        pos2(rect.min.x + 42.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        if selected {
-            theme::semibold(14.5)
-        } else {
-            theme::medium(14.5)
-        },
-        if selected || response.hovered() {
-            TEXT
-        } else {
-            TEXT_MUTED
-        },
-    );
-    if let Some(badge) = badge {
-        painter.text(
-            pos2(rect.max.x - 16.0, rect.center().y),
-            Align2::RIGHT_CENTER,
-            badge,
-            theme::semibold(11.5),
-            if selected {
-                alpha(ACCENT_HOVER, 220)
-            } else {
-                TEXT_FAINT
-            },
-        );
-    }
-    response
-}
-
-/// Compact chain-icon link used by the sidebar footer.
-fn sidebar_footer_link(ui: &mut Ui, label: &str, accessible_label: &str, url: &str) -> Response {
-    let icon_size = 13.0;
-    let gap = 4.0;
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), theme::semibold(11.5), HIGHLIGHT);
-    let link_width = icon_size + gap + galley.size().x;
-    let (rect, link) = ui.allocate_exact_size(vec2(link_width, 24.0), Sense::click());
-    let hovered = link.hovered() || link.has_focus();
-    let color = if hovered { ACCENT_HOVER } else { HIGHLIGHT };
-    let icon_rect = egui::Rect::from_center_size(
-        pos2(rect.min.x + icon_size / 2.0, rect.center().y),
-        Vec2::splat(icon_size),
-    );
-    paint_icon(ui.painter(), icon_rect, Icon::Link, color);
-    let text_pos = pos2(
-        rect.min.x + icon_size + gap,
-        rect.center().y - galley.size().y / 2.0,
-    );
-    let text_rect = egui::Rect::from_min_size(text_pos, galley.size());
-    ui.painter().galley(text_pos, galley, color);
-    if hovered {
-        ui.painter().line_segment(
-            [
-                pos2(text_rect.left(), text_rect.bottom() - 1.0),
-                pos2(text_rect.right(), text_rect.bottom() - 1.0),
-            ],
-            Stroke::new(1.0, color),
-        );
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    if link.has_focus() {
-        paint_focus_ring(ui.painter(), rect.shrink(1.0), 6);
-    }
-    link.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, accessible_label));
-    link.on_hover_text(format!("Open {url}"))
-}
-
-/// Painted profile row. If a texture is available it is drawn as a 24px icon,
-/// otherwise a small generated glyph fills the slot.
-fn sidebar_profile_row(
-    ui: &mut Ui,
-    title: &str,
-    selected: bool,
-    texture: Option<&eframe::egui::TextureHandle>,
-) -> Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-    let full_title = title;
-    response
-        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, full_title));
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    let hovered = response.hovered() || response.has_focus();
-    let painter = ui.painter();
-    let corner = CornerRadius::same(9);
-    if selected {
-        painter.rect_filled(rect, corner, CARD);
-    } else if hovered {
-        painter.rect_filled(rect, corner, alpha(TEXT, 10));
-    }
-    let icon_rect = egui::Rect::from_min_size(
-        pos2(rect.min.x + 4.0, rect.center().y - 11.0),
-        vec2(22.0, 22.0),
-    );
-    match texture {
-        Some(tex) => widgets::paint_cover(ui, icon_rect, tex, 6),
-        None => {
-            painter.rect_filled(icon_rect, CornerRadius::same(6), ACCENT);
-            paint_icon(
-                painter,
-                egui::Rect::from_center_size(icon_rect.center(), Vec2::splat(12.0)),
-                Icon::Play,
-                ON_ACCENT,
-            );
-        }
-    }
-    let title_font = if selected {
-        theme::semibold(13.5)
-    } else {
-        theme::medium(13.5)
-    };
-    let title = widgets::truncate_to_width(
-        painter,
-        full_title,
-        title_font.clone(),
-        (rect.width() - 34.0 - 8.0).max(24.0),
-    );
-    let truncated = title != full_title;
-    painter.text(
-        pos2(rect.min.x + 34.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        &title,
-        title_font,
-        if selected || hovered {
-            TEXT
-        } else {
-            TEXT_MUTED
-        },
-    );
-    if response.has_focus() {
-        paint_focus_ring(painter, rect, 9);
-    }
-    if truncated {
-        response.on_hover_text(full_title)
-    } else {
-        response
-    }
-}
-
 /// Scrollable, padded page wrapper used by every full-screen view.
 pub fn page_scroll<R>(
     ui: &mut Ui,
@@ -8026,6 +8422,16 @@ mod tests {
         ];
         assert_eq!(latest_played_index(&unplayed), None);
         assert_eq!(quick_launch_order(&unplayed, 2), vec![1, 0]);
+    }
+
+    #[test]
+    fn sidebar_width_animates_between_rail_and_expanded() {
+        assert_eq!(sidebar_width_for_progress(-1.0), SIDEBAR_COLLAPSED_W);
+        assert_eq!(sidebar_width_for_progress(0.0), SIDEBAR_COLLAPSED_W);
+        let mid = sidebar_width_for_progress(0.5);
+        assert!(mid > SIDEBAR_COLLAPSED_W && mid < SIDEBAR_EXPANDED_W);
+        assert_eq!(sidebar_width_for_progress(1.0), SIDEBAR_EXPANDED_W);
+        assert_eq!(sidebar_width_for_progress(2.0), SIDEBAR_EXPANDED_W);
     }
 
     #[test]

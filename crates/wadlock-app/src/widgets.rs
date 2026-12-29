@@ -54,6 +54,9 @@ pub enum Icon {
     Keyboard,
     Grip,
     Edit,
+    Globe,
+    SidebarCollapse,
+    SidebarExpand,
 }
 
 /// Row bitmasks for the WADlock pixel-W logo: 9 rows of 11 columns, each bit
@@ -445,6 +448,34 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 ],
                 false,
             );
+        }
+        Icon::Globe => {
+            painter.circle_stroke(rect.center(), 0.34 * s, stroke);
+            seg(0.16, 0.50, 0.84, 0.50);
+            path(
+                &[
+                    (0.50, 0.16),
+                    (0.36, 0.50),
+                    (0.50, 0.84),
+                    (0.64, 0.50),
+                    (0.50, 0.16),
+                ],
+                false,
+            );
+        }
+        Icon::SidebarCollapse | Icon::SidebarExpand => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.12, 0.18), p(0.88, 0.82)),
+                CornerRadius::same((s * 0.08) as u8),
+                stroke,
+                StrokeKind::Middle,
+            );
+            seg(0.36, 0.18, 0.36, 0.82);
+            if icon == Icon::SidebarCollapse {
+                path(&[(0.68, 0.35), (0.54, 0.50), (0.68, 0.65)], false);
+            } else {
+                path(&[(0.52, 0.35), (0.66, 0.50), (0.52, 0.65)], false);
+            }
         }
     }
 }

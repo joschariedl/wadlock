@@ -781,6 +781,10 @@ pub struct UiPrefs {
     /// Columns stretch to fill each row; the slider adjusts this target.
     #[serde(default = "default_card_width")]
     pub card_width: f32,
+    /// Whether the main sidebar is expanded to the full navigation layout.
+    /// New and older state files default to expanded.
+    #[serde(default = "default_true")]
+    pub sidebar_expanded: bool,
     /// Last folder used by each kind of missing-file relink browser. Separate
     /// per file type so mod, map and IWAD relinks each reopen where the user
     /// last found a replacement.
@@ -798,6 +802,7 @@ impl Default for UiPrefs {
             sort: LibrarySort::RecentlyPlayed,
             selected_profile: None,
             card_width: default_card_width(),
+            sidebar_expanded: true,
             relink_mod_dir: None,
             relink_map_dir: None,
             relink_iwad_dir: None,

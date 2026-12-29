@@ -560,8 +560,9 @@ impl ImageCache {
         ctx: &egui::Context,
         path: Option<&Path>,
         seed: &str,
+        logical_size: f32,
     ) -> TextureHandle {
-        self.icon_sized(ctx, path, seed, 22.0)
+        self.icon_sized(ctx, path, seed, logical_size)
     }
 
     fn icon_thumb_placeholder(
