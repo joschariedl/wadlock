@@ -2859,7 +2859,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Export bundle… saves this profile's configuration and loadout as JSON: UZDoom options, overrides and all keymaps (gameplay, automap and double-tap), launch options, tags, shortcut preference and the ordered loadout list (game IWAD + mods with enabled states and file hashes). Import bundle… applies it to an existing profile after confirmation, replacing those fields and the loadout list when present.\nBundles never contain saves, the actual game/mod files, artwork or Global defaults; local files are matched by path or hash and missing mods stay listed for relinking. Duplicate profile copies this profile with fresh saves and copied artwork.",
+                        "Export bundle… saves this profile's setup as a JSON file: UZDoom options, keymaps, launch options, tags, shortcut preference, and the loadout list (game IWAD and mods in order, without the actual files). Import bundle… applies a bundle to an existing profile after confirmation, replacing those settings and the loadout list when present.\n\nBundles never include saves, game or mod files, artwork, or Global defaults. On import, WADlock matches local files by path or hash. Missing mods stay listed so you can relink them. Duplicate profile copies this profile with fresh saves and copied artwork.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
