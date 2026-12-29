@@ -10,9 +10,10 @@
 //! policy; explicit profile invalidation handles in-app artwork changes while a
 //! short revalidation interval avoids a metadata syscall on every frame.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -35,6 +36,18 @@ const ALBUM_BLUR_SIGMA: f32 = 13.0;
 const MAX_TEXTURE_BYTES: u64 = 112 * 1024 * 1024;
 const MAX_TEXTURE_SLOTS: usize = 96;
 const REVALIDATE_AFTER: Duration = Duration::from_secs(1);
+/// Caps for the "keep previous artwork visible while reloading" handles so
+/// evicted LRU textures are not kept alive indefinitely.
+const MAX_LAST_BANNERS: usize = 64;
+const MAX_LAST_ALBUM_BACKDROPS: usize = 12;
+const MAX_LAST_BACKGROUNDS: usize = 12;
+const MAX_LAST_HEROES: usize = 12;
+#[cfg(test)]
+const MAX_LAST_ICONS: usize = 64;
+const MAX_LAST_ICON_THUMBS: usize = 128;
+/// Keep a small decode worker pool rather than one serialized worker; full
+/// artwork has priority over thumbnail grids.
+const MAX_IMAGE_WORKERS: usize = 4;
 
 /// Trilinear filtering with mipmaps keeps artwork and downscaled icons smooth
 /// in the sidebar, quick launch and profile cards (no harsh downscale edges).
@@ -95,8 +108,83 @@ struct ImageJob {
     name_prefix: &'static str,
     modified: Option<SystemTime>,
     len: u64,
+    priority: u8,
     transform: Box<dyn FnOnce(RgbaImage) -> RgbaImage + Send>,
     ctx: egui::Context,
+}
+
+struct ImageQueueState {
+    high: VecDeque<ImageJob>,
+    low: VecDeque<ImageJob>,
+}
+
+struct ImageQueue {
+    state: Mutex<ImageQueueState>,
+    ready: Condvar,
+}
+
+impl ImageQueue {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(ImageQueueState {
+                high: VecDeque::new(),
+                low: VecDeque::new(),
+            }),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn push(&self, job: ImageJob) {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        if job.priority == 0 {
+            state.high.push_back(job);
+        } else {
+            state.low.push_back(job);
+        }
+        self.ready.notify_one();
+    }
+
+    fn pop(&self) -> ImageJob {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        loop {
+            if let Some(job) = state.high.pop_front() {
+                return job;
+            }
+            if let Some(job) = state.low.pop_front() {
+                return job;
+            }
+            state = self
+                .ready
+                .wait(state)
+                .unwrap_or_else(|err| err.into_inner());
+        }
+    }
+}
+
+struct LastTexture {
+    handle: TextureHandle,
+    tick: u64,
+}
+
+fn remember_last<K: Eq + std::hash::Hash + Clone>(
+    map: &mut HashMap<K, LastTexture>,
+    key: K,
+    handle: TextureHandle,
+    tick: u64,
+    max: usize,
+) {
+    map.insert(key, LastTexture { handle, tick });
+    while map.len() > max {
+        let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, last)| last.tick)
+            .map(|(key, _)| key)
+            .cloned()
+        else {
+            break;
+        };
+        map.remove(&oldest);
+    }
 }
 
 struct DecodedImage {
@@ -127,13 +215,13 @@ pub struct ImageCache {
     icon_thumb_placeholders: HashMap<(String, u32), TextureHandle>,
     /// Last successfully displayed artwork per seed, used to keep artwork on
     /// screen while a newly referenced file is decoded in the background.
-    last_banners: HashMap<String, TextureHandle>,
-    last_album_backdrops: HashMap<String, TextureHandle>,
-    last_backgrounds: HashMap<String, TextureHandle>,
-    last_heroes: HashMap<String, TextureHandle>,
-    last_icons: HashMap<String, TextureHandle>,
-    last_icon_thumbs: HashMap<(String, u32), TextureHandle>,
-    worker: Option<Sender<ImageJob>>,
+    last_banners: HashMap<String, LastTexture>,
+    last_album_backdrops: HashMap<String, LastTexture>,
+    last_backgrounds: HashMap<String, LastTexture>,
+    last_heroes: HashMap<String, LastTexture>,
+    last_icons: HashMap<String, LastTexture>,
+    last_icon_thumbs: HashMap<(String, u32), LastTexture>,
+    worker: Option<Arc<ImageQueue>>,
     done: Receiver<DecodedImage>,
     pending: HashSet<CacheKey>,
     failed: HashMap<CacheKey, FailedImage>,
@@ -147,24 +235,36 @@ impl Default for ImageCache {
 
 impl ImageCache {
     pub fn new() -> Self {
-        let (job_tx, job_rx) = mpsc::channel::<ImageJob>();
         let (done_tx, done_rx) = mpsc::channel::<DecodedImage>();
-        let spawned = thread::Builder::new()
-            .name("wadlock-image".into())
-            .spawn(move || {
-                while let Ok(job) = job_rx.recv() {
-                    let image = decode(&job.path, job.max_width).map(|rgba| (job.transform)(rgba));
-                    let _ = done_tx.send(DecodedImage {
-                        key: job.key,
-                        name_prefix: job.name_prefix,
-                        modified: job.modified,
-                        len: job.len,
-                        image,
-                    });
-                    job.ctx.request_repaint();
-                }
-            });
-        let worker = if spawned.is_ok() { Some(job_tx) } else { None };
+        let queue = Arc::new(ImageQueue::new());
+        let workers = thread::available_parallelism()
+            .map(|count| count.get().clamp(1, MAX_IMAGE_WORKERS))
+            .unwrap_or(2);
+        let mut spawned_any = false;
+        for index in 0..workers {
+            let worker_queue = Arc::clone(&queue);
+            let worker_done = done_tx.clone();
+            let spawned = thread::Builder::new()
+                .name(format!("wadlock-image-{index}"))
+                .spawn(move || {
+                    loop {
+                        let job = worker_queue.pop();
+                        let image =
+                            decode(&job.path, job.max_width).map(|rgba| (job.transform)(rgba));
+                        let _ = worker_done.send(DecodedImage {
+                            key: job.key,
+                            name_prefix: job.name_prefix,
+                            modified: job.modified,
+                            len: job.len,
+                            image,
+                        });
+                        job.ctx.request_repaint();
+                    }
+                });
+            spawned_any |= spawned.is_ok();
+        }
+        drop(done_tx);
+        let worker = spawned_any.then_some(queue);
         Self {
             slots: HashMap::new(),
             total_bytes: 0,
@@ -199,14 +299,21 @@ impl ImageCache {
         let scrim_q = (scrim.clamp(0.0, 1.0) * 255.0).round() as u8;
         if let Some(path) = path {
             if let Some(handle) = self.load_file(ctx, path, true, scrim_q) {
-                self.last_banners.insert(seed.to_owned(), handle.clone());
+                let tick = self.next_tick();
+                remember_last(
+                    &mut self.last_banners,
+                    seed.to_owned(),
+                    handle.clone(),
+                    tick,
+                    MAX_LAST_BANNERS,
+                );
                 return handle;
             }
             let key = CacheKey::Banner(path.to_path_buf(), scrim_q);
             if self.pending.contains(&key)
-                && let Some(handle) = self.last_banners.get(seed)
+                && let Some(handle) = self.last_banners.get(seed).map(|last| last.handle.clone())
             {
-                return handle.clone();
+                return handle;
             }
         }
         self.placeholder(ctx, seed, true)
@@ -262,15 +369,24 @@ impl ImageCache {
                     rgba
                 },
             ) {
-                self.last_album_backdrops
-                    .insert(seed.to_owned(), handle.clone());
+                let tick = self.next_tick();
+                remember_last(
+                    &mut self.last_album_backdrops,
+                    seed.to_owned(),
+                    handle.clone(),
+                    tick,
+                    MAX_LAST_ALBUM_BACKDROPS,
+                );
                 return handle;
             }
             let key = CacheKey::AlbumBackdrop(path.to_path_buf());
             if self.pending.contains(&key)
-                && let Some(handle) = self.last_album_backdrops.get(seed)
+                && let Some(handle) = self
+                    .last_album_backdrops
+                    .get(seed)
+                    .map(|last| last.handle.clone())
             {
-                return handle.clone();
+                return handle;
             }
         }
         self.placeholder(ctx, seed, true)
@@ -296,15 +412,24 @@ impl ImageCache {
                     blur_background(rgba)
                 },
             ) {
-                self.last_backgrounds
-                    .insert(seed.to_owned(), handle.clone());
+                let tick = self.next_tick();
+                remember_last(
+                    &mut self.last_backgrounds,
+                    seed.to_owned(),
+                    handle.clone(),
+                    tick,
+                    MAX_LAST_BACKGROUNDS,
+                );
                 return handle;
             }
             let key = CacheKey::BackgroundBanner(path.to_path_buf());
             if self.pending.contains(&key)
-                && let Some(handle) = self.last_backgrounds.get(seed)
+                && let Some(handle) = self
+                    .last_backgrounds
+                    .get(seed)
+                    .map(|last| last.handle.clone())
             {
-                return handle.clone();
+                return handle;
             }
         }
         if let Some(handle) = self.background_placeholders.get(seed) {
@@ -337,14 +462,21 @@ impl ImageCache {
                 "hero",
                 |rgba| rgba,
             ) {
-                self.last_heroes.insert(seed.to_owned(), handle.clone());
+                let tick = self.next_tick();
+                remember_last(
+                    &mut self.last_heroes,
+                    seed.to_owned(),
+                    handle.clone(),
+                    tick,
+                    MAX_LAST_HEROES,
+                );
                 return handle;
             }
             let key = CacheKey::Hero(path.to_path_buf());
             if self.pending.contains(&key)
-                && let Some(handle) = self.last_heroes.get(seed)
+                && let Some(handle) = self.last_heroes.get(seed).map(|last| last.handle.clone())
             {
-                return handle.clone();
+                return handle;
             }
         }
         self.placeholder(ctx, seed, true)
@@ -354,14 +486,21 @@ impl ImageCache {
     pub fn icon(&mut self, ctx: &egui::Context, path: Option<&Path>, seed: &str) -> TextureHandle {
         if let Some(path) = path {
             if let Some(handle) = self.load_file(ctx, path, false, 0) {
-                self.last_icons.insert(seed.to_owned(), handle.clone());
+                let tick = self.next_tick();
+                remember_last(
+                    &mut self.last_icons,
+                    seed.to_owned(),
+                    handle.clone(),
+                    tick,
+                    MAX_LAST_ICONS,
+                );
                 return handle;
             }
             let key = CacheKey::Icon(path.to_path_buf());
             if self.pending.contains(&key)
-                && let Some(handle) = self.last_icons.get(seed)
+                && let Some(handle) = self.last_icons.get(seed).map(|last| last.handle.clone())
             {
-                return handle.clone();
+                return handle;
             }
         }
         self.placeholder(ctx, seed, false)
@@ -392,15 +531,24 @@ impl ImageCache {
                 "icon-thumb",
                 |rgba| rgba,
             ) {
-                self.last_icon_thumbs
-                    .insert((seed.to_owned(), px), handle.clone());
+                let tick = self.next_tick();
+                remember_last(
+                    &mut self.last_icon_thumbs,
+                    (seed.to_owned(), px),
+                    handle.clone(),
+                    tick,
+                    MAX_LAST_ICON_THUMBS,
+                );
                 return handle;
             }
             let key = CacheKey::IconThumb(path.to_path_buf(), px);
             if self.pending.contains(&key)
-                && let Some(handle) = self.last_icon_thumbs.get(&(seed.to_owned(), px))
+                && let Some(handle) = self
+                    .last_icon_thumbs
+                    .get(&(seed.to_owned(), px))
+                    .map(|last| last.handle.clone())
             {
-                return handle.clone();
+                return handle;
             }
         }
         self.icon_thumb_placeholder(ctx, seed, px)
@@ -506,6 +654,11 @@ impl ImageCache {
         self.last_icons.remove(profile_id);
         self.last_icon_thumbs
             .retain(|(seed, _), _| seed != profile_id);
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
     }
 
     fn placeholder(&mut self, ctx: &egui::Context, seed: &str, banner: bool) -> TextureHandle {
@@ -616,6 +769,10 @@ impl ImageCache {
         }
 
         if let Some(worker) = self.worker.as_ref() {
+            let priority = match key {
+                CacheKey::BannerThumb(_) => 1,
+                _ => 0,
+            };
             let job = ImageJob {
                 key: key.clone(),
                 path: path.to_path_buf(),
@@ -623,14 +780,12 @@ impl ImageCache {
                 name_prefix,
                 modified,
                 len,
+                priority,
                 transform: Box::new(transform),
                 ctx: ctx.clone(),
             };
-            if worker.send(job).is_ok() {
-                self.pending.insert(key);
-                return stale_texture;
-            }
-            self.failed.insert(key, FailedImage { modified, len });
+            worker.push(job);
+            self.pending.insert(key);
             return stale_texture;
         }
 
@@ -1049,6 +1204,45 @@ mod tests {
             swapped,
             "new artwork should replace the old texture once decoded"
         );
+    }
+
+    #[test]
+    fn last_texture_handles_are_capped() {
+        let ctx = egui::Context::default();
+        let mut map: HashMap<String, LastTexture> = HashMap::new();
+        for index in 0..12u64 {
+            let handle = ctx.load_texture(
+                format!("test-{index}"),
+                ColorImage::new([2, 2], vec![egui::Color32::WHITE; 4]),
+                SMOOTH_TEXTURE,
+            );
+            remember_last(&mut map, format!("seed-{index}"), handle, index, 4);
+        }
+        assert_eq!(map.len(), 4);
+        assert!(map.contains_key("seed-11"));
+        assert!(!map.contains_key("seed-0"));
+    }
+
+    #[test]
+    fn image_queue_prefers_high_priority_jobs() {
+        let queue = ImageQueue::new();
+        let ctx = egui::Context::default();
+        for (priority, name) in [(1, "thumb"), (0, "hero"), (1, "thumb-2")] {
+            queue.push(ImageJob {
+                key: CacheKey::BannerThumb(PathBuf::from(name)),
+                path: PathBuf::from(name),
+                max_width: 16,
+                name_prefix: "test",
+                modified: None,
+                len: 0,
+                priority,
+                transform: Box::new(|image| image),
+                ctx: ctx.clone(),
+            });
+        }
+        assert!(matches!(queue.pop().key, CacheKey::BannerThumb(p) if p == Path::new("hero")));
+        assert!(matches!(queue.pop().key, CacheKey::BannerThumb(p) if p == Path::new("thumb")));
+        assert!(matches!(queue.pop().key, CacheKey::BannerThumb(p) if p == Path::new("thumb-2")));
     }
 
     #[test]
