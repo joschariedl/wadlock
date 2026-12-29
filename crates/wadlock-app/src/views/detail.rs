@@ -1459,6 +1459,7 @@ impl WadlockApp {
                 ui,
                 egui::ScrollArea::vertical()
                     .id_salt(("lump-inspector-scroll", profile.id.as_str()))
+                    .min_scrolled_height(280.0)
                     .max_height(280.0)
                     .auto_shrink([false, true]),
                 |ui| {
@@ -2199,6 +2200,7 @@ impl WadlockApp {
                         ScrollArea::vertical()
                             .id_salt(("profile-save-files", profile.id.as_str()))
                             .auto_shrink([false, true])
+                            .min_scrolled_height(720.0)
                             .max_height(720.0),
                         |ui| {
                             ui.spacing_mut().item_spacing.y = 5.0;
@@ -2311,6 +2313,7 @@ impl WadlockApp {
                         ScrollArea::vertical()
                             .id_salt(("profile-save-snapshots", profile.id.as_str()))
                             .auto_shrink([false, true])
+                            .min_scrolled_height(880.0)
                             .max_height(880.0),
                         |ui| {
                             ui.spacing_mut().item_spacing.y = 6.0;
