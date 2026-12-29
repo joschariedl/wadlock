@@ -36,7 +36,7 @@ const KEYMAP_CATEGORY: &str = "keymap";
 
 /// Everything the explorer needs while editing either global defaults or one
 /// profile's settings.
-struct OptionsScope {
+pub(crate) struct OptionsScope {
     /// `None` = global defaults, `Some(id)` = that profile's settings.
     profile_id: Option<String>,
     title: String,
@@ -162,7 +162,8 @@ impl WadlockApp {
             let _ = self.report_for(&profile);
         }
 
-        let mut scope = self.build_options_scope(self.ui.options.scope_profile.clone());
+        let scope_key = self.ui.options.scope_profile.clone();
+        let mut scope = self.cached_options_scope(scope_key.clone());
         let mut local_ui = std::mem::take(&mut self.ui.options);
 
         // Search + filter row.
@@ -294,14 +295,17 @@ impl WadlockApp {
 
         self.ui.options = local_ui;
         if changed {
-            self.commit_options_scope(&scope);
+            self.commit_options_scope(scope);
+        } else {
+            self.options_scope_cache = Some((scope_key, self.state_revision, scope));
         }
     }
 
     /// Embedded "All options" tab in the profile detail page (inside its page
     /// scroll area).
     pub(crate) fn detail_options(&mut self, ui: &mut Ui, profile: &Profile) {
-        let mut scope = self.build_options_scope(Some(profile.id.clone()));
+        let scope_key = Some(profile.id.clone());
+        let mut scope = self.cached_options_scope(scope_key.clone());
         let mut local_ui = std::mem::take(&mut self.ui.options);
         let old_category = local_ui.category.clone();
 
@@ -376,7 +380,9 @@ impl WadlockApp {
         }
         self.ui.options = local_ui;
         if changed {
-            self.commit_options_scope(&scope);
+            self.commit_options_scope(scope);
+        } else {
+            self.options_scope_cache = Some((scope_key, self.state_revision, scope));
         }
     }
 
@@ -384,7 +390,8 @@ impl WadlockApp {
     /// layered keymap model as the Key bindings category in the options
     /// browser and Global defaults.
     pub(crate) fn detail_keymap(&mut self, ui: &mut Ui, profile: &Profile) {
-        let mut scope = self.build_options_scope(Some(profile.id.clone()));
+        let scope_key = Some(profile.id.clone());
+        let mut scope = self.cached_options_scope(scope_key.clone());
         let mut local_ui = std::mem::take(&mut self.ui.options);
 
         card_frame().show(ui, |ui| {
@@ -425,11 +432,23 @@ impl WadlockApp {
         let changed = keymap_content(ui, &mut scope, &mut local_ui, false, false);
         self.ui.options = local_ui;
         if changed {
-            self.commit_options_scope(&scope);
+            self.commit_options_scope(scope);
+        } else {
+            self.options_scope_cache = Some((scope_key, self.state_revision, scope));
         }
     }
 
     // ── Scope construction & persistence ──────────────────────────────────
+
+    fn cached_options_scope(&mut self, profile_id: Option<String>) -> OptionsScope {
+        if let Some((cached_key, revision, scope)) = self.options_scope_cache.take()
+            && cached_key == profile_id
+            && revision == self.state_revision
+        {
+            return scope;
+        }
+        self.build_options_scope(profile_id)
+    }
 
     fn build_options_scope(&mut self, profile_id: Option<String>) -> OptionsScope {
         let Some(profile_id) = profile_id.as_deref() else {
@@ -511,25 +530,39 @@ impl WadlockApp {
         }
     }
 
-    fn commit_options_scope(&mut self, scope: &OptionsScope) {
-        if let Some(profile_id) = &scope.profile_id {
-            if let Some(profile) = self.state.profile_mut(profile_id) {
-                let settings_changed = profile.settings != scope.edit;
-                let markers_changed = !scope.is_global
-                    && (profile.ingame_cvars != scope.ingame_cvars
-                        || profile.ingame_bindings != scope.ingame_bindings);
+    fn commit_options_scope(&mut self, scope: OptionsScope) {
+        let is_global = scope.is_global;
+        let profile_id = scope.profile_id;
+        let OptionsScope {
+            mut edit,
+            ingame_cvars,
+            ingame_bindings,
+            ..
+        } = scope;
+        let mut changed = false;
+        if let Some(profile_id) = profile_id {
+            if let Some(profile) = self.state.profile_mut(&profile_id) {
+                let settings_changed = profile.settings != edit;
+                let markers_changed = !is_global
+                    && (profile.ingame_cvars != ingame_cvars
+                        || profile.ingame_bindings != ingame_bindings);
                 if settings_changed || markers_changed {
-                    profile.settings = scope.edit.clone();
-                    if !scope.is_global {
-                        profile.ingame_cvars = scope.ingame_cvars.clone();
-                        profile.ingame_bindings = scope.ingame_bindings.clone();
+                    if settings_changed {
+                        profile.settings = std::mem::take(&mut edit);
+                    }
+                    if !is_global {
+                        profile.ingame_cvars = ingame_cvars;
+                        profile.ingame_bindings = ingame_bindings;
                     }
                     profile.touch();
-                    self.dirty();
+                    changed = true;
                 }
             }
-        } else if self.state.global_settings != scope.edit {
-            self.state.global_settings = scope.edit.clone();
+        } else if self.state.global_settings != edit {
+            self.state.global_settings = edit;
+            changed = true;
+        }
+        if changed {
             self.dirty();
         }
     }

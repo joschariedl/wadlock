@@ -841,6 +841,12 @@ struct JobCardSnapshot {
 pub struct WadlockApp {
     pub paths: AppPaths,
     pub state: AppState,
+    /// Monotonic counter bumped whenever app state is marked dirty or a
+    /// background report/INI cache changes; lets views reuse per-frame copies.
+    pub(crate) state_revision: u64,
+    detail_snapshot: Option<(String, u64, Arc<Profile>)>,
+    pub(crate) options_scope_cache:
+        Option<(Option<String>, u64, crate::views::options::OptionsScope)>,
     pub view: View,
     pub images: ImageCache,
     pub engine: EngineStatus,
@@ -962,6 +968,9 @@ impl WadlockApp {
         let mut app = Self {
             paths,
             state,
+            state_revision: 0,
+            detail_snapshot: None,
+            options_scope_cache: None,
             view: View::Library,
             images: ImageCache::new(),
             engine: EngineStatus::checking(),
@@ -1244,12 +1253,15 @@ impl WadlockApp {
             ini: ini.clone(),
             wad_cvars: wad_cvars.clone(),
         });
+        self.options_scope_cache = None;
         (ini, wad_cvars)
     }
 
     pub(crate) fn dirty(&mut self) {
         self.dirty = true;
         self.dirty_at = Instant::now();
+        self.state_revision = self.state_revision.wrapping_add(1);
+        self.options_scope_cache = None;
         // State can change after a view was drawn (e.g. dropping a dragged mod).
         // Wake the UI immediately so the next frame shows the new state instead
         // of waiting for the debounced save timer or the next pointer event.
@@ -2083,6 +2095,7 @@ impl WadlockApp {
     /// Force the next compatibility check to re-read every file, including
     /// removing the persisted on-disk cache for the affected profile.
     pub(crate) fn invalidate_report(&mut self) {
+        self.options_scope_cache = None;
         self.report_key_cache.clear();
         if let Some(cache) = self.report_cache.take() {
             compat::remove_cached_report(&self.paths, &cache.profile_id);
@@ -2139,6 +2152,7 @@ impl WadlockApp {
                         .profile(&pending.profile_id)
                         .map(|p| p.title.clone())
                         .unwrap_or_else(|| pending.profile_id.clone());
+                    self.options_scope_cache = None;
                     self.report_cache = Some(ReportCache {
                         profile_id: pending.profile_id.clone(),
                         key: pending.key,
@@ -2199,6 +2213,7 @@ impl WadlockApp {
         // user presses Recheck.
         if let Some(cached) = compat::load_cached_report(&self.paths, &profile.id, key) {
             let report = Arc::new(cached.report);
+            self.options_scope_cache = None;
             self.report_cache = Some(ReportCache {
                 profile_id: profile.id.clone(),
                 key,
@@ -2257,6 +2272,7 @@ impl WadlockApp {
             });
         match spawned {
             Ok(_) => {
+                self.options_scope_cache = None;
                 self.pending_report = Some(PendingReport {
                     profile_id: profile.id.clone(),
                     key,
@@ -5340,6 +5356,21 @@ impl WadlockApp {
     /// Banner path + seed for the Library hero profile (last played profile,
     /// then selected profile, then the first one in the active sort order)
     /// without cloning all profiles.
+    pub(crate) fn detail_profile_snapshot(&mut self, profile_id: &str) -> Option<Arc<Profile>> {
+        let revision = self.state_revision;
+        let matches = matches!(
+            &self.detail_snapshot,
+            Some((id, rev, _)) if id == profile_id && *rev == revision
+        );
+        if !matches {
+            let profile = self.state.profile(profile_id)?.clone();
+            self.detail_snapshot = Some((profile_id.to_owned(), revision, Arc::new(profile)));
+        }
+        self.detail_snapshot
+            .as_ref()
+            .map(|(_, _, profile)| Arc::clone(profile))
+    }
+
     pub(crate) fn hero_banner(&self) -> Option<(Option<PathBuf>, String)> {
         let played =
             latest_played_index(&self.state.profiles).map(|index| &self.state.profiles[index]);

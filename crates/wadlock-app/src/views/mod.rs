@@ -8,5 +8,5 @@ mod library;
 mod maps;
 mod mods;
 mod onboarding;
-mod options;
+pub(crate) mod options;
 mod settings;

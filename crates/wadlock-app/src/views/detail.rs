@@ -57,20 +57,18 @@ fn instant_report(profile: &Profile) -> CompatibilityReport {
 
 impl WadlockApp {
     pub(crate) fn detail_view(&mut self, ui: &mut Ui, profile_id: &str) {
-        let Some(mut profile) = self.state.profile(profile_id).cloned() else {
+        let Some(snapshot) = self.detail_profile_snapshot(profile_id) else {
             self.go(View::Library);
             return;
         };
-        self.sync_profile_draft(&profile);
+        let profile = snapshot.as_ref();
+        self.sync_profile_draft(profile);
         if self.ui.detail_tab == DetailTab::Artwork && !profile.banner_choices_scanned {
             self.ensure_artwork_choices(profile_id);
-            if let Some(updated) = self.state.profile(profile_id).cloned() {
-                profile = updated;
-            }
         }
-        let (report, report_pending) = match self.report_for(&profile) {
+        let (report, report_pending) = match self.report_for(profile) {
             ReportState::Ready(report) => (report, false),
-            ReportState::Pending => (std::sync::Arc::new(instant_report(&profile)), true),
+            ReportState::Pending => (std::sync::Arc::new(instant_report(profile)), true),
         };
         let reset_scroll = std::mem::take(&mut self.ui.reset_scroll);
         page_scroll_opts(
@@ -78,20 +76,18 @@ impl WadlockApp {
             ("detail-scroll", profile.id.clone()),
             reset_scroll,
             |ui| {
-                self.detail_hero(ui, &profile);
+                self.detail_hero(ui, profile);
                 ui.add_space(12.0);
                 self.detail_tabs(ui, &report, report_pending);
                 ui.add_space(14.0);
                 match self.ui.detail_tab {
-                    DetailTab::Loadout => {
-                        self.detail_loadout(ui, &profile, &report, report_pending)
-                    }
-                    DetailTab::Launch => self.detail_launch(ui, &profile),
-                    DetailTab::Maps => self.detail_maps(ui, &profile, &report, report_pending),
-                    DetailTab::Backups => self.detail_backups(ui, &profile),
-                    DetailTab::Keymap => self.detail_keymap(ui, &profile),
-                    DetailTab::Options => self.detail_options(ui, &profile),
-                    DetailTab::Artwork => self.detail_artwork(ui, &profile),
+                    DetailTab::Loadout => self.detail_loadout(ui, profile, &report, report_pending),
+                    DetailTab::Launch => self.detail_launch(ui, profile),
+                    DetailTab::Maps => self.detail_maps(ui, profile, &report, report_pending),
+                    DetailTab::Backups => self.detail_backups(ui, profile),
+                    DetailTab::Keymap => self.detail_keymap(ui, profile),
+                    DetailTab::Options => self.detail_options(ui, profile),
+                    DetailTab::Artwork => self.detail_artwork(ui, profile),
                 }
             },
         );
