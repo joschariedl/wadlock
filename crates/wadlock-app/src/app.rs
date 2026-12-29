@@ -61,11 +61,19 @@ const QUICK_LAUNCH_FOOTER_RESERVE: f32 = 24.0 + 8.0 + 62.0 + 16.0;
 /// Sidebar dimensions and expansion animation (matches sidebar mockups #1/#8).
 const SIDEBAR_COLLAPSED_W: f32 = 76.0;
 const SIDEBAR_EXPANDED_W: f32 = 264.0;
-const SIDEBAR_ANIMATION_SECS: f32 = 0.20;
+const SIDEBAR_ANIMATION_SECS: f32 = 0.24;
 
 fn sidebar_width_for_progress(progress: f32) -> f32 {
     let t = progress.clamp(0.0, 1.0);
     SIDEBAR_COLLAPSED_W + (SIDEBAR_EXPANDED_W - SIDEBAR_COLLAPSED_W) * t
+}
+
+/// Smoothstep easing for the sidebar width. Starting and ending slow avoids
+/// the visible first-frame jump of an ease-out curve, and hides any single
+/// dropped frame during the beginning of the motion.
+fn sidebar_animation_ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1431,6 +1439,15 @@ impl WadlockApp {
         // State can change after a view was drawn (e.g. dropping a dragged mod).
         // Wake the UI immediately so the next frame shows the new state instead
         // of waiting for the debounced save timer or the next pointer event.
+        self.ctx.request_repaint();
+    }
+
+    /// Persist a UI-only preference without invalidating data snapshots or
+    /// option scopes. Used while animating (for example the sidebar toggle) so
+    /// the first animation frame does not rebuild heavy cached view data.
+    fn dirty_ui_only(&mut self) {
+        self.dirty = true;
+        self.dirty_at = Instant::now();
         self.ctx.request_repaint();
     }
 
@@ -6327,7 +6344,7 @@ impl WadlockApp {
             Id::unique("wadlock-sidebar-expanded"),
             self.state.ui.sidebar_expanded,
             SIDEBAR_ANIMATION_SECS,
-            egui::emath::easing::quadratic_out,
+            sidebar_animation_ease,
         );
         let sidebar_width = sidebar_width_for_progress(progress);
         Panel::left("wadlock-sidebar")
@@ -6511,7 +6528,7 @@ impl WadlockApp {
         let _ = toggle_resp.on_hover_text(toggle_action);
         if toggle_clicked {
             self.state.ui.sidebar_expanded = !self.state.ui.sidebar_expanded;
-            self.dirty();
+            self.dirty_ui_only();
         }
 
         // ── Primary navigation ───────────────────────────────────────────
@@ -8721,6 +8738,11 @@ mod tests {
         assert!(mid > SIDEBAR_COLLAPSED_W && mid < SIDEBAR_EXPANDED_W);
         assert_eq!(sidebar_width_for_progress(1.0), SIDEBAR_EXPANDED_W);
         assert_eq!(sidebar_width_for_progress(2.0), SIDEBAR_EXPANDED_W);
+        assert_eq!(sidebar_animation_ease(0.0), 0.0);
+        assert_eq!(sidebar_animation_ease(1.0), 1.0);
+        assert!((sidebar_animation_ease(0.5) - 0.5).abs() < 1e-6);
+        // Smoothstep starts slower than quadratic_out, avoiding a first-frame kick.
+        assert!(sidebar_animation_ease(0.1) < 0.1);
     }
 
     #[test]

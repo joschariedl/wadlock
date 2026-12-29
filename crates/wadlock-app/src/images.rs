@@ -527,9 +527,13 @@ impl ImageCache {
         seed: &str,
         logical_px: f32,
     ) -> TextureHandle {
-        let px = (logical_px.max(1.0) * ctx.pixels_per_point())
-            .round()
-            .clamp(16.0, ICON_MAX as f32) as u32;
+        // Quantize icon textures to 8 physical px buckets. Animated layouts
+        // (the sidebar expanding/collapsing changes card widths every frame)
+        // would otherwise request a new prescaled texture per frame, flooding
+        // the decode queue and spiking texture uploads when the motion stops.
+        // The texture is still drawn at the exact logical rect.
+        let raw_px = logical_px.max(1.0) * ctx.pixels_per_point();
+        let px = (((raw_px / 8.0).round() * 8.0).max(16.0) as u32).min(ICON_MAX);
         if let Some(path) = path {
             if let Some(handle) = self.load_texture(
                 ctx,
@@ -550,13 +554,23 @@ impl ImageCache {
                 return handle;
             }
             let key = CacheKey::IconThumb(path.to_path_buf(), px);
-            if self.pending.contains(&key)
-                && let Some(handle) = self
+            if self.pending.contains(&key) {
+                // Keep whatever size of this icon is already on screen while
+                // the new bucket decodes; paint_cover scales it to the rect.
+                if let Some(handle) = self
                     .last_icon_thumbs
                     .get(&(seed.to_owned(), px))
                     .map(|last| last.handle.clone())
-            {
-                return handle;
+                    .or_else(|| {
+                        self.last_icon_thumbs
+                            .iter()
+                            .filter(|((cached_seed, _), _)| cached_seed == seed)
+                            .min_by_key(|((_, cached_px), _)| cached_px.abs_diff(px))
+                            .map(|(_, last)| last.handle.clone())
+                    })
+                {
+                    return handle;
+                }
             }
         }
         self.icon_thumb_placeholder(ctx, seed, px)
@@ -1169,6 +1183,16 @@ mod tests {
         }
         let handle = loaded.expect("icon thumbnail should load");
         assert_eq!(handle.resolution_vec2(), egui::vec2(40.0, 40.0));
+        // Nearby logical sizes quantize to the same 8 px bucket, and a newly
+        // requested bucket keeps the nearest loaded icon visible while it decodes.
+        assert_eq!(
+            cache.icon_sized(&ctx, Some(&path), "card", 39.0).id(),
+            handle.id()
+        );
+        assert_eq!(
+            cache.icon_sized(&ctx, Some(&path), "card", 32.0).id(),
+            handle.id()
+        );
     }
 
     #[test]
