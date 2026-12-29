@@ -358,6 +358,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
+          mkdir -p screenshots docs/images
           cp captured/*.png screenshots/
           cp captured/SCREENSHOTS.md screenshots/SCREENSHOTS.md
           cp screenshots/01-library.png docs/images/wadlock-library.png
@@ -376,11 +377,21 @@ jobs:
           # main is protected: push a branch and open/update a ready-to-merge PR.
           branch="automated/screenshots-${TAG}"
           git push origin "HEAD:refs/heads/${branch}" --force
-          pr_number="$(gh pr list --head "${branch}" --json number --jq '.[0].number // empty')"
+          pr_number="$(gh pr list --head "${branch}" --json number --jq '.[0].number // empty' 2>/dev/null || true)"
           body="Automated 1920×1200 website screenshots captured from WADlock ${VERSION}. Updates the screenshots folder and docs/images/wadlock-library.png."
+          pr_ready=0
           if [[ -n "${pr_number}" ]]; then
-            gh pr edit "${pr_number}" --title "Update website screenshots for ${TAG}" --body "${body}"
-          else
-            gh pr create --base main --head "${branch}" \
-              --title "Update website screenshots for ${TAG}" --body "${body}"
+            if gh pr edit "${pr_number}" --title "Update website screenshots for ${TAG}" --body "${body}"; then
+              pr_ready=1
+            fi
+          elif gh pr create --base main --head "${branch}" \
+            --title "Update website screenshots for ${TAG}" --body "${body}"; then
+            pr_ready=1
+          fi
+          if [[ "${pr_ready}" != "1" ]]; then
+            echo "::warning::Pushed ${branch}, but GitHub Actions could not create/update a pull request (repository may disallow Actions PR creation). Open and merge the branch manually."
+            {
+              echo ""
+              echo "Screenshots updated on branch \`${branch}\`; open a PR into \`main\` and merge it."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
