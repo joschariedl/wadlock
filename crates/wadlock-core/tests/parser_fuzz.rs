@@ -148,7 +148,7 @@ fn wad_directory_parser_handles_truncation_and_random_headers() {
         let _ = wad::read_wad_palette(&path);
         let _ = wad::list_wad_lump_names(&path);
     }
-    let mut rng = Rng::new(0x5741_444c_4f43_4b);
+    let mut rng = Rng::new(0x57_4144_4c4f_434b);
     for _ in 0..300 {
         let mut bytes = mutate(&valid, &mut rng);
         if bytes.len() >= 4 && rng.below(2) == 0 {
