@@ -165,6 +165,61 @@ fn map_matches_search(entry: &ModEntry, query: &str) -> bool {
             .any(|map| map.to_lowercase().contains(query))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlaylistFormAction {
+    Idle,
+    Submit,
+    Cancel,
+}
+
+fn playlist_edit_fields(
+    ui: &mut Ui,
+    draft: &mut MapPlaylistDraft,
+    title: &str,
+    submit_label: &str,
+) -> PlaylistFormAction {
+    let mut action = PlaylistFormAction::Idle;
+    ui.label(RichText::new(title).font(theme::semibold(14.5)).color(TEXT));
+    ui.add_space(6.0);
+    ui.add(
+        TextEdit::singleline(&mut draft.name)
+            .id(egui::Id::unique("map-playlist-name"))
+            .align(Align2::LEFT_CENTER)
+            .hint_text("Playlist name (for example: Favourite Doom 2 maps)")
+            .font(theme::body(13.5))
+            .desired_width(ui.available_width())
+            .margin(egui::Margin::symmetric(8, 6)),
+    );
+    ui.add_space(5.0);
+    ui.add(
+        TextEdit::singleline(&mut draft.description)
+            .id(egui::Id::unique("map-playlist-description"))
+            .align(Align2::LEFT_CENTER)
+            .hint_text("Optional note shown on the playlist and in profiles")
+            .font(theme::body(12.5))
+            .desired_width(ui.available_width())
+            .margin(egui::Margin::symmetric(8, 6)),
+    );
+    ui.add_space(7.0);
+    ui.horizontal(|ui| {
+        if ui
+            .add(
+                Btn::primary(submit_label)
+                    .icon(Icon::Check)
+                    .small()
+                    .height(30.0),
+            )
+            .clicked()
+        {
+            action = PlaylistFormAction::Submit;
+        }
+        if ui.add(Btn::ghost("Cancel").small().height(30.0)).clicked() {
+            action = PlaylistFormAction::Cancel;
+        }
+    });
+    action
+}
+
 fn map_slots_text(entry: &ModEntry) -> String {
     if entry.maps.is_empty() {
         "No maps detected".to_string()
@@ -974,7 +1029,21 @@ impl WadlockApp {
             });
             ui.add_space(10.0);
 
-            if let Some(draft) = self.ui.map_playlist_edit.clone() {
+            if self
+                .ui
+                .map_playlist_edit
+                .as_ref()
+                .and_then(|draft| draft.id.as_deref())
+                .is_some_and(|id| !playlists.iter().any(|playlist| playlist.id == id))
+            {
+                self.ui.map_playlist_edit = None;
+            }
+            let new_playlist_draft = self
+                .ui
+                .map_playlist_edit
+                .clone()
+                .filter(|draft| draft.id.is_none());
+            if let Some(draft) = new_playlist_draft {
                 self.map_playlist_edit_form(ui, draft);
                 ui.add_space(8.0);
             }
@@ -1066,8 +1135,18 @@ impl WadlockApp {
     }
 
     fn map_playlist_edit_form(&mut self, ui: &mut Ui, mut draft: MapPlaylistDraft) {
-        let mut save = false;
-        let mut cancel = false;
+        let submitting = draft.id.is_some();
+        let title = if submitting {
+            "Edit playlist"
+        } else {
+            "New playlist"
+        };
+        let submit_label = if submitting {
+            "Apply"
+        } else {
+            "Create playlist"
+        };
+        let mut action = PlaylistFormAction::Idle;
         egui::Frame::new()
             .fill(INPUT)
             .stroke(Stroke::new(1.0, alpha(ACCENT, 120)))
@@ -1075,70 +1154,54 @@ impl WadlockApp {
             .inner_margin(egui::Margin::symmetric(12, 10))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new(if draft.id.is_some() {
-                        "Edit playlist"
-                    } else {
-                        "New playlist"
-                    })
-                    .font(theme::semibold(14.5))
-                    .color(TEXT),
-                );
-                ui.add_space(6.0);
-                ui.add(
-                    TextEdit::singleline(&mut draft.name)
-                        .id(egui::Id::unique("map-playlist-name"))
-                        .align(Align2::LEFT_CENTER)
-                        .hint_text("Playlist name (for example: Favourite Doom 2 maps)")
-                        .font(theme::body(13.5))
-                        .desired_width(ui.available_width())
-                        .margin(egui::Margin::symmetric(8, 6)),
-                );
-                ui.add_space(5.0);
-                ui.add(
-                    TextEdit::singleline(&mut draft.description)
-                        .id(egui::Id::unique("map-playlist-description"))
-                        .align(Align2::LEFT_CENTER)
-                        .hint_text("Optional note shown on the playlist and in profiles")
-                        .font(theme::body(12.5))
-                        .desired_width(ui.available_width())
-                        .margin(egui::Margin::symmetric(8, 6)),
-                );
-                ui.add_space(7.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            Btn::primary("Save playlist")
-                                .icon(Icon::Check)
-                                .small()
-                                .height(30.0),
-                        )
-                        .clicked()
-                    {
-                        save = true;
-                    }
-                    if ui.add(Btn::ghost("Cancel").small().height(30.0)).clicked() {
-                        cancel = true;
-                    }
-                });
+                action = playlist_edit_fields(ui, &mut draft, title, submit_label);
             });
-        if save {
-            if let Some(id) = draft.id.as_deref() {
-                if self.update_map_playlist(id, &draft.name, &draft.description) {
+        match action {
+            PlaylistFormAction::Submit => {
+                if let Some(id) = draft.id.as_deref() {
+                    if self.update_map_playlist(id, &draft.name, &draft.description) {
+                        self.ui.map_playlist_edit = None;
+                    } else {
+                        self.ui.map_playlist_edit = Some(draft);
+                    }
+                } else if self
+                    .create_map_playlist(&draft.name, &draft.description)
+                    .is_some()
+                {
                     self.ui.map_playlist_edit = None;
+                } else {
+                    self.ui.map_playlist_edit = Some(draft);
                 }
-            } else if self
-                .create_map_playlist(&draft.name, &draft.description)
-                .is_some()
-            {
-                self.ui.map_playlist_edit = None;
-            } else {
-                self.ui.map_playlist_edit = Some(draft);
             }
-        } else if cancel {
-            self.ui.map_playlist_edit = None;
-        } else {
-            self.ui.map_playlist_edit = Some(draft);
+            PlaylistFormAction::Cancel => self.ui.map_playlist_edit = None,
+            PlaylistFormAction::Idle => self.ui.map_playlist_edit = Some(draft),
+        }
+    }
+
+    fn map_playlist_inline_edit_card(&mut self, ui: &mut Ui, playlist: &MapPlaylist) {
+        let Some(mut draft) = self.ui.map_playlist_edit.clone() else {
+            return;
+        };
+        let mut action = PlaylistFormAction::Idle;
+        egui::Frame::new()
+            .fill(INPUT)
+            .stroke(Stroke::new(1.0, alpha(ACCENT, 130)))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(egui::Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                action = playlist_edit_fields(ui, &mut draft, "Edit playlist", "Apply");
+            });
+        match action {
+            PlaylistFormAction::Submit => {
+                if self.update_map_playlist(&playlist.id, &draft.name, &draft.description) {
+                    self.ui.map_playlist_edit = None;
+                } else {
+                    self.ui.map_playlist_edit = Some(draft);
+                }
+            }
+            PlaylistFormAction::Cancel => self.ui.map_playlist_edit = None,
+            PlaylistFormAction::Idle => self.ui.map_playlist_edit = Some(draft),
         }
     }
 
@@ -1158,6 +1221,15 @@ impl WadlockApp {
                     .to_string()
             })
         };
+        let editing = self
+            .ui
+            .map_playlist_edit
+            .as_ref()
+            .is_some_and(|draft| draft.id.as_deref() == Some(playlist.id.as_str()));
+        if editing {
+            self.map_playlist_inline_edit_card(ui, playlist);
+            return;
+        }
         let mut edit = false;
         let mut delete = false;
         let mut move_entry: Option<(usize, isize)> = None;
