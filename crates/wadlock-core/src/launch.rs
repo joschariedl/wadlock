@@ -13,7 +13,7 @@ use std::process::{Child, Command, Stdio};
 use anyhow::{Context, Result, bail};
 
 use crate::engine::{ResolvedEngine, flatpak_apply_overrides, resolve_engine};
-use crate::model::{AppState, EngineKind, GameSettings, ModKind, Profile};
+use crate::model::{AppImageSandbox, AppState, EngineKind, GameSettings, ModKind, Profile};
 use crate::paths::AppPaths;
 use crate::settings::to_cvar_args;
 use crate::sync;
@@ -263,13 +263,57 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
         .context("Could not prepare Flatpak sandbox access for this launch")?;
     }
 
-    let mut full_args: Vec<OsString> = resolved.prefix_args;
+    let mut program = resolved.program.clone();
+    let mut full_args: Vec<OsString> = resolved.prefix_args.clone();
     full_args.extend(args);
+
+    if state.appimage_sandbox == AppImageSandbox::Bubblewrap
+        && is_appimage_program(&resolved.program)
+    {
+        let bwrap = crate::engine::find_in_path("bwrap").context(
+            "Bubblewrap AppImage sandboxing is enabled, but `bwrap` was not found in PATH. Install bubblewrap or turn off AppImage sandboxing in WADlock Settings.",
+        )?;
+        if !env.iter().any(|(key, _)| key == "APPIMAGE_EXTRACT_AND_RUN") {
+            env.push(("APPIMAGE_EXTRACT_AND_RUN".into(), "1".into()));
+        }
+        let sandbox_home = profile_dir.join("sandbox-home");
+        ensure_dir(&sandbox_home)?;
+        ensure_dir(&sandbox_home.join(".config"))?;
+        ensure_dir(&sandbox_home.join(".cache"))?;
+        ensure_dir(&sandbox_home.join(".local").join("share"))?;
+        let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|path| path.is_dir());
+        let x11_dir = Path::new("/tmp/.X11-unix")
+            .is_dir()
+            .then(|| PathBuf::from("/tmp/.X11-unix"));
+        let xauthority = std::env::var_os("XAUTHORITY")
+            .map(PathBuf::from)
+            .filter(|path| path.is_file())
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(|home| PathBuf::from(home).join(".Xauthority"))
+                    .filter(|path| path.is_file())
+            });
+        let bwrap_args = bubblewrap_args(BubblewrapLaunch {
+            program: &resolved.program,
+            inner_args: &full_args,
+            profile_dir: &profile_dir,
+            sandbox_home: &sandbox_home,
+            iwad_path: &iwad.path,
+            mod_paths: &all_mods,
+            runtime_dir: runtime_dir.as_deref(),
+            x11_dir: x11_dir.as_deref(),
+            xauthority: xauthority.as_deref(),
+        });
+        program = bwrap;
+        full_args = bwrap_args;
+    }
 
     Ok(LaunchPlan {
         profile_id: profile.id.clone(),
         engine_kind: resolved.kind,
-        program: resolved.program,
+        program,
         args: full_args,
         env,
         cwd: profile_dir,
@@ -319,6 +363,106 @@ pub fn reconcile_flatpak_overrides(state: &AppState, paths: &AppPaths) -> Result
         let _ = (state, paths);
         Ok(0)
     }
+}
+
+fn is_appimage_program(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.to_ascii_lowercase().ends_with(".appimage"))
+}
+
+fn bubblewrap_push_bind(args: &mut Vec<OsString>, option: &str, source: &Path, dest: &Path) {
+    args.push(OsString::from(option));
+    args.push(source.as_os_str().to_owned());
+    args.push(dest.as_os_str().to_owned());
+}
+
+/// Build the Bubblewrap argument vector for a filesystem-sandboxed AppImage
+/// launch. System libraries/configuration are mounted read-only; only the
+/// profile folder (including saves/runtime config and a sandbox HOME) is
+/// writable, while the AppImage, IWAD and enabled mod files are exposed
+/// read-only. The host network and display/audio runtime sockets stay usable.
+struct BubblewrapLaunch<'a> {
+    program: &'a Path,
+    inner_args: &'a [OsString],
+    profile_dir: &'a Path,
+    sandbox_home: &'a Path,
+    iwad_path: &'a Path,
+    mod_paths: &'a [PathBuf],
+    runtime_dir: Option<&'a Path>,
+    x11_dir: Option<&'a Path>,
+    xauthority: Option<&'a Path>,
+}
+
+fn bubblewrap_args(launch: BubblewrapLaunch<'_>) -> Vec<OsString> {
+    let BubblewrapLaunch {
+        program,
+        inner_args,
+        profile_dir,
+        sandbox_home,
+        iwad_path,
+        mod_paths,
+        runtime_dir,
+        x11_dir,
+        xauthority,
+    } = launch;
+    let mut args: Vec<OsString> = Vec::new();
+    for option in ["--die-with-parent", "--unshare-all", "--share-net"] {
+        args.push(OsString::from(option));
+    }
+    for dir in [
+        "/usr", "/etc", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/libx32",
+    ] {
+        let source = Path::new(dir);
+        if source.exists() {
+            bubblewrap_push_bind(&mut args, "--ro-bind", source, source);
+        }
+    }
+    if Path::new("/sys").exists() {
+        bubblewrap_push_bind(&mut args, "--ro-bind", Path::new("/sys"), Path::new("/sys"));
+    }
+    args.push(OsString::from("--proc"));
+    args.push(OsString::from("/proc"));
+    bubblewrap_push_bind(
+        &mut args,
+        "--dev-bind",
+        Path::new("/dev"),
+        Path::new("/dev"),
+    );
+    args.push(OsString::from("--tmpfs"));
+    args.push(OsString::from("/tmp"));
+    if let Some(dir) = x11_dir {
+        bubblewrap_push_bind(&mut args, "--bind", dir, dir);
+    }
+    if let Some(dir) = runtime_dir {
+        bubblewrap_push_bind(&mut args, "--bind", dir, dir);
+    }
+    if let Some(file) = xauthority {
+        bubblewrap_push_bind(&mut args, "--ro-bind", file, file);
+    }
+    for path in std::iter::once(program)
+        .chain(std::iter::once(iwad_path))
+        .chain(mod_paths.iter().map(PathBuf::as_path))
+    {
+        bubblewrap_push_bind(&mut args, "--ro-bind", path, path);
+    }
+    bubblewrap_push_bind(&mut args, "--bind", profile_dir, profile_dir);
+    args.push(OsString::from("--chdir"));
+    args.push(profile_dir.as_os_str().to_owned());
+    for (key, value) in [
+        ("HOME", sandbox_home.to_path_buf()),
+        ("XDG_CONFIG_HOME", sandbox_home.join(".config")),
+        ("XDG_CACHE_HOME", sandbox_home.join(".cache")),
+        ("XDG_DATA_HOME", sandbox_home.join(".local").join("share")),
+    ] {
+        args.push(OsString::from("--setenv"));
+        args.push(OsString::from(key));
+        args.push(value.into_os_string());
+    }
+    args.push(OsString::from("--"));
+    args.push(program.as_os_str().to_owned());
+    args.extend(inner_args.iter().cloned());
+    args
 }
 
 /// Extra `+cvar value` launch arguments that keep UZDoom's SDL window aligned
@@ -1253,5 +1397,61 @@ mod tests {
         });
         assert_eq!(calls, 2);
         assert_eq!(after[0].name, "Second");
+    }
+    #[test]
+    fn bubblewrap_args_bind_only_needed_paths_and_profile_writable() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profiles/p1");
+        let sandbox_home = profile.join("sandbox-home");
+        let appimage = dir.path().join("UZDoom.AppImage");
+        let iwad = dir.path().join("doom2.wad");
+        let mod_file = dir.path().join("mod.pk3");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(&appimage, b"appimage").unwrap();
+        std::fs::write(&iwad, b"iwad").unwrap();
+        std::fs::write(&mod_file, b"mod").unwrap();
+        let runtime = dir.path().join("runtime");
+        std::fs::create_dir_all(&runtime).unwrap();
+        let inner = vec![OsString::from("-iwad"), OsString::from("x.wad")];
+        let args = bubblewrap_args(BubblewrapLaunch {
+            program: &appimage,
+            inner_args: &inner,
+            profile_dir: &profile,
+            sandbox_home: &sandbox_home,
+            iwad_path: &iwad,
+            mod_paths: std::slice::from_ref(&mod_file),
+            runtime_dir: Some(&runtime),
+            x11_dir: None,
+            xauthority: None,
+        });
+        let text: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(text.contains(&"--unshare-all".to_string()));
+        assert!(text.contains(&"--share-net".to_string()));
+        assert!(text.contains(&"--ro-bind".to_string()));
+        assert!(text.contains(&appimage.to_string_lossy().into_owned()));
+        assert!(text.contains(&iwad.to_string_lossy().into_owned()));
+        assert!(text.contains(&mod_file.to_string_lossy().into_owned()));
+        assert!(text.contains(&"--bind".to_string()));
+        assert!(text.contains(&profile.to_string_lossy().into_owned()));
+        assert!(text.contains(&runtime.to_string_lossy().into_owned()));
+        assert!(
+            text.windows(2)
+                .any(|pair| pair == ["--chdir", &profile.to_string_lossy()])
+        );
+        assert!(text.windows(3).any(|triple| {
+            triple[0] == "--setenv"
+                && triple[1] == "HOME"
+                && triple[2] == sandbox_home.to_string_lossy()
+        }));
+        let separator = text.iter().position(|arg| arg == "--").unwrap();
+        assert_eq!(text[separator + 1], appimage.to_string_lossy());
+        assert_eq!(
+            &text[separator + 2..],
+            &["-iwad".to_string(), "x.wad".to_string()]
+        );
+        assert_eq!(text.last().map(String::as_str), Some("x.wad"));
     }
 }

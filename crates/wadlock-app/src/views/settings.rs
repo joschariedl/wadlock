@@ -10,7 +10,7 @@ use eframe::egui::{
     self, Align, CornerRadius, Label, Layout, RichText, Sense, Stroke, Ui, Vec2, vec2,
 };
 
-use wadlock_core::model::SdlVideoDriver;
+use wadlock_core::model::{AppImageSandbox, SdlVideoDriver};
 
 use crate::app::{WadlockApp, page_scroll};
 use crate::options::{row_divider, setting_row};
@@ -295,6 +295,53 @@ impl WadlockApp {
                         }
                         SdlVideoDriver::X11 => {
                             "UZDoom video backend set to X11 / XWayland (SDL_VIDEODRIVER=x11) for future launches."
+                        }
+                    });
+                }
+                let current_sandbox = self.state.appimage_sandbox;
+                let mut new_sandbox = current_sandbox;
+                let bwrap_available = wadlock_core::engine::find_in_path("bwrap").is_some();
+                ui.add_space(4.0);
+                setting_row(
+                    ui,
+                    "AppImage sandbox (Bubblewrap)",
+                    &format!(
+                        "Run an AppImage engine inside Bubblewrap with read-only system libraries and only the profile folder writable; the selected IWAD and enabled mod files are exposed read-only. Network stays shared for multiplayer. Flatpak already runs in its own sandbox. {} Applies on the next launch.",
+                        if bwrap_available {
+                            "bwrap was found in PATH."
+                        } else {
+                            "bwrap was not found in PATH — install bubblewrap to use this option."
+                        }
+                    ),
+                    |ui| {
+                        egui::ComboBox::from_id_salt("appimage-sandbox")
+                            .selected_text(
+                                RichText::new(new_sandbox.label())
+                                    .font(theme::medium(13.0))
+                                    .color(TEXT),
+                            )
+                            .width(196.0)
+                            .show_ui(ui, |ui| {
+                                for option in AppImageSandbox::ALL {
+                                    let selected = new_sandbox == option;
+                                    if ui.selectable_label(selected, option.label()).clicked()
+                                        && !selected
+                                    {
+                                        new_sandbox = option;
+                                    }
+                                }
+                            });
+                    },
+                );
+                if new_sandbox != current_sandbox {
+                    self.state.appimage_sandbox = new_sandbox;
+                    self.dirty();
+                    self.toast_info(match new_sandbox {
+                        AppImageSandbox::Off => {
+                            "AppImage sandbox disabled for future launches."
+                        }
+                        AppImageSandbox::Bubblewrap => {
+                            "AppImage launches will use the Bubblewrap sandbox when bwrap is available."
                         }
                     });
                 }

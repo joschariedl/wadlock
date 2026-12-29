@@ -2534,6 +2534,8 @@ impl WadlockApp {
             iwads: self.state.iwads.clone(),
             global_settings: self.state.global_settings.clone(),
             wayland_window_fix: self.state.wayland_window_fix,
+            sdl_video_driver: self.state.sdl_video_driver,
+            appimage_sandbox: self.state.appimage_sandbox,
             ..Default::default()
         };
         let paths = self.paths.clone();
@@ -4427,6 +4429,8 @@ impl WadlockApp {
             iwads: self.state.iwads.clone(),
             global_settings: self.state.global_settings.clone(),
             wayland_window_fix: self.state.wayland_window_fix,
+            sdl_video_driver: self.state.sdl_video_driver,
+            appimage_sandbox: self.state.appimage_sandbox,
             ..Default::default()
         };
         let paths = self.paths.clone();
@@ -4542,6 +4546,12 @@ impl WadlockApp {
 
     fn import_library_execute(&mut self, src: PathBuf) {
         if !self.can_start_job(JobLane::Library) {
+            return;
+        }
+        if self.jobs.is_some() {
+            self.toast_info(
+                "Wait for active background tasks to finish before importing a library.",
+            );
             return;
         }
         self.save_now();

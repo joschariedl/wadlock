@@ -48,6 +48,26 @@ impl SdlVideoDriver {
     }
 }
 
+/// Optional bubblewrap filesystem sandbox for AppImage engine launches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AppImageSandbox {
+    #[default]
+    Off,
+    Bubblewrap,
+}
+
+impl AppImageSandbox {
+    pub const ALL: [AppImageSandbox; 2] = [AppImageSandbox::Off, AppImageSandbox::Bubblewrap];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off (default)",
+            Self::Bubblewrap => "Bubblewrap (bwrap)",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppState {
     pub version: u32,
@@ -81,6 +101,9 @@ pub struct AppState {
     /// (`SDL_VIDEODRIVER=wayland|x11`); Auto leaves SDL's choice untouched.
     #[serde(default)]
     pub sdl_video_driver: SdlVideoDriver,
+    /// Optional bubblewrap filesystem sandbox for AppImage launches.
+    #[serde(default)]
+    pub appimage_sandbox: AppImageSandbox,
     /// Automatically save a timestamped zip of a profile's saves before its
     /// loadout (mods/IWAD) changes. Manual save backup/restore is always available.
     #[serde(default = "default_true")]
@@ -116,6 +139,7 @@ impl Default for AppState {
             layered_configs_migrated: false,
             wayland_window_fix: true,
             sdl_video_driver: SdlVideoDriver::Auto,
+            appimage_sandbox: AppImageSandbox::Off,
             auto_save_snapshots: true,
             auto_refresh_library: false,
             mod_library: Vec::new(),
