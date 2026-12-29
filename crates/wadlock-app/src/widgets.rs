@@ -54,6 +54,7 @@ pub enum Icon {
     Keyboard,
     Grip,
     Edit,
+    GitHub,
     Globe,
     SidebarCollapse,
     SidebarExpand,
@@ -446,6 +447,30 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                     (0.66, 0.50),
                     (0.84, 0.70),
                 ],
+                false,
+            );
+        }
+        Icon::GitHub => {
+            painter.circle_stroke(rect.center(), 0.36 * s, stroke);
+            path(
+                &[
+                    (0.34, 0.43),
+                    (0.32, 0.29),
+                    (0.43, 0.35),
+                    (0.50, 0.33),
+                    (0.57, 0.35),
+                    (0.68, 0.29),
+                    (0.66, 0.43),
+                    (0.64, 0.54),
+                    (0.57, 0.60),
+                    (0.50, 0.62),
+                    (0.43, 0.60),
+                    (0.36, 0.54),
+                ],
+                true,
+            );
+            path(
+                &[(0.56, 0.62), (0.55, 0.69), (0.61, 0.76), (0.68, 0.74)],
                 false,
             );
         }

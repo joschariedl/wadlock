@@ -6177,11 +6177,7 @@ impl WadlockApp {
         let painter = ui.painter().with_clip_rect(panel_rect);
         let ctx = ui.ctx().clone();
         let mut url_click: Option<&'static str> = None;
-        let version_short = env!("CARGO_PKG_VERSION")
-            .split("-beta.")
-            .nth(1)
-            .map(|n| format!("b{n}"))
-            .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+        let version_full = format!("v{}", env!("CARGO_PKG_VERSION"));
 
         // Subtle sidebar edge line, like the mockup's hairline border.
         painter.line_segment(
@@ -6508,11 +6504,17 @@ impl WadlockApp {
         // ── Quick Launch (morphs between avatar rail and titled rows) ────
         let total_profiles = self.state.profiles.len();
         if total_profiles > 0 {
-            let visible = quick_launch_visible_count(
+            let expanded_visible = quick_launch_visible_count(
                 total_profiles,
                 (height - 400.0).max(0.0),
                 ui.spacing().item_spacing.y,
             );
+            let collapsed_avail = ((height - 140.0) - 8.0 - 454.0).max(0.0);
+            let collapsed_fit = ((collapsed_avail + 6.0) / 38.0).floor().max(0.0) as usize;
+            let visible = expanded_visible
+                .min(collapsed_fit)
+                .max(1)
+                .min(total_profiles);
             let order = quick_launch_order(&self.state.profiles, visible);
             let rows: Vec<(String, String, Option<PathBuf>)> = order
                 .into_iter()
@@ -6527,7 +6529,7 @@ impl WadlockApp {
                 .collect();
             for (index, (id, title, icon)) in rows.iter().enumerate() {
                 let selected = self.view == View::Profile(id.clone());
-                let collapsed_top = 454.0 + index as f32 * 40.0;
+                let collapsed_top = 454.0 + index as f32 * 38.0;
                 let expanded_top = 400.0 + index as f32 * 39.0;
                 let hit_left = lerp(19.0, 12.0);
                 let hit_top = lerp(collapsed_top - 2.0, expanded_top);
@@ -6581,7 +6583,7 @@ impl WadlockApp {
                         theme::medium(12.5)
                     };
                     let shown =
-                        widgets::truncate_to_width(&painter, title, label_font.clone(), 184.0);
+                        widgets::truncate_to_width(&painter, title, label_font.clone(), 156.0);
                     painter.text(
                         pos(55.0, row_rect.center().y - origin.y),
                         Align2::LEFT_CENTER,
@@ -6603,9 +6605,60 @@ impl WadlockApp {
                 resp.widget_info(|| {
                     egui::WidgetInfo::selected(egui::Role::Button, true, selected, title)
                 });
-                let clicked = resp.clicked();
+                let row_clicked = resp.clicked();
                 let _ = resp.on_hover_text(title);
-                if clicked {
+                let play_rect =
+                    egui::Rect::from_min_size(pos(220.0, expanded_top + 6.0), Vec2::splat(24.0));
+                let play_resp = (t > 0.5).then(|| {
+                    ui.interact(
+                        play_rect,
+                        Id::unique(("wadlock-sidebar-quick-play", id.as_str())),
+                        Sense::click(),
+                    )
+                });
+                let play_hovered = play_resp
+                    .as_ref()
+                    .is_some_and(|r| r.hovered() || r.has_focus());
+                if play_resp.as_ref().is_some_and(|r| r.hovered()) {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if t > 0.01 {
+                    let play_fade = fade_in(255);
+                    let fill = if play_hovered {
+                        alpha(ACCENT, play_fade)
+                    } else if selected {
+                        alpha(ACCENT, (54.0 * t).round() as u8)
+                    } else {
+                        alpha(ACCENT, (30.0 * t).round() as u8)
+                    };
+                    painter.circle_filled(play_rect.center(), 12.0, fill);
+                    paint_icon(
+                        &painter,
+                        egui::Rect::from_center_size(play_rect.center(), Vec2::splat(11.5)),
+                        Icon::Play,
+                        if play_hovered {
+                            alpha(ON_ACCENT, play_fade)
+                        } else {
+                            alpha(ACCENT, play_fade)
+                        },
+                    );
+                }
+                let play_clicked = if let Some(play_resp) = play_resp {
+                    if play_resp.has_focus() {
+                        paint_focus_ring(&painter, play_rect, 12);
+                    }
+                    play_resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Play {title}"))
+                    });
+                    let clicked = play_resp.clicked();
+                    let _ = play_resp.on_hover_text(format!("Play {title}"));
+                    clicked
+                } else {
+                    false
+                };
+                if play_clicked {
+                    self.play_profile(id);
+                } else if row_clicked {
                     self.go_profile(id);
                 }
             }
@@ -6671,7 +6724,7 @@ impl WadlockApp {
             WARNING
         };
         let engine_collapsed = egui::Rect::from_min_size(
-            pos((SIDEBAR_COLLAPSED_W - 34.0) / 2.0, height - 98.0),
+            pos((SIDEBAR_COLLAPSED_W - 34.0) / 2.0, height - 140.0),
             Vec2::splat(34.0),
         );
         let engine_expanded =
@@ -6815,16 +6868,15 @@ impl WadlockApp {
         // ── Footer links + version (compact icons ↔ labelled row) ────────
         if t < 0.99 {
             let compact_alpha = fade_out(255);
-            let foot_y = height - 54.0;
             let links: [(egui::Rect, Icon, &'static str, &'static str); 2] = [
                 (
-                    egui::Rect::from_min_size(pos(12.0, foot_y), Vec2::splat(24.0)),
-                    Icon::Link,
+                    egui::Rect::from_min_size(pos(22.0, height - 96.0), Vec2::splat(32.0)),
+                    Icon::GitHub,
                     REPO_URL,
                     "GitHub repository",
                 ),
                 (
-                    egui::Rect::from_min_size(pos(40.0, foot_y), Vec2::splat(24.0)),
+                    egui::Rect::from_min_size(pos(22.0, height - 58.0), Vec2::splat(32.0)),
                     Icon::Globe,
                     SITE_URL,
                     "WADlock website",
@@ -6844,11 +6896,11 @@ impl WadlockApp {
                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                 }
                 if hovered {
-                    painter.rect_filled(rect, CornerRadius::same(6), alpha(TEXT, 12));
+                    painter.rect_filled(rect, CornerRadius::same(8), alpha(TEXT, 12));
                 }
                 paint_icon(
                     &painter,
-                    egui::Rect::from_center_size(rect.center(), Vec2::splat(14.0)),
+                    egui::Rect::from_center_size(rect.center(), Vec2::splat(18.0)),
                     icon,
                     alpha(
                         if hovered { ACCENT_HOVER } else { TEXT_FAINT },
@@ -6870,10 +6922,10 @@ impl WadlockApp {
                 }
             }
             painter.text(
-                pos(38.0, height - 24.0),
-                Align2::CENTER_TOP,
-                version_short,
-                theme::semibold(8.5),
+                pos(38.0, height - 16.0),
+                Align2::CENTER_CENTER,
+                &version_full,
+                theme::semibold(8.0),
                 alpha(TEXT_FAINT, compact_alpha),
             );
         }
@@ -6882,7 +6934,7 @@ impl WadlockApp {
             let footer_y = height - 30.0;
             let label_font = theme::semibold(10.0);
             let links: [(Icon, &str, &'static str, &'static str); 2] = [
-                (Icon::Link, "GitHub", REPO_URL, "GitHub repository"),
+                (Icon::GitHub, "GitHub", REPO_URL, "GitHub repository"),
                 (Icon::Globe, "Website", SITE_URL, "WADlock website"),
             ];
             let mut x = 14.0;
@@ -6938,7 +6990,7 @@ impl WadlockApp {
             painter.text(
                 pos(width - 14.0, footer_y + 8.0),
                 Align2::RIGHT_CENTER,
-                format!("v{}", env!("CARGO_PKG_VERSION")),
+                version_full,
                 theme::body(8.5),
                 alpha(TEXT_FAINT, full_alpha),
             );
