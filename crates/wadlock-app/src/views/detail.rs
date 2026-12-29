@@ -1459,7 +1459,7 @@ impl WadlockApp {
                 ui,
                 egui::ScrollArea::vertical()
                     .id_salt(("lump-inspector-scroll", profile.id.as_str()))
-                    .max_height(280.0)
+                    .max_height(520.0)
                     .auto_shrink([false, true]),
                 |ui| {
                     for overlap in &filtered {
@@ -2199,7 +2199,7 @@ impl WadlockApp {
                         ScrollArea::vertical()
                             .id_salt(("profile-save-files", profile.id.as_str()))
                             .auto_shrink([false, true])
-                            .max_height(520.0),
+                            .max_height(720.0),
                         |ui| {
                             ui.spacing_mut().item_spacing.y = 5.0;
                             for entry in save_files.iter().take(shown_max) {
@@ -2311,7 +2311,7 @@ impl WadlockApp {
                         ScrollArea::vertical()
                             .id_salt(("profile-save-snapshots", profile.id.as_str()))
                             .auto_shrink([false, true])
-                            .max_height(640.0),
+                            .max_height(880.0),
                         |ui| {
                             ui.spacing_mut().item_spacing.y = 6.0;
                             for snapshot in &snapshots {
