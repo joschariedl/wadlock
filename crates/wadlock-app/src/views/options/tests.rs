@@ -712,3 +712,37 @@ fn color_hex_field_commits_typed_custom_hex() {
     assert_eq!(applied.as_deref(), Some("ff 88 00"));
     assert!(changed);
 }
+
+#[test]
+fn wad_color_detection_handles_catalog_mod_and_custom_values() {
+    assert!(wad_cvar_is_color("am_specialwallcolor", "ff ff ff"));
+    assert!(wad_cvar_is_color("am_wallcolor", "2c 18 08"));
+    assert!(wad_cvar_is_color("my_mod_wallcolor", "00 00 00"));
+    assert!(wad_cvar_is_color("my_mod_tint", "#ff8800"));
+    assert!(wad_cvar_is_color("future_triplet", "ff 00 aa"));
+    assert!(wad_cvar_is_color("future_hex", "#123456"));
+    assert!(!wad_cvar_is_color("sv_skill", "3"));
+    assert!(!wad_cvar_is_color("my_mod_wallcolor", "not a color"));
+    assert!(!wad_cvar_is_color("future_numbers", "10 20 30"));
+    assert!(!wad_cvar_is_color("my_mod_wallcolor", "ff ff"));
+
+    let mut s = scope(None);
+    let cvar = WadCvar {
+        cvar: "my_mod_wallcolor".to_string(),
+        value: "ff ff ff".to_string(),
+        section: "doom.player.mod".to_string(),
+        section_label: "Player · mod",
+    };
+    assert!(set_wad_cvar_value(
+        &mut s, &cvar, "ff ff ff", false, "12 34 56"
+    ));
+    assert_eq!(
+        s.edit.overrides.get("my_mod_wallcolor").map(String::as_str),
+        Some("12 34 56")
+    );
+    assert!(set_wad_cvar_value(
+        &mut s, &cvar, "ff ff ff", false, "ff ff ff"
+    ));
+    assert!(!s.edit.overrides.contains_key("my_mod_wallcolor"));
+    assert!(!set_wad_cvar_value(&mut s, &cvar, "ff ff ff", false, ""));
+}

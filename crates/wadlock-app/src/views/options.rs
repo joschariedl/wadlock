@@ -3405,30 +3405,41 @@ fn wad_option_row(ui: &mut Ui, scope: &mut OptionsScope, cvar: &WadCvar) -> bool
                     }
                 }
             }
-            let mut text = current.clone();
-            let desired = (control_w - 42.0).clamp(150.0, 246.0);
-            let resp = ui.add(
-                TextEdit::singleline(&mut text)
-                    .align(egui::Align2::LEFT_CENTER)
-                    .hint_text(RichText::new("value").color(TEXT_FAINT))
-                    .font(theme::mono(12.5))
-                    .desired_width(desired)
-                    .margin(Margin::symmetric(8, 6)),
-            );
-            if resp.changed() {
-                let new_value = text.trim();
-                if validate_cvar_value(new_value) {
-                    if has_known_baseline {
-                        changed |= set_option_value(scope, &cvar.cvar, new_value);
-                    } else {
-                        let key = cvar.cvar.clone();
-                        if catalog::values_equivalent(&baseline_for_edit, new_value) {
-                            changed |= scope.edit.overrides.remove(&key).is_some();
-                        } else {
-                            let previous = scope.edit.overrides.insert(key, new_value.to_string());
-                            changed |= previous.as_deref() != Some(new_value);
-                        }
-                    }
+            if wad_cvar_is_color(&cvar.cvar, &current) {
+                let field_id = ui.make_persistent_id(("wad-color-hex", cvar.cvar.as_str()));
+                let mut committed = None;
+                let _ = color_option_control(ui, field_id, &current, &mut |hex_value| {
+                    committed = Some(hex_value.to_string());
+                    true
+                });
+                if let Some(new_value) = committed {
+                    changed |= set_wad_cvar_value(
+                        scope,
+                        cvar,
+                        &baseline_for_edit,
+                        has_known_baseline,
+                        &new_value,
+                    );
+                }
+            } else {
+                let mut text = current.clone();
+                let desired = (control_w - 42.0).clamp(150.0, 246.0);
+                let resp = ui.add(
+                    TextEdit::singleline(&mut text)
+                        .align(egui::Align2::LEFT_CENTER)
+                        .hint_text(RichText::new("value").color(TEXT_FAINT))
+                        .font(theme::mono(12.5))
+                        .desired_width(desired)
+                        .margin(Margin::symmetric(8, 6)),
+                );
+                if resp.changed() {
+                    changed |= set_wad_cvar_value(
+                        scope,
+                        cvar,
+                        &baseline_for_edit,
+                        has_known_baseline,
+                        text.trim(),
+                    );
                 }
             }
         };
@@ -3627,20 +3638,36 @@ fn custom_override_row(ui: &mut Ui, scope: &mut OptionsScope, key: &str, value: 
                 scope.edit.overrides.remove(key);
                 changed = true;
             }
-            let desired = (control_w - 42.0).clamp(150.0, 246.0);
-            let resp = ui.add(
-                TextEdit::singleline(&mut text)
-                    .align(egui::Align2::LEFT_CENTER)
-                    .hint_text(RichText::new("value").color(TEXT_FAINT))
-                    .font(theme::mono(12.5))
-                    .desired_width(desired)
-                    .margin(Margin::symmetric(8, 6)),
-            );
-            if resp.changed() && validate_cvar_value(text.trim()) {
-                let new_value = text.trim().to_string();
-                if new_value != value {
+            if wad_cvar_is_color(key, value) {
+                let field_id = ui.make_persistent_id(("custom-color-hex", key));
+                let mut committed = None;
+                let _ = color_option_control(ui, field_id, value, &mut |hex_value| {
+                    committed = Some(hex_value.to_string());
+                    true
+                });
+                if let Some(new_value) = committed
+                    && new_value != value
+                    && validate_cvar_value(&new_value)
+                {
                     scope.edit.overrides.insert(key.to_string(), new_value);
                     changed = true;
+                }
+            } else {
+                let desired = (control_w - 42.0).clamp(150.0, 246.0);
+                let resp = ui.add(
+                    TextEdit::singleline(&mut text)
+                        .align(egui::Align2::LEFT_CENTER)
+                        .hint_text(RichText::new("value").color(TEXT_FAINT))
+                        .font(theme::mono(12.5))
+                        .desired_width(desired)
+                        .margin(Margin::symmetric(8, 6)),
+                );
+                if resp.changed() && validate_cvar_value(text.trim()) {
+                    let new_value = text.trim().to_string();
+                    if new_value != value {
+                        scope.edit.overrides.insert(key.to_string(), new_value);
+                        changed = true;
+                    }
                 }
             }
         };
@@ -3715,6 +3742,59 @@ fn format_number(value: f64, decimals: u8) -> String {
             trimmed.to_string()
         }
     }
+}
+
+/// Decide whether a saved WAD/game/mod cvar (or custom override) should use
+/// the colour swatch + editable hex field. Catalog colour options are always
+/// colour; otherwise require a colour-like name plus a parseable colour value,
+/// or an unmistakably hex colour value (letters `a-f` or a leading `#`) so an
+/// unknown mod cvar such as `mod_wallcolor=ff ff ff` gets the picker too.
+fn wad_cvar_is_color(cvar: &str, value: &str) -> bool {
+    if catalog::catalog()
+        .option(cvar)
+        .is_some_and(|def| def.kind == OptionKind::Color)
+    {
+        return true;
+    }
+    let value = value.trim();
+    if value.is_empty() || (parse_color(value).is_none() && parse_hex_input(value).is_none()) {
+        return false;
+    }
+    let name = cvar.to_ascii_lowercase();
+    if ["color", "colour", "tint", "rgb", "palette"]
+        .iter()
+        .any(|hint| name.contains(hint))
+    {
+        return true;
+    }
+    value.starts_with('#')
+        || value
+            .chars()
+            .any(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_digit())
+}
+
+fn set_wad_cvar_value(
+    scope: &mut OptionsScope,
+    cvar: &WadCvar,
+    baseline: &str,
+    has_known_baseline: bool,
+    new_value: &str,
+) -> bool {
+    let new_value = new_value.trim();
+    if !validate_cvar_value(new_value) {
+        return false;
+    }
+    if has_known_baseline {
+        return set_option_value(scope, &cvar.cvar, new_value);
+    }
+    if catalog::values_equivalent(baseline, new_value) {
+        return scope.edit.overrides.remove(&cvar.cvar).is_some();
+    }
+    let previous = scope
+        .edit
+        .overrides
+        .insert(cvar.cvar.clone(), new_value.to_string());
+    previous.as_deref() != Some(new_value)
 }
 
 /// Editable `#rrggbb` field paired with the colour swatch. Both controls are
