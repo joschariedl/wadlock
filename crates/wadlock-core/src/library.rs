@@ -2412,6 +2412,59 @@ pub fn map_playlist_add_entry(
     Ok(())
 }
 
+/// Add every map provided by one Map Library file to a playlist in the
+/// file's detected slot order, skipping maps already present for that file.
+/// Returns the number of entries added.
+pub fn map_playlist_add_all_maps(
+    state: &mut AppState,
+    playlist_id: &str,
+    path: &Path,
+) -> Result<usize> {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let (canonical, entry_name, maps) = {
+        let Some(library_entry) = state
+            .mod_library
+            .iter()
+            .find(|entry| entry.path == canonical)
+        else {
+            bail!("That map file is not in the Map Library.");
+        };
+        (
+            library_entry.path.clone(),
+            library_entry.display_name(),
+            library_entry.maps.clone(),
+        )
+    };
+    if maps.is_empty() {
+        bail!("{entry_name} does not provide any maps.");
+    }
+    let playlist = state
+        .map_playlists
+        .iter_mut()
+        .find(|playlist| playlist.id == playlist_id)
+        .context("That playlist no longer exists.")?;
+    let mut added = 0usize;
+    for raw_map in maps {
+        let map = raw_map.trim().to_ascii_uppercase();
+        if !crate::util::valid_map_name(&map) {
+            continue;
+        }
+        if playlist
+            .entries
+            .iter()
+            .any(|entry| entry.path == canonical && entry.map.eq_ignore_ascii_case(&map))
+        {
+            continue;
+        }
+        playlist.entries.push(MapPlaylistEntry {
+            path: canonical.clone(),
+            map,
+        });
+        added += 1;
+    }
+    Ok(added)
+}
+
 pub fn map_playlist_remove_entry(
     state: &mut AppState,
     playlist_id: &str,

@@ -1061,6 +1061,7 @@ impl WadlockApp {
         let mut move_to_entry: Option<(usize, usize)> = None;
         let mut remove_entry: Option<usize> = None;
         let mut add_entry: Option<(PathBuf, String)> = None;
+        let mut add_all_entry: Option<PathBuf> = None;
         let mut relink_entry: Option<PathBuf> = None;
         let selected_path = self.ui.map_playlist_add_path.clone();
         let selected_slot = self.ui.map_playlist_add_slot.clone();
@@ -1433,9 +1434,10 @@ impl WadlockApp {
                 if !entries.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                        let selected_text = selected_path
+                        let selected_entry = selected_path
                             .as_ref()
-                            .and_then(|path| entries.iter().find(|entry| &entry.path == path))
+                            .and_then(|path| entries.iter().find(|entry| &entry.path == path));
+                        let selected_text = selected_entry
                             .map(|entry| util::truncate_chars(&entry.display_name(), 28))
                             .unwrap_or_else(|| "Choose map file".to_string());
                         let mut new_path: Option<PathBuf> = None;
@@ -1463,9 +1465,7 @@ impl WadlockApp {
                                 }
                             }
                         });
-                        let slots: Vec<String> = selected_path
-                            .as_ref()
-                            .and_then(|path| entries.iter().find(|entry| &entry.path == path))
+                        let slots: Vec<String> = selected_entry
                             .map(|entry| entry.maps.clone())
                             .unwrap_or_default();
                         let mut new_slot: Option<String> = None;
@@ -1514,6 +1514,50 @@ impl WadlockApp {
                         {
                             add_entry = Some((path, selected_slot.clone()));
                         }
+                        let pending_map_count = selected_entry
+                            .map(|entry| {
+                                entry
+                                    .maps
+                                    .iter()
+                                    .filter(|map| {
+                                        !playlist.entries.iter().any(|existing| {
+                                            existing.path == entry.path
+                                                && existing.map.eq_ignore_ascii_case(map)
+                                        })
+                                    })
+                                    .count()
+                            })
+                            .unwrap_or(0);
+                        let can_add_all = pending_map_count > 0;
+                        let add_all_hover = match selected_entry {
+                            None => "Choose a map file first".to_string(),
+                            Some(entry) if entry.maps.is_empty() => {
+                                format!("{} has no detected maps to add.", entry.display_name())
+                            }
+                            Some(_) if pending_map_count == 0 => {
+                                "All maps from this file are already in this playlist".to_string()
+                            }
+                            Some(entry) => format!(
+                                "Add all {} maps from {} to this playlist",
+                                entry.maps.len(),
+                                entry.display_name()
+                            ),
+                        };
+                        if ui
+                            .add_enabled(
+                                can_add_all,
+                                Btn::new("Add all maps")
+                                    .icon(Icon::Plus)
+                                    .small()
+                                    .height(28.0),
+                            )
+                            .on_hover_text(&add_all_hover)
+                            .on_disabled_hover_text(&add_all_hover)
+                            .clicked()
+                            && let Some(path) = selected_path.clone()
+                        {
+                            add_all_entry = Some(path);
+                        }
                     });
                 }
                 ui.add_space(4.0);
@@ -1558,6 +1602,9 @@ impl WadlockApp {
         }
         if let Some((path, map)) = add_entry {
             self.map_playlist_add_entry(&playlist.id, &path, &map);
+        }
+        if let Some(path) = add_all_entry {
+            self.map_playlist_add_all_maps(&playlist.id, &path);
         }
     }
 

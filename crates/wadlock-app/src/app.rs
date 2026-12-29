@@ -1883,6 +1883,21 @@ impl WadlockApp {
         }
     }
 
+    pub(crate) fn map_playlist_add_all_maps(&mut self, playlist_id: &str, path: &Path) {
+        match library::map_playlist_add_all_maps(&mut self.state, playlist_id, path) {
+            Ok(0) => self.toast_info("All maps from that file are already in this playlist."),
+            Ok(added) => {
+                self.dirty();
+                self.save_now();
+                self.toast_success(format!(
+                    "Added {added} map{} to the playlist.",
+                    if added == 1 { "" } else { "s" }
+                ));
+            }
+            Err(err) => self.toast_error(format!("Couldn't add maps to playlist: {err:#}")),
+        }
+    }
+
     pub(crate) fn map_playlist_remove_entry(&mut self, playlist_id: &str, index: usize) {
         if let Err(err) = library::map_playlist_remove_entry(&mut self.state, playlist_id, index) {
             self.toast_error(format!("Couldn't remove map from playlist: {err:#}"));

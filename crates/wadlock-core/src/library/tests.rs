@@ -412,6 +412,58 @@ fn background_artwork_is_decoupled_from_banner_and_custom_actions() {
 }
 
 #[test]
+fn map_playlist_add_all_maps_skips_existing_and_preserves_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = AppState::default();
+    let map_path = dir.path().join("campaign.wad");
+    write_map_wad(&map_path, &["E1M1", "E1M2", "E1M3"]);
+    let entry = prepare_mod_entry(&map_path).unwrap();
+    assert_eq!(entry.maps.len(), 3);
+    add_prepared_library_mod(&mut state, entry).unwrap();
+    let canonical = state.mod_library[0].path.clone();
+    let playlist_id = create_map_playlist(&mut state, "Campaign", "").unwrap();
+
+    assert_eq!(
+        map_playlist_add_all_maps(&mut state, &playlist_id, &canonical).unwrap(),
+        3
+    );
+    let playlist = &state.map_playlists[0];
+    assert_eq!(
+        playlist
+            .entries
+            .iter()
+            .map(|entry| entry.map.as_str())
+            .collect::<Vec<_>>(),
+        vec!["E1M1", "E1M2", "E1M3"]
+    );
+    assert_eq!(
+        map_playlist_add_all_maps(&mut state, &playlist_id, &canonical).unwrap(),
+        0
+    );
+    assert_eq!(state.map_playlists[0].entries.len(), 3);
+
+    map_playlist_remove_entry(&mut state, &playlist_id, 1).unwrap();
+    assert_eq!(
+        map_playlist_add_all_maps(&mut state, &playlist_id, &canonical).unwrap(),
+        1
+    );
+    let playlist = &state.map_playlists[0];
+    assert_eq!(
+        playlist
+            .entries
+            .iter()
+            .map(|entry| entry.map.as_str())
+            .collect::<Vec<_>>(),
+        vec!["E1M1", "E1M3", "E1M2"]
+    );
+
+    let unknown = dir.path().join("unknown.wad");
+    write_map_wad(&unknown, &["MAP01"]);
+    assert!(map_playlist_add_all_maps(&mut state, &playlist_id, &unknown).is_err());
+    assert!(map_playlist_add_all_maps(&mut state, "missing-playlist", &canonical).is_err());
+}
+
+#[test]
 fn iwad_cannot_be_added_as_mod() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = AppState::default();
