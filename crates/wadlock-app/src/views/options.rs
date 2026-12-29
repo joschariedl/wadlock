@@ -1870,18 +1870,12 @@ fn option_control(
             }
         }
         OptionKind::Color => {
-            let mut rgb = parse_color(&value).unwrap_or([0, 0, 0]);
-            // Right-to-left: hex label on the right, colour swatch on its left.
-            ui.label(
-                RichText::new(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]))
-                    .font(theme::mono(11.5))
-                    .color(TEXT_MUTED),
-            );
-            let resp = egui::color_picker::color_edit_button_srgb(ui, &mut rgb);
-            if resp.changed() {
-                let formatted = format!("{:02x} {:02x} {:02x}", rgb[0], rgb[1], rgb[2]);
-                changed |= set_option_value(scope, &def.cvar, &formatted);
-            }
+            // Right-to-left: editable hex field on the right, colour swatch
+            // on its left; both share the same 34 px height so they centre.
+            let field_id = ui.make_persistent_id(("option-color-hex", def.cvar.as_str()));
+            changed |= color_option_control(ui, field_id, &value, &mut |hex_value| {
+                set_option_value(scope, &def.cvar, hex_value)
+            });
         }
     }
 
@@ -3062,17 +3056,11 @@ fn mod_value_control(
             }
         }
         OptionKind::Color => {
-            let mut rgb = parse_color(&value).unwrap_or([0, 0, 0]);
-            ui.label(
-                RichText::new(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]))
-                    .font(theme::mono(11.5))
-                    .color(TEXT_MUTED),
-            );
-            let resp = egui::color_picker::color_edit_button_srgb(ui, &mut rgb);
-            if resp.changed() {
-                let formatted = format!("{:02x} {:02x} {:02x}", rgb[0], rgb[1], rgb[2]);
-                changed |= set_mod_option_value(scope, def, &formatted);
-            }
+            let field_id =
+                ui.make_persistent_id(("mod-option-color-hex", def.cvar.as_str(), def.flag_bit));
+            changed |= color_option_control(ui, field_id, &value, &mut |hex_value| {
+                set_mod_option_value(scope, def, hex_value)
+            });
         }
     }
     changed
@@ -3726,6 +3714,146 @@ fn format_number(value: f64, decimals: u8) -> String {
         } else {
             trimmed.to_string()
         }
+    }
+}
+
+/// Editable `#rrggbb` field paired with the colour swatch. Both controls are
+/// 34 px tall so they share one vertical centre in the right-aligned control
+/// row. Valid hex input commits immediately (any of `#rrggbb`, `rrggbb`,
+/// `#rgb` or `rr gg bb`); partial/invalid text stays in the focused draft and
+/// is not committed.
+fn color_option_control(
+    ui: &mut Ui,
+    field_id: egui::Id,
+    value: &str,
+    apply: &mut dyn FnMut(&str) -> bool,
+) -> bool {
+    const FIELD_HEIGHT: f32 = 34.0;
+    const FIELD_WIDTH: f32 = 92.0;
+    let mut changed = false;
+    let current_rgb = parse_color(value).unwrap_or([0, 0, 0]);
+    let focused = ui.memory(|memory| memory.has_focus(field_id));
+    let mut text = if focused {
+        ui.data(|data| data.get_temp::<String>(field_id))
+            .unwrap_or_else(|| format_color_hex(current_rgb))
+    } else {
+        format_color_hex(current_rgb)
+    };
+    let mut committed_rgb: Option<[u8; 3]> = None;
+    let valid = parse_hex_input(&text).is_some();
+    ui.allocate_ui_with_layout(
+        vec2(FIELD_WIDTH, FIELD_HEIGHT),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.set_width(FIELD_WIDTH);
+            let frame = egui::Frame::new()
+                .fill(if focused { alpha(ACCENT, 18) } else { INPUT })
+                .stroke(Stroke::new(
+                    if focused { 1.5 } else { 1.0 },
+                    if focused {
+                        ACCENT
+                    } else if valid {
+                        BORDER
+                    } else {
+                        alpha(DANGER, 190)
+                    },
+                ))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(8, 6));
+            let response = frame
+                .show(ui, |ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut text)
+                            .id(field_id)
+                            .frame(egui::Frame::NONE)
+                            .align(Align2::LEFT_CENTER)
+                            .font(theme::mono(12.0))
+                            .desired_width(FIELD_WIDTH - 18.0)
+                            .margin(Margin::symmetric(0, 0)),
+                    )
+                })
+                .inner;
+            let gained = response.gained_focus();
+            let edited = response.changed();
+            let lost = response.lost_focus();
+            if gained || edited {
+                ui.data_mut(|data| data.insert_temp(field_id, text.clone()));
+            }
+            if edited && let Some(rgb) = parse_hex_input(&text) {
+                committed_rgb = Some(rgb);
+            }
+            if lost {
+                ui.data_mut(|data| data.remove_temp::<String>(field_id));
+            }
+            let _ = response.on_hover_text("Enter a hex colour like #ff8800 or ff8800");
+        },
+    );
+    if let Some(rgb) = committed_rgb {
+        changed |= apply(&format_color_value(rgb));
+    }
+    let mut rgb = committed_rgb.unwrap_or(current_rgb);
+    let swatch = egui::color_picker::color_edit_button_srgb(ui, &mut rgb);
+    if swatch.changed() {
+        changed |= apply(&format_color_value(rgb));
+    }
+    changed
+}
+
+fn format_color_hex(rgb: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
+}
+
+fn format_color_value(rgb: [u8; 3]) -> String {
+    format!("{:02x} {:02x} {:02x}", rgb[0], rgb[1], rgb[2])
+}
+
+/// Parse user input from the hex field: `#rrggbb`, `rrggbb`, `#rgb`, `rgb`,
+/// or three whitespace-separated hex components such as `ff 88 00`.
+fn parse_hex_input(input: &str) -> Option<[u8; 3]> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_hash = trimmed.strip_prefix('#').unwrap_or(trimmed).trim();
+    if without_hash.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = without_hash.split_whitespace().collect();
+    if parts.len() == 3 {
+        let parse_part = |part: &str| -> Option<u8> {
+            if part.is_empty() || part.len() > 2 || !part.chars().all(|ch| ch.is_ascii_hexdigit()) {
+                return None;
+            }
+            u8::from_str_radix(part, 16).ok()
+        };
+        return Some([
+            parse_part(parts[0])?,
+            parse_part(parts[1])?,
+            parse_part(parts[2])?,
+        ]);
+    }
+    let compact: String = without_hash
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    if compact.is_empty() || !compact.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return None;
+    }
+    match compact.len() {
+        6 => {
+            let byte = |idx: usize| -> Option<u8> {
+                u8::from_str_radix(compact.get(idx..idx + 2)?, 16).ok()
+            };
+            Some([byte(0)?, byte(2)?, byte(4)?])
+        }
+        3 => {
+            let expand = |idx: usize| -> Option<u8> {
+                let nibble = u8::from_str_radix(compact.get(idx..idx + 1)?, 16).ok()?;
+                Some(nibble * 17)
+            };
+            Some([expand(0)?, expand(1)?, expand(2)?])
+        }
+        _ => None,
     }
 }
 

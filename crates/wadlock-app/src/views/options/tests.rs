@@ -644,6 +644,17 @@ fn custom_cvar_validation_and_counts() {
 fn color_parsing_and_search_match() {
     assert_eq!(parse_color("ff 00 1a"), Some([255, 0, 26]));
     assert_eq!(parse_color("nope"), None);
+    assert_eq!(parse_hex_input("#ff8800"), Some([255, 136, 0]));
+    assert_eq!(parse_hex_input("FF8800"), Some([255, 136, 0]));
+    assert_eq!(parse_hex_input("f80"), Some([255, 136, 0]));
+    assert_eq!(parse_hex_input("ff 88 00"), Some([255, 136, 0]));
+    assert_eq!(parse_hex_input("#f80"), Some([255, 136, 0]));
+    assert_eq!(parse_hex_input("#ff88"), None);
+    assert_eq!(parse_hex_input("#gggggg"), None);
+    assert_eq!(parse_hex_input(""), None);
+    assert_eq!(parse_hex_input("#"), None);
+    assert_eq!(format_color_hex([255, 136, 0]), "#ff8800");
+    assert_eq!(format_color_value([255, 136, 0]), "ff 88 00");
     let cat = catalog::catalog();
     let def = cat.option("cl_run").unwrap();
     assert!(option_matches(def, "always run"));
@@ -662,4 +673,42 @@ fn menu_blur_default_is_shown_as_map_default() {
     assert_eq!(display_value(&def.default, Some(def)), "Map default");
     assert_eq!(display_value("0.0", Some(def)), "0.0");
     assert_eq!(display_value("2.5", Some(def)), "2.5");
+}
+
+#[test]
+fn color_hex_field_commits_typed_custom_hex() {
+    let ctx = egui::Context::default();
+    let field_id = egui::Id::unique("color-hex-test-field");
+    ctx.data_mut(|data| data.insert_temp(field_id, "#ff880".to_string()));
+    ctx.memory_mut(|memory| memory.request_focus(field_id));
+    let mut applied: Option<String> = None;
+    let mut changed = false;
+    let run = |ctx: &egui::Context,
+               events: Vec<egui::Event>,
+               applied: &mut Option<String>,
+               changed: &mut bool| {
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                *changed |= color_option_control(ui, field_id, "00 00 1a", &mut |hex_value| {
+                    *applied = Some(hex_value.to_string());
+                    true
+                });
+            });
+        });
+        output.textures_delta.clear();
+    };
+    run(&ctx, Vec::new(), &mut applied, &mut changed);
+    assert!(ctx.memory(|memory| memory.has_focus(field_id)));
+    run(
+        &ctx,
+        vec![egui::Event::Text("0".to_string())],
+        &mut applied,
+        &mut changed,
+    );
+    assert_eq!(applied.as_deref(), Some("ff 88 00"));
+    assert!(changed);
 }
