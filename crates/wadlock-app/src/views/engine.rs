@@ -284,22 +284,25 @@ impl WadlockApp {
                         chosen = Some(kind);
                     }
                 }
-                ui.add_space(4.0);
-                let note = match current {
-                    EngineKind::Auto if windows => "tries System → official Windows build",
-                    EngineKind::Auto => "tries System → AppImage → Flatpak",
-                    EngineKind::Flatpak => "always uses the Flatpak from Flathub",
-                    EngineKind::AppImage => "always uses WADlock's official AppImage",
-                    EngineKind::WindowsZip => "always uses WADlock's official Windows build",
-                    EngineKind::System if windows => "always uses the uzdoom.exe you point at",
-                    EngineKind::System => "always uses the uzdoom binary you point at",
-                };
-                ui.label(
+            });
+            ui.add_space(8.0);
+            let note = match current {
+                EngineKind::Auto if windows => "tries System → official Windows build",
+                EngineKind::Auto => "tries System → AppImage → Flatpak",
+                EngineKind::Flatpak => "always uses the Flatpak from Flathub",
+                EngineKind::AppImage => "always uses WADlock's official AppImage",
+                EngineKind::WindowsZip => "always uses WADlock's official Windows build",
+                EngineKind::System if windows => "always uses the uzdoom.exe you point at",
+                EngineKind::System => "always uses the uzdoom binary you point at",
+            };
+            ui.add(
+                Label::new(
                     RichText::new(note)
                         .font(theme::body(12.5))
                         .color(TEXT_FAINT),
-                );
-            });
+                )
+                .wrap(),
+            );
         });
         if let Some(kind) = chosen {
             self.state.engine.kind = kind;
