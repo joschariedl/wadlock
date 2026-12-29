@@ -296,6 +296,12 @@ fn playtime_tags_and_deferred_art_refresh() {
         record_play_start(profile, 100);
         record_play_start(profile, 50);
         assert_eq!(profile.last_played, Some(100));
+        assert_eq!(
+            profile.active_play.as_ref().map(|play| play.started_at),
+            Some(50)
+        );
+        assert!(record_playtime(profile, 0));
+        assert!(profile.active_play.is_none());
         assert!(!record_playtime(profile, 0));
         assert!(record_playtime(profile, 3661));
         assert!(record_playtime(profile, 5));
@@ -909,4 +915,208 @@ fn map_playlist_edit_apply_and_delete_clears_profile_link() {
     assert!(profile.mods.iter().any(|entry| entry.path == second));
     assert!(remove_map_playlist(&mut state, &playlist_id).is_err());
     assert!(apply_map_playlist_to_profile(&mut state, &profile_id, Some("missing")).is_err());
+}
+
+#[test]
+fn relink_missing_mod_updates_profiles_library_and_playlists() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let iwad_path = dir.path().join("freedoom2.wad");
+    write_minimal_wad(&iwad_path, b"IWAD");
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &iwad_path,
+        IwadSource::Freedoom,
+        None,
+        None,
+    )
+    .unwrap();
+    let old_path_raw = dir.path().join("maps_old.wad");
+    write_map_wad(&old_path_raw, &["MAP01"]);
+    // Match the canonical paths stored by prepare_mod_entry/add_mod on Windows
+    // (which carry the \\?\ prefix).
+    let old_path = fs::canonicalize(&old_path_raw).unwrap();
+    let profile = create_profile(
+        &mut state,
+        &paths,
+        Some("Maps"),
+        None,
+        &iwad.id,
+        std::slice::from_ref(&old_path),
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    {
+        let entry = &mut state.profile_mut(&profile.id).unwrap().mods[0];
+        entry.enabled = false;
+        entry.title = Some("Custom Map Pack".into());
+        entry.note = "Keep this note".into();
+        let mut library_entry = entry.clone();
+        library_entry.enabled = true;
+        state.mod_library = vec![library_entry];
+    }
+    state.map_playlists.push(MapPlaylist {
+        id: "playlist-1".into(),
+        name: "Tour".into(),
+        description: String::new(),
+        entries: vec![MapPlaylistEntry {
+            path: old_path.clone(),
+            map: "MAP01".into(),
+        }],
+    });
+    fs::remove_file(&old_path).unwrap();
+
+    let new_path = dir.path().join("maps_moved.wad");
+    write_map_wad(&new_path, &["MAP01", "MAP02"]);
+    let prepared = prepare_mod_entry(&new_path).unwrap();
+    let outcome = apply_relink_mod(&mut state, &old_path, prepared, true).unwrap();
+    let canonical_new = fs::canonicalize(&new_path).unwrap();
+
+    assert_eq!(outcome.profiles, vec![profile.id.clone()]);
+    assert_eq!(outcome.playlist_entries, 1);
+    assert!(outcome.library_updated);
+    assert_eq!(outcome.new_path, canonical_new);
+
+    let entry = &state.profile(&profile.id).unwrap().mods[0];
+    assert_eq!(entry.path, canonical_new);
+    assert!(!entry.enabled);
+    assert_eq!(entry.title.as_deref(), Some("Custom Map Pack"));
+    assert_eq!(entry.note, "Keep this note");
+    assert_eq!(entry.maps, vec!["MAP01", "MAP02"]);
+
+    assert_eq!(state.mod_library.len(), 1);
+    assert_eq!(state.mod_library[0].path, canonical_new);
+    assert_eq!(
+        state.mod_library[0].title.as_deref(),
+        Some("Custom Map Pack")
+    );
+    assert_eq!(state.mod_library[0].note, "Keep this note");
+
+    assert_eq!(state.map_playlists[0].entries[0].path, canonical_new);
+    assert!(!old_path.exists());
+}
+
+#[test]
+fn relink_missing_iwad_keeps_identity_and_profile_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let old_path = dir.path().join("old_doom2.wad");
+    write_minimal_wad(&old_path, b"IWAD");
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &old_path,
+        IwadSource::Imported,
+        Some("My DOOM II"),
+        Some("1.0"),
+    )
+    .unwrap();
+    let profile = create_profile(
+        &mut state,
+        &paths,
+        Some("Doom"),
+        None,
+        &iwad.id,
+        &[],
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    fs::remove_file(&old_path).unwrap();
+
+    let new_path = dir.path().join("new_doom2.wad");
+    write_minimal_wad(&new_path, b"IWAD");
+    let prepared = prepare_iwad(
+        &paths,
+        &new_path,
+        IwadSource::Imported,
+        Some(&iwad.name),
+        None,
+    )
+    .unwrap();
+    let touched = apply_relink_iwad(&mut state, &iwad.id, prepared).unwrap();
+    let updated = state.iwad(&iwad.id).unwrap();
+    assert_eq!(updated.path, fs::canonicalize(&new_path).unwrap());
+    assert_eq!(updated.name, "My DOOM II");
+    assert_eq!(updated.version.as_deref(), Some("1.0"));
+    assert_eq!(updated.id, iwad.id);
+    assert_eq!(touched, vec![profile.id]);
+}
+
+#[test]
+fn reconcile_unfinished_play_sessions_recovers_crashed_sessions() {
+    let mut state = AppState::default();
+    let profile = |id: &str, playtime: u64, active: Option<(u64, u32)>| {
+        let active = active.map(|(started_at, owner_pid)| ActivePlay {
+            started_at,
+            owner_pid,
+        });
+        let mut p: Profile = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "title": id,
+            "created_at": 1,
+            "updated_at": 1,
+            "playtime_secs": playtime,
+        }))
+        .unwrap();
+        p.active_play = active;
+        p
+    };
+    state
+        .profiles
+        .push(profile("crashed", 10, Some((100, 111))));
+    state.profiles.push(profile("live", 20, Some((120, 222))));
+    state.profiles.push(profile("idle", 30, None));
+
+    let changed = reconcile_unfinished_play_sessions(&mut state, 160, |pid| pid == 222);
+    assert!(changed);
+    let crashed = state.profile("crashed").unwrap();
+    assert_eq!(crashed.playtime_secs, 70);
+    assert_eq!(crashed.last_played, Some(100));
+    assert!(crashed.active_play.is_none());
+    let live = state.profile("live").unwrap();
+    assert_eq!(live.playtime_secs, 20);
+    assert_eq!(live.active_play.as_ref().unwrap().started_at, 120);
+    let idle = state.profile("idle").unwrap();
+    assert_eq!(idle.playtime_secs, 30);
+
+    // A second reconcile does nothing once the dead session was finalized.
+    assert!(!reconcile_unfinished_play_sessions(
+        &mut state,
+        200,
+        |pid| pid == 222
+    ));
+}
+
+#[test]
+fn finds_matching_relink_candidates_in_library_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("library");
+    let nested = root.join("mods").join("packs");
+    fs::create_dir_all(&nested).unwrap();
+    let matching = nested.join("MyCoolMod.pk3");
+    fs::write(&matching, b"pk3").unwrap();
+    // Same filename but the wrong extension for an IWAD relink.
+    let wrong_ext = nested.join("cool_iwad.pk3");
+    fs::write(&wrong_ext, b"pk3").unwrap();
+    let old_path = dir.path().join("moved").join("MyCoolMod.pk3");
+    fs::create_dir_all(old_path.parent().unwrap()).unwrap();
+
+    let mut state = AppState::default();
+    state.library_roots.push(root);
+    let found = find_relink_candidates(&state, &old_path, RelinkFileKind::Mod);
+    assert_eq!(found, vec![fs::canonicalize(&matching).unwrap()]);
+    assert!(find_relink_candidates(&state, &old_path, RelinkFileKind::Iwad).is_empty());
+
+    // Once the file is back at the old path it is not suggested to itself.
+    fs::write(&old_path, b"pk3").unwrap();
+    let found = find_relink_candidates(&state, &old_path, RelinkFileKind::Mod);
+    assert_eq!(found, vec![fs::canonicalize(&matching).unwrap()]);
+    let iwad_old = dir.path().join("cool_iwad.pk3");
+    assert!(
+        find_relink_candidates(&state, &iwad_old, RelinkFileKind::Mod)
+            .contains(&fs::canonicalize(&wrong_ext).unwrap())
+    );
 }

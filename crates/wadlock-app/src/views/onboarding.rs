@@ -817,13 +817,30 @@ impl WadlockApp {
         let displays = wadlock_core::launch::detect_displays();
         let current = self.state.global_settings.video_adapter.unwrap_or(0);
         let mut chosen = None;
+        let mut refresh_clicked = false;
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new("Play on monitor")
-                    .font(theme::semibold(16.5))
-                    .color(TEXT),
-            );
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Play on monitor")
+                        .font(theme::semibold(16.5))
+                        .color(TEXT),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add(
+                            Btn::ghost("Refresh displays")
+                                .icon(Icon::Refresh)
+                                .small()
+                                .height(30.0),
+                        )
+                        .on_hover_text("Re-detect monitors now")
+                        .clicked()
+                    {
+                        refresh_clicked = true;
+                    }
+                });
+            });
             ui.add_space(1.0);
             ui.label(
                 RichText::new(if displays.is_empty() {
@@ -847,6 +864,10 @@ impl WadlockApp {
                 .color(TEXT_FAINT),
             );
         });
+        if refresh_clicked {
+            let _ = wadlock_core::launch::refresh_displays();
+            ui.ctx().request_repaint();
+        }
         if let Some(adapter) = chosen {
             self.state.global_settings.video_adapter = Some(adapter);
             self.dirty();

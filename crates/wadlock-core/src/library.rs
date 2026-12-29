@@ -13,8 +13,8 @@ use crate::artwork::{
     save_custom_banner, save_custom_icon,
 };
 use crate::model::{
-    AppState, GameFamily, Iwad, IwadSource, MAP_SCAN_VERSION, MapPlaylist, MapPlaylistEntry,
-    ModEntry, ModKind, Profile, ProfileSource,
+    ActivePlay, AppState, GameFamily, Iwad, IwadSource, MAP_SCAN_VERSION, MapPlaylist,
+    MapPlaylistEntry, ModEntry, ModKind, Profile, ProfileSource,
 };
 use crate::paths::AppPaths;
 use crate::util::{ensure_dir, file_stamp, hash_file, now_unix, title_from_path, truncate_chars};
@@ -205,6 +205,233 @@ pub struct ModMetadataUpdate {
     /// True when the rehashed file's SHA-256 differs from the stored one (or
     /// no prior hash existed); false for timestamp-only changes/backfill.
     pub content_changed: bool,
+}
+
+/// Result of relinking one missing mod/map path to a replacement file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelinkOutcome {
+    pub old_path: PathBuf,
+    pub new_path: PathBuf,
+    pub profiles: Vec<String>,
+    pub playlist_entries: usize,
+    pub library_updated: bool,
+}
+
+fn apply_prepared_mod_fields(target: &mut ModEntry, prepared: &ModEntry) {
+    target.path = prepared.path.clone();
+    target.kind = prepared.kind;
+    target.sha256 = prepared.sha256.clone();
+    target.size = prepared.size;
+    target.file_mtime = prepared.file_mtime;
+    target.file_ctime = prepared.file_ctime;
+    target.maps = prepared.maps.clone();
+    target.map_family = prepared.map_family;
+    target.map_scan_version = prepared.map_scan_version;
+}
+
+/// Point every reference to a missing mod/map file at a prepared replacement
+/// file. Profiles, the shared Mod/Map Library and map playlists are all
+/// updated together so relinking a single missing row repairs every place it
+/// is used. Custom titles, notes and profile enable toggles are preserved.
+pub fn apply_relink_mod(
+    state: &mut AppState,
+    old_path: &Path,
+    mut prepared: ModEntry,
+    require_maps: bool,
+) -> Result<RelinkOutcome> {
+    let new_path = fs::canonicalize(&prepared.path)
+        .with_context(|| format!("Cannot access replacement file {}", prepared.path.display()))?;
+    prepared.path = new_path.clone();
+    if !prepared.path.is_file() {
+        bail!(
+            "The replacement file is missing: {}",
+            prepared.path.display()
+        );
+    }
+    if require_maps && prepared.maps.is_empty() {
+        bail!(
+            "No map slots were found in {}. Choose a WAD, PK3/ZIP or PK7 file that contains maps.",
+            prepared.path.display()
+        );
+    }
+
+    let old_library = state
+        .mod_library
+        .iter()
+        .find(|entry| entry.path == old_path)
+        .cloned();
+    let old_profile_entry = state
+        .profiles
+        .iter()
+        .flat_map(|profile| profile.mods.iter())
+        .find(|entry| entry.path == old_path)
+        .cloned();
+    let old_playlist_entry = state
+        .map_playlists
+        .iter()
+        .flat_map(|playlist| playlist.entries.iter())
+        .any(|entry| entry.path == old_path);
+    if old_library.is_none() && old_profile_entry.is_none() && !old_playlist_entry {
+        bail!("This file is no longer referenced by WADlock.");
+    }
+
+    let old_meta = old_library.as_ref().or(old_profile_entry.as_ref());
+    let mut relinked = prepared;
+    relinked.enabled = true;
+    if let Some(old) = old_meta {
+        relinked.title = old.title.clone();
+        relinked.note = old.note.clone();
+    }
+
+    let mut touched_profiles = Vec::new();
+    for profile in &mut state.profiles {
+        let mut changed = false;
+        let existing_new =
+            old_path != new_path && profile.mods.iter().any(|entry| entry.path == new_path);
+        let mut converted = false;
+        let mut old_enabled = false;
+        let mut kept = Vec::with_capacity(profile.mods.len());
+        for mut entry in profile.mods.drain(..) {
+            if entry.path == old_path {
+                changed = true;
+                old_enabled |= entry.enabled;
+                if old_path == new_path {
+                    apply_prepared_mod_fields(&mut entry, &relinked);
+                    kept.push(entry);
+                } else if !existing_new && !converted {
+                    apply_prepared_mod_fields(&mut entry, &relinked);
+                    kept.push(entry);
+                    converted = true;
+                }
+            } else {
+                kept.push(entry);
+            }
+        }
+        profile.mods = kept;
+        if changed {
+            if existing_new {
+                for entry in &mut profile.mods {
+                    if entry.path == new_path {
+                        entry.enabled |= old_enabled;
+                        apply_prepared_mod_fields(entry, &relinked);
+                    }
+                }
+            }
+            profile.touch();
+            touched_profiles.push(profile.id.clone());
+        }
+    }
+
+    let mut playlist_entries = 0usize;
+    if old_path != new_path {
+        for playlist in &mut state.map_playlists {
+            for entry in &mut playlist.entries {
+                if entry.path == old_path {
+                    entry.path = new_path.clone();
+                    playlist_entries += 1;
+                }
+            }
+        }
+    }
+
+    let old_library_pos = state
+        .mod_library
+        .iter()
+        .position(|entry| entry.path == old_path);
+    let mut library_updated = false;
+    if old_path == new_path {
+        if let Some(entry) = state
+            .mod_library
+            .iter_mut()
+            .find(|entry| entry.path == new_path)
+        {
+            apply_prepared_mod_fields(entry, &relinked);
+            library_updated = true;
+        } else {
+            state.mod_library.push(relinked.clone());
+            library_updated = true;
+        }
+    } else {
+        let removed_library = old_library_pos.map(|pos| state.mod_library.remove(pos));
+        if let Some(entry) = state
+            .mod_library
+            .iter_mut()
+            .find(|entry| entry.path == new_path)
+        {
+            if entry.title.is_none()
+                && removed_library
+                    .as_ref()
+                    .and_then(|old| old.title.clone())
+                    .is_some()
+            {
+                entry.title = removed_library.as_ref().and_then(|old| old.title.clone());
+            }
+            if entry.note.trim().is_empty()
+                && let Some(old) = removed_library.as_ref()
+                && !old.note.trim().is_empty()
+            {
+                entry.note = old.note.clone();
+            }
+            apply_prepared_mod_fields(entry, &relinked);
+            library_updated = true;
+        } else if removed_library.is_some()
+            || old_profile_entry.is_some()
+            || !touched_profiles.is_empty()
+            || playlist_entries > 0
+        {
+            state.mod_library.push(relinked);
+            library_updated = true;
+        }
+    }
+
+    Ok(RelinkOutcome {
+        old_path: old_path.to_path_buf(),
+        new_path,
+        profiles: touched_profiles,
+        playlist_entries,
+        library_updated,
+    })
+}
+
+/// Point a missing IWAD at a prepared replacement file while keeping its id,
+/// name, source, profile links and artwork metadata coherent. Returns the
+/// profiles that reference this IWAD so the caller can refresh reports/art.
+pub fn apply_relink_iwad(
+    state: &mut AppState,
+    iwad_id: &str,
+    prepared: Iwad,
+) -> Result<Vec<String>> {
+    let new_path = fs::canonicalize(&prepared.path)
+        .with_context(|| format!("Cannot access replacement IWAD {}", prepared.path.display()))?;
+    if let Some(other) = state
+        .iwads
+        .iter()
+        .find(|iwad| iwad.id != iwad_id && iwad.path == new_path)
+    {
+        bail!("That IWAD is already in the library as '{}'.", other.name);
+    }
+    let index = state
+        .iwads
+        .iter()
+        .position(|iwad| iwad.id == iwad_id)
+        .context("Game IWAD not found")?;
+    let old = &mut state.iwads[index];
+    old.path = new_path;
+    old.game = prepared.game;
+    old.size = prepared.size;
+    old.sha256 = prepared.sha256;
+    old.banner = prepared.banner;
+    old.icon = prepared.icon;
+    old.artwork_version = prepared.artwork_version;
+    if old.version.is_none() {
+        old.version = prepared.version;
+    }
+    Ok(state
+        .profiles
+        .iter()
+        .filter(|profile| profile.iwad_id.as_deref() == Some(iwad_id))
+        .map(|profile| profile.id.clone())
+        .collect())
 }
 
 /// Rehash mod files whose size or timestamps no longer match the metadata
@@ -738,6 +965,7 @@ pub fn duplicate_profile(
     copy.updated_at = now;
     copy.last_played = None;
     copy.playtime_secs = 0;
+    copy.active_play = None;
     copy.ingame_cvars.clear();
     copy.ingame_bindings.clear();
     copy.desktop.desktop_file = None;
@@ -840,6 +1068,7 @@ pub fn create_profile(
         updated_at: now,
         last_played: None,
         playtime_secs: 0,
+        active_play: None,
         ingame_cvars: Default::default(),
         ingame_bindings: Default::default(),
     };
@@ -1019,20 +1248,189 @@ pub fn select_profile_banner(
     Ok(())
 }
 
-/// Record that a profile was launched at `at` (never moves it backwards).
+/// Record that a profile was launched at `at` (never moves `last_played`
+/// backwards) and persist an active play session until the game exits.
 pub fn record_play_start(profile: &mut Profile, at: u64) {
     let previous = profile.last_played.unwrap_or(0);
     profile.last_played = Some(previous.max(at));
+    profile.active_play = Some(ActivePlay {
+        started_at: at,
+        owner_pid: std::process::id(),
+    });
 }
 
-/// Add a completed session's duration to the profile total. Returns true when
-/// the stored total changed.
+/// Add a completed session's duration to the profile total and clear the
+/// active-play marker. Returns true when stored state changed (including
+/// clearing a zero-second session marker).
 pub fn record_playtime(profile: &mut Profile, secs: u64) -> bool {
-    if secs == 0 {
-        return false;
+    let had_active = profile.active_play.take().is_some();
+    if secs > 0 {
+        profile.playtime_secs = profile.playtime_secs.saturating_add(secs);
     }
-    profile.playtime_secs = profile.playtime_secs.saturating_add(secs);
-    true
+    had_active || secs > 0
+}
+
+/// Finalize persisted active-play sessions whose owning WADlock process is no
+/// longer alive. This recovers playtime after a crash, kill or force-quit
+/// while leaving sessions owned by another live WADlock process (such as a
+/// headless shortcut launch) untouched.
+pub fn reconcile_unfinished_play_sessions(
+    state: &mut AppState,
+    now: u64,
+    process_alive: impl Fn(u32) -> bool,
+) -> bool {
+    let mut changed = false;
+    for profile in &mut state.profiles {
+        let Some(session) = profile.active_play.clone() else {
+            continue;
+        };
+        if session.owner_pid != 0 && process_alive(session.owner_pid) {
+            continue;
+        }
+        let elapsed = now.saturating_sub(session.started_at);
+        if session.started_at > profile.last_played.unwrap_or(0) {
+            profile.last_played = Some(session.started_at);
+        }
+        if elapsed > 0 {
+            profile.playtime_secs = profile.playtime_secs.saturating_add(elapsed);
+        }
+        profile.active_play = None;
+        changed = true;
+    }
+    changed
+}
+
+/// Kind of missing file being relinked. Used for extension filtering and for
+/// remembering the last folder per file type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RelinkFileKind {
+    Mod,
+    Map,
+    Iwad,
+}
+
+impl RelinkFileKind {
+    fn accepts_extension(self, ext: &str) -> bool {
+        match self {
+            Self::Iwad => ext == "wad",
+            Self::Map => matches!(ext, "wad" | "pk3" | "ipk3" | "pke" | "zip" | "pk7"),
+            Self::Mod => matches!(
+                ext,
+                "wad" | "pk3" | "ipk3" | "pke" | "zip" | "pk7" | "deh" | "bex"
+            ),
+        }
+    }
+}
+
+/// Maximum number of same-name relink suggestions returned to the UI.
+pub const MAX_RELINK_SUGGESTIONS: usize = 6;
+
+/// Search WADlock's known library roots (explicit `library_roots`, folders of
+/// registered Mod/Map Library files and IWADs, plus the missing file's old
+/// folder) for existing files with the same filename and a compatible
+/// extension. Bounded in depth and directory count so it is safe to run when
+/// the user clicks Relink.
+pub fn find_relink_candidates(
+    state: &AppState,
+    old_path: &Path,
+    kind: RelinkFileKind,
+) -> Vec<PathBuf> {
+    use std::collections::{HashSet, VecDeque};
+
+    let Some(file_name) = old_path.file_name().and_then(|name| name.to_str()) else {
+        return Vec::new();
+    };
+    let wanted = file_name.to_ascii_lowercase();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let old_canonical = fs::canonicalize(old_path).ok();
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut push_root = |path: &Path| {
+        if path.is_dir() {
+            let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            if !roots.contains(&canonical) {
+                roots.push(canonical);
+            }
+        }
+    };
+    for root in &state.library_roots {
+        push_root(root);
+    }
+    for entry in &state.mod_library {
+        if let Some(parent) = entry.path.parent() {
+            push_root(parent);
+        }
+    }
+    for iwad in &state.iwads {
+        if let Some(parent) = iwad.path.parent() {
+            push_root(parent);
+        }
+    }
+    if let Some(parent) = old_path.parent() {
+        push_root(parent);
+    }
+
+    const MAX_DIRS: usize = 1200;
+    const MAX_DEPTH: usize = 5;
+    let mut queue: VecDeque<(PathBuf, usize)> =
+        roots.into_iter().map(|root| (root, 0usize)).collect();
+    let mut visited: HashSet<PathBuf> = HashSet::new();
+    let mut found: Vec<PathBuf> = Vec::new();
+
+    while let Some((dir, depth)) = queue.pop_front() {
+        if found.len() >= MAX_RELINK_SUGGESTIONS || visited.len() >= MAX_DIRS {
+            break;
+        }
+        let canonical_dir = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        if !visited.insert(canonical_dir) {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut children: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        children.sort();
+        for child in children {
+            let Some(name) = child.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&child) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_file() {
+                if !name.eq_ignore_ascii_case(&wanted) {
+                    continue;
+                }
+                let ext = child
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if !kind.accepts_extension(&ext) {
+                    continue;
+                }
+                let canonical = fs::canonicalize(&child).unwrap_or_else(|_| child.clone());
+                if old_canonical.as_ref() == Some(&canonical) || found.contains(&canonical) {
+                    continue;
+                }
+                found.push(canonical);
+                if found.len() >= MAX_RELINK_SUGGESTIONS {
+                    break;
+                }
+            } else if meta.is_dir() && depth < MAX_DEPTH {
+                queue.push_back((child, depth + 1));
+            }
+        }
+    }
+    found
 }
 
 fn refresh_if_auto(profile: &mut Profile, iwad: Option<&Iwad>, paths: &AppPaths) {

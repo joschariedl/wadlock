@@ -430,14 +430,52 @@ pub struct DetectedDisplay {
     pub selection: DisplaySelection,
 }
 
+struct DisplayCache {
+    inner: std::sync::RwLock<Option<Vec<DisplayInfo>>>,
+}
+
+impl DisplayCache {
+    const fn new() -> Self {
+        Self {
+            inner: std::sync::RwLock::new(None),
+        }
+    }
+
+    fn get_or_detect(&self, detect: impl FnOnce() -> Vec<DisplayInfo>) -> Vec<DisplayInfo> {
+        if let Ok(cache) = self.inner.read()
+            && let Some(displays) = cache.as_ref()
+        {
+            return displays.clone();
+        }
+        let displays = detect();
+        if let Ok(mut cache) = self.inner.write() {
+            *cache = Some(displays.clone());
+        }
+        displays
+    }
+
+    fn refresh(&self, detect: impl FnOnce() -> Vec<DisplayInfo>) -> Vec<DisplayInfo> {
+        let displays = detect();
+        if let Ok(mut cache) = self.inner.write() {
+            *cache = Some(displays.clone());
+        }
+        displays
+    }
+}
+
+static DISPLAY_CACHE: DisplayCache = DisplayCache::new();
+
 /// Enumerate all active monitors for WADlock's monitor picker and for
 /// `vid_adapter` selection. Linux queries local compositor tools; Windows
-/// uses `EnumDisplayMonitors`. Cached for the lifetime of the process.
+/// uses `EnumDisplayMonitors`. Cached until [`refresh_displays`] is called.
 pub fn detect_displays() -> Vec<DisplayInfo> {
-    static CACHE: std::sync::OnceLock<Vec<DisplayInfo>> = std::sync::OnceLock::new();
-    CACHE
-        .get_or_init(crate::platform::launch::detect_displays)
-        .clone()
+    DISPLAY_CACHE.get_or_detect(crate::platform::launch::detect_displays)
+}
+
+/// Re-run display detection immediately (for hot-plugging monitors or
+/// docking/undocking) and replace the cached monitor list.
+pub fn refresh_displays() -> Vec<DisplayInfo> {
+    DISPLAY_CACHE.refresh(crate::platform::launch::detect_displays)
 }
 
 fn choose_detected_display(displays: &[DisplayInfo]) -> Option<DetectedDisplay> {
@@ -473,8 +511,7 @@ fn choose_detected_display(displays: &[DisplayInfo]) -> Option<DetectedDisplay> 
 /// Global settings. On multi-monitor setups it picks the focused/primary
 /// display, falling back to the display at (0, 0) or the first active one.
 pub fn detect_display() -> Option<DetectedDisplay> {
-    static CACHE: std::sync::OnceLock<Option<DetectedDisplay>> = std::sync::OnceLock::new();
-    *CACHE.get_or_init(|| choose_detected_display(&detect_displays()))
+    choose_detected_display(&detect_displays())
 }
 
 /// Resolve a chosen UZDoom adapter number to its detected display geometry.
@@ -704,6 +741,7 @@ mod tests {
             updated_at: 0,
             last_played: None,
             playtime_secs: 0,
+            active_play: None,
             ingame_cvars: Default::default(),
             ingame_bindings: Default::default(),
         };
@@ -1134,5 +1172,44 @@ mod tests {
         let (paths, state, mut profile) = state_with_profile(dir.path());
         profile.id = "../../escape".into();
         assert!(build_plan(&state, &profile, &paths).is_err());
+    }
+    #[test]
+    fn display_cache_can_be_refreshed_without_restart() {
+        let display = |name: &str| DisplayInfo {
+            adapter: 0,
+            name: name.to_string(),
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            primary: true,
+            focused: true,
+        };
+        let cache = DisplayCache::new();
+        let mut calls = 0;
+        let first = cache.get_or_detect(|| {
+            calls += 1;
+            vec![display("First")]
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(first[0].name, "First");
+        let cached = cache.get_or_detect(|| {
+            calls += 1;
+            vec![display("Second")]
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(cached[0].name, "First");
+        let refreshed = cache.refresh(|| {
+            calls += 1;
+            vec![display("Second")]
+        });
+        assert_eq!(calls, 2);
+        assert_eq!(refreshed[0].name, "Second");
+        let after = cache.get_or_detect(|| {
+            calls += 1;
+            vec![display("Third")]
+        });
+        assert_eq!(calls, 2);
+        assert_eq!(after[0].name, "Second");
     }
 }

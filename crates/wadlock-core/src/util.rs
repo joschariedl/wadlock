@@ -379,6 +379,11 @@ pub fn notify_failure(summary: &str, body: &str) {
     crate::platform::util::notify_failure(summary, body);
 }
 
+/// Whether `pid` is still running on this machine. PID 0 is never a process.
+pub fn process_is_alive(pid: u32) -> bool {
+    crate::platform::util::process_is_alive(pid)
+}
+
 /// Return a free sibling path like `foo.1`, `foo.2` for backups.
 pub fn backup_path(path: &Path) -> PathBuf {
     if !path.exists() {

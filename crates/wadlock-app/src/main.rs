@@ -17,6 +17,7 @@ mod images;
 mod jobs;
 mod keylayout;
 mod options;
+mod screenshots;
 mod theme;
 mod views;
 mod watcher;
@@ -43,11 +44,43 @@ fn main() -> ExitCode {
 
     let mut launch_id: Option<String> = None;
     let mut profile_id: Option<String> = None;
+    let mut screenshot_scene: Option<&'static screenshots::ScreenshotScene> = None;
     let mut show_version = false;
     let mut show_help = false;
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
+        if arg == "--screenshot" {
+            let Some(value) = args.get(i + 1) else {
+                eprintln!(
+                    "WADlock: --screenshot needs a scene name ({}).",
+                    screenshots::scene_names()
+                );
+                return ExitCode::from(2);
+            };
+            let Some(scene) = screenshots::find(value) else {
+                eprintln!(
+                    "WADlock: unknown screenshot scene '{value}'. Available: {}",
+                    screenshots::scene_names()
+                );
+                return ExitCode::from(2);
+            };
+            screenshot_scene = Some(scene);
+            i += 2;
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--screenshot=") {
+            let Some(scene) = screenshots::find(value) else {
+                eprintln!(
+                    "WADlock: unknown screenshot scene '{value}'. Available: {}",
+                    screenshots::scene_names()
+                );
+                return ExitCode::from(2);
+            };
+            screenshot_scene = Some(scene);
+            i += 1;
+            continue;
+        }
         if arg == "--launch" || arg == "--profile" {
             let Some(value) = args.get(i + 1) else {
                 eprintln!("WADlock: {arg} needs a profile id.");
@@ -119,7 +152,7 @@ fn main() -> ExitCode {
         }
     };
 
-    let loaded = match state::load_state(&paths) {
+    let mut loaded = match state::load_state(&paths) {
         Ok(loaded) => loaded,
         Err(err) => {
             eprintln!("WADlock: {err:#}");
@@ -131,8 +164,16 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if library::reconcile_unfinished_play_sessions(
+        &mut loaded.state,
+        util::now_unix(),
+        util::process_is_alive,
+    ) && let Err(err) = state::save_state(&paths, &mut loaded.state)
+    {
+        eprintln!("WADlock: could not save recovered playtime: {err:#}");
+    }
 
-    match run_gui(paths, loaded, profile_id) {
+    match run_gui(paths, loaded, profile_id, screenshot_scene) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("WADlock: {err:#}");
@@ -172,7 +213,7 @@ impl GuiLock {
                         .ok()
                         .and_then(|text| text.trim().parse::<u32>().ok());
                     if let Some(pid) = pid
-                        && process_is_alive(pid)
+                        && util::process_is_alive(pid)
                     {
                         return Err(format!(
                             "WADlock is already running (process {pid}). Switch to that window or close it first."
@@ -198,45 +239,20 @@ impl Drop for GuiLock {
     }
 }
 
-fn process_is_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        std::path::Path::new("/proc").join(pid.to_string()).exists()
-    }
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
-        use windows_sys::Win32::System::Threading::{
-            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-        };
-        // SAFETY: the handle is closed before returning and the PID came from
-        // WADlock's own lock file. OpenProcess fails for processes we cannot
-        // query (including non-existent PIDs), so treat that as not running.
-        unsafe {
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if handle.is_null() {
-                return false;
-            }
-            let mut code = 0u32;
-            let ok = GetExitCodeProcess(handle, &mut code);
-            CloseHandle(handle);
-            ok != 0 && code == STILL_ACTIVE as u32
-        }
-    }
-    #[cfg(not(any(target_os = "linux", windows)))]
-    {
-        // Conservatively treat an existing lock as live on other targets.
-        true
-    }
+/// Eframe stores native window settings under the `"window"` key in its RON
+/// key-value file. Only treat the file as restoreable when a normal geometry
+/// was actually written; otherwise center the window like a fresh run.
+fn has_saved_window_geometry(path: &std::path::Path) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|contents| {
+        contents.contains("\"window\"") && contents.contains("normal_geometry")
+    })
 }
 
 fn run_gui(
     paths: AppPaths,
     loaded: state::LoadedState,
     initial_profile: Option<String>,
+    screenshot_scene: Option<&'static screenshots::ScreenshotScene>,
 ) -> eframe::Result<()> {
     // Window icon: the same pixel-W mark that install.sh puts in the
     // application menu and icon theme.
@@ -260,6 +276,14 @@ fn run_gui(
             eframe::Renderer::Glow
         }
     };
+    // Persist the native window geometry (including its monitor, physical
+    // position and maximized state) through eframe's storage so Windows and
+    // mixed-DPI multi-monitor setups reopen exactly where they last were.
+    // Centering is only for the very first run or documentation captures;
+    // eframe re-centres unconditionally when `centered` is true, which would
+    // override a restored position.
+    let persistence_path = paths.config_dir.join("window.ron");
+    let has_saved_window = has_saved_window_geometry(&persistence_path);
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("WADlock")
@@ -268,7 +292,9 @@ fn run_gui(
             .with_min_inner_size([1060.0, 680.0])
             .with_icon(Arc::new(icon)),
         renderer,
-        centered: true,
+        centered: screenshot_scene.is_some() || !has_saved_window,
+        persist_window: true,
+        persistence_path: Some(persistence_path),
         ..Default::default()
     };
     #[cfg(windows)]
@@ -278,10 +304,13 @@ fn run_gui(
         "WADlock",
         native_options,
         Box::new(move |cc| {
-            Ok(
-                Box::new(WadlockApp::new(cc, paths, loaded, initial_profile))
-                    as Box<dyn eframe::App>,
-            )
+            Ok(Box::new(WadlockApp::new(
+                cc,
+                paths,
+                loaded,
+                initial_profile,
+                screenshot_scene,
+            )) as Box<dyn eframe::App>)
         }),
     )
 }
@@ -311,6 +340,14 @@ fn headless_launch(paths: &AppPaths, id: &str) -> u8 {
         Ok(loaded) => loaded,
         Err(err) => return fail("WADlock couldn't launch the game", format!("{err:#}")),
     };
+    if library::reconcile_unfinished_play_sessions(
+        &mut loaded.state,
+        util::now_unix(),
+        util::process_is_alive,
+    ) && let Err(err) = state::save_state(paths, &mut loaded.state)
+    {
+        eprintln!("WADlock: could not save recovered playtime: {err:#}");
+    }
     if loaded.state.profile(id).is_none() {
         return fail(
             "WADlock couldn't launch the game",
@@ -361,18 +398,17 @@ fn headless_launch(paths: &AppPaths, id: &str) -> u8 {
             }
             let wait_result = child.wait();
             let secs = started.elapsed().as_secs();
-            if secs > 0 {
-                match state::load_state(paths) {
-                    Ok(mut latest) => {
-                        if let Some(profile) = latest.state.profile_mut(id) {
-                            library::record_playtime(profile, secs);
-                        }
-                        if let Err(err) = state::save_state(paths, &mut latest.state) {
-                            eprintln!("WADlock: could not save playtime: {err:#}");
-                        }
+            match state::load_state(paths) {
+                Ok(mut latest) => {
+                    let changed = latest
+                        .state
+                        .profile_mut(id)
+                        .is_some_and(|profile| library::record_playtime(profile, secs));
+                    if changed && let Err(err) = state::save_state(paths, &mut latest.state) {
+                        eprintln!("WADlock: could not save playtime: {err:#}");
                     }
-                    Err(err) => eprintln!("WADlock: could not record playtime: {err:#}"),
                 }
+                Err(err) => eprintln!("WADlock: could not record playtime: {err:#}"),
             }
             match wait_result {
                 Ok(_) => 0,
@@ -396,6 +432,7 @@ Usage:
   wadlock                    Open the library
   wadlock --profile <ID>     Open the library focused on one profile
   wadlock --launch <ID>      Launch a profile without opening a window
+  wadlock --screenshot <S>   Open a documentation screenshot scene (for automation)
   wadlock --version          Print the version
   wadlock --help             Show this help
 
@@ -418,5 +455,19 @@ mod tests {
         std::fs::write(paths.config_dir.join("gui.lock"), "4294967295").unwrap();
         let recovered = GuiLock::acquire(&paths).unwrap();
         drop(recovered);
+    }
+    #[test]
+    fn saved_window_geometry_detection_requires_normal_geometry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("window.ron");
+        assert!(!has_saved_window_geometry(&path));
+        std::fs::write(&path, "{\n    \"other\": \"x\",\n}").unwrap();
+        assert!(!has_saved_window_geometry(&path));
+        std::fs::write(
+            &path,
+            "{\n    \"window\": \"(normal_geometry:(outer_position_pixels:Some((x:240.0,y:160.0)),scale_factor:1.0,inner_size_points:(x:1280.0,y:760.0)),fullscreen:false,maximized:false)\",\n}",
+        )
+        .unwrap();
+        assert!(has_saved_window_geometry(&path));
     }
 }

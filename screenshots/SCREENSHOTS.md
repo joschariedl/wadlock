@@ -1,0 +1,384 @@
+# WADlock — Website Screenshots & UI Function Guide
+
+Screenshots of **WADlock 0.1.0-beta.6** (Linux, dark theme) for use on the WADlock website.
+All images are **1920 × 1200 PNG** (16:10, the same aspect ratio as the previous 1440 × 900 website set) captured from the running beta 6 release build at a larger window size. They contain only the WADlock app content — no window border, titlebar or desktop frame — so no website CSS change is needed while more of each screen is visible and scrollable sections look less cramped.
+
+Highlights visible in these captures: **monitor selection** in the Display card of **WADlock Settings** (11) and the Monitor option in UZDoom Options (09), the **last played profile** spotlighted and listed in the Library plus pinned first in Quick Launch (01), **complete descriptions for all 539 options** (09–10), **WADlock Settings** capitalization (11), the sidebar Website link to `https://wadlock.de` (footer), the dedicated palette hero (02), 270 discovered Project Brutality mod options (10), and the refreshed Flatpak sandbox-access copy (12).
+
+Each section lists:
+
+- the file name,
+- a suggested **caption** and **alt text** (ready to paste into HTML/Markdown),
+- the **functions represented** on screen, grouped by UI area,
+- **callout ideas** if you want to add numbered labels/arrows over the image.
+
+Example data is a real library with Doom IWADs, Freedoom, Project Brutality and the Ashes 2063 / Afterglow / Hard Reset mods, run against an isolated demo library folder (`~/wadlock-demo`) so the real library was untouched. The two Map Library playlists were populated for the demo so the playlist UI is visible. Some captures show that demo folder or the author's local game/mod paths; crop or blur them if desired.
+
+## Quick reference
+
+| # | File | View | Best used for |
+|---|------|------|---------------|
+| 01 | `screenshots/01-library.png` | Library home | Hero image, landing page overview |
+| 02 | `screenshots/02-profile-overview.png` | Profile → Loadout (top) | Profile page, dedicated palette hero, compatibility checks |
+| 03 | `screenshots/03-profile-load-order.png` | Profile → Loadout (scrolled) | Load order and mod management |
+| 04 | `screenshots/04-profile-artwork.png` | Profile → Artwork | Automatic artwork / banner picker |
+| 05 | `screenshots/05-profile-keymap.png` | Profile → Keymap | Keyboard, mouse and controller bindings |
+| 06 | `screenshots/06-mod-library.png` | Mod Library | Shared mod registry, hashes, usage |
+| 07 | `screenshots/07-map-library.png` | Map Library | Map playlists and drag-ordering |
+| 08 | `screenshots/08-map-library-files.png` | Map Library (scrolled) | Map files, detected slots and families |
+| 09 | `screenshots/09-options-video.png` | UZDoom Options → Video mode | Full options browser, overrides and baselines |
+| 10 | `screenshots/10-mod-options.png` | UZDoom Options → Mod options | Mod-declared options discovered automatically |
+| 11 | `screenshots/11-settings.png` | WADlock Settings | Display monitor picker, compatibility, storage, backups, about |
+| 12 | `screenshots/12-engine-iwads.png` | Engine & IWADs | Engine installation and IWAD management |
+
+---
+
+## 01-library.png — Library (home)
+
+**Suggested caption:** Everything you play, one click away.
+**Suggested alt text:** WADlock Library showing the “Project Brutality” Album Spotlight with Play and Details buttons, a grid of eight Doom profile cards including the last played profile, the Quick Launch sidebar with Project Brutality pinned first, and the active UZDoom engine.
+
+**Functions represented**
+
+- **Sidebar navigation**
+  - WADlock brand / logo.
+  - Primary views with counts: **Library** (8 profiles), **Engine & IWADs**, **Mod Library**, **Map Library**, **UZDoom Options**, **WADlock Settings**.
+  - **Quick Launch**: recently played profiles for direct one-click launch; the last played profile (Project Brutality) is pinned first, and all eight profiles fit at this larger window height.
+  - **Engine status card** at the bottom of the sidebar (“AppImage 5.0.4” with a live green dot); clicking it opens Engine & IWADs.
+  - Footer: version `v0.1.0-beta.6` plus **Website** and **GitHub** links.
+- **Library header**
+  - Library title and summary stats (“8 profiles · 8 game IWADs · 10 mod files in profiles”).
+  - **Search profiles** field.
+  - **+ New profile** primary action.
+- **Album Spotlight** (hero for the latest played profile, falling back to the selected profile)
+  - Full-width banner artwork with a blurred, darkened colour backdrop taken from the same artwork.
+  - Status chip (“CONTINUE PLAYING” when the profile has been played, otherwise “READY TO PLAY”).
+  - “SPOTLIGHT” kicker, profile title, last-played time and number of enabled mods, IWAD and playtime, description.
+  - **Play** (launch immediately) and **Details** (open profile page) buttons.
+  - Favourite star in the top-right corner.
+- **Profile grid controls**
+  - **All profiles** heading with count.
+  - **Favourites** toggle filter and **All tags** tag filter.
+  - **CARD SIZE** slider: resizes profile cards and changes the column count automatically.
+  - **SORT** segmented control: Recently played / A–Z / Recently added.
+- **Profile cards**
+  - Full-bleed artwork cards with READY / CONTINUE status chip, favourite star, profile icon, title, IWAD and mod count, and a round **Play** button on each card.
+  - All eight profiles are visible in the grid; the spotlighted last played Project Brutality profile stays listed here too instead of being removed from the library.
+  - Clicking the card opens the profile; the play button launches it. A **New profile** tile sits below the fold in this crop.
+
+**Suggested callouts:** ① Quick Launch · ② Album Spotlight (Play / Details) · ③ Search & New profile · ④ Card size + sort · ⑤ One-click Play on cards · ⑥ Engine status + Website/GitHub links.
+
+---
+
+## 02-profile-overview.png — Profile → Loadout (top)
+
+**Suggested caption:** Every profile gets a dedicated hero built from its own logo, artwork and colours.
+**Suggested alt text:** WADlock profile page for Ashes 2063 with a dedicated palette hero: the Ashes 2063 logo on a warm palette-lit panel at left, a darkened title-screen panorama, the profile title, metadata, description and Play button on the right, and a five-swatch palette strip, above the seven profile tabs and Loadout cards.
+
+**Functions represented**
+
+- **Dedicated palette hero** (baked 1440×387 hero asset, `profile-<id>-hero.png`)
+  - **Dominant-colour spectrum background** computed from the profile's artwork, blended into a darkened **Title-screen panorama** on the right.
+  - **Left logo panel** (36.5% of the width): extracted mod/game logo on a palette-lit radial glow with subtle concentric rings (falls back to a rounded profile icon when no logo exists), fading smoothly into the panorama.
+  - **Five-swatch palette strip** bottom-right: light, warm, mid, dark mix and cyan brand accent.
+  - **Right info column**: profile title, meta line (IWAD · enabled mods · last played · playtime), profile description and primary **Play** button.
+  - **Top overlay controls**: **Library** back button, **Profile actions** menu (Duplicate profile, Export bundle…, Import bundle…, Delete profile…) and favourite star.
+  - Avoids cropping the selected 8:5 banner; cards, the Library spotlight and page backdrop still use the selected 8:5 banner, while the hero refreshes with automatic artwork or custom banner/icon changes.
+- **Profile tabs** (seven sections): **Loadout**, **Launch & desktop**, **Maps**, **Keymap**, **All options**, **Artwork**, **Backup/Restore**.
+  - Current launch status pill on the right (**Ready** / warnings / blocked).
+- **Profile details card**
+  - Editable **Title**, **Description** and comma-separated **Tags** used by Library search and tag filters.
+  - **Save details** button (also `Ctrl+Enter`) and unsaved-changes indicator.
+- **Readiness card**
+  - **Recheck** button and overall status (“Ready to play — 0 errors · 0 warnings · 1 note”).
+  - Advisory compatibility findings, e.g. **15 maps detected** with the first map slots and a hint to set a start map or leave it on the menu.
+- **Engine card**
+  - Shows that **UZDoom is ready**, the selected engine path and a shortcut to **Engine & IWADs**.
+- **Game IWAD card** (starts below the fold)
+  - Core game WAD picker for the profile.
+
+**Suggested callouts:** ① Logo panel + title panorama · ② Five-swatch palette strip · ③ Profile actions + favourite · ④ Title, meta, description + Play · ⑤ Seven profile tabs + status pill · ⑥ Editable title/description/tags · ⑦ Compatibility readiness + Recheck · ⑧ Engine status.
+
+---
+
+## 03-profile-load-order.png — Profile → Loadout (load order)
+
+**Suggested caption:** Drag, reorder and toggle mods — the load order is always clear.
+**Suggested alt text:** WADlock profile Loadout scrolled to the Game IWAD picker, Load order card with mod rows, drag handles, enable toggles and Add mods, and the Lump winners inspector.
+
+**Functions represented**
+
+- **Game IWAD card**
+  - Dropdown to choose the profile's base game (**DOOM II · Doom 2**), file size/family and path, plus **Open folder**.
+- **Load order card**
+  - Short instructions: files load top to bottom; drag the grip to reorder (a cyan insertion line marks where a mod will land), or use the arrows; later entries win shared lumps.
+  - **Suggest order** button for the heuristic load-order suggestion.
+  - **+ Add mods** button.
+  - **Reuse from mod library** dropdown: pick an already-registered mod without copying or rehashing it; shows how many known mods are available to add.
+  - Each **mod row** has:
+    - drag grip and up/down reorder arrows,
+    - enabled/disabled toggle,
+    - mod title and metadata (type, size, map count, actor count),
+    - trash button to remove it from the profile.
+  - Rows are the reference for shared-lump warnings and compatibility checks.
+- **How mods are passed to UZDoom** card
+  - Explains that enabled files pass to UZDoom with `-file` in load order and DeHackEd patches use `-deh`.
+- **Lump winners** card
+  - Lists shared lump winners across enabled mods (for example `mapinfo.txt` won by `lightmodepatch.pk3`) so load-order overrides are easy to inspect.
+- **Engine card** (right column)
+  - Confirms the engine used by this profile and links to Engine & IWADs.
+
+**Suggested callouts:** ① Game IWAD picker · ② Suggest order · ③ Add mods / Reuse from mod library · ④ Drag handle + arrows to reorder · ⑤ Enable toggle per mod · ⑥ Mod metadata (size, maps, actors) · ⑦ Lump winners.
+
+---
+
+## 04-profile-artwork.png — Profile → Artwork
+
+**Suggested caption:** Automatic artwork from your mods — or pick the banner you like best.
+**Suggested alt text:** WADlock Artwork tab showing an automatic banner preview, the generated profile icon, regenerate/choose-image buttons, and a grid of extracted banner options including title screen, intermission screen, logo and credits screen.
+
+**Functions represented**
+
+- **Banner card**
+  - 8:5 (1280 × 800) banner preview and **Automatic** / **Custom** badge.
+  - Explains which artwork families WADlock extracts: title screens, logos, intermission/credit/help backdrops, and more from enabled mods and the game IWAD.
+  - Banner file path.
+  - Automatic artwork also generates the dedicated wide **palette hero** (logo panel + title-screen panorama + dominant-colour spectrum + palette strip) shown on the profile page; choosing a different extracted banner updates the 8:5 banner/cards, while the hero uses the composed artwork and refreshes with artwork or custom-art updates.
+- **Icon & sources card**
+  - 512 × 512 profile icon preview, used on cards, the sidebar quick-launch rows and shortcut icons.
+  - Explains the automatic default: latest mod's title/logo first, then the game IWAD; lists recognised logo lump names (`M_DOOM`, `M_HTIC`, `M_HEXEN`, etc.).
+  - Icon file path.
+  - **Regenerate from mods & IWADs** (restore automatic artwork).
+  - **Choose banner image…** and **Choose icon image…** (custom PNG/JPG/WebP, centre-cropped and stored as PNG).
+- **Banner options**
+  - Counter (“15 extracted from your mods & IWADs”) and explanation that choices are scanned from enabled mods (last loaded first) and the IWAD.
+  - Responsive thumbnail grid of every discovered option; the current one carries an **ACTIVE** badge.
+  - Each tile shows the artwork thumbnail, a label (Title screen, Intermission screen, Logo, Credits screen, …), the source lump name and the mod/IWAD filename.
+  - Clicking a tile switches that profile's banner immediately.
+
+**Suggested callouts:** ① Automatic/custom banner preview · ② Icon preview & source rules · ③ Regenerate from mods & IWADs · ④ Choose custom banner/icon · ⑤ One-click banner options grid.
+
+---
+
+## 05-profile-keymap.png — Profile → Keymap
+
+**Suggested caption:** Keyboard, mouse and controller bindings, with readable labels for your layout.
+**Suggested alt text:** WADlock Keymap tab showing a searchable key-binding list, a Changed only filter, layer counts and movement actions with keyboard and controller key chips ready to rebind.
+
+**Functions represented**
+
+- **Key bindings card**
+  - Layering explanation: vanilla UZDoom bindings are the baseline, overridden by Global defaults, then profile edits and in-game changes; Reset to Global restores the inherited binding.
+  - **Search options, cvars, keys** field.
+  - **Changed only** filter.
+  - Live counts (“0 changed · 74 actions · inheriting global”).
+  - Mod `KEYCONF` actions appear automatically when mods declare them.
+- **Binding rows** grouped by action category (e.g. **MOVEMENT**)
+  - Action name and console command (e.g. Move forward → `+forward`, Move backward → `+back`, Strafe left → `+moveleft`).
+  - **Key chips**: current keyboard keys and controller inputs (e.g. `L Stick Up` + `W`).
+  - **×** on a chip to unbind that key.
+  - **+ Key** to capture a replacement/additional key or controller button.
+  - Modified rows show Profile override / In-game pills and a Reset action; clicking a key chip starts capture (Esc cancels).
+
+**Suggested callouts:** ① Search + Changed only · ② Vanilla → Global → Profile layering · ③ Action category · ④ Key & controller chips · ⑤ × unbind · ⑥ + Key capture · ⑦ Layout-aware keycap labels.
+
+---
+
+## 06-mod-library.png — Mod Library
+
+**Suggested caption:** Mods stay where they are — WADlock only remembers them.
+**Suggested alt text:** WADlock Mod Library listing registered PK3 and modern mod files with sizes, truncated SHA-256 hashes, profile usage, paths and edit, forget, rehash and open-folder actions.
+
+**Functions represented**
+
+- **Header**
+  - **Mod Library** title and stats (“6 mods · 6 in profiles · 1.22 GB”).
+  - **Search mods** field.
+  - **+ Add mods…** to register files without assigning them to a profile; **Refresh changed** appears when files on disk have changed.
+- **Mod rows** (one per shared mod file)
+  - Kind badge (**PK3** / WAD / PK7 / DEH…), filename, size, SHA-256 hash prefix.
+  - **Used by N profile(s)** with profile names, so you can see where a mod is active.
+  - Original file path; WADlock never moves or copies the file.
+  - Row actions:
+    - **Edit title and note** (inline rename/note used in lists and load orders),
+    - **Forget** from the library (refused while a profile or playlist uses it; never deletes the file),
+    - **Refresh / rehash** changed file,
+    - **Open containing folder**.
+- **Shared library behaviour**
+  - Detects external file changes live; changed or missing files are flagged immediately.
+  - Reusing a known mod across profiles avoids rehashing; duplicate-content detection compares hashes.
+  - PK7 archives receive the same bounded read-only inspection as WAD/PK3/ZIP mods: map slots, lump lists, GAMEINFO, actors, banner artwork/PLAYPAL, custom options/key actions and shared-lump overlap checks.
+
+**Suggested callouts:** ① Search + Add mods · ② Kind + size + SHA-256 · ③ Profile usage · ④ Edit title/note · ⑤ Forget (non-destructive) · ⑥ Rehash / open folder.
+
+---
+
+## 07-map-library.png — Map Library (playlists)
+
+**Suggested caption:** Build ordered map playlists and apply them to any profile.
+**Suggested alt text:** WADlock Map Library showing two named playlists with drag-handle map rows, move up/down and remove controls, map slot pills and pickers to add a map file and slot to a playlist.
+
+**Functions represented**
+
+- **Header**
+  - **Map Library** title and stats (“3 map files · 49 map slots · 2 playlists”).
+  - **Search maps** field and **+ Add maps…**.
+- **Map playlists card**
+  - Explanation: ordered map queues for a profile; applying a playlist enables its map files in order and starts on the first map; edit the order or remove maps here.
+  - **New playlist** button.
+  - Each **playlist** shows its name, map-count badge (e.g. `6 MAPS`), description, **Edit** and **Delete** actions (Delete asks for confirmation and resets linked profiles' start map).
+  - **Playlist rows**:
+    - grip handle for drag-reordering,
+    - index number, map slot pill (`MAP01`, `MAP02`, …), map file name,
+    - per-row move up/down arrows and remove button.
+  - **Add-map row** at the bottom of each playlist: choose a map file, choose a detected slot, then **+ Add map**.
+
+**Suggested callouts:** ① New playlist · ② Playlist name + count · ③ Drag to reorder · ④ Map slot + source file · ⑤ Move up/down & remove · ⑥ Add file + slot to playlist.
+
+---
+
+## 08-map-library-files.png — Map Library (map files & slots)
+
+**Suggested caption:** Every map pack's slots and game family, detected automatically.
+**Suggested alt text:** WADlock Map Library scrolled to the map file cards, showing PK3 and game-family pills, map counts, usage, map slot lists, paths and per-file refresh, edit, forget and open actions.
+
+**Functions represented**
+
+- **Continuation of a playlist** at the top (tail of the Afterglow Sampler rows and its add-map pickers).
+- **Map file cards**
+  - File name plus **PK3** and game-family pills (e.g. **DOOM 2 / FINAL DOOM**).
+  - Summary line: number of maps, file size, profile usage and playlist usage (“15 maps · 118 MB · In 1 profile · In 1 playlist”).
+  - **Map slot pills** for every detected slot (MAP00–MAP09, MAP50–MAP54, etc.; long lists show “+N more”).
+  - Path and per-file actions:
+    - **Refresh map metadata** (rehash + rescan slots),
+    - **Edit title and note**,
+    - **Forget** map from library (only when unused by profiles/playlists),
+    - **Open containing folder**.
+  - Missing files show a **Missing** pill; externally changed files show **Changed on disk**; Playlist rows also surface missing entries.
+
+**Suggested callouts:** ① File + format + family pills · ② Maps/size/profile/playlist usage · ③ Detected map slots · ④ Refresh / edit / forget / open · ⑤ Missing & changed-on-disk badges.
+
+---
+
+## 09-options-video.png — UZDoom Options (Global defaults → Video mode)
+
+**Suggested caption:** Every UZDoom option, explained — with real baselines.
+**Suggested alt text:** WADlock UZDoom Options browser showing the settings category rail, a search field, Changed only filter, and Video mode rows including Resolution width and height overrides, the Monitor option, rendering API, render mode, fullscreen and HiDPI toggles.
+
+**Functions represented**
+
+- **Header**
+  - **UZDoom Options** title and subtitle explaining the layer model: vanilla UZDoom defaults → Global defaults → profile/in-game overrides, reset returns to baseline.
+  - **Editing** scope picker: **Global defaults** or any profile (this screenshot edits Global defaults).
+- **Search & filters**
+  - **Search options, cvars, keys, descriptions**.
+  - **Changed only** toggle.
+  - Summary counts (“21 changed · 539 engine options · Global defaults”).
+- **Category rail**
+  - All 15 UZDoom categories with changed/option badges (Video mode, Display & rendering, Gameplay, Player, HUD & messages, Automap, Sound & MIDI, Mouse, Controller, Haptics, Accessibility, Network, Compatibility, Miscellaneous, Controls) plus **Key bindings**.
+- **Option rows** (e.g. Video mode — “3 changed · 15 options”)
+  - Option label, description in plain language, cvar name and baseline source (e.g. `vid_defwidth · UZDoom default: 640`).
+  - **OVERRIDE** pill on modified values; reset **×** button.
+  - Control types: slider + numeric field (Resolution width 3840 / height 2160), combo boxes (Preferred Rendering API, Render Mode), segmented No/Yes toggles (Fullscreen, Retina/HiDPI support), numbers, text, colours.
+  - Changing a value back to the baseline removes the override automatically.
+
+**Suggested callouts:** ① Editing scope picker · ② Search + Changed only · ③ Category rail with change counts · ④ OVERRIDE pill + reset × · ⑤ Baseline & cvar explained under each row · ⑥ Sliders + exact numeric entry.
+
+---
+
+## 10-mod-options.png — UZDoom Options → Mod options (profile scope)
+
+**Suggested caption:** Mods like Project Brutality bring their own options — WADlock finds them.
+**Suggested alt text:** WADlock UZDoom Options scoped to the Project Brutality profile, showing the Mod options category with 270 discovered options, grouped pages, a Spawn Rules dropdown, sliders and flag toggles with defaults.
+
+**Functions represented**
+
+- **Scope & breadcrumbs**
+  - **Editing: Project Brutality** selected in the scope picker.
+  - Counts: “21 changed · 539 engine options · inheriting global”.
+  - Breadcrumb `Project Brutality › All options › Mod options`.
+- **Mod options header**
+  - **Mod options** card: “2 changed · 270 options”.
+  - Explains automatic discovery from enabled mods' `CVARINFO` (names, types, defaults — type keywords parsed case-insensitively, UTF-8 BOM stripped), `MENUDEF` (labels, choices, sliders including mod-defined `Slider_*`/`*slider` widgets, flag toggles, menu pages, `;`-separated statements) and `LANGUAGE` (text and tooltips) in WAD, PK3/ZIP and PK7 files, before UZDoom ever saves them; edits are launch `+cvar` overrides; in-game saved values appear as In-game profile overrides; mod files are never modified.
+- **Discovered option groups**
+  - Per-mod source header (`project-brutality.zip` · `270 OPTIONS`).
+  - Menu page groups such as **SPAWN SETTINGS** and **SPAWN SETTINGS › CONFIGURE WEAPON SPAWNS**.
+  - Rows:
+    - **Spawn Rules** combo with `Mod default · Dynamic Progression` (`SpawnBalance`).
+    - **Levels In Mapset** slider with numeric value 32 (`levelsToPlay · Mod default: 32`).
+    - **Flag toggles** such as **Backpacks Spawn Upgrades** (`On`; `pb_NoUpgrades · Mod default: On`) and **MG-42 Outside Of Wolfenstein Maps** (`Off`), flipping individual bits of shared flag cvars.
+  - Same override/reset semantics as engine options; searchable from the top search box.
+  - Parser coverage also includes mixed-case CVARINFO types (`Server Int V5_MDist` etc.), custom bool choice sets, decimal step inference (`0.25` → 2 decimals) and mod-defined slider widgets such as `Slider_PBVP` (the four PBVP voxel sliders appear under **Item Voxel Settings** with their ranges).
+
+**Suggested callouts:** ① Profile scope picker · ② Mod options counter · ③ Automatic CVARINFO/MENUDEF/LANGUAGE discovery · ④ Grouped mod menu pages · ⑤ Dropdown / numeric / flag-bit controls · ⑥ Mod default baselines.
+
+---
+
+## 11-settings.png — WADlock Settings
+
+**Suggested caption:** Monitor choice, compatibility fixes, storage, backups and app info in one place.
+**Suggested alt text:** WADlock Settings page with a Display monitor picker, Compatibility toggles (Wayland window fix, SDL video backend, update checks), Backup & restore Global defaults tiles, Storage & logs paths and an About card for version 0.1.0-beta.6.
+
+**Functions represented**
+
+- **Display card**
+  - Lists every detected monitor with name, resolution and primary marker; clicking a row chooses where UZDoom opens on the next launch. The choice is stored in Global defaults as `vid_adapter`, so it also appears in UZDoom Options under Video mode. The capture shows the detected single display `HEADLESS-1 · 1920 × 1200` from the screenshot compositor.
+- **Compatibility card**
+  - **Wayland / fractional-scaling window fix** toggle (default On) with explanation of `win_w/win_h`, `win_x/win_y` and display detection. Detection queries Hyprland (`hyprctl`), sway (`swaymsg`), generic wlroots (`wlr-randr`) and X11/XWayland (`xrandr`); on multi-monitor setups it selects the focused/primary display (then origin/first) and pins fullscreen windows to that display's top-left corner. The capture shows the detected single display `1920 × 1200`.
+  - **UZDoom SDL video backend** dropdown (Linux): Auto (default) / Wayland / X11 / XWayland — sets `SDL_VIDEODRIVER` for launches without changing WADlock's own window.
+  - **Check GitHub for UZDoom updates** toggle (six-hour cached release checks; manual Check now still works).
+  - On Windows the Wayland row is hidden and the copy is Windows-native.
+- **Backup & restore Global defaults card**
+  - **Save Global defaults backup** tile: writes Global UZDoom options, overrides and keybindings to portable JSON.
+  - **Restore Global defaults backup** tile: replaces only Global defaults after confirmation; profiles keep their own settings and files.
+  - Notes: “Portable JSON · Global defaults only · restore confirms first · profiles and files stay untouched.”
+  - Annotation pointing to each profile's **Backup/Restore** tab for **Save-game backup (ZIP)** (saves folder only) and **Profile bundle (JSON)** (settings, keymaps, launch options, tags, shortcut preference).
+- **Storage & logs card**
+  - Shows **Configuration** (`~/wadlock-demo/config`), **Data** (`~/wadlock-demo/data`) and **Cache** (`~/wadlock-demo/cache`) locations with **Open** buttons (demo library paths in this capture).
+  - Includes **Save-game snapshots** and opt-in **Auto-refresh changed files** toggles further down.
+- **About card**
+  - WADlock logo, version `v0.1.0-beta.6`, “native Rust & egui · MIT license”, creator credit and trust notes.
+  - Short app description and trust bullets such as **Verified downloads** and **No shell at launch**.
+
+**Suggested callouts:** ① Display monitor picker · ② Wayland window fix + detected display · ③ SDL video backend · ④ Update-check toggle · ⑤ Backup/Restore Global defaults · ⑥ Where save-game & profile backups live · ⑦ Storage paths with Open buttons · ⑧ Version & trust notes.
+
+---
+
+## 12-engine-iwads.png — Engine & IWADs
+
+**Suggested caption:** Install UZDoom, import your games, and see what will launch.
+**Suggested alt text:** WADlock Engine & IWADs page showing the active UZDoom AppImage, engine strategy buttons, Flatpak and official AppImage cards with a 5.0.5 update available, and the Game IWADs library starting with Freedoom: Phase 2.
+
+**Functions represented**
+
+- **Header** with **Re-detect** button.
+- **Active engine card**
+  - Green ready check, engine kind (**UZDoom AppImage**), full executable path, **Ready** badge and launch strategy summary (“Strategy: AppImage · Profiles launched with Play use this engine”).
+- **Engine strategy card**
+  - Segmented buttons **Auto / Flatpak / AppImage / System**; Auto picks System → AppImage → Flatpak, selecting one pins it.
+- **System UZDoom card**
+  - Shows whether `uzdoom` was found on `PATH`; **Locate executable…** picker for a manual binary.
+- **UZDoom Flatpak card**
+  - Flathub install/management, per-user installs (no root password), scoped read/write access and automatic user Flathub remote; **Install from Flatpak** (or update/uninstall when present).
+  - Sandbox access refreshes on every launch: WADlock replaces only its own managed filesystem entries (tracked in `config/flatpak-overrides.json`) with the current profile's read-only IWAD/mod files and read-write config/saves folders, so stale profile paths do not pile up; unrelated hand-added overrides are preserved. **Reset sandbox access** clears all user overrides for the app.
+- **Official AppImage card**
+  - Selected/installed state and version (`Installed · 5.0.4`), latest GitHub release version (`v5.0.5 · update available`) with **Check now**.
+  - Explains download from UZDoom's GitHub releases, SHA-256 verification and portable install; buttons **Reinstall / update AppImage** and **Uninstall**.
+- **Game IWADs section**
+  - Stats (“8 game IWADs in your library”), **Refresh catalogue** and **Import IWADs…**. The capture shows demo-library paths under `~/wadlock-demo/data/wads`.
+  - IWAD rows: 8:5 artwork thumbnail, game name (**Freedoom: Phase 2**), family/format/size, path, and per-row refresh/open/remove actions.
+  - Below the fold: Freedoom installer (Phase 1, Phase 2, FreeDM verified downloads).
+
+**Suggested callouts:** ① Re-detect · ② Active engine + path · ③ Strategy selector · ④ Flatpak / official AppImage cards · ⑤ Verified update & uninstall · ⑥ Import IWADs / Game IWAD library.
+
+---
+
+## Using these on the website
+
+- **Hero / overview:** `01-library.png` for the landing page; `02-profile-overview.png` also showcases the dedicated palette hero. For a wide hero banner asset, crop `02-profile-overview.png` to the hero band (approx. 16:3, inset from the 236 px sidebar).
+- **Feature blocks:** pair `02-profile-overview.png` (dedicated hero + profile tabs), `03-profile-load-order.png` (Load order), `04-profile-artwork.png` (Artwork), `05-profile-keymap.png` (Keymap), `06-mod-library.png` (Mod Library), `07-map-library.png` / `08-map-library-files.png` (Map Library), `09-options-video.png` / `10-mod-options.png` (UZDoom Options), `11-settings.png` (Backups & compatibility) and `12-engine-iwads.png` (Engine & IWADs).
+- **Cropping:** all images are full 1920 × 1200 content-only app frames (236 px sidebar on the left, no titlebar/border), the same 16:10 aspect ratio as the earlier 1440 × 900 set — existing `aspect-ratio` / width CSS works unchanged while showing more UI. Keep full frames for feature grids; crop/zoom on the content area (x ≥ 236) for detail cards.
+- **Overlay labels:** use the “Suggested callouts” lists above; the numbered labels are suggestions, not baked into the images.
+- **Alt text / captions:** copy the suggested caption and alt text per image; they are plain-text ready.
+- **Optimisation (optional):** convert PNGs to WebP/AVIF for production if the website prefers smaller payloads; keep the 1920 × 1200 size for crisp display on HiDPI screens.
+- **Automated release capture:** the release workflow runs `tools/capture_screenshots.sh` in headless sway and updates this `screenshots/` folder (plus the README library image) automatically for each release so the website can pull the current set directly from the repository. If `main` protection blocks a direct workflow push, the workflow pushes an `automated/screenshots-<tag>` branch and opens/updates a PR for the folder update.
