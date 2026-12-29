@@ -84,6 +84,18 @@ pub fn load_state(paths: &AppPaths) -> Result<LoadedState> {
     })
 }
 
+/// Normalize an imported library state (legacy fields, duplicate warnings,
+/// playlist link validation). The caller has already checked the state
+/// version, so this only applies the current data model normalisation.
+pub fn normalize_imported_state(state: &mut AppState) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if state.version < STATE_VERSION {
+        state.version = STATE_VERSION;
+    }
+    normalize(state, &mut warnings);
+    warnings
+}
+
 pub fn save_state(paths: &AppPaths, state: &mut AppState) -> Result<()> {
     paths.ensure()?;
     state.updated_at = now_unix();

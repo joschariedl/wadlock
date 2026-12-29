@@ -51,6 +51,8 @@ impl WadlockApp {
             ui.add_space(14.0);
             self.backup_restore_card(ui);
             ui.add_space(14.0);
+            self.library_backup_card(ui);
+            ui.add_space(14.0);
             self.about_card(ui);
             return;
         }
@@ -69,6 +71,8 @@ impl WadlockApp {
             ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(col_w);
                 self.backup_restore_card(ui);
+                ui.add_space(14.0);
+                self.library_backup_card(ui);
                 ui.add_space(14.0);
                 self.about_card(ui);
             });
@@ -626,6 +630,130 @@ impl WadlockApp {
             self.start_restore_settings_dialog();
         }
     }
+
+    /// WADlock Settings → **Full library backup**: export/import one portable
+    /// archive of everything except the actual game, mod and engine files.
+    fn library_backup_card(&mut self, ui: &mut Ui) {
+        let mut export_clicked = false;
+        let mut import_clicked = false;
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Full library backup")
+                    .font(theme::display(21.0))
+                    .color(TEXT),
+            );
+            ui.add_space(1.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "One portable ZIP archive for moving WADlock to another computer or restoring everything at once: Global defaults, profiles, map playlists, launch/loadout metadata, saves, automatic snapshots and artwork.",
+                    )
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+            ui.add_space(12.0);
+            let gap = 14.0;
+            let avail = ui.available_width();
+            let tile_w = ((avail - gap) / 2.0).max(220.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                library_backup_tile(ui, tile_w, true, &mut export_clicked);
+                library_backup_tile(ui, tile_w, false, &mut import_clicked);
+            });
+            ui.add_space(10.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "ZIP archive · includes metadata, saves, snapshots and artwork · excludes actual game IWADs, mods, engines and downloads · import replaces the current library after confirmation and keeps a state safety copy.",
+                    )
+                    .font(theme::body(11.8))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+        });
+        if export_clicked {
+            self.start_export_library_dialog();
+        }
+        if import_clicked {
+            self.start_import_library_dialog();
+        }
+    }
+}
+
+fn library_backup_tile(ui: &mut Ui, width: f32, export: bool, clicked: &mut bool) {
+    let (title, desc, button_label, icon, icon_color, fill, border) = if export {
+        (
+            "Export full library archive",
+            "Writes a ZIP with your profiles, settings, saves, snapshots and artwork — without the WAD, mod or engine files.",
+            "Export full library…",
+            Icon::Backup,
+            ACCENT,
+            CARD_HOVER,
+            alpha(ACCENT, 75),
+        )
+    } else {
+        (
+            "Import full library archive",
+            "Replaces the current library from a full archive after confirmation. WAD/IWAD/mod and engine files stay on disk.",
+            "Import full library…",
+            Icon::Restore,
+            TEXT,
+            INPUT,
+            BORDER,
+        )
+    };
+    ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(width);
+        egui::Frame::new()
+            .fill(fill)
+            .stroke(Stroke::new(1.0, border))
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(egui::Margin::same(16))
+            .show(ui, |ui| {
+                ui.set_width((width - 32.0).max(120.0));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                    ui.painter().circle_filled(
+                        rect.center(),
+                        20.0,
+                        alpha(icon_color, if export { 32 } else { 22 }),
+                    );
+                    paint_icon(
+                        ui.painter(),
+                        egui::Rect::from_center_size(rect.center(), Vec2::splat(19.0)),
+                        icon,
+                        icon_color,
+                    );
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(title).font(theme::semibold(16.0)).color(TEXT));
+                        ui.add_space(1.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(desc)
+                                    .font(theme::body(12.0))
+                                    .color(TEXT_FAINT),
+                            )
+                            .wrap(),
+                        );
+                    });
+                });
+                ui.add_space(14.0);
+                let button = if export {
+                    Btn::primary(button_label)
+                } else {
+                    Btn::new(button_label)
+                }
+                .icon(icon);
+                if ui.add(button.height(38.0).fill_width()).clicked() {
+                    *clicked = true;
+                }
+            });
+    });
 }
 
 fn backup_action_tile(ui: &mut Ui, width: f32, backup: bool, clicked: &mut bool) {

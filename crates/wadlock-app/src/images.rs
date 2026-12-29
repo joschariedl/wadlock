@@ -656,6 +656,26 @@ impl ImageCache {
             .retain(|(seed, _), _| seed != profile_id);
     }
 
+    /// Drop all cached textures and placeholders, for example after importing
+    /// a completely different library. In-flight worker results are ignored
+    /// because their `pending` keys are cleared.
+    pub fn clear(&mut self) {
+        self.slots.clear();
+        self.total_bytes = 0;
+        self.banner_placeholders.clear();
+        self.background_placeholders.clear();
+        self.icon_placeholders.clear();
+        self.icon_thumb_placeholders.clear();
+        self.last_banners.clear();
+        self.last_album_backdrops.clear();
+        self.last_backgrounds.clear();
+        self.last_heroes.clear();
+        self.last_icons.clear();
+        self.last_icon_thumbs.clear();
+        self.failed.clear();
+        self.pending.clear();
+    }
+
     fn next_tick(&mut self) -> u64 {
         self.tick = self.tick.wrapping_add(1);
         self.tick

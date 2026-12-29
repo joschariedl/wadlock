@@ -25,6 +25,7 @@ use wadlock_core::engine::{self, ResolvedEngine};
 use wadlock_core::keymap::{self, BindingKind, Keymap, ModKeybindSource};
 use wadlock_core::launch;
 use wadlock_core::library;
+use wadlock_core::library_backup::{self, LibraryArchiveSummary};
 use wadlock_core::mod_options::{self, ModOptionSource};
 use wadlock_core::model::{
     AppState, EngineConfig, EngineKind, GameFamily, GameSettings, Iwad, IwadSource, LibrarySort,
@@ -258,6 +259,10 @@ pub enum ModalState {
         profile_title: String,
         path: PathBuf,
         name: String,
+    },
+    ImportLibrary {
+        path: PathBuf,
+        summary: Box<LibraryArchiveSummary>,
     },
     ImportProfileBundle {
         profile_id: String,
@@ -4431,6 +4436,157 @@ impl WadlockApp {
         self.ui.launch_preview = Some((profile_id, result));
     }
 
+    // ── Full library archive ───────────────────────────────────────────────
+
+    pub(crate) fn start_export_library_dialog(&mut self) {
+        let file_name = library_backup::suggested_library_archive_name();
+        self.start_dialog(move || {
+            let path = rfd::FileDialog::new()
+                .set_title("Export full WADlock library")
+                .add_filter("WADlock library archive", &["zip"])
+                .set_file_name(file_name)
+                .save_file();
+            move |app: &mut WadlockApp| {
+                if let Some(path) = path {
+                    let path = backup::with_extension(&path, "zip");
+                    app.export_library_to_path(path);
+                }
+            }
+        });
+    }
+
+    fn export_library_to_path(&mut self, dest: PathBuf) {
+        if !self.can_start_job(JobLane::Library) {
+            return;
+        }
+        let paths = self.paths.clone();
+        let state = self.state.clone();
+        let dest_for_job = dest.clone();
+        let ctx = self.ctx.clone();
+        let handle = jobs::spawn_job(
+            &ctx,
+            "Exporting full library",
+            false,
+            move |progress, _cancel| {
+                progress.set_stage("Packing library metadata, saves and artwork");
+                let result = library_backup::write_library_archive(&paths, &state, &dest_for_job)
+                    .map_err(|err| format!("{err:#}"));
+                move |app: &mut WadlockApp| app.finish_export_library(dest, result)
+            },
+        );
+        self.jobs.start(JobLane::Library, handle);
+    }
+
+    fn finish_export_library(
+        &mut self,
+        dest: PathBuf,
+        result: Result<LibraryArchiveSummary, String>,
+    ) {
+        match result {
+            Ok(summary) => {
+                self.toast_success(format!(
+                    "Exported {} profile{} ({} file{}, {}) to {}.",
+                    summary.profile_count(),
+                    if summary.profile_count() == 1 {
+                        ""
+                    } else {
+                        "s"
+                    },
+                    summary.file_count,
+                    if summary.file_count == 1 { "" } else { "s" },
+                    util::human_size(summary.total_bytes),
+                    dest.display()
+                ));
+            }
+            Err(err) => self.toast_error(format!("Couldn't export full library: {err}")),
+        }
+    }
+
+    pub(crate) fn start_import_library_dialog(&mut self) {
+        self.start_dialog(|| {
+            let path = rfd::FileDialog::new()
+                .set_title("Import full WADlock library")
+                .add_filter("WADlock library archive", &["zip"])
+                .pick_file();
+            let checked = path.map(|path| {
+                let result = library_backup::inspect_library_archive(&path)
+                    .map_err(|err| format!("{err:#}"));
+                (path, result)
+            });
+            move |app: &mut WadlockApp| match checked {
+                Some((path, Ok(summary))) => {
+                    app.ui.modal = Some(ModalState::ImportLibrary {
+                        path,
+                        summary: Box::new(summary),
+                    });
+                }
+                Some((_, Err(err))) => app.alert("Couldn't import library archive", err),
+                None => {}
+            }
+        });
+    }
+
+    fn import_library_execute(&mut self, src: PathBuf) {
+        if !self.can_start_job(JobLane::Library) {
+            return;
+        }
+        self.save_now();
+        let paths = self.paths.clone();
+        let ctx = self.ctx.clone();
+        let handle = jobs::spawn_job(
+            &ctx,
+            "Importing full library",
+            false,
+            move |progress, _cancel| {
+                progress.set_stage("Validating archive and replacing library data");
+                let result = library_backup::import_library_archive(&paths, &src)
+                    .map_err(|err| format!("{err:#}"));
+                move |app: &mut WadlockApp| app.finish_import_library(result)
+            },
+        );
+        self.jobs.start(JobLane::Library, handle);
+    }
+
+    fn finish_import_library(&mut self, result: Result<(AppState, LibraryArchiveSummary), String>) {
+        match result {
+            Ok((state, summary)) => {
+                self.state = state;
+                self.report_cache = None;
+                self.pending_report = None;
+                self.report_key_cache.clear();
+                self.file_checks = FileCheckCache::default();
+                self.pending_artwork.clear();
+                self.artwork_job = None;
+                self.ini_cache = None;
+                self.runtime_seen.clear();
+                self.snapshot_entries_cache.clear();
+                self.detail_snapshot = None;
+                self.options_scope_cache = None;
+                self.pending_artwork_choice_scans.clear();
+                self.images.clear();
+                self.state_revision = self.state_revision.wrapping_add(32);
+                self.sync_file_watches();
+                self.view = View::Library;
+                self.engine_probe = None;
+                self.start_engine_probe();
+                self.dirty();
+                self.save_now();
+                self.toast_success(format!(
+                    "Imported {} profile{} ({} files, {}) from the full library archive.",
+                    summary.profile_count(),
+                    if summary.profile_count() == 1 {
+                        ""
+                    } else {
+                        "s"
+                    },
+                    summary.file_count,
+                    util::human_size(summary.total_bytes)
+                ));
+            }
+            Err(err) => self.toast_error(format!("Couldn't import full library: {err}")),
+        }
+    }
+
     // ── Settings backup & restore ─────────────────────────────────────────
 
     pub(crate) fn start_backup_settings_dialog(&mut self) {
@@ -6369,6 +6525,77 @@ impl WadlockApp {
                             true,
                         );
                     }
+                    ModalState::ImportLibrary { path, summary } => {
+                        let file = path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .unwrap_or("library.zip");
+                        ui.label(
+                            RichText::new("Import full library?")
+                                .font(theme::display(23.0))
+                                .color(TEXT),
+                        );
+                        ui.add_space(8.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!(
+                                    "Replace this WADlock library with {} profile{}, {} IWAD record{}, {} map playlist{} and {} file{} ({}) from {file}?",
+                                    summary.profile_count(),
+                                    if summary.profile_count() == 1 { "" } else { "s" },
+                                    summary.iwad_count(),
+                                    if summary.iwad_count() == 1 { "" } else { "s" },
+                                    summary.map_playlist_count(),
+                                    if summary.map_playlist_count() == 1 { "" } else { "s" },
+                                    summary.file_count,
+                                    if summary.file_count == 1 { "" } else { "s" },
+                                    util::human_size(summary.total_bytes)
+                                ))
+                                .font(theme::body(14.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        if !summary.profile_titles.is_empty() {
+                            ui.add_space(6.0);
+                            ui.add(
+                                Label::new(
+                                    RichText::new(format!(
+                                        "Profiles: {}",
+                                        summary
+                                            .profile_titles
+                                            .iter()
+                                            .take(6)
+                                            .cloned()
+                                            .collect::<Vec<_>>()
+                                            .join(", ")
+                                    ))
+                                    .font(theme::body(12.5))
+                                    .color(TEXT_FAINT),
+                                )
+                                .wrap(),
+                            );
+                        }
+                        ui.add_space(8.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(
+                                    "The current state file is copied to a safety JSON before replacing; old profile folders for matching ids are moved into a hidden .pre-import backup folder. Actual WAD/IWAD/mod and engine files are not included and stay on disk; paths from another machine may need relinking.",
+                                )
+                                .font(theme::body(13.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(16.0);
+                        modal_actions(
+                            ui,
+                            fresh_modal,
+                            &mut decision,
+                            Btn::primary("Import library").icon(Icon::Restore),
+                            true,
+                            true,
+                        );
+                    }
                     ModalState::RestoreSaves {
                         profile_title,
                         path,
@@ -6828,6 +7055,7 @@ impl WadlockApp {
                     ModalState::DeleteSnapshot {
                         profile_id, path, ..
                     } => self.delete_snapshot_execute(&profile_id, &path),
+                    ModalState::ImportLibrary { path, .. } => self.import_library_execute(path),
                     ModalState::ImportProfileBundle {
                         profile_id,
                         bundle,

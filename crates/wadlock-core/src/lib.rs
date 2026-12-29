@@ -15,6 +15,7 @@ mod ico;
 pub mod keymap;
 pub mod launch;
 pub mod library;
+pub mod library_backup;
 pub mod mod_options;
 pub mod model;
 pub mod paths;
