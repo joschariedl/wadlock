@@ -489,18 +489,15 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             );
         }
         Icon::SidebarCollapse | Icon::SidebarExpand => {
-            painter.rect_stroke(
-                Rect::from_min_max(p(0.12, 0.18), p(0.88, 0.82)),
-                CornerRadius::same((s * 0.08) as u8),
-                stroke,
-                StrokeKind::Middle,
-            );
-            seg(0.36, 0.18, 0.36, 0.82);
-            if icon == Icon::SidebarCollapse {
-                path(&[(0.68, 0.35), (0.54, 0.50), (0.68, 0.65)], false);
+            // Simple accent chevron: ‹ when expanded (collapse), › when
+            // collapsed (expand).
+            let chevron_stroke = Stroke::new((s * 0.13).clamp(1.7, 2.4), color);
+            let points = if icon == Icon::SidebarCollapse {
+                vec![p(0.62, 0.23), p(0.37, 0.50), p(0.62, 0.77)]
             } else {
-                path(&[(0.52, 0.35), (0.66, 0.50), (0.52, 0.65)], false);
-            }
+                vec![p(0.38, 0.23), p(0.63, 0.50), p(0.38, 0.77)]
+            };
+            painter.add(Shape::line(points, chevron_stroke));
         }
     }
 }

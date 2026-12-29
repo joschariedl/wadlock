@@ -7249,41 +7249,18 @@ impl WadlockApp {
         if toggle_resp.hovered() {
             ctx.set_cursor_icon(CursorIcon::PointingHand);
         }
-        painter.rect_filled(
-            toggle_rect,
-            CornerRadius::same(9),
-            if toggle_hovered {
-                CARD_HOVER
-            } else {
-                alpha(CARD, 210)
-            },
-        );
-        painter.rect_stroke(
-            toggle_rect,
-            CornerRadius::same(9),
-            Stroke::new(
-                1.0,
-                if toggle_hovered {
-                    BORDER_STRONG
-                } else {
-                    alpha(BORDER, 190)
-                },
-            ),
-            StrokeKind::Inside,
-        );
+        if toggle_hovered {
+            painter.rect_filled(toggle_rect, CornerRadius::same(9), alpha(ACCENT, 16));
+        }
         paint_icon(
             &painter,
-            egui::Rect::from_center_size(toggle_rect.center(), Vec2::splat(15.0)),
+            egui::Rect::from_center_size(toggle_rect.center(), Vec2::splat(17.0)),
             if expanded {
                 Icon::SidebarCollapse
             } else {
                 Icon::SidebarExpand
             },
-            if toggle_hovered {
-                ACCENT_HOVER
-            } else {
-                TEXT_MUTED
-            },
+            if toggle_hovered { ACCENT_HOVER } else { ACCENT },
         );
         if toggle_resp.has_focus() {
             paint_focus_ring(&painter, toggle_rect, 8);
