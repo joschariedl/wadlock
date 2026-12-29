@@ -2,7 +2,7 @@
 
 Thanks for your interest in WADlock! The project is open source under the MIT license, and contributions are welcome.
 
-The `main` branch is protected. You do not need write access to the repository to contribute — fork it, work on a branch in your fork, and open a pull request against `main`.
+The `main` branch is protected and holds released source; `dev` is where maintainers develop and `release` is the staging branch used by the release workflow. You do not need write access to the repository to contribute — fork it, work on a branch in your fork, and open a pull request against `main`.
 
 ## Pull request workflow
 
@@ -29,6 +29,6 @@ The `main` branch is protected. You do not need write access to the repository t
 - Conversations must be resolved before merging.
 - Force pushes and branch deletion are disabled; history must be linear.
 
-Maintainers can bypass these rules for direct maintenance, while contributors merge through reviewed pull requests. Only maintainers create release tags and GitHub Releases.
+Maintainers can bypass these rules for direct maintenance, while contributors merge through reviewed pull requests. Maintainers develop on `dev`; the manual **Release** workflow on `dev` fast-forwards `release` and creates a draft release for review and publication.
 
 By submitting a contribution, you agree that it is licensed under the project's MIT license.

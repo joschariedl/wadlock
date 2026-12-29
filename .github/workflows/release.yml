@@ -1,19 +1,16 @@
-name: Release packages
+name: Release
 
 on:
   workflow_dispatch:
     inputs:
-      tag:
-        description: "Release tag to publish (must match Cargo.toml, e.g. v0.1.0-beta.2)"
+      confirm:
+        description: 'Type "publish" to run checks, update release and create a draft release'
         required: true
         type: string
-      notes:
-        description: "Optional release highlights/notes to include on the release page"
-        required: false
+      title:
+        description: 'Descriptive release title (vX.Y.Z is prefixed automatically)'
+        required: true
         type: string
-  push:
-    tags:
-      - "v*"
 
 permissions:
   contents: write
@@ -21,59 +18,68 @@ permissions:
 
 jobs:
   prepare:
-    name: Validate release tag
+    name: Validate release request
     runs-on: ubuntu-latest
     outputs:
-      tag: ${{ steps.release.outputs.tag }}
-      version: ${{ steps.release.outputs.version }}
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      title: ${{ steps.meta.outputs.title }}
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
-      - name: Validate release tag
-        id: release
+      - name: Validate release request
+        id: meta
         shell: bash
         env:
-          INPUT_TAG: ${{ inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+          INPUT_CONFIRM: ${{ github.event.inputs.confirm }}
+          INPUT_TITLE: ${{ github.event.inputs.title }}
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_EVENT_NAME}" == "push" || "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            tag="${GITHUB_REF_NAME}"
-            if [[ -n "${INPUT_TAG}" && "${INPUT_TAG}" != "${tag}" ]]; then
-              echo "::error::Workflow is running from tag ${tag}, but input tag is ${INPUT_TAG}."
-              exit 1
-            fi
-          else
-            tag="${INPUT_TAG}"
-          fi
-          tag="$(printf '%s' "${tag}" | tr -d '[:space:]')"
-          if [[ -z "${tag}" ]]; then
-            echo "::error::No release tag provided. Enter a tag such as v0.1.0-beta.2."
+          if [ "${GITHUB_REF_NAME}" != "dev" ]; then
+            echo "::error::Run this workflow from the dev branch (selected ref: ${GITHUB_REF_NAME})."
             exit 1
           fi
-
-          version="$(grep -m1 '^version = "' Cargo.toml | sed -E 's/^version = "([^"]+)".*/\1/')"
-          if [[ -z "${version}" ]]; then
+          if [ "${INPUT_CONFIRM}" != "publish" ]; then
+            echo "::error::Type 'publish' in the confirm field to proceed."
+            exit 1
+          fi
+          title_suffix="$(printf '%s' "$INPUT_TITLE" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          if [ -z "${title_suffix}" ]; then
+            echo "::error::A descriptive release title is required."
+            exit 1
+          fi
+          git fetch --force origin main release dev --tags
+          if ! git merge-base --is-ancestor origin/main HEAD; then
+            echo "::error::main is not an ancestor of dev. Merge main into dev before releasing."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor origin/release HEAD; then
+            echo "::error::release has commits that are not in dev. Sync release from main before releasing."
+            exit 1
+          fi
+          version="$(awk -F'"' '/^version = "/ {print $2; exit}' Cargo.toml)"
+          if [ -z "${version}" ]; then
             echo "::error::Could not read the workspace version from Cargo.toml."
             exit 1
           fi
-          expected="v${version}"
-          if [[ "${tag}" != "${expected}" ]]; then
-            echo "::error::Release tag '${tag}' must match the workspace version: expected '${expected}'. Bump Cargo.toml or correct the tag input."
+          tag="v${version}"
+          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            echo "::error::Tag ${tag} already exists."
             exit 1
           fi
-
-          peeled="$(git ls-remote --tags origin "refs/tags/${tag}^{}" | awk 'NR==1 {print $1}')"
-          direct="$(git ls-remote --tags origin "refs/tags/${tag}" | awk 'NR==1 {print $1}')"
-          tag_sha="${peeled:-${direct}}"
-          if [[ -n "${tag_sha}" && "${tag_sha}" != "${GITHUB_SHA}" ]]; then
-            echo "::error::Tag ${tag} already exists at ${tag_sha}, but this run is for ${GITHUB_SHA}. Delete/update the tag or bump the version in Cargo.toml first."
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[].tag_name' 2>/dev/null | grep -Fxq "$tag"; then
+            echo "::error::Release or draft ${tag} already exists."
             exit 1
           fi
-
-          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
-          echo "version=${version}" >> "${GITHUB_OUTPUT}"
-          echo "Release tag ${tag} matches workspace version ${version}."
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "title=${tag} – ${title_suffix}" >> "$GITHUB_OUTPUT"
+          echo "Preparing ${tag}: ${title_suffix}"
 
   linux:
     name: Linux tarball
@@ -82,6 +88,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
 
       - name: Install Linux build dependencies
         run: |
@@ -159,60 +167,6 @@ jobs:
             dist/screenshots/*.png
             dist/screenshots/SCREENSHOTS.md
 
-  screenshots-folder:
-    name: Update screenshots folder
-    needs: [prepare, linux, publish]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
-    steps:
-      - name: Checkout main
-        uses: actions/checkout@v5
-        with:
-          ref: main
-          fetch-depth: 0
-
-      - name: Download website screenshots
-        uses: actions/download-artifact@v8
-        with:
-          name: wadlock-screenshots
-          path: captured
-
-      - name: Update tracked screenshots folder
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.prepare.outputs.tag }}
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          set -euo pipefail
-          cp captured/*.png screenshots/
-          cp captured/SCREENSHOTS.md screenshots/SCREENSHOTS.md
-          cp screenshots/01-library.png docs/images/wadlock-library.png
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add screenshots docs/images/wadlock-library.png
-          if git diff --cached --quiet; then
-            echo "Screenshots already up to date."
-            exit 0
-          fi
-          git commit -m "Update website screenshots for ${TAG}"
-          if git push origin HEAD:main; then
-            echo "Updated screenshots/ on main."
-            exit 0
-          fi
-          # main is protected: push a branch and open/update a ready-to-merge PR.
-          branch="automated/screenshots-${TAG}"
-          git push origin "HEAD:refs/heads/${branch}" --force
-          pr_number="$(gh pr list --head "${branch}" --json number --jq '.[0].number // empty')"
-          body="Automated 1920×1200 website screenshots captured from WADlock ${VERSION}. Updates the screenshots folder and docs/images/wadlock-library.png."
-          if [[ -n "${pr_number}" ]]; then
-            gh pr edit "${pr_number}" --title "Update website screenshots for ${TAG}" --body "${body}"
-          else
-            gh pr create --base main --head "${branch}" \
-              --title "Update website screenshots for ${TAG}" --body "${body}"
-          fi
-
   windows:
     name: Windows zip
     needs: prepare
@@ -220,6 +174,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
 
       - name: Install Rust 1.95
         uses: dtolnay/rust-toolchain@stable
@@ -297,81 +253,134 @@ jobs:
             dist/*.zip
             dist/*.zip.sha256
 
-  publish:
-    name: Publish GitHub release
+  stage:
+    name: Stage draft release
     needs: [prepare, linux, windows]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
 
       - name: Download Linux archive
         uses: actions/download-artifact@v8
         with:
-          path: dist
           name: wadlock-linux-x86_64
+          path: dist
 
       - name: Download Windows archive
         uses: actions/download-artifact@v8
         with:
-          path: dist
           name: wadlock-windows-x86_64
+          path: dist
 
-      - name: Create or update release
+      - name: Fast-forward release and create draft release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
-          NOTES: ${{ inputs.notes }}
+          TITLE: ${{ needs.prepare.outputs.title }}
         run: |
           set -euo pipefail
-          tag="${TAG}"
-          version="${VERSION}"
-          notes="${NOTES:-}"
-          has_notes=0
-          if [[ -n "${notes//[[:space:]]/}" ]]; then
-            has_notes=1
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main release dev --tags
+          if ! git merge-base --is-ancestor origin/release HEAD; then
+            echo "::error::release has commits that are not in the tested dev commit."
+            exit 1
           fi
-          if [[ "$tag" == *-* ]]; then
-            {
-              printf '> **Beta release:** WADlock %s is an early beta and will have bugs. Please keep backups of your library and report issues on GitHub. There is no final/stable release yet.\n' "$version"
-              if [[ "$has_notes" == 1 ]]; then
-                printf '\n%s\n' "$notes"
-              fi
-              cat <<'TEMPLATE'
-
-          Prebuilt Linux tarball and Windows zip are attached below; verify the `.sha256` sidecars if you like. Both versions remain buildable from source with Cargo. Website screenshots are refreshed in the repository's `screenshots/` folder by this workflow.
-
-          TEMPLATE
-              printf -- '- **Linux:** extract the tarball (`tar -xzf wadlock-%s-linux-x86_64.tar.gz`), then run `./install.sh` inside the extracted folder.\n' "$version"
-              printf '%s\n' '- **Windows:** extract the zip, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` inside the extracted folder.'
-            } > release-notes.md
-            title="WADlock ${version} — Beta"
-            if gh release view "$tag" >/dev/null 2>&1; then
-              gh release edit "$tag" --title "$title" --notes-file release-notes.md --prerelease
-              gh release upload "$tag" dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.zip dist/*.zip.sha256 --clobber
-            else
-              gh release create "$tag" dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.zip dist/*.zip.sha256 \
-                --title "$title" --notes-file release-notes.md --prerelease \
-                --target "$GITHUB_SHA"
+          # Fast-forward the unprotected release staging branch to the verified dev commit.
+          git push origin HEAD:refs/heads/release
+          ls -lh dist
+          generated="$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f tag_name="${TAG}" \
+            -f target_commitish="${GITHUB_SHA}" \
+            --jq .body 2>/dev/null || true)"
+          {
+            if [[ "${TAG}" == *-* ]]; then
+              printf '> **Beta release:** WADlock %s is an early beta and will have bugs. Please keep backups of your library and report issues on GitHub. There is no final/stable release yet.\n\n' "${VERSION}"
             fi
-          elif [[ "$has_notes" == 1 ]]; then
-            printf '%s\n' "$notes" > release-notes.md
-            title="WADlock ${version}"
-            if gh release view "$tag" >/dev/null 2>&1; then
-              gh release edit "$tag" --title "$title" --notes-file release-notes.md
-              gh release upload "$tag" dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.zip dist/*.zip.sha256 --clobber
-            else
-              gh release create "$tag" dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.zip dist/*.zip.sha256 \
-                --title "$title" --notes-file release-notes.md \
-                --target "$GITHUB_SHA"
+            printf 'Prebuilt Linux tarball and Windows zip are attached below; verify the `.sha256` sidecars if you like. Both versions remain buildable from source with Cargo. Website screenshots are refreshed in the repository'"'"'s `screenshots/` folder by this workflow.\n\n'
+            printf -- '- **Linux:** extract the tarball (`tar -xzf wadlock-%s-linux-x86_64.tar.gz`), then run `./install.sh` inside the extracted folder.\n' "${VERSION}"
+            printf '%s\n' '- **Windows:** extract the zip, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` inside the extracted folder.'
+            if [[ -n "${generated}" ]]; then
+              printf '\n%s\n' "${generated}"
             fi
+          } > release-notes.md
+          prerelease_flags=()
+          if [[ "${TAG}" == *-* ]]; then
+            prerelease_flags=(--prerelease)
+          fi
+          gh release create "${TAG}" \
+            dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.zip dist/*.zip.sha256 \
+            --draft \
+            "${prerelease_flags[@]}" \
+            --target "$(git rev-parse HEAD)" \
+            --title "${TITLE}" \
+            --notes-file release-notes.md
+          url="$(gh release view "${TAG}" --json url -q .url)"
+          {
+            echo "### Release prepared for ${TAG}"
+            echo ""
+            echo "Verified builds passed; \`release\` now points at \`${GITHUB_SHA}\`."
+            echo ""
+            echo "1. Review and merge \`release\` into \`main\` via PR (protection stays on \`main\`)."
+            echo "2. Publish the draft release: ${url}"
+            echo "3. Fast-forward \`dev\` and \`release\` to the new \`main\` before the next cycle."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  screenshots-folder:
+    name: Update screenshots folder
+    needs: [prepare, linux, stage]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v5
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Download website screenshots
+        uses: actions/download-artifact@v8
+        with:
+          name: wadlock-screenshots
+          path: captured
+
+      - name: Update tracked screenshots folder
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          cp captured/*.png screenshots/
+          cp captured/SCREENSHOTS.md screenshots/SCREENSHOTS.md
+          cp screenshots/01-library.png docs/images/wadlock-library.png
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add screenshots docs/images/wadlock-library.png
+          if git diff --cached --quiet; then
+            echo "Screenshots already up to date."
+            exit 0
+          fi
+          git commit -m "Update website screenshots for ${TAG}"
+          if git push origin HEAD:main; then
+            echo "Updated screenshots/ on main."
+            exit 0
+          fi
+          # main is protected: push a branch and open/update a ready-to-merge PR.
+          branch="automated/screenshots-${TAG}"
+          git push origin "HEAD:refs/heads/${branch}" --force
+          pr_number="$(gh pr list --head "${branch}" --json number --jq '.[0].number // empty')"
+          body="Automated 1920×1200 website screenshots captured from WADlock ${VERSION}. Updates the screenshots folder and docs/images/wadlock-library.png."
+          if [[ -n "${pr_number}" ]]; then
+            gh pr edit "${pr_number}" --title "Update website screenshots for ${TAG}" --body "${body}"
           else
-            if gh release view "$tag" >/dev/null 2>&1; then
-              gh release upload "$tag" dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.zip dist/*.zip.sha256 --clobber
-            else
-              gh release create "$tag" dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.zip dist/*.zip.sha256 \
-                --title "WADlock ${version}" --generate-notes \
-                --target "$GITHUB_SHA"
-            fi
+            gh pr create --base main --head "${branch}" \
+              --title "Update website screenshots for ${TAG}" --body "${body}"
           fi
