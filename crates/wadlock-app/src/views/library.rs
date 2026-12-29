@@ -513,12 +513,12 @@ impl WadlockApp {
             let mut controls = |ui: &mut Ui| {
                 if ui
                     .add(
-                        Btn::primary("New profile")
+                        Btn::primary("New or import")
                             .icon(Icon::Plus)
                             .height(38.0)
-                            .width(150.0),
+                            .width(168.0),
                     )
-                    .on_hover_text("Create a new profile (Ctrl+N)")
+                    .on_hover_text("Create a new profile or load a profile bundle (Ctrl+N)")
                     .clicked()
                 {
                     new_profile = true;
@@ -986,8 +986,8 @@ impl WadlockApp {
                         GridItem::NewProfile => {
                             if action_tile(
                                 ui,
-                                "New profile",
-                                "Another IWAD and its own mod list",
+                                "Create or import",
+                                "New profile or profile bundle",
                                 Icon::Plus,
                                 card_w,
                                 "new-profile",
