@@ -49,7 +49,7 @@ fn log_tail(path: &Path) -> String {
         return "(no WADlock log yet)".to_string();
     };
     if !meta.is_file() {
-        return "(log path is not a file)".to_string();
+        return "(log path isn't a file)".to_string();
     }
     let Ok(mut file) = File::open(path) else {
         return "(could not open WADlock log)".to_string();

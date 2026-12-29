@@ -154,7 +154,7 @@ impl UzdoomRelease {
 /// Fetch the latest UZDoom release metadata from GitHub.
 pub fn fetch_latest_uzdoom() -> Result<UzdoomRelease> {
     let text = fetch_text(GITHUB_LATEST_URL, Some("application/vnd.github+json"))
-        .context("Could not check GitHub for the latest UZDoom release")?;
+        .context("Couldn't check GitHub for the latest UZDoom release")?;
     let release: UzdoomRelease =
         serde_json::from_str(&text).context("GitHub returned an unexpected release description")?;
     if release.tag_name.trim().is_empty() || release.assets.is_empty() {
@@ -243,7 +243,7 @@ pub fn bundled_freedoom_catalog() -> Vec<FreedoomWad> {
         FreedoomWad {
             filename: "freedm.wad".into(),
             name: "FreeDM".into(),
-            description: "Free doom II-compatible deathmatch IWAD: no monsters, pure arena maps for multiplayer and bot matches.".into(),
+            description: "Free Doom II-compatible deathmatch IWAD: no monsters, pure arena maps for multiplayer and bot matches.".into(),
             version: "0.13.0".into(),
             url: FREEDM_ZIP_0_13.into(),
             sha256: "d9adc4d792627e7fc47b09067b15486da724010c71dd12831e1cf8e0755b68ad".into(),
@@ -269,7 +269,7 @@ struct FreedoomCatalogEntry {
 /// Freedoom project. Entries without a SHA-256 are skipped.
 pub fn fetch_freedoom_catalog() -> Result<Vec<FreedoomWad>> {
     let text = fetch_text(FREEDOOM_CATALOG_URL, None)
-        .context("Could not refresh the Freedoom catalogue")?;
+        .context("Couldn't refresh the Freedoom catalogue")?;
     let raw: BTreeMap<String, FreedoomCatalogEntry> =
         serde_json::from_str(&text).context("The Freedoom catalogue was malformed")?;
     let mut out = Vec::new();
@@ -341,7 +341,7 @@ fn stream_download(
         .get(url)
         .call()
         .map_err(|err| describe_http_error(url, err))
-        .with_context(|| format!("Could not start downloading {url}"))?;
+        .with_context(|| format!("Couldn't start downloading {url}"))?;
     let total = progress_total(&response).filter(|t| *t > 0 && *t <= max_bytes);
 
     let _ = fs::remove_file(part);
@@ -349,7 +349,7 @@ fn stream_download(
         .write(true)
         .create_new(true)
         .open(part)
-        .with_context(|| format!("Cannot create download file {}", part.display()))?;
+        .with_context(|| format!("Couldn't create download file {}", part.display()))?;
 
     let result = (|| -> Result<(String, u64)> {
         let mut reader = response.body_mut().as_reader();
@@ -381,7 +381,7 @@ fn stream_download(
             }
             hasher.update(&buf[..n]);
             file.write_all(&buf[..n])
-                .with_context(|| format!("Cannot write download to {}", part.display()))?;
+                .with_context(|| format!("Couldn't write download to {}", part.display()))?;
             progress(done, total);
         }
         file.sync_all().ok();
@@ -419,7 +419,7 @@ fn finalize_verified(part: &Path, dest: &Path) -> Result<()> {
         let _ = fs::remove_file(dest);
     }
     fs::rename(part, dest)
-        .with_context(|| format!("Cannot move verified download into {}", dest.display()))?;
+        .with_context(|| format!("Couldn't move verified download into {}", dest.display()))?;
     Ok(())
 }
 
@@ -428,7 +428,7 @@ fn set_executable(path: &Path) -> Result<()> {
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-            .with_context(|| format!("Cannot mark {} executable", path.display()))?;
+            .with_context(|| format!("Couldn't mark {} executable", path.display()))?;
     }
     #[cfg(not(unix))]
     let _ = path;
@@ -445,7 +445,7 @@ pub fn install_uzdoom_appimage(
     cancel: &dyn Fn() -> bool,
 ) -> Result<PathBuf> {
     let expected = asset.sha256().context(
-        "GitHub did not publish a SHA-256 digest for this AppImage, so WADlock will not run it.",
+        "GitHub didn't publish a SHA-256 digest for this AppImage, so WADlock will not run it.",
     )?;
     let version = release.version();
     if version.is_empty() {
@@ -492,8 +492,8 @@ pub fn install_uzdoom_appimage(
 /// that do not follow WADlock's `UZDoom-*.AppImage` pattern. Profiles, saves,
 /// configs and unrelated files are never touched.
 pub fn uninstall_uzdoom_appimage(paths: &AppPaths, path: &Path) -> Result<()> {
-    let meta =
-        fs::symlink_metadata(path).with_context(|| format!("Cannot access {}", path.display()))?;
+    let meta = fs::symlink_metadata(path)
+        .with_context(|| format!("Couldn't access {}", path.display()))?;
     if !meta.file_type().is_file() {
         bail!(
             "Refusing to uninstall {}: not a regular file.",
@@ -501,9 +501,9 @@ pub fn uninstall_uzdoom_appimage(paths: &AppPaths, path: &Path) -> Result<()> {
         );
     }
     let engines = fs::canonicalize(&paths.engines_dir)
-        .with_context(|| format!("Cannot access {}", paths.engines_dir.display()))?;
+        .with_context(|| format!("Couldn't access {}", paths.engines_dir.display()))?;
     let canonical =
-        fs::canonicalize(path).with_context(|| format!("Cannot access {}", path.display()))?;
+        fs::canonicalize(path).with_context(|| format!("Couldn't access {}", path.display()))?;
     if canonical.parent() != Some(engines.as_path()) {
         bail!("Refusing to delete a file outside WADlock's engines folder.");
     }
@@ -518,7 +518,7 @@ pub fn uninstall_uzdoom_appimage(paths: &AppPaths, path: &Path) -> Result<()> {
         );
     }
     fs::remove_file(&canonical)
-        .with_context(|| format!("Cannot delete {}", canonical.display()))?;
+        .with_context(|| format!("Couldn't delete {}", canonical.display()))?;
     Ok(())
 }
 
@@ -617,7 +617,7 @@ fn safe_windows_archive_path(name: &str) -> Option<(PathBuf, bool)> {
 
 fn extract_windows_engine_zip(paths: &AppPaths, zip_path: &Path, version: &str) -> Result<PathBuf> {
     if !valid_windows_version(version) {
-        bail!("UZDoom release version is not safe for an engine folder name.");
+        bail!("UZDoom release version isn't safe for an engine folder name.");
     }
     ensure_dir(&paths.engines_dir)?;
     let staging = paths.engines_dir.join(format!(
@@ -626,7 +626,7 @@ fn extract_windows_engine_zip(paths: &AppPaths, zip_path: &Path, version: &str) 
         crate::util::now_unix_nanos()
     ));
     fs::create_dir(&staging)
-        .with_context(|| format!("Cannot create staging folder {}", staging.display()))?;
+        .with_context(|| format!("Couldn't create staging folder {}", staging.display()))?;
 
     struct PlannedEntry {
         index: usize,
@@ -635,11 +635,11 @@ fn extract_windows_engine_zip(paths: &AppPaths, zip_path: &Path, version: &str) 
     }
 
     let prepared = (|| -> Result<(PathBuf, PathBuf)> {
-        let file =
-            File::open(zip_path).with_context(|| format!("Cannot open {}", zip_path.display()))?;
+        let file = File::open(zip_path)
+            .with_context(|| format!("Couldn't open {}", zip_path.display()))?;
         let mut archive = zip::ZipArchive::new(file).with_context(|| {
             format!(
-                "The downloaded UZDoom archive is not a readable zip: {}",
+                "The downloaded UZDoom archive isn't a readable zip: {}",
                 zip_path.display()
             )
         })?;
@@ -659,13 +659,13 @@ fn extract_windows_engine_zip(paths: &AppPaths, zip_path: &Path, version: &str) 
         for index in 0..archive.len() {
             let entry = archive
                 .by_index(index)
-                .with_context(|| format!("Cannot read an entry in {}", zip_path.display()))?;
+                .with_context(|| format!("Couldn't read an entry in {}", zip_path.display()))?;
             if entry.encrypted() {
                 bail!("The UZDoom archive is encrypted and cannot be extracted.");
             }
             let name = entry
                 .name()
-                .context("UZDoom archive entry name is not valid UTF-8")?;
+                .context("UZDoom archive entry name isn't valid UTF-8")?;
             let Some((relative, is_dir)) = safe_windows_archive_path(&name) else {
                 bail!("The UZDoom archive contains an unsafe entry path: {name}");
             };
@@ -707,19 +707,19 @@ fn extract_windows_engine_zip(paths: &AppPaths, zip_path: &Path, version: &str) 
             });
         }
         let relative_exe =
-            exe_entry.context("The UZDoom Windows archive did not contain uzdoom.exe.")?;
+            exe_entry.context("The UZDoom Windows archive didn't contain uzdoom.exe.")?;
 
         // Second pass: extract with a hard total-size budget.
         let mut total_written = 0u64;
         for item in &plan {
             let mut entry = archive
                 .by_index(item.index)
-                .with_context(|| format!("Cannot read an entry in {}", zip_path.display()))?;
+                .with_context(|| format!("Couldn't read an entry in {}", zip_path.display()))?;
             let dest = staging.join(&item.relative);
             if item.is_dir {
                 fs::create_dir_all(&dest).with_context(|| {
                     format!(
-                        "Cannot create folder in the UZDoom archive: {}",
+                        "Couldn't create folder in the UZDoom archive: {}",
                         item.relative.display()
                     )
                 })?;
@@ -728,21 +728,21 @@ fn extract_windows_engine_zip(paths: &AppPaths, zip_path: &Path, version: &str) 
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent).with_context(|| {
                     format!(
-                        "Cannot create folder in the UZDoom archive: {}",
+                        "Couldn't create folder in the UZDoom archive: {}",
                         parent.display()
                     )
                 })?;
             }
             let mut out = File::create(&dest).with_context(|| {
                 format!(
-                    "Cannot write extracted UZDoom file {}",
+                    "Couldn't write extracted UZDoom file {}",
                     item.relative.display()
                 )
             })?;
             let remaining = MAX_WINDOWS_EXTRACTED_BYTES.saturating_sub(total_written);
             let copied = std::io::copy(&mut (&mut entry).take(remaining + 1), &mut out)
                 .with_context(|| {
-                    format!("Cannot extract UZDoom file {}", item.relative.display())
+                    format!("Couldn't extract UZDoom file {}", item.relative.display())
                 })?;
             total_written = total_written.saturating_add(copied);
             if total_written > MAX_WINDOWS_EXTRACTED_BYTES {
@@ -750,7 +750,7 @@ fn extract_windows_engine_zip(paths: &AppPaths, zip_path: &Path, version: &str) 
             }
         }
         if !staging.join(&relative_exe).is_file() {
-            bail!("The UZDoom Windows archive did not yield uzdoom.exe.");
+            bail!("The UZDoom Windows archive didn't yield uzdoom.exe.");
         }
         Ok((staging.join(&relative_exe), relative_exe))
     })();
@@ -772,7 +772,7 @@ fn extract_windows_engine_zip(paths: &AppPaths, zip_path: &Path, version: &str) 
         let _ = fs::remove_dir_all(&staging);
         return Err(err).with_context(|| {
             format!(
-                "Cannot replace the old UZDoom Windows build at {}",
+                "Couldn't replace the old UZDoom Windows build at {}",
                 dest.display()
             )
         });
@@ -781,7 +781,7 @@ fn extract_windows_engine_zip(paths: &AppPaths, zip_path: &Path, version: &str) 
         let _ = fs::remove_dir_all(&staging);
         return Err(err).with_context(|| {
             format!(
-                "Cannot move the extracted UZDoom build into {}",
+                "Couldn't move the extracted UZDoom build into {}",
                 dest.display()
             )
         });
@@ -800,14 +800,14 @@ pub fn install_uzdoom_windows_zip(
     cancel: &dyn Fn() -> bool,
 ) -> Result<PathBuf> {
     let expected = asset.sha256().context(
-        "GitHub did not publish a SHA-256 digest for this Windows build, so WADlock will not extract or run it.",
+        "GitHub didn't publish a SHA-256 digest for this Windows build, so WADlock will not extract or run it.",
     )?;
     let version = release.version();
     if version.is_empty() {
         bail!("Release has no version tag.");
     }
     if !valid_windows_version(&version) {
-        bail!("UZDoom release version is not safe for an engine folder name.");
+        bail!("UZDoom release version isn't safe for an engine folder name.");
     }
     if !asset
         .browser_download_url
@@ -848,7 +848,7 @@ pub fn install_uzdoom_windows_zip(
 /// files are never touched.
 pub fn uninstall_uzdoom_windows(paths: &AppPaths, exe_path: &Path) -> Result<()> {
     let meta = fs::symlink_metadata(exe_path)
-        .with_context(|| format!("Cannot access {}", exe_path.display()))?;
+        .with_context(|| format!("Couldn't access {}", exe_path.display()))?;
     if !meta.file_type().is_file() {
         bail!(
             "Refusing to uninstall {}: not a regular file.",
@@ -856,9 +856,9 @@ pub fn uninstall_uzdoom_windows(paths: &AppPaths, exe_path: &Path) -> Result<()>
         );
     }
     let engines = fs::canonicalize(&paths.engines_dir)
-        .with_context(|| format!("Cannot access {}", paths.engines_dir.display()))?;
+        .with_context(|| format!("Couldn't access {}", paths.engines_dir.display()))?;
     let exe = fs::canonicalize(exe_path)
-        .with_context(|| format!("Cannot access {}", exe_path.display()))?;
+        .with_context(|| format!("Couldn't access {}", exe_path.display()))?;
     let mut current = exe.parent();
     let mut install_dir: Option<PathBuf> = None;
     while let Some(dir) = current {
@@ -878,10 +878,10 @@ pub fn uninstall_uzdoom_windows(paths: &AppPaths, exe_path: &Path) -> Result<()>
         );
     };
     let dir_meta = fs::symlink_metadata(&install_dir)
-        .with_context(|| format!("Cannot access {}", install_dir.display()))?;
+        .with_context(|| format!("Couldn't access {}", install_dir.display()))?;
     if !dir_meta.file_type().is_dir() || dir_meta.file_type().is_symlink() {
         bail!(
-            "Refusing to delete {} because it is not a regular managed build folder.",
+            "Refusing to delete {} because it isn't a regular managed build folder.",
             install_dir.display()
         );
     }
@@ -896,7 +896,7 @@ pub fn uninstall_uzdoom_windows(paths: &AppPaths, exe_path: &Path) -> Result<()>
         );
     }
     fs::remove_dir_all(&install_dir)
-        .with_context(|| format!("Cannot delete {}", install_dir.display()))?;
+        .with_context(|| format!("Couldn't delete {}", install_dir.display()))?;
     Ok(())
 }
 
@@ -934,9 +934,10 @@ pub fn install_freedoom(
     // Extract the single entry we need. Offsets are managed by the zip crate;
     // we never write entry names to the filesystem.
     let extract = (|| -> Result<PathBuf> {
-        let file = File::open(&part).with_context(|| format!("Cannot open {}", part.display()))?;
+        let file =
+            File::open(&part).with_context(|| format!("Couldn't open {}", part.display()))?;
         let mut archive = zip::ZipArchive::new(file)
-            .with_context(|| format!("Downloaded archive is not a readable zip: {}", wad.url))?;
+            .with_context(|| format!("Downloaded archive isn't a readable zip: {}", wad.url))?;
         let mut found = None;
         for i in 0..archive.len() {
             let entry = archive.by_index(i)?;
@@ -949,7 +950,7 @@ pub fn install_freedoom(
         }
         let index = found.with_context(|| {
             format!(
-                "The Freedoom archive did not contain {}. The catalogue may be out of date.",
+                "The Freedoom archive didn't contain {}. The catalogue may be out of date.",
                 wad.filename
             )
         })?;
@@ -961,13 +962,13 @@ pub fn install_freedoom(
         entry
             .take(MAX_IWAD_BYTES + 1)
             .read_to_end(&mut data)
-            .context("Could not read the IWAD from the Freedoom archive")?;
+            .context("Couldn't read the IWAD from the Freedoom archive")?;
         if data.len() as u64 > MAX_IWAD_BYTES {
             bail!("IWAD inside the archive exceeded the size limit.");
         }
         // Check the WAD signature before claiming success.
         if data.len() < 12 || (&data[0..4] != b"IWAD" && &data[0..4] != b"PWAD") {
-            bail!("The extracted file is not a WAD.");
+            bail!("The extracted file isn't a WAD.");
         }
         let actual = hex::encode(Sha256::digest(&data));
         verify_sha256(&actual, &wad.sha256, &wad.filename)?;
@@ -1203,7 +1204,7 @@ mod tests {
         write_engine_test_zip(&missing, &[("readme.txt", b"hi")]);
         let err = extract_windows_engine_zip(&paths, &missing, "5.0.4").unwrap_err();
         assert!(
-            err.to_string().contains("did not contain uzdoom.exe"),
+            err.to_string().contains("didn't contain uzdoom.exe"),
             "{err}"
         );
 
@@ -1235,7 +1236,10 @@ mod tests {
         let zip_path = dir.path().join("ok.zip");
         write_engine_test_zip(&zip_path, &[("uzdoom.exe", b"exe")]);
         let err = extract_windows_engine_zip(&paths, &zip_path, "../escaped").unwrap_err();
-        assert!(err.to_string().contains("not safe"), "{err}");
+        assert!(
+            err.to_string().contains("safe for an engine folder name"),
+            "{err}"
+        );
         assert_eq!(fs::read_dir(&paths.engines_dir).unwrap().count(), 0);
     }
 }

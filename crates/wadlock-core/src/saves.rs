@@ -64,14 +64,14 @@ pub struct SaveArchiveSummary {
 
 fn checked_saves_dir(paths: &AppPaths, profile_id: &str) -> Result<PathBuf> {
     if !valid_id(profile_id) {
-        bail!("The selected profile id is not valid for save operations.");
+        bail!("The selected profile id isn't valid for save operations.");
     }
     Ok(paths.profile_saves(profile_id))
 }
 
 fn snapshots_dir(paths: &AppPaths, profile_id: &str) -> Result<PathBuf> {
     if !valid_id(profile_id) {
-        bail!("The selected profile id is not valid for save operations.");
+        bail!("The selected profile id isn't valid for save operations.");
     }
     Ok(paths.profile_dir(profile_id).join("save-backups"))
 }
@@ -186,18 +186,18 @@ fn is_symlink_mode(mode: Option<u32>) -> bool {
 /// Validate a portable saves ZIP and report its file count/size without
 /// extracting anything.
 pub fn inspect_saves_zip(src: &Path) -> Result<SaveArchiveSummary> {
-    let meta =
-        fs::metadata(src).with_context(|| format!("Cannot read save archive {}", src.display()))?;
+    let meta = fs::metadata(src)
+        .with_context(|| format!("Couldn't read save archive {}", src.display()))?;
     if !meta.is_file() {
-        bail!("The selected save archive is not a file.");
+        bail!("The selected save archive isn't a file.");
     }
     if meta.len() > MAX_SAVE_ARCHIVE_BYTES {
-        bail!("The save archive is larger than 4 GB and was not opened.");
+        bail!("The save archive is larger than 4 GB and wasn't opened.");
     }
     let file =
-        File::open(src).with_context(|| format!("Cannot open save archive {}", src.display()))?;
+        File::open(src).with_context(|| format!("Couldn't open save archive {}", src.display()))?;
     let mut archive = ZipArchive::new(file)
-        .with_context(|| format!("{} is not a valid ZIP archive", src.display()))?;
+        .with_context(|| format!("{} isn't a valid ZIP archive", src.display()))?;
     if archive.len() > MAX_SAVE_ENTRIES {
         bail!("The save archive contains more than {MAX_SAVE_ENTRIES} entries.");
     }
@@ -208,11 +208,11 @@ pub fn inspect_saves_zip(src: &Path) -> Result<SaveArchiveSummary> {
     for index in 0..archive.len() {
         let entry = archive
             .by_index(index)
-            .with_context(|| format!("Cannot read an entry in {}", src.display()))?;
+            .with_context(|| format!("Couldn't read an entry in {}", src.display()))?;
         if entry.encrypted() {
-            bail!("Encrypted save archives are not supported.");
+            bail!("Encrypted save archives aren't supported.");
         }
-        let name = entry.name().context("ZIP entry name is not valid UTF-8")?;
+        let name = entry.name().context("ZIP entry name isn't valid UTF-8")?;
         if entry.is_dir() || name.ends_with('/') {
             let trimmed = name.trim_end_matches('/');
             if safe_entry_path(trimmed).is_none() {
@@ -233,7 +233,7 @@ pub fn inspect_saves_zip(src: &Path) -> Result<SaveArchiveSummary> {
         }
     }
     if summary.file_count == 0 {
-        bail!("The save archive does not contain any save files.");
+        bail!("The save archive doesn't contain any save files.");
     }
     Ok(summary)
 }
@@ -275,7 +275,7 @@ fn write_saves_zip(paths: &AppPaths, profile_id: &str, dest: &Path) -> Result<us
     let temp = unique_temp_sibling(dest, "tmp")?;
     let result = (|| -> Result<usize> {
         let file = File::create(&temp)
-            .with_context(|| format!("Cannot create save archive {}", temp.display()))?;
+            .with_context(|| format!("Couldn't create save archive {}", temp.display()))?;
         let mut writer = ZipWriter::new(file);
         let options = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Deflated)
@@ -283,16 +283,18 @@ fn write_saves_zip(paths: &AppPaths, profile_id: &str, dest: &Path) -> Result<us
         for (relative, path) in &files {
             writer
                 .start_file(relative, options)
-                .with_context(|| format!("Cannot add {relative} to the archive"))?;
+                .with_context(|| format!("Couldn't add {relative} to the archive"))?;
             let mut src = File::open(path)
-                .with_context(|| format!("Cannot read save file {}", path.display()))?;
+                .with_context(|| format!("Couldn't read save file {}", path.display()))?;
             io::copy(&mut src, &mut writer)
-                .with_context(|| format!("Cannot write {relative} to the archive"))?;
+                .with_context(|| format!("Couldn't write {relative} to the archive"))?;
         }
-        let file = writer.finish().context("Cannot finish the save archive")?;
+        let file = writer
+            .finish()
+            .context("Couldn't finish the save archive")?;
         file.sync_all().ok();
         fs::rename(&temp, dest)
-            .with_context(|| format!("Cannot move save archive into {}", dest.display()))?;
+            .with_context(|| format!("Couldn't move save archive into {}", dest.display()))?;
         Ok(files.len())
     })();
     if result.is_err() {
@@ -412,23 +414,23 @@ pub fn restore_saves_from_zip(paths: &AppPaths, profile_id: &str, src: &Path) ->
         .unwrap_or(0);
     let temp_dir = profile_dir.join(format!(".saves-restore-{}-{nonce}", std::process::id()));
     fs::create_dir(&temp_dir)
-        .with_context(|| format!("Cannot create restore folder {}", temp_dir.display()))?;
+        .with_context(|| format!("Couldn't create restore folder {}", temp_dir.display()))?;
 
     let extract_result = (|| -> Result<usize> {
         let file = File::open(src)
-            .with_context(|| format!("Cannot open save archive {}", src.display()))?;
+            .with_context(|| format!("Couldn't open save archive {}", src.display()))?;
         let mut archive = ZipArchive::new(file)
-            .with_context(|| format!("{} is not a valid ZIP archive", src.display()))?;
+            .with_context(|| format!("{} isn't a valid ZIP archive", src.display()))?;
         let mut restored = 0usize;
         let mut total_written = 0u64;
         for index in 0..archive.len() {
             let mut entry = archive
                 .by_index(index)
-                .with_context(|| format!("Cannot read an entry in {}", src.display()))?;
+                .with_context(|| format!("Couldn't read an entry in {}", src.display()))?;
             if entry.encrypted() {
-                bail!("Encrypted save archives are not supported.");
+                bail!("Encrypted save archives aren't supported.");
             }
-            let name = entry.name().context("ZIP entry name is not valid UTF-8")?;
+            let name = entry.name().context("ZIP entry name isn't valid UTF-8")?;
             let is_dir = entry.is_dir() || name.ends_with('/');
             if entry.size() > 0 && is_dir {
                 bail!("Invalid directory entry in save archive.");
@@ -450,7 +452,7 @@ pub fn restore_saves_from_zip(paths: &AppPaths, profile_id: &str, src: &Path) ->
             if is_dir {
                 fs::create_dir_all(&dest).with_context(|| {
                     format!(
-                        "Cannot create folder in save restore: {}",
+                        "Couldn't create folder in save restore: {}",
                         relative.display()
                     )
                 })?;
@@ -458,14 +460,17 @@ pub fn restore_saves_from_zip(paths: &AppPaths, profile_id: &str, src: &Path) ->
             }
             if let Some(parent) = dest.parent() {
                 fs::create_dir_all(parent).with_context(|| {
-                    format!("Cannot create folder in save restore: {}", parent.display())
+                    format!(
+                        "Couldn't create folder in save restore: {}",
+                        parent.display()
+                    )
                 })?;
             }
             let mut out = File::create(&dest)
-                .with_context(|| format!("Cannot write restored save {}", relative.display()))?;
+                .with_context(|| format!("Couldn't write restored save {}", relative.display()))?;
             let remaining = MAX_SAVE_ARCHIVE_BYTES.saturating_sub(total_written);
             let copied = io::copy(&mut (&mut entry).take(remaining + 1), &mut out)
-                .with_context(|| format!("Cannot restore save {}", relative.display()))?;
+                .with_context(|| format!("Couldn't restore save {}", relative.display()))?;
             total_written = total_written.saturating_add(copied);
             if total_written > MAX_SAVE_ARCHIVE_BYTES {
                 bail!("The save archive expands to more than 4 GB and was rejected.");
@@ -473,7 +478,7 @@ pub fn restore_saves_from_zip(paths: &AppPaths, profile_id: &str, src: &Path) ->
             restored += 1;
         }
         if restored == 0 {
-            bail!("The save archive does not contain any save files.");
+            bail!("The save archive doesn't contain any save files.");
         }
         if restored != summary.file_count {
             bail!("The save archive changed while it was being restored.");
@@ -492,7 +497,7 @@ pub fn restore_saves_from_zip(paths: &AppPaths, profile_id: &str, src: &Path) ->
     // Safety snapshot of the current saves before replacing them.
     if let Err(err) = create_snapshot(paths, profile_id) {
         let _ = fs::remove_dir_all(&temp_dir);
-        return Err(err.context("Could not snapshot the current saves before restoring"));
+        return Err(err.context("Couldn't snapshot the current saves before restoring"));
     }
 
     let old_dir = profile_dir.join(format!(".saves-replaced-{}-{nonce}", std::process::id()));
@@ -500,7 +505,7 @@ pub fn restore_saves_from_zip(paths: &AppPaths, profile_id: &str, src: &Path) ->
     if had_old {
         fs::rename(&saves_dir, &old_dir).with_context(|| {
             format!(
-                "Cannot move the current saves folder {}",
+                "Couldn't move the current saves folder {}",
                 saves_dir.display()
             )
         })?;
@@ -511,7 +516,10 @@ pub fn restore_saves_from_zip(paths: &AppPaths, profile_id: &str, src: &Path) ->
         }
         let _ = fs::remove_dir_all(&temp_dir);
         return Err(err).with_context(|| {
-            format!("Cannot install restored saves into {}", saves_dir.display())
+            format!(
+                "Couldn't install restored saves into {}",
+                saves_dir.display()
+            )
         });
     }
     if had_old {
@@ -558,7 +566,7 @@ pub fn delete_save_file(paths: &AppPaths, profile_id: &str, relative: &str) -> R
         bail!("Only regular save files can be deleted.");
     }
     fs::remove_file(&target)
-        .with_context(|| format!("Cannot delete save file {}", target.display()))?;
+        .with_context(|| format!("Couldn't delete save file {}", target.display()))?;
     // Remove now-empty parent directories (but never the saves folder itself).
     let mut parent = target.parent();
     while let Some(dir_path) = parent
@@ -575,18 +583,18 @@ pub fn delete_save_file(paths: &AppPaths, profile_id: &str, relative: &str) -> R
 
 /// Validate a save archive and list its file entries without extracting.
 pub fn list_save_archive_entries(src: &Path) -> Result<Vec<SaveArchiveEntry>> {
-    let meta =
-        fs::metadata(src).with_context(|| format!("Cannot read save archive {}", src.display()))?;
+    let meta = fs::metadata(src)
+        .with_context(|| format!("Couldn't read save archive {}", src.display()))?;
     if !meta.is_file() {
-        bail!("The selected save archive is not a file.");
+        bail!("The selected save archive isn't a file.");
     }
     if meta.len() > MAX_SAVE_ARCHIVE_BYTES {
-        bail!("The save archive is larger than 4 GB and was not opened.");
+        bail!("The save archive is larger than 4 GB and wasn't opened.");
     }
     let file =
-        File::open(src).with_context(|| format!("Cannot open save archive {}", src.display()))?;
+        File::open(src).with_context(|| format!("Couldn't open save archive {}", src.display()))?;
     let mut archive = ZipArchive::new(file)
-        .with_context(|| format!("{} is not a valid ZIP archive", src.display()))?;
+        .with_context(|| format!("{} isn't a valid ZIP archive", src.display()))?;
     if archive.len() > MAX_SAVE_ENTRIES {
         bail!("The save archive contains more than {MAX_SAVE_ENTRIES} entries.");
     }
@@ -595,11 +603,11 @@ pub fn list_save_archive_entries(src: &Path) -> Result<Vec<SaveArchiveEntry>> {
     for index in 0..archive.len() {
         let entry = archive
             .by_index(index)
-            .with_context(|| format!("Cannot read an entry in {}", src.display()))?;
+            .with_context(|| format!("Couldn't read an entry in {}", src.display()))?;
         if entry.encrypted() {
-            bail!("Encrypted save archives are not supported.");
+            bail!("Encrypted save archives aren't supported.");
         }
-        let name = entry.name().context("ZIP entry name is not valid UTF-8")?;
+        let name = entry.name().context("ZIP entry name isn't valid UTF-8")?;
         let is_dir = entry.is_dir() || name.ends_with('/');
         if is_dir {
             let trimmed = name.trim_end_matches('/');
@@ -624,7 +632,7 @@ pub fn list_save_archive_entries(src: &Path) -> Result<Vec<SaveArchiveEntry>> {
         });
     }
     if entries.is_empty() {
-        bail!("The save archive does not contain any save files.");
+        bail!("The save archive doesn't contain any save files.");
     }
     entries.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(entries)
@@ -639,10 +647,10 @@ pub fn restore_save_file_from_zip(
     relative: &str,
 ) -> Result<u64> {
     let safe = safe_entry_path(relative).context("Invalid save file name.")?;
-    let meta =
-        fs::metadata(src).with_context(|| format!("Cannot read save archive {}", src.display()))?;
+    let meta = fs::metadata(src)
+        .with_context(|| format!("Couldn't read save archive {}", src.display()))?;
     if !meta.is_file() || meta.len() > MAX_SAVE_ARCHIVE_BYTES {
-        bail!("The selected save archive is not a supported file.");
+        bail!("The selected save archive isn't a supported file.");
     }
     let saves_dir = checked_saves_dir(paths, profile_id)?;
     ensure_dir(&saves_dir)?;
@@ -651,20 +659,20 @@ pub fn restore_save_file_from_zip(
         ensure_dir(parent)?;
     }
     let file =
-        File::open(src).with_context(|| format!("Cannot open save archive {}", src.display()))?;
+        File::open(src).with_context(|| format!("Couldn't open save archive {}", src.display()))?;
     let mut archive = ZipArchive::new(file)
-        .with_context(|| format!("{} is not a valid ZIP archive", src.display()))?;
+        .with_context(|| format!("{} isn't a valid ZIP archive", src.display()))?;
     let mut found = None;
     for index in 0..archive.len() {
         let entry = archive
             .by_index(index)
-            .with_context(|| format!("Cannot read an entry in {}", src.display()))?;
+            .with_context(|| format!("Couldn't read an entry in {}", src.display()))?;
         let name = entry.name().ok();
         if entry.is_dir() || name.as_deref() != Some(relative) {
             continue;
         }
         if entry.encrypted() || is_symlink_mode(entry.unix_mode()) {
-            bail!("The save entry cannot be restored safely.");
+            bail!("The save entry can't be restored safely.");
         }
         if entry.size() > MAX_SAVE_ARCHIVE_BYTES {
             bail!("The save entry is too large to restore.");
@@ -673,7 +681,7 @@ pub fn restore_save_file_from_zip(
         break;
     }
     let Some((index, size)) = found else {
-        bail!("The selected save file was not found in the archive.");
+        bail!("The selected save file wasn't found in the archive.");
     };
     // Snapshot current saves before changing a non-empty saves folder.
     if !collect_save_files(&saves_dir).is_empty() {
@@ -681,20 +689,20 @@ pub fn restore_save_file_from_zip(
     }
     let mut entry = archive
         .by_index(index)
-        .with_context(|| format!("Cannot read the selected entry in {}", src.display()))?;
+        .with_context(|| format!("Couldn't read the selected entry in {}", src.display()))?;
     let temp = unique_temp_sibling(&target, "restore")?;
     let result = (|| -> Result<u64> {
         let mut out = File::create(&temp)
-            .with_context(|| format!("Cannot create restore file {}", temp.display()))?;
+            .with_context(|| format!("Couldn't create restore file {}", temp.display()))?;
         let copied = io::copy(&mut (&mut entry).take(size + 1), &mut out)
-            .context("Cannot extract the selected save file.")?;
+            .context("Couldn't extract the selected save file.")?;
         if copied > size {
             bail!("The save entry changed while it was being restored.");
         }
         out.sync_all().ok();
         drop(out);
         fs::rename(&temp, &target)
-            .with_context(|| format!("Cannot install restored save {}", target.display()))?;
+            .with_context(|| format!("Couldn't install restored save {}", target.display()))?;
         Ok(copied)
     })();
     if result.is_err() {
@@ -710,7 +718,7 @@ pub fn delete_snapshot(paths: &AppPaths, profile_id: &str, snapshot_path: &Path)
     if snapshot_path.parent() != Some(dir.as_path())
         || snapshot_path.extension().and_then(|e| e.to_str()) != Some("zip")
     {
-        bail!("That snapshot is not in this profile's snapshot history.");
+        bail!("That snapshot isn't in this profile's snapshot history.");
     }
     let meta = fs::symlink_metadata(snapshot_path)
         .with_context(|| format!("Snapshot not found: {}", snapshot_path.display()))?;
@@ -718,7 +726,7 @@ pub fn delete_snapshot(paths: &AppPaths, profile_id: &str, snapshot_path: &Path)
         bail!("Only regular snapshot files can be deleted.");
     }
     fs::remove_file(snapshot_path)
-        .with_context(|| format!("Cannot delete snapshot {}", snapshot_path.display()))?;
+        .with_context(|| format!("Couldn't delete snapshot {}", snapshot_path.display()))?;
     Ok(())
 }
 

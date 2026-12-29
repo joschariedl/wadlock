@@ -393,7 +393,7 @@ impl WadlockApp {
                     parts.push(format!("{changed_on_disk} changed on disk"));
                 }
                 if unscanned > 0 {
-                    parts.push(format!("{unscanned} to scan for maps"));
+                    parts.push(format!("{unscanned} waiting for a map scan"));
                 }
                 parts.join("  ·  ")
             };
@@ -430,7 +430,7 @@ impl WadlockApp {
                                 .height(38.0),
                             )
                             .on_hover_text(
-                                "Rehash changed files and scan map slots for unscanned mods",
+                                "Recheck changed files and scan map slots in files that still need it",
                             );
                         if response.clicked() {
                             refresh_clicked = true;
@@ -559,9 +559,9 @@ impl WadlockApp {
                             let scanning = self.jobs.lane_active(crate::jobs::JobLane::Library);
                             ui.label(
                                 RichText::new(if scanning {
-                                    "Scanning your Mod Library for maps…"
+                                    "Scanning your map files…"
                                 } else {
-                                    "Some Mod Library files still need a map scan"
+                                    "Some files still need a map scan"
                                 })
                                 .font(theme::display(22.0))
                                 .color(TEXT),
@@ -577,10 +577,9 @@ impl WadlockApp {
                                         )
                                     } else {
                                         format!(
-                                            "{} file{} in your Mod Library {} not been checked for map slots yet (the automatic scan did not finish). Scanning only reads the files; they stay where they are.",
+                                            "{} file{} in the Mod Library haven't been scanned for maps yet. The automatic scan didn't finish. Scanning only reads the files, so they stay where they are.",
                                             unscanned,
                                             if unscanned == 1 { "" } else { "s" },
-                                            if unscanned == 1 { "has" } else { "have" },
                                         )
                                     })
                                     .font(theme::body(13.5))
@@ -620,7 +619,7 @@ impl WadlockApp {
                             ui.add(
                                 Label::new(
                                     RichText::new(
-                                        "Keep WAD, PK3, ZIP and PK7 files that contain maps here. Map selection and playlists live in each profile's Maps tab.",
+                                        "Add WAD, PK3, ZIP or PK7 files that contain maps. Map selection and playlists live in each profile's Maps tab.",
                                     )
                                     .font(theme::body(13.5))
                                     .color(TEXT_MUTED),
@@ -670,7 +669,7 @@ impl WadlockApp {
                     ui.add(
                         Label::new(
                             RichText::new(
-                                "No map files match this search. Try a filename, family, map slot or format.",
+                                "No map files match. Try a filename, map name, family or format.",
                             )
                             .font(theme::body(13.5))
                             .color(TEXT_MUTED),
@@ -885,7 +884,7 @@ impl WadlockApp {
                                 .size(30.0)
                                 .label("Refresh map metadata"),
                         )
-                        .on_hover_text("Rehash this file and refresh its map slots")
+                        .on_hover_text("Recheck this file and refresh its map list")
                         .clicked()
                     {
                         action = MapEntryAction::Refresh;
@@ -896,7 +895,7 @@ impl WadlockApp {
                                 .size(30.0)
                                 .label("Edit title and note"),
                         )
-                        .on_hover_text("Edit title and note")
+                        .on_hover_text("Change the display title or note; the file is untouched")
                         .clicked()
                     {
                         action = MapEntryAction::Edit;
@@ -958,7 +957,7 @@ impl WadlockApp {
                     ui.add_space(1.0);
                     ui.label(
                         RichText::new(
-                            "Map playlists let a profile start with a chosen queue of maps. Applying a playlist enables its map files in order and starts on the first map. Edit the order or remove entries here.",
+                            "Map playlists give a profile a fixed order of maps to play. Selecting a playlist enables its map files in Loadout and starts on its first map. Create, reorder or remove playlists here.",
                         )
                         .font(theme::body(12.5))
                         .color(TEXT_FAINT),
@@ -984,7 +983,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "No playlists yet. Create one, add map slots from your gathered map files, then select it on a profile.",
+                            "No playlists yet. Create one, add map slots from your Map Library files, then select it on a profile.",
                         )
                         .font(theme::body(13.0))
                         .color(TEXT_MUTED),
@@ -998,7 +997,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "Add map files above before adding map slots to a playlist.",
+                            "Create or add map files before adding slots to a playlist.",
                         )
                         .font(theme::body(13.0))
                         .color(TEXT_MUTED),
@@ -1337,7 +1336,7 @@ impl WadlockApp {
                                 );
                                 if missing {
                                     name_response.on_hover_text(
-                                        "The map file is missing or no longer in the Map Library. Remove this entry or add the file back.",
+                                        "This map file is missing or no longer in the Map Library. Remove this entry or add the file back.",
                                     );
                                     pill(ui, "Missing", DANGER, alpha(DANGER, 26));
                                 }
@@ -1350,7 +1349,7 @@ impl WadlockApp {
                                                     .icon_scale(0.45)
                                                     .label("Relink missing map file"),
                                             )
-                                            .on_hover_text("Relink missing map file…")
+                                            .on_hover_text("Locate the moved or renamed map file…")
                                             .clicked()
                                     {
                                         relink_entry = Some(entry.path.clone());
@@ -1576,7 +1575,7 @@ impl WadlockApp {
                         widgets::Select::new(
                             egui::Id::unique("playlist-map-slot").with(playlist.id.as_str()),
                             if selected_slot.is_empty() {
-                                "Slot".to_string()
+                                "Map slot".to_string()
                             } else {
                                 selected_slot.clone()
                             },
@@ -1640,11 +1639,12 @@ impl WadlockApp {
                                 format!("{} has no detected maps to add.", entry.display_name())
                             }
                             Some(_) if pending_map_count == 0 => {
-                                "All maps from this file are already in this playlist".to_string()
+                                "All maps from this file are already in this playlist.".to_string()
                             }
                             Some(entry) => format!(
-                                "Add all {} maps from {} to this playlist",
-                                entry.maps.len(),
+                                "Add {} remaining map{} from {} to this playlist",
+                                pending_map_count,
+                                if pending_map_count == 1 { "" } else { "s" },
                                 entry.display_name()
                             ),
                         };
@@ -1726,9 +1726,9 @@ impl WadlockApp {
             .as_deref()
             .and_then(|id| self.state.iwad(id))
             .map(|iwad| iwad.name.clone())
-            .unwrap_or_else(|| "IWAD".to_string());
+            .unwrap_or_else(|| "Game IWAD".to_string());
         if !report.iwad_maps.is_empty() {
-            sources.push((format!("IWAD · {iwad_name}"), report.iwad_maps.clone()));
+            sources.push((format!("Game IWAD · {iwad_name}"), report.iwad_maps.clone()));
         }
         let mut seen_mod_sources = false;
         for checked in &report.checked {
@@ -1875,7 +1875,7 @@ impl WadlockApp {
                 setting_row(
                     ui,
                     "Map playlist",
-                    "Applying a playlist enables its map files in order and sets the first map as the start map. Choosing a map manually keeps your current map files.",
+                    "Applying a playlist enables its map files in order and starts on its first map. Choosing a map manually keeps your current map files.",
                     |ui| {
                         widgets::Select::new(
                             egui::Id::unique("profile-map-playlist"),
@@ -2001,7 +2001,7 @@ impl WadlockApp {
                 setting_row(
                     ui,
                     "Start map",
-                    "Optional map to jump straight into. Pick Default (menu), a slot detected in this profile's IWAD and enabled map files, or choose Custom map… for another map lump.",
+                    "Optional map to jump straight into. Pick Default (menu), a slot detected in this profile's game IWAD and enabled map files, or choose Custom map… to enter another map name.",
                     |ui| {
                         let current = launch.map.trim().to_ascii_uppercase();
                         let selected_text = if custom_map {
@@ -2061,7 +2061,7 @@ impl WadlockApp {
                     setting_row(
                         ui,
                         "Custom map",
-                        "Map lump name such as MAP01 or E1M1. Letters, digits, '_' and '-' only.",
+                        "Map name such as MAP01 or E1M1. Use only letters, digits, '_' and '-'.",
                         |ui| {
                             if ui
                                 .add(
@@ -2147,7 +2147,7 @@ impl WadlockApp {
                     ui.add(
                         Label::new(
                             RichText::new(
-                                "No map slots detected yet. Add a map file, pick a map IWAD, or wait for the loadout check.",
+                                "No map slots detected yet. Add a map file, pick a game IWAD, or wait for the loadout check.",
                             )
                             .font(theme::body(12.5))
                             .color(TEXT_MUTED),
@@ -2234,7 +2234,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(format!(
-                                    "Start map {} is not provided by the IWAD or enabled map files.",
+                                    "Start map {} isn't provided by the game IWAD or enabled map files.",
                                     selected_start
                                 ))
                                 .font(theme::body(12.0))

@@ -2064,7 +2064,7 @@ impl WadlockApp {
                     self.save_now();
                     if let Some(name) = selected_name {
                         self.toast_success(format!(
-                            "Applied playlist {name}: map files enabled and start map set."
+                            "Applied playlist \u{201c}{name}\u{201d}: map files enabled and start map set."
                         ));
                     }
                 } else {
@@ -3383,7 +3383,7 @@ impl WadlockApp {
                 self.track_active_game(profile_id.to_string(), child, Instant::now());
                 self.dirty();
                 self.save_now();
-                self.toast_success(format!("Launched {title}"));
+                self.toast_success(format!("Launched {title}."));
             }
             Err(err) => {
                 self.alert(
@@ -3639,7 +3639,7 @@ impl WadlockApp {
 
     pub(crate) fn create_or_update_desktop(&mut self, profile_id: &str) {
         match self.refresh_desktop_entry(profile_id) {
-            Ok(path) => {
+            Ok(_) => {
                 self.dirty();
                 self.save_now();
                 let label = self
@@ -3647,11 +3647,6 @@ impl WadlockApp {
                     .profile(profile_id)
                     .map(|p| p.title.clone())
                     .unwrap_or_default();
-                let fallback = if cfg!(windows) {
-                    "wadlock.lnk"
-                } else {
-                    "wadlock.desktop"
-                };
                 let folder_ready = self
                     .state
                     .profile(profile_id)
@@ -3663,12 +3658,7 @@ impl WadlockApp {
                 } else {
                     "Desktop shortcut"
                 };
-                self.toast_success(format!(
-                    "{kind} ready for {label}. It opens from your app launcher ({}).",
-                    path.file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or(fallback)
-                ));
+                self.toast_success(format!("{kind} created for {label}."));
             }
             Err(err) => {
                 let hint = if cfg!(target_os = "linux") {
@@ -4063,7 +4053,7 @@ impl WadlockApp {
         let prepared = match result {
             Ok(prepared) => prepared,
             Err(err) => {
-                self.toast_error(format!("Couldn't use that IWAD: {err}"));
+                self.toast_error(format!("Couldn't use that game IWAD: {err}"));
                 return;
             }
         };
@@ -4086,7 +4076,7 @@ impl WadlockApp {
                     .unwrap_or_else(|| "game IWAD".to_string());
                 self.toast_success(format!("Relinked {name}."));
             }
-            Err(err) => self.toast_error(format!("Couldn't relink the IWAD: {err:#}")),
+            Err(err) => self.toast_error(format!("Couldn't relink the game IWAD: {err:#}")),
         }
     }
 
@@ -4195,29 +4185,39 @@ impl WadlockApp {
             self.sync_file_watches();
             self.dirty();
             self.save_now();
-            let mut parts = Vec::new();
-            if added > 0 {
-                parts.push(format!(
-                    "added {added} new mod{}",
-                    if added == 1 { "" } else { "s" }
-                ));
-            }
-            if refreshed > 0 {
-                parts.push(format!(
-                    "refreshed {refreshed} existing entr{}",
-                    if refreshed == 1 { "y" } else { "ies" }
-                ));
-            }
-            if target == LibraryAddTarget::Maps {
-                if map_slots > 0 {
-                    parts.push(format!(
-                        "{map_slots} map slot{}",
-                        if map_slots == 1 { "" } else { "s" }
-                    ));
-                }
-                self.toast_success(format!("Map Library: {}.", parts.join(", ")));
+            let is_maps = target == LibraryAddTarget::Maps;
+            let library = if is_maps {
+                "Map Library"
             } else {
-                self.toast_success(format!("Mod Library: {}.", parts.join(", ")));
+                "Mod Library"
+            };
+            let noun = if is_maps { "map file" } else { "mod" };
+            let plural = if is_maps { "map files" } else { "mods" };
+            let slots = if is_maps && map_slots > 0 {
+                format!(
+                    " ({} map slot{})",
+                    map_slots,
+                    if map_slots == 1 { "" } else { "s" }
+                )
+            } else {
+                String::new()
+            };
+            let added_noun = if added == 1 { noun } else { plural };
+            let refreshed_noun = if refreshed == 1 { noun } else { plural };
+            let message = match (added > 0, refreshed > 0) {
+                (true, true) => format!(
+                    "Added {added} new {added_noun} and refreshed {refreshed} existing {refreshed_noun} in the {library}{slots}."
+                ),
+                (true, false) => {
+                    format!("Added {added} new {added_noun} to the {library}{slots}.")
+                }
+                (false, true) => format!(
+                    "Refreshed {refreshed} existing {refreshed_noun} in the {library}{slots}."
+                ),
+                (false, false) => String::new(),
+            };
+            if !message.is_empty() {
+                self.toast_success(message);
             }
         }
         if !errors.is_empty() {
@@ -4260,9 +4260,9 @@ impl WadlockApp {
             .collect();
         if targets.is_empty() {
             self.toast_info(if only.is_some() {
-                "That mod's metadata is already up to date."
+                "This mod is already up to date."
             } else {
-                "No changed mods need rehashing; the Mod Library is up to date."
+                "No changed mods need refreshing; the Mod Library is up to date."
             });
             return;
         }
@@ -4285,7 +4285,12 @@ impl WadlockApp {
                             .file_name()
                             .and_then(|name| name.to_str())
                             .unwrap_or("mod");
-                        progress.set_stage(format!("Hashing {} of {}: {}", index + 1, total, name));
+                        progress.set_stage(format!(
+                            "Checking {} of {}: {}",
+                            index + 1,
+                            total,
+                            name
+                        ));
                         let result = library::refresh_library_mod_metadata(entry)
                             .map_err(|err| format!("{}: {err:#}", entry.path.display()));
                         (entry.path.clone(), result)
@@ -4343,7 +4348,7 @@ impl WadlockApp {
             self.save_now();
             let refreshed = updates.len();
             self.toast_success(format!(
-                "Refreshed {} mod{} in the library{}{}",
+                "Refreshed {} mod{} in the Mod Library{}{}",
                 refreshed,
                 if refreshed == 1 { "" } else { "s" },
                 if touched_profiles.is_empty() {
@@ -4357,7 +4362,7 @@ impl WadlockApp {
                 },
                 if art_profiles > 0 {
                     format!(
-                        " and queued artwork refresh for {} profile{}",
+                        " and will refresh artwork for {} profile{}",
                         art_profiles,
                         if art_profiles == 1 { "" } else { "s" }
                     )
@@ -4485,7 +4490,7 @@ impl WadlockApp {
             ));
         }
         if !errors.is_empty() {
-            self.alert("Some files could not be added", errors.join("\n"));
+            self.alert("Some files couldn't be added", errors.join("\n"));
         }
     }
 
@@ -4540,7 +4545,7 @@ impl WadlockApp {
                 self.dirty();
                 if was_suggest {
                     self.save_now();
-                    self.toast_success("Load order reordered: maps, then resources, then gameplay, with DeHackEd last.");
+                    self.toast_success("Load order updated: maps first, then resources, then gameplay, with DeHackEd last.");
                 }
                 if was_regen {
                     self.save_now();
@@ -4665,7 +4670,7 @@ impl WadlockApp {
                 self.images.refresh_profile(profile_id);
                 self.dirty();
                 self.save_now();
-                self.toast_success("Profile banner updated from WAD artwork.");
+                self.toast_success("Profile banner updated from mod and game artwork.");
             }
             Err(err) => self.toast_error(format!("Couldn't switch banner: {err:#}")),
         }
@@ -4682,7 +4687,7 @@ impl WadlockApp {
                 self.images.refresh_profile(profile_id);
                 self.dirty();
                 self.save_now();
-                self.toast_success("Profile background updated from WAD artwork.");
+                self.toast_success("Profile background updated from mod and game artwork.");
             }
             Err(err) => self.toast_error(format!("Couldn't switch background: {err:#}")),
         }
@@ -4855,7 +4860,7 @@ impl WadlockApp {
         }
         if let Err(err) = saves::auto_snapshot_saves(&self.paths, profile_id) {
             self.toast_error(format!(
-                "Couldn't snapshot saves before loadout change: {err:#}"
+                "Couldn't take a safety snapshot of saves before this change: {err:#}"
             ));
         }
     }
@@ -4901,7 +4906,7 @@ impl WadlockApp {
     fn finish_backup_saves(&mut self, path: PathBuf, result: Result<usize, String>) {
         match result {
             Ok(count) => self.toast_success(format!(
-                "Backed up {count} save file{} to {}",
+                "Backed up {count} save file{} to {}.",
                 if count == 1 { "" } else { "s" },
                 path.display()
             )),
@@ -5102,7 +5107,7 @@ impl WadlockApp {
             Ok(count) => {
                 self.ctx.request_repaint();
                 self.toast_success(format!(
-                    "Restored {count} save file{}; the previous saves were snapshotted first.",
+                    "Restored {count} save file{}. A snapshot of the previous saves was taken first.",
                     if count == 1 { "" } else { "s" }
                 ));
             }
@@ -5167,7 +5172,7 @@ impl WadlockApp {
                     let path = backup::with_extension(&path, "json");
                     match backup::write_profile_bundle(&path, &bundle) {
                         Ok(()) => app.toast_success(format!(
-                            "Exported profile bundle to {}",
+                            "Exported profile bundle to {}.",
                             path.display()
                         )),
                         Err(err) => app.alert("Couldn't export profile bundle", format!("{err:#}")),
@@ -5345,7 +5350,7 @@ impl WadlockApp {
                     let mut details = Vec::new();
                     if let Some(iwad) = outcome.missing_iwad {
                         details.push(format!(
-                            "Game IWAD \u{201c}{iwad}\u{201d} was not found in this library; the existing IWAD was kept."
+                            "Game IWAD \u{201c}{iwad}\u{201d} wasn't found in this library, so the existing game IWAD was kept."
                         ));
                     }
                     if !outcome.missing_mods.is_empty() {
@@ -5363,10 +5368,10 @@ impl WadlockApp {
                             String::new()
                         };
                         details.push(format!(
-                            "{count} mod file{} from the bundle {} not found and {} added as Missing; relink {} from the Loadout tab: {names}{more}.",
+                            "{count} mod file{} from the bundle {} found here and {} added as Missing. Relink {} from the Loadout tab: {names}{more}.",
                             if count == 1 { "" } else { "s" },
+                            if count == 1 { "wasn't" } else { "weren't" },
                             if count == 1 { "was" } else { "were" },
-                            if count == 1 { "is" } else { "are" },
                             if count == 1 { "it" } else { "them" }
                         ));
                     }
@@ -5642,7 +5647,7 @@ impl WadlockApp {
                     let path = backup::with_json_extension(&path);
                     match backup::write_backup(&path, &backup) {
                         Ok(()) => app.toast_success(format!(
-                            "Backed up Global defaults ({summary}) to {}",
+                            "Backed up Global defaults ({summary}) to {}.",
                             path.display()
                         )),
                         Err(err) => {
@@ -5839,9 +5844,9 @@ impl WadlockApp {
         }
         if !errors.is_empty() {
             self.alert(
-                "Some files are not usable IWADs",
+                "Some files aren't usable game IWADs",
                 format!(
-                    "{}\n\nAn IWAD is a core game file such as freedoom2.wad, doom2.wad, doom.wad, heretic.wad or hexen.wad, or a standalone .ipk3/.iwad game with an IWADINFO lump such as Blade of Agony or Hedon. Mods and PWADs are added to a profile's loadout instead.",
+                    "{}\n\nA game IWAD is the core game file, such as freedoom2.wad, doom2.wad, doom.wad, heretic.wad or hexen.wad, or a standalone .ipk3/.iwad game with an IWADINFO lump such as Blade of Agony or Hedon. Mods and PWADs are added to a profile's loadout instead.",
                     errors.join("\n")
                 ),
             );
@@ -5949,15 +5954,15 @@ impl WadlockApp {
             self.ui.create.mods = resolved.mods;
             if let Some(missing_iwad) = resolved.iwad_missing {
                 self.ui.create.bundle_warnings.push(format!(
-                    "Game IWAD \u{201c}{missing_iwad}\u{201d} was not found in this library; choose one below."
+                    "Game IWAD \u{201c}{missing_iwad}\u{201d} wasn't found in this library. Choose one below."
                 ));
             }
             if !resolved.missing_mods.is_empty() {
                 let count = resolved.missing_mods.len();
                 self.ui.create.bundle_warnings.push(format!(
-                    "{count} mod file{} from the bundle {} not found here and {} kept in the list for relinking.",
+                    "{count} mod file{} from the bundle {} found here and {} kept in the list for relinking.",
                     if count == 1 { "" } else { "s" },
-                    if count == 1 { "was" } else { "were" },
+                    if count == 1 { "wasn't" } else { "weren't" },
                     if count == 1 { "is" } else { "are" }
                 ));
             }
@@ -6065,11 +6070,11 @@ impl WadlockApp {
                 self.save_now();
                 self.toast_success(if imported {
                     format!(
-                        "Created \u{201c}{title}\u{201d} and applied the profile bundle configuration and loadout. Banner and icon were generated automatically."
+                        "Created \u{201c}{title}\u{201d} and applied the profile bundle configuration and loadout. Banner, background and icon were generated automatically."
                     )
                 } else {
                     format!(
-                        "Created \u{201c}{title}\u{201d}. Banner and icon were generated automatically."
+                        "Created \u{201c}{title}\u{201d}. Banner, background and icon were generated automatically."
                     )
                 });
                 if let Some(err) = desktop_error {
@@ -6152,7 +6157,7 @@ impl WadlockApp {
             }
             DialogPoll::Lost => {
                 self.dialog = None;
-                self.toast_error("The file dialog closed unexpectedly. Please try again.");
+                self.toast_error("The file dialog closed unexpectedly. Try again.");
             }
         }
     }
@@ -6169,7 +6174,7 @@ impl WadlockApp {
                         self.pending_artwork_choice_scans.clear();
                     }
                     self.toast_error(format!(
-                        "The {} task stopped unexpectedly. Please try again.",
+                        "The {} task stopped unexpectedly. Try again.",
                         job.handle.label
                     ));
                 }
@@ -6252,7 +6257,7 @@ impl WadlockApp {
             "Refreshing the Freedoom catalogue",
             false,
             |progress, _cancel| {
-                progress.set_stage("Contacting freedoom.github.io");
+                progress.set_stage("Contacting the Freedoom project");
                 let result = download::fetch_freedoom_catalog().map_err(|err| format!("{err:#}"));
                 move |app: &mut WadlockApp| app.finish_freedoom_catalog(result)
             },
@@ -6283,8 +6288,7 @@ impl WadlockApp {
             "Installing UZDoom from Flathub",
             false,
             move |progress, _cancel| {
-                progress
-                    .set_stage("Installing the Flathub application (this can take a few minutes)");
+                progress.set_stage("Installing UZDoom from Flathub (this can take a few minutes)");
                 let result = engine::install_flatpak(&id).map_err(|err| format!("{err:#}"));
                 move |app: &mut WadlockApp| app.finish_flatpak(result, false)
             },
@@ -6321,21 +6325,16 @@ impl WadlockApp {
                 if was_update {
                     self.toast_success("UZDoom Flatpak update finished.");
                 } else {
-                    self.toast_success(
-                        "UZDoom is installed from Flathub and selected as your engine.",
-                    );
+                    self.toast_success("UZDoom Flatpak installed and selected as your engine.");
                 }
                 self.after_engine_job(true);
             }
             Err(err) => {
-                self.toast_error(format!(
-                    "{} failed: {err}",
-                    if was_update {
-                        "Flatpak update"
-                    } else {
-                        "Flatpak install"
-                    }
-                ));
+                self.toast_error(if was_update {
+                    format!("Couldn't update the UZDoom Flatpak: {err}")
+                } else {
+                    format!("Couldn't install UZDoom from Flathub: {err}")
+                });
                 self.after_engine_job(false);
             }
         }
@@ -6398,7 +6397,7 @@ impl WadlockApp {
                 if err.to_ascii_lowercase().contains("cancel") {
                     self.toast_info("Download cancelled. Nothing was installed.");
                 } else {
-                    self.toast_error(format!("UZDoom AppImage download failed: {err}"));
+                    self.toast_error(format!("Couldn't download the UZDoom AppImage: {err}"));
                 }
                 self.after_engine_job(false);
             }
@@ -6472,7 +6471,7 @@ impl WadlockApp {
                 if err.to_ascii_lowercase().contains("cancel") {
                     self.toast_info("Download cancelled. Nothing was installed.");
                 } else {
-                    self.toast_error(format!("UZDoom Windows build download failed: {err}"));
+                    self.toast_error(format!("Couldn't download the Windows UZDoom build: {err}"));
                 }
                 self.after_engine_job(false);
             }
@@ -6512,13 +6511,13 @@ impl WadlockApp {
                 self.dirty();
                 self.save_now();
                 self.toast_success(if was_selected {
-                    "Official Windows UZDoom build uninstalled and engine strategy switched to Auto. Profiles, saves and WADlock data stay untouched."
+                    "Official Windows build uninstalled. Engine strategy is now Auto; profiles, saves and library data stay untouched."
                 } else {
-                    "Official Windows UZDoom build uninstalled. Profiles, saves and WADlock data stay untouched."
+                    "Official Windows build uninstalled. Profiles, saves and library data stay untouched."
                 });
             }
             Err(err) => self.toast_error(format!(
-                "Couldn't uninstall the Windows UZDoom build: {err}"
+                "Couldn't uninstall the UZDoom Windows build: {err}"
             )),
         }
     }
@@ -6535,7 +6534,7 @@ impl WadlockApp {
             "Resetting UZDoom Flatpak access",
             false,
             move |progress, _cancel| {
-                progress.set_stage(format!("Resetting Flatpak overrides for {id}"));
+                progress.set_stage("Resetting sandbox access for UZDoom");
                 let result = engine::flatpak_reset_overrides(&id, &managed_file)
                     .map_err(|err| format!("{err:#}"));
                 move |app: &mut WadlockApp| app.finish_flatpak_reset(result)
@@ -6547,7 +6546,7 @@ impl WadlockApp {
     fn finish_flatpak_reset(&mut self, result: Result<String, String>) {
         match result {
             Ok(_) => self.toast_success(
-                "Flatpak sandbox overrides reset. The next launch grants only the paths it needs.",
+                "Flatpak sandbox access reset. The next launch grants only the paths it needs.",
             ),
             Err(err) => self.toast_error(format!("Couldn't reset Flatpak access: {err}")),
         }
@@ -6583,9 +6582,9 @@ impl WadlockApp {
                 self.dirty();
                 self.save_now();
                 self.toast_success(if was_selected {
-                    "UZDoom Flatpak uninstalled and engine strategy switched to Auto. Profiles, saves and WADlock data stay untouched."
+                    "UZDoom Flatpak uninstalled. Engine strategy is now Auto; profiles, saves and library data stay untouched."
                 } else {
-                    "UZDoom Flatpak uninstalled. Profiles, saves and WADlock data stay untouched."
+                    "UZDoom Flatpak uninstalled. Profiles, saves and library data stay untouched."
                 });
             }
             Err(err) => self.toast_error(format!("Couldn't uninstall the UZDoom Flatpak: {err}")),
@@ -6625,9 +6624,9 @@ impl WadlockApp {
                 self.dirty();
                 self.save_now();
                 self.toast_success(if was_selected {
-                    "UZDoom AppImage uninstalled and engine strategy switched to Auto. Profiles, saves and WADlock data stay untouched."
+                    "UZDoom AppImage uninstalled. Engine strategy is now Auto; profiles, saves and library data stay untouched."
                 } else {
-                    "UZDoom AppImage uninstalled. Profiles, saves and WADlock data stay untouched."
+                    "UZDoom AppImage uninstalled. Profiles, saves and library data stay untouched."
                 });
             }
             Err(err) => self.toast_error(format!("Couldn't uninstall the UZDoom AppImage: {err}")),
@@ -6704,7 +6703,7 @@ impl WadlockApp {
                         self.dirty();
                         self.save_now();
                         self.toast_success(format!(
-                            "{name} {version} installed and its checksum verified."
+                            "Installed {name} {version} and verified its checksum."
                         ));
                         if !self.state.first_run_complete
                             && self.ui.onboarding.step == OnboardingStep::GameWad
@@ -6724,7 +6723,7 @@ impl WadlockApp {
                 if err.to_ascii_lowercase().contains("cancel") {
                     self.toast_info("Download cancelled. Nothing was installed.");
                 } else {
-                    self.toast_error(format!("{name} download failed: {err}"));
+                    self.toast_error(format!("Couldn't download {name}: {err}"));
                 }
             }
         }
@@ -7921,7 +7920,7 @@ impl WadlockApp {
                     });
                     let clicked = resp.clicked();
                     let _ = resp.on_hover_text(if url == SITE_URL {
-                        "Visit WADlock Website"
+                        "Visit WADlock website"
                     } else {
                         "WADlock on GitHub"
                     });
@@ -7989,7 +7988,7 @@ impl WadlockApp {
                     });
                     let clicked = resp.clicked();
                     let _ = resp.on_hover_text(if url == SITE_URL {
-                        "Visit WADlock Website"
+                        "Visit WADlock website"
                     } else {
                         "WADlock on GitHub"
                     });
@@ -8107,7 +8106,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(
-                                    "Only Global defaults are replaced: UZDoom options, overrides and key bindings. Profiles keep their own settings, launch options, tags, saves and shortcuts; profiles that inherit Global defaults use the restored values. Game IWADs, mod files, artwork and saves stay untouched.",
+                                    "Only Global defaults are replaced: UZDoom options, overrides and key bindings. Profiles keep their own settings, launch options, tags, saves and shortcuts; profiles that inherit Global defaults will use the restored values. Game IWADs, mod files and artwork stay untouched.",
                                 )
                                 .font(theme::body(13.0))
                                 .color(TEXT_MUTED),
@@ -8149,7 +8148,7 @@ impl WadlockApp {
                         ui.add_space(8.0);
                         ui.label(
                             RichText::new(format!(
-                                "\u{201c}{name}\u{201d} will be removed from WADlock's IWAD library; the file stays on disk. Change or delete any profile still using it first."
+                                "\u{201c}{name}\u{201d} will be removed from WADlock's IWAD list; the file stays on disk. Switch or delete any profile still using it first."
                             ))
                             .font(theme::body(14.0))
                             .color(TEXT_MUTED),
@@ -8165,7 +8164,7 @@ impl WadlockApp {
                         );
                     }
                     ModalState::RemoveFreedoomFile { name, path, .. } => {
-                        ui.label(RichText::new("Delete downloaded IWAD?").font(theme::display(23.0)).color(TEXT));
+                        ui.label(RichText::new("Delete downloaded game IWAD?").font(theme::display(23.0)).color(TEXT));
                         ui.add_space(8.0);
                         ui.label(
                             RichText::new(format!(
@@ -8205,7 +8204,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(format!(
-                                    "Restore \u{201c}{entry}\u{201d} ({}) from {archive_name} into \u{201c}{profile_title}\u{201d}? Existing saves are snapshotted first when the folder is not empty; other files stay untouched.",
+                                    "Restore \u{201c}{entry}\u{201d} ({}) from {archive_name} into \u{201c}{profile_title}\u{201d}? A snapshot of existing saves is taken first when the folder isn't empty; other files stay untouched.",
                                     util::human_size(*size)
                                 ))
                                 .font(theme::body(14.0))
@@ -8299,7 +8298,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(format!(
-                                    "Replace this WADlock library with {} profile{}, {} IWAD record{}, {} map playlist{} and {} file{} ({}) from {file}?",
+                                    "Replace this WADlock library with {} profile{}, {} game IWAD{}, {} map playlist{} and {} file{} ({}) from {file}?",
                                     summary.profile_count(),
                                     if summary.profile_count() == 1 { "" } else { "s" },
                                     summary.iwad_count(),
@@ -8339,7 +8338,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(
-                                    "A safety copy of the current state file is saved before replacing. Existing profile folders with the same ids move to a hidden .pre-import backup folder. Game IWADs, mods and engine files are not included and stay on disk; paths from another machine may need relinking.",
+                                    "WADlock saves a safety copy of the current state first. Existing profile folders with the same IDs are moved to a hidden backup folder inside the library. Game IWADs, mods and engine files stay on disk; paths from another machine may need relinking.",
                                 )
                                 .font(theme::body(13.0))
                                 .color(TEXT_MUTED),
@@ -8395,7 +8394,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(
-                                    "Current saves are snapshotted first as a safety copy. Game IWADs, mods, settings and artwork stay untouched.",
+                                    "A snapshot of current saves is taken first as a safety copy. Game IWADs, mods, settings and artwork stay untouched.",
                                 )
                                 .font(theme::body(13.0))
                                 .color(TEXT_MUTED),
@@ -8455,7 +8454,7 @@ impl WadlockApp {
                         );
                         ui.add_space(8.0);
                         let replace_note = if bundle.loadout.is_some() {
-                            "This replaces this profile's UZDoom settings, key bindings, launch options, tags, shortcut preference and loadout list (game IWAD and ordered mods), including in-game overrides. Saves are snapshotted first. Local files are matched by path or hash, and missing mods stay listed for relinking. Saves, artwork and Global defaults stay untouched."
+                            "This replaces this profile's UZDoom settings, key bindings, launch options, tags, shortcut preference and loadout list (game IWAD and ordered mods), including in-game overrides. A snapshot of current saves is taken first, but the saves themselves, artwork and Global defaults stay untouched. Local files are matched by path or hash, and missing mods stay listed for relinking."
                         } else {
                             "This replaces this profile's UZDoom settings, key bindings, launch options, tags and shortcut preference, including in-game overrides. This older bundle has no loadout list, so the game IWAD, mods, artwork and saves stay untouched. Global defaults are never changed."
                         };
@@ -8503,7 +8502,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(format!(
-                                    "\u{201c}{name}\u{201d} ({entry_count} map{}) will be removed from the Map Library. Map files stay in the Map Library and in any profiles.",
+                                    "\u{201c}{name}\u{201d} ({entry_count} map{}) will be removed from the Map Library. Map files stay in the Map Library and any profiles.",
                                     if *entry_count == 1 { "" } else { "s" }
                                 ))
                                 .font(theme::body(14.0))
@@ -8516,7 +8515,7 @@ impl WadlockApp {
                             ui.add(
                                 Label::new(
                                     RichText::new(format!(
-                                        "{} profile{} currently use{} this playlist. Playlist selection switches back to manual map selection and the start map returns to Default (menu). Map files stay in the profiles.",
+                                        "{} profile{} currently use{} this playlist. Playlist selection switches back to Manual map selection and the start map returns to Default (menu). Map files stay in the profiles.",
                                         linked_profiles,
                                         if *linked_profiles == 1 { "" } else { "s" },
                                         if *linked_profiles == 1 { "s" } else { "" },
@@ -8539,7 +8538,7 @@ impl WadlockApp {
                     }
                     ModalState::ForgetLibraryMod { name, .. } => {
                         ui.label(
-                            RichText::new("Forget mod from library?")
+                            RichText::new("Forget mod?")
                                 .font(theme::display(23.0))
                                 .color(TEXT),
                         );
@@ -8547,7 +8546,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(format!(
-                                    "\u{201c}{name}\u{201d} will be removed from WADlock's shared mod metadata and hash cache. The file stays on disk, no profile is using it, and you can add it again later."
+                                    "\u{201c}{name}\u{201d} will be removed from the Mod Library's saved details and checksum history. The file stays on disk, isn't used by any profile, and can be added again later."
                                 ))
                                 .font(theme::body(14.0))
                                 .color(TEXT_MUTED),
@@ -8574,7 +8573,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(format!(
-                                    "Removes the per-user Flathub application \u{201c}{id}\u{201d} from your account and frees its disk space. Your WADlock library, profiles, game IWADs, mods, saves and settings stay untouched. If it was your selected engine, WADlock switches to Auto."
+                                    "Removes the per-user Flathub application \u{201c}{id}\u{201d} from your account and frees its disk space. Your profiles, game IWADs, mods, saves and settings stay untouched. If it was your selected engine, engine strategy switches to Auto."
                                 ))
                                 .font(theme::body(14.0))
                                 .color(TEXT_MUTED),
@@ -8606,12 +8605,12 @@ impl WadlockApp {
                             Label::new(
                                 RichText::new(if let Some(version) = version {
                                     format!(
-                                        "Deletes WADlock's downloaded UZDoom {version} AppImage from its engines folder ({}). Your WADlock library, profiles, game IWADs, mods, saves and settings stay untouched. If it was your selected engine, WADlock switches to Auto.",
+                                        "Deletes WADlock's downloaded UZDoom {version} AppImage from its engines folder ({}). Your profiles, game IWADs, mods, saves and settings stay untouched. If it was your selected engine, engine strategy switches to Auto.",
                                         path.display()
                                     )
                                 } else {
                                     format!(
-                                        "Deletes WADlock's downloaded {file} from its engines folder ({}). Your WADlock library, profiles, game IWADs, mods, saves and settings stay untouched. If it was your selected engine, WADlock switches to Auto.",
+                                        "Deletes WADlock's downloaded {file} from its engines folder ({}). Your profiles, game IWADs, mods, saves and settings stay untouched. If it was your selected engine, engine strategy switches to Auto.",
                                         path.display()
                                     )
                                 })
@@ -8642,12 +8641,12 @@ impl WadlockApp {
                             Label::new(
                                 RichText::new(if let Some(version) = version {
                                     format!(
-                                        "Deletes WADlock's downloaded UZDoom {version} Windows build and its extracted files from WADlock's engines folder ({}). Your WADlock library, profiles, game IWADs, mods, saves and settings stay untouched. If it was your selected engine, WADlock switches to Auto.",
+                                        "Deletes WADlock's downloaded UZDoom {version} Windows build and its extracted files from WADlock's engines folder ({}). Your profiles, game IWADs, mods, saves and settings stay untouched. If it was your selected engine, engine strategy switches to Auto.",
                                         shown.display()
                                     )
                                 } else {
                                     format!(
-                                        "Deletes WADlock's downloaded UZDoom Windows build and its extracted files from WADlock's engines folder ({}). Your WADlock library, profiles, game IWADs, mods, saves and settings stay untouched. If it was your selected engine, WADlock switches to Auto.",
+                                        "Deletes WADlock's downloaded UZDoom Windows build and its extracted files from WADlock's engines folder ({}). Your profiles, game IWADs, mods, saves and settings stay untouched. If it was your selected engine, engine strategy switches to Auto.",
                                         shown.display()
                                     )
                                 })
@@ -8672,7 +8671,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(format!(
-                                    "Clears every user filesystem override for the UZDoom Flatpak ({id}), including any you added by hand. Your files, saves and configs stay untouched; the next launch grants only the paths that profile needs."
+                                    "Clears every sandbox access rule for the UZDoom Flatpak ({id}), including any you added by hand. Your files, saves and configs stay untouched; the next launch grants only the paths the profile needs."
                                 ))
                                 .font(theme::body(14.0))
                                 .color(TEXT_MUTED),
@@ -8691,7 +8690,7 @@ impl WadlockApp {
                     }
                     ModalState::RelinkSuggestions { candidates, .. } => {
                         ui.label(
-                            RichText::new("Found a matching file")
+                            RichText::new("Choose a matching file")
                                 .font(theme::display(23.0))
                                 .color(TEXT),
                         );
@@ -8699,7 +8698,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(format!(
-                                    "Found {} file{} with the same name in your library folders. Relink to one of these, or browse for a different replacement.",
+                                    "Found {} file{} with the same name in your library folders. Pick one to relink, or browse for a different file.",
                                     candidates.len(),
                                     if candidates.len() == 1 { "" } else { "s" }
                                 ))
@@ -8860,7 +8859,7 @@ impl WadlockApp {
             .any(|p| p.iwad_id.as_deref() == Some(iwad_id));
         if used {
             anyhow::bail!(
-                "A profile still uses this game IWAD. Change or delete that profile first."
+                "A profile still uses this game IWAD. Switch or delete that profile first."
             );
         }
         if path.exists() {
@@ -9074,7 +9073,7 @@ impl WadlockApp {
                 let mods = library::collect_mod_drop_paths(&paths);
                 if mods.is_empty() {
                     self.toast_info(
-                        "No supported mod files (WAD, PK3, PK7, DEH) were found in the dropped items.",
+                        "No supported mod files (WAD, PK3/ZIP, PK7, DeHackEd) were found in the dropped items.",
                     );
                 } else {
                     self.toast_info(format!(
@@ -9089,7 +9088,7 @@ impl WadlockApp {
                 let mods = library::collect_mod_drop_paths(&paths);
                 if mods.is_empty() {
                     self.toast_info(
-                        "No supported mod files (WAD, PK3, PK7, DEH) were found in the dropped items.",
+                        "No supported mod files (WAD, PK3/ZIP, PK7, DeHackEd) were found in the dropped items.",
                     );
                 } else {
                     self.toast_info(format!(
@@ -9104,7 +9103,7 @@ impl WadlockApp {
                 let mods = library::collect_mod_drop_paths(&paths);
                 if mods.is_empty() {
                     self.toast_info(
-                        "No supported map files (WAD, PK3, ZIP, PK7) were found in the dropped items.",
+                        "No supported map files (WAD, PK3/ZIP, PK7) were found in the dropped items.",
                     );
                 } else {
                     self.toast_info(format!(
@@ -9117,7 +9116,7 @@ impl WadlockApp {
             }
             _ => {
                 self.toast_info(
-                    "Open a profile to add mods to a loadout, or open Mods or Map Library to register them.",
+                    "Open a profile to add mods to its loadout, or open Mod Library or Map Library to register files.",
                 );
             }
         }

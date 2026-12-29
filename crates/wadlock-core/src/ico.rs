@@ -19,7 +19,7 @@ const ICON_SIZES: [u32; 6] = [16, 32, 48, 64, 128, 256];
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn write_shortcut_icon(png_path: &Path, ico_path: &Path) -> Result<()> {
     let image = image::open(png_path)
-        .with_context(|| format!("Cannot read profile icon {}", png_path.display()))?
+        .with_context(|| format!("Couldn't read profile icon {}", png_path.display()))?
         .to_rgba8();
     let (width, height) = image.dimensions();
     if width == 0 || height == 0 {
@@ -44,7 +44,7 @@ pub fn write_shortcut_icon(png_path: &Path, ico_path: &Path) -> Result<()> {
         let mut png = Vec::new();
         image::DynamicImage::ImageRgba8(resized)
             .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
-            .with_context(|| format!("Cannot encode the {size}px shortcut icon"))?;
+            .with_context(|| format!("Couldn't encode the {size}px shortcut icon"))?;
         frames.push((size, png));
     }
 

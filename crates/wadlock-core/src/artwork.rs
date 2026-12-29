@@ -748,7 +748,7 @@ fn auto_art_for_profile_inner(
         .unwrap_or_else(|| background_path.clone());
     let hero_background = load_image(&hero_background_path).with_context(|| {
         format!(
-            "Cannot read profile background {}",
+            "Couldn't read profile background {}",
             hero_background_path.display()
         )
     })?;
@@ -803,18 +803,18 @@ pub fn save_custom_background(paths: &AppPaths, id: &str, source: &Path) -> Resu
 }
 
 pub fn load_image(path: &Path) -> Result<RgbaImage> {
-    let meta =
-        std::fs::metadata(path).with_context(|| format!("Cannot read image {}", path.display()))?;
+    let meta = std::fs::metadata(path)
+        .with_context(|| format!("Couldn't read image {}", path.display()))?;
     if meta.len() > 64 * 1024 * 1024 {
         bail!("Image is larger than 64 MB");
     }
     let reader = image::ImageReader::open(path)
-        .with_context(|| format!("Cannot open image {}", path.display()))?
+        .with_context(|| format!("Couldn't open image {}", path.display()))?
         .with_guessed_format()
-        .context("Cannot detect image format")?;
+        .context("Couldn't detect image format")?;
     let image = reader
         .decode()
-        .with_context(|| format!("Cannot decode image {}", path.display()))?;
+        .with_context(|| format!("Couldn't decode image {}", path.display()))?;
     if image.width() > 16_384 || image.height() > 16_384 {
         bail!("Image dimensions are too large");
     }
@@ -825,7 +825,7 @@ fn write_png(path: &Path, image: &RgbaImage) -> Result<()> {
     let mut bytes = Vec::new();
     image::DynamicImage::ImageRgba8(image.clone())
         .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
-        .context("Cannot encode PNG")?;
+        .context("Couldn't encode PNG")?;
     // Reordering mods often regenerates identical auto artwork; leave the file
     // untouched so image caches do not unnecessarily invalidate and re-decode.
     if std::fs::read(path).is_ok_and(|existing| existing == bytes) {
@@ -846,7 +846,7 @@ pub fn refresh_profile_hero(
     logo: Option<&Path>,
 ) -> Result<()> {
     let panorama = load_image(background)
-        .with_context(|| format!("Cannot read profile background {}", background.display()))?;
+        .with_context(|| format!("Couldn't read profile background {}", background.display()))?;
     let icon_image = icon
         .and_then(|path| load_image(path).ok())
         .unwrap_or_else(|| placeholder_icon(&format!("{profile_id}:hero")));
@@ -2214,7 +2214,7 @@ mod tests {
         assert!(hero_path.is_file(), "hero PNG should be generated");
         let hero = image::open(&hero_path).unwrap().to_rgba8();
         assert_eq!((hero.width(), hero.height()), (HERO_W, HERO_H));
-        // The image is not a flat placeholder: the left logo panel and right
+        // The image isn't a flat placeholder: the left logo panel and right
         // panorama differ materially, and a palette strip sits lower-right.
         let left = hero.get_pixel(40, HERO_H / 2).0;
         let right = hero.get_pixel(HERO_W - 80, HERO_H / 2).0;

@@ -180,7 +180,7 @@ impl ProfileViewData {
             .as_deref()
             .and_then(|id| state.iwad(id))
             .map(|w| w.name.clone())
-            .unwrap_or_else(|| "No IWAD selected".to_owned());
+            .unwrap_or_else(|| "No game IWAD selected".to_owned());
         Self {
             id: profile.id.clone(),
             title: profile.title.clone(),
@@ -432,7 +432,7 @@ impl WadlockApp {
                     empty_hint(
                         ui,
                         Icon::Search,
-                        "No profiles match these filters",
+                        "No profiles match your filters",
                         "Try a different search or tag, or clear the filters to see every profile.",
                     );
                     return;
@@ -624,12 +624,14 @@ impl WadlockApp {
             let mut controls = |ui: &mut Ui| {
                 if ui
                     .add(
-                        Btn::primary("New or import")
+                        Btn::primary("New profile")
                             .icon(Icon::Plus)
                             .height(38.0)
                             .width(168.0),
                     )
-                    .on_hover_text("Create a new profile or load a profile bundle (Ctrl+N)")
+                    .on_hover_text(
+                        "Create a new profile, or load a profile bundle to prefill it (Ctrl+N)",
+                    )
                     .clicked()
                 {
                     new_profile = true;
@@ -748,7 +750,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "A profile is one way to play: a game IWAD, an ordered mod list, its own settings, saves and optional shortcuts.",
+                            "A profile bundles one way to play: a game IWAD, an ordered mod list, its own settings, saves and optional shortcuts.",
                         )
                         .font(theme::body(14.5))
                         .color(TEXT_MUTED),
@@ -789,7 +791,7 @@ impl WadlockApp {
                 });
                 ui.add_space(12.0);
                 ui.label(
-                    RichText::new("No engine or game IWADs yet? Setup can download Freedoom and UZDoom for you.")
+                    RichText::new("No engine or game IWADs yet? Setup can download UZDoom and Freedoom for you.")
                         .font(theme::body(12.5))
                         .color(TEXT_FAINT),
                 );
@@ -1014,11 +1016,15 @@ impl WadlockApp {
             info_ui
                 .add(Label::new(RichText::new(&profile.title).font(title_font).color(TEXT)).wrap());
             info_ui.add_space(6.0);
+            let played_line = if profile.last_played.is_some() {
+                format!("Last played: {}", util::relative_time(profile.last_played))
+            } else {
+                "Not played yet".to_string()
+            };
             info_ui.add(
                 Label::new(
                     RichText::new(format!(
-                        "Last played: {}  ·  {} mod{} loaded",
-                        util::relative_time(profile.last_played),
+                        "{played_line}  ·  {} mod{} enabled",
                         enabled_mods,
                         if enabled_mods == 1 { "" } else { "s" }
                     ))
@@ -1105,8 +1111,8 @@ impl WadlockApp {
                             GridAction::NewProfile => {
                                 if action_tile(
                                     ui,
-                                    "Create or import",
-                                    "New profile or profile bundle",
+                                    "Create a profile",
+                                    "Start fresh or load a profile bundle",
                                     Icon::Plus,
                                     card_w,
                                     "new-profile",
@@ -1120,7 +1126,7 @@ impl WadlockApp {
                                 if action_tile(
                                     ui,
                                     "Engine & IWADs",
-                                    "Install UZDoom, Freedoom and import IWADs",
+                                    "Install UZDoom and Freedoom, or import your own",
                                     Icon::Download,
                                     card_w,
                                     "engine-setup",

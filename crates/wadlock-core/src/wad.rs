@@ -216,7 +216,7 @@ pub fn inspect_mod(path: &Path) -> ModInfo {
                 info.gameinfo_name = pk7.gameinfo_name;
                 info.actors = pk7.actors;
             }
-            Err(err) => info.error = Some(format!("Could not read PK7 archive: {err:#}")),
+            Err(err) => info.error = Some(format!("Couldn't read PK7 archive: {err:#}")),
         },
         ModKind::Dehacked => {
             info.error = None;
@@ -514,7 +514,7 @@ fn inspect_wad_iwad(path: &Path, ext: &str) -> Result<ModInfo> {
     let iwad_info = read_wad_iwad_info(path);
     if wad.header != WadKind::Iwad && !(ext == "iwad" && iwad_info.is_some()) {
         bail!(
-            "{} is a PWAD, not an IWAD. Choose a core game IWAD (doom.wad, doom2.wad, freedoom1.wad, ...) or a standalone .ipk3/.iwad game.",
+            "{} is a PWAD, not a game IWAD. Choose a core game IWAD (doom.wad, doom2.wad, freedoom1.wad, ...) or a standalone .ipk3/.iwad game.",
             path.display()
         );
     }
@@ -550,7 +550,7 @@ fn inspect_wad_iwad(path: &Path, ext: &str) -> Result<ModInfo> {
 
 fn validate_wad_iwad_header(path: &Path) -> Result<()> {
     let mut file =
-        File::open(path).with_context(|| format!("Cannot open WAD {}", path.display()))?;
+        File::open(path).with_context(|| format!("Couldn't open WAD {}", path.display()))?;
     let file_len = file.metadata()?.len();
     if file_len > MAX_WAD_SIZE {
         bail!("WAD is larger than 4 GiB");
@@ -567,7 +567,7 @@ fn validate_wad_iwad_header(path: &Path) -> Result<()> {
     };
     if header_kind != WadKind::Iwad {
         bail!(
-            "{} is a PWAD, not an IWAD. Choose a core game IWAD (doom.wad, doom2.wad, freedoom1.wad, ...) or a standalone .ipk3/.iwad game.",
+            "{} is a PWAD, not a game IWAD. Choose a core game IWAD (doom.wad, doom2.wad, freedoom1.wad, ...) or a standalone .ipk3/.iwad game.",
             path.display()
         );
     }
@@ -606,7 +606,7 @@ pub fn validate_iwad(path: &Path) -> Result<()> {
     if ext == "ipk3" || ext == "iwad" {
         if !file_is_zip(path) {
             bail!(
-                "{} is not a readable WAD or standalone .ipk3/.iwad archive.",
+                "{} isn't a readable WAD or standalone .ipk3/.iwad archive.",
                 path.display()
             );
         }
@@ -614,12 +614,12 @@ pub fn validate_iwad(path: &Path) -> Result<()> {
             return Ok(());
         }
         bail!(
-            "{} is not a standalone game IWAD: it has no IWADINFO lump. Standalone .ipk3/.iwad games must include an IWADINFO declaration; regular PK3 mods belong in a profile loadout.",
+            "{} isn't a standalone game IWAD: it has no IWADINFO lump. Standalone .ipk3/.iwad games must include an IWADINFO declaration; regular PK3 mods belong in a profile loadout.",
             path.display()
         );
     }
     bail!(
-        "{} is not a supported game IWAD. Use a .wad IWAD, or a standalone .ipk3/.iwad game archive containing IWADINFO.",
+        "{} isn't a supported game IWAD. Use a .wad IWAD, or a standalone .ipk3/.iwad game archive containing IWADINFO.",
         path.display()
     )
 }
@@ -634,7 +634,7 @@ pub fn inspect_iwad(path: &Path) -> Result<ModInfo> {
     if ext == "ipk3" || ext == "iwad" {
         if !file_is_zip(path) {
             bail!(
-                "{} is not a readable WAD or standalone .ipk3/.iwad archive.",
+                "{} isn't a readable WAD or standalone .ipk3/.iwad archive.",
                 path.display()
             );
         }
@@ -643,7 +643,7 @@ pub fn inspect_iwad(path: &Path) -> Result<ModInfo> {
         })?;
         let Some(iwad_info) = zip.iwad_info.clone() else {
             bail!(
-                "{} is not a standalone game IWAD: it has no IWADINFO lump. Standalone .ipk3/.iwad games must include an IWADINFO declaration; regular PK3 mods belong in a profile loadout.",
+                "{} isn't a standalone game IWAD: it has no IWADINFO lump. Standalone .ipk3/.iwad games must include an IWADINFO declaration; regular PK3 mods belong in a profile loadout.",
                 path.display()
             );
         };
@@ -665,7 +665,7 @@ pub fn inspect_iwad(path: &Path) -> Result<ModInfo> {
         });
     }
     bail!(
-        "{} is not a supported game IWAD. Use a .wad IWAD, or a standalone .ipk3/.iwad game archive containing IWADINFO.",
+        "{} isn't a supported game IWAD. Use a .wad IWAD, or a standalone .ipk3/.iwad game archive containing IWADINFO.",
         path.display()
     )
 }
@@ -685,7 +685,7 @@ pub struct WadInfo {
 
 pub fn read_wad_info(path: &Path) -> Result<WadInfo> {
     let mut file =
-        File::open(path).with_context(|| format!("Cannot open WAD {}", path.display()))?;
+        File::open(path).with_context(|| format!("Couldn't open WAD {}", path.display()))?;
     let file_len = file.metadata()?.len();
     if file_len > MAX_WAD_SIZE {
         bail!("WAD is larger than 4 GiB");
@@ -782,8 +782,8 @@ pub struct ZipInfo {
 pub(crate) fn pk7_open(path: &Path) -> Result<sevenz_rust2::ArchiveReader<File>> {
     use sevenz_rust2::{ArchiveReader, Password};
 
-    let file =
-        File::open(path).with_context(|| format!("Cannot open PK7 archive {}", path.display()))?;
+    let file = File::open(path)
+        .with_context(|| format!("Couldn't open PK7 archive {}", path.display()))?;
     let mut reader =
         ArchiveReader::new_with_memory_limit(file, Password::empty(), MAX_PK7_MEMORY_KB)
             .map_err(|err| anyhow::anyhow!("Not a readable 7z archive: {err}"))?;
@@ -931,7 +931,7 @@ fn read_pk7_info(path: &Path) -> Result<ModInfo> {
             }
         });
         if let Err(err) = result {
-            bail!("Could not read PK7 entries: {err}");
+            bail!("Couldn't read PK7 entries: {err}");
         }
     }
     let (gameinfo_iwad, gameinfo_name) = parse_gameinfo(&gameinfo_text);
@@ -955,7 +955,7 @@ fn read_pk7_info(path: &Path) -> Result<ModInfo> {
 
 pub fn read_zip_info(path: &Path) -> Result<ZipInfo> {
     let file =
-        File::open(path).with_context(|| format!("Cannot open archive {}", path.display()))?;
+        File::open(path).with_context(|| format!("Couldn't open archive {}", path.display()))?;
     let mut archive = zip::ZipArchive::new(file)
         .with_context(|| format!("Not a readable zip archive: {}", path.display()))?;
     if archive.len() > MAX_ZIP_ENTRIES {
@@ -1383,7 +1383,7 @@ pub fn read_pk7_entries_matching(
             Ok(EntryDecision::SkipBlock)
         }
     });
-    result.map_err(|err| anyhow::anyhow!("Could not read PK7 entries: {err}"))?;
+    result.map_err(|err| anyhow::anyhow!("Couldn't read PK7 entries: {err}"))?;
     Ok(candidates
         .into_iter()
         .zip(out)

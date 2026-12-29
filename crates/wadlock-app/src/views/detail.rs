@@ -236,7 +236,7 @@ impl WadlockApp {
                             ui,
                             Icon::Trash,
                             "Delete profile…",
-                            "Remove from WADlock; files stay on disk",
+                            "Remove from WADlock; saves and files stay on disk",
                             true,
                         )
                         .clicked()
@@ -261,7 +261,7 @@ impl WadlockApp {
             .as_deref()
             .and_then(|id| self.state.iwad(id))
             .map(|w| w.name.clone())
-            .unwrap_or_else(|| "No IWAD selected".to_owned());
+            .unwrap_or_else(|| "No game IWAD selected".to_owned());
         let enabled_mods = profile.mods.iter().filter(|m| m.enabled).count();
         let played = if profile.playtime_secs > 0 {
             format!(
@@ -271,13 +271,16 @@ impl WadlockApp {
         } else {
             String::new()
         };
+        let last_played = if profile.last_played.is_some() {
+            format!("Last played: {}", util::relative_time(profile.last_played))
+        } else {
+            "Not played yet".to_string()
+        };
         let meta = format!(
-            "{}  ·  {} mod{} enabled  ·  Last played: {}{}",
+            "{}  ·  {} mod{} enabled  ·  {last_played}{played}",
             iwad_name,
             enabled_mods,
             if enabled_mods == 1 { "" } else { "s" },
-            util::relative_time(profile.last_played),
-            played
         );
 
         let mut play_clicked = false;
@@ -615,7 +618,7 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.label(
                 RichText::new(
-                    "Shown on library cards, the Spotlight and shortcut icons. Changes save automatically.",
+                    "Shown on library cards, the Spotlight and shortcut names. Changes save automatically.",
                 )
                 .font(theme::body(12.5))
                 .color(TEXT_FAINT),
@@ -654,7 +657,7 @@ impl WadlockApp {
                     TextEdit::multiline(&mut draft.description)
                         .char_limit(600)
                         .desired_rows(3)
-                        .hint_text("A short description for this profile and what makes it fun")
+                        .hint_text("A short description of this profile and what you enjoy about it")
                         .font(theme::body(14.0))
                         .margin(egui::Margin::symmetric(10, 8))
                         .desired_width(ui.available_width()),
@@ -720,7 +723,7 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.label(
                 RichText::new(
-                    "The core game IWAD this profile starts from. Doom 2 mods usually want Freedoom: Phase 2 or doom2.wad; episode mods usually want Phase 1 or doom.wad.",
+                    "The core game IWAD this profile starts from. Doom 2 mods usually want Freedoom: Phase 2 or doom2.wad; episode mods usually want Freedoom: Phase 1 or doom.wad.",
                 )
                 .font(theme::body(12.5))
                 .color(TEXT_FAINT),
@@ -735,7 +738,7 @@ impl WadlockApp {
                 ui.add_space(8.0);
                 if ui
                     .add(
-                        Btn::primary("Install Freedoom or import an IWAD")
+                        Btn::primary("Install Freedoom or import a game IWAD")
                             .icon(Icon::Download)
                             .small()
                             .height(32.0),
@@ -798,12 +801,12 @@ impl WadlockApp {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
                                 .add(
-                                    Btn::new("Relink IWAD…")
+                                    Btn::new("Relink game IWAD…")
                                         .small()
                                         .height(28.0)
                                         .icon(Icon::Link),
                                 )
-                                .on_hover_text("Locate the moved or renamed IWAD file…")
+                                .on_hover_text("Locate the moved or renamed game IWAD…")
                                 .clicked()
                             {
                                 relink_iwad = Some((w.id.clone(), w.path.clone()));
@@ -879,7 +882,7 @@ impl WadlockApp {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .add(
-                            Btn::primary("Add mods")
+                            Btn::primary("Add mods…")
                                 .icon(Icon::Plus)
                                 .small()
                                 .height(30.0),
@@ -897,7 +900,7 @@ impl WadlockApp {
                                 .height(30.0),
                         )
                         .on_hover_text(
-                            "Heuristic order: maps first, then resources, then gameplay/total conversions, with DeHackEd last",
+                            "Try this order: maps first, then resources, then gameplay or total conversions, with DeHackEd last",
                         )
                         .clicked()
                     {
@@ -918,7 +921,7 @@ impl WadlockApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.label(
-                        RichText::new("Reuse from mod library:")
+                        RichText::new("Reuse from Mod Library:")
                             .font(theme::semibold(12.0))
                             .color(TEXT_FAINT),
                     );
@@ -947,7 +950,7 @@ impl WadlockApp {
                     });
                     ui.label(
                         RichText::new(format!(
-                            "{} known mod{} can be added without copying or rehashing",
+                            "{} mod{} ready to add",
                             library_candidates.len(),
                             if library_candidates.len() == 1 { "" } else { "s" }
                         ))
@@ -985,7 +988,7 @@ impl WadlockApp {
                         ui.add_space(12.0);
                         if ui
                             .add(
-                                Btn::primary("Add mods")
+                                Btn::primary("Add mods…")
                                     .icon(Icon::Plus)
                                     .small()
                                     .height(32.0),
@@ -1349,7 +1352,7 @@ impl WadlockApp {
                     INFO,
                     Icon::Info,
                     "How mods are passed to UZDoom",
-                    "Enabled mods are passed to UZDoom with -file in this order; DeHackEd patches use -deh. The compatibility panel explains anything that looks risky.",
+                    "Enabled mods are passed to UZDoom with -file in this order; DeHackEd patches use -deh. The Readiness card explains anything that looks risky.",
                 );
             }
         });
@@ -1405,7 +1408,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "When two enabled mods contain the same lump name, the mod later in the load order wins. This inspector lists shared lumps and which mod overrides the others; the IWAD is always the base layer.",
+                        "When two enabled mods contain the same lump name, the mod later in the load order wins. This inspector lists shared lumps and which mod overrides the others; the game IWAD is always the base layer.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -1425,7 +1428,7 @@ impl WadlockApp {
                 ui.add_space(8.0);
                 ui.label(
                     RichText::new(
-                        "No lump names are shared between enabled mods — each mod only overrides the IWAD/game baseline where it defines one.",
+                        "No lump names are shared between enabled mods — each mod only overrides the game IWAD where it defines one.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_MUTED),
@@ -1455,12 +1458,11 @@ impl WadlockApp {
                 .collect();
             ui.add_space(4.0);
             let shown_note = if overlaps.len() < total {
-                format!(
-                    "Showing {} of {} shared lumps (filter: {})",
-                    filtered.len(),
-                    total,
-                    if query.is_empty() { "none" } else { query.as_str() }
-                )
+                let mut note = format!("Showing {} of {} shared lumps", filtered.len(), total);
+                if !query.is_empty() {
+                    note.push_str(&format!(" (filter: {query})"));
+                }
+                note
             } else {
                 format!(
                     "{} match{}",
@@ -1626,7 +1628,7 @@ impl WadlockApp {
                                 ui.add(
                                     Label::new(
                                         RichText::new(format!(
-                                            "Inspecting {} mod{} in the background. The page stays responsive; results appear here when the scan finishes.",
+                                            "Inspecting {} mod{} in the background. Results will appear here when the check finishes.",
                                             mod_count,
                                             if mod_count == 1 { "" } else { "s" }
                                         ))
@@ -1956,7 +1958,7 @@ impl WadlockApp {
                 );
                 ui.label(
                     RichText::new(
-                        "Advanced: extra UZDoom arguments. Quotes work like in a shell, but no shell is run.",
+                        "Advanced: extra UZDoom arguments. Quotes work as usual, but no shell is run.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -2040,7 +2042,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "The bundled vanilla baseline is never edited. Global defaults and profile values layer on top, and UZDoom only reads and saves this profile's runtime file. Save backups and profile bundles live in the Backup/Restore tab.",
+                            "The built-in vanilla baseline is never edited. Global defaults and profile values layer on top, and UZDoom only reads and saves this profile's runtime file. Save-game backups and profile bundles live in the Backup/Restore tab.",
                         )
                         .font(theme::body(12.0))
                         .color(TEXT_FAINT),
@@ -2134,7 +2136,7 @@ impl WadlockApp {
             ui.add_space(10.0);
             backup_summary_row(
                 ui,
-                "Global defaults settings",
+                "Global defaults backup",
                 "JSON  ·  WADlock Settings → Backup & restore Global defaults",
                 "UZDoom options, overrides and key bindings shared by profiles that inherit Global defaults. Restoring replaces only Global defaults after confirmation; profiles keep their own settings and files.",
             );
@@ -2145,7 +2147,7 @@ impl WadlockApp {
                 ui,
                 "Save-game backup",
                 "ZIP  ·  saved and restored in this tab",
-                "This profile's saves folder only. Restore validates the ZIP, snapshots current saves first and replaces only saves after confirmation; up to 8 automatic snapshots are kept. Settings, key bindings, game IWADs, mods and artwork are not included.",
+                "This profile's saves folder only. Restore validates the ZIP, takes a snapshot of current saves first and replaces only saves after confirmation; up to 8 automatic snapshots are kept. Settings, key bindings, game IWADs, mods and artwork aren't included.",
             );
             ui.add_space(8.0);
             row_divider(ui);
@@ -2178,7 +2180,7 @@ impl WadlockApp {
         panel_card(
             ui,
             "Save-game backup",
-            "Portable ZIP of this profile's saves folder only. Restore validates the archive, snapshots current saves first and replaces only the saves after confirmation; settings, key bindings, launch options, game IWADs, mods and artwork stay untouched.",
+            "Portable ZIP of this profile's saves folder only. Restore validates the archive, takes a snapshot of current saves first and replaces only the saves after confirmation; settings, key bindings, launch options, game IWADs, mods and artwork stay untouched.",
             |ui| {
                 path_line(ui, "Saves folder", &saves_dir, None);
                 ui.add_space(8.0);
@@ -2265,7 +2267,7 @@ impl WadlockApp {
                                                                 .height(26.0),
                                                         )
                                                         .on_hover_text(
-                                                            "Delete this single save file after confirmation",
+                                                            "Delete this save file after confirmation",
                                                         )
                                                         .clicked()
                                                     {
@@ -2484,7 +2486,7 @@ impl WadlockApp {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(format!(
-                        "Auto-snapshot before loadout changes and restores: {} (WADlock Settings → Storage & logs · keeps up to 8).",
+                        "Automatic save-game snapshots: {} (WADlock Settings → Storage & logs · keeps up to 8).",
                         if auto_snapshots { "On" } else { "Off" }
                     ))
                     .font(theme::body(11.8))
@@ -2494,7 +2496,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "Only this profile's saves folder is backed up. ZIP files are validated before restore (no unsafe paths, symlinks, encryption or oversized payloads), and current saves are snapshotted first. For configuration, use Profile bundle or WADlock Settings.",
+                            "Only this profile's saves folder is included. ZIP files are checked before restore (unsafe paths, symlinks, encryption and oversized files are rejected), and a snapshot of current saves is taken first. For settings and loadout, use Profile bundle or WADlock Settings.",
                         )
                         .font(theme::body(11.8))
                         .color(TEXT_FAINT),
@@ -2527,7 +2529,7 @@ impl WadlockApp {
                                 .height(30.0),
                         )
                         .on_hover_text(
-                            "Replace this profile's saves from a ZIP archive after confirmation; settings, WADs and mods stay untouched",
+                            "Replace this profile's saves from a ZIP archive after confirmation; settings, game IWADs and mods stay untouched",
                         )
                         .clicked()
                     {
@@ -2652,7 +2654,7 @@ impl WadlockApp {
         let footer = if windows {
             "The shortcut runs wadlock.exe --launch <profile-id>, so no shell command is stored in the file. Configure opens this page. WADlock keeps its shortcuts in a WADlock folder in the Start Menu."
         } else {
-            "The entry runs wadlock --launch <profile-id>, so no shell command is stored in the file. Configure opens this page. WADlock validates the entry with desktop-file-validate and refreshes the app launcher database."
+            "The entry runs wadlock --launch <profile-id>, so no shell command is stored in the file. Configure opens this page. WADlock validates the entry and refreshes the app launcher database."
         };
 
         let mut create_clicked = false;
@@ -2740,7 +2742,7 @@ impl WadlockApp {
                             ui.add(
                                 Label::new(
                                     RichText::new(
-                                        "Also places the shortcut on your Windows Desktop, in addition to the Start Menu WADlock folder.",
+                                        "Places a second shortcut on your Desktop alongside the Start Menu one.",
                                     )
                                     .font(theme::body(11.5))
                                     .color(TEXT_FAINT),
@@ -2885,7 +2887,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Export bundle… saves this profile's setup as a JSON file: UZDoom options, key bindings, launch options, tags, shortcut preference, and the loadout list (game IWAD and mods in order, without the actual files). Import bundle… applies a bundle to an existing profile after confirmation, replacing those settings and the loadout list when present.\n\nBundles never include saves, game or mod files, artwork, or Global defaults. On import, WADlock matches local files by path or hash. Missing mods stay listed so you can relink them. Duplicate profile copies this profile with fresh saves and copied artwork.",
+                        "Export bundle… saves this profile's setup as a portable JSON file: UZDoom options, key bindings, launch options, tags, shortcut preference and the ordered loadout list (game IWAD and mods, without the actual files). Import bundle… applies a bundle to this profile after confirmation. Bundles never include saves, game or mod files, artwork or Global defaults; on import, WADlock matches local files by path or hash and leaves missing mods listed for relinking. Duplicate profile copies this profile with fresh saves and copied artwork.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -2902,7 +2904,7 @@ impl WadlockApp {
                             .small()
                             .height(32.0),
                     )
-                    .on_hover_text("Copy the IWAD, loadout, settings, launch options, tags and shortcut preference with fresh saves")
+                    .on_hover_text("Copy the game IWAD, loadout, settings, launch options, tags and shortcut preference with fresh saves")
                     .clicked()
                 {
                     duplicate = true;
@@ -2915,7 +2917,7 @@ impl WadlockApp {
                             .height(32.0),
                     )
                     .on_hover_text(
-                        "Save this profile's setup and loadout list to JSON — no actual files, saves or artwork",
+                        "Save this profile's setup and loadout list to JSON — without actual files, saves or artwork",
                     )
                     .clicked()
                 {
@@ -2972,9 +2974,9 @@ impl WadlockApp {
                 ui,
                 Icon::Info,
                 if cfg!(windows) {
-                    "Auto picks engines in this order: System, then the official Windows build. You can pin one in Engine & IWADs."
+                    "Auto tries engines in this order: System, then the official Windows build. You can pin one in Engine & IWADs."
                 } else {
-                    "Auto picks engines in this order: System, then AppImage, then Flatpak. You can pin one in Engine & IWADs."
+                    "Auto tries engines in this order: System, then AppImage, then Flatpak. You can pin one in Engine & IWADs."
                 },
             );
             bullet(
@@ -2996,7 +2998,7 @@ impl WadlockApp {
             } else {
                 let sandbox_note = match appimage_sandbox {
                     AppImageSandbox::Bubblewrap => {
-                        " AppImage launches use Bubblewrap: system, IWAD and mod files are read-only, and only this profile folder is writable."
+                        " AppImage launches use Bubblewrap: system files, the game IWAD and mods are read-only, and only this profile's folder is writable."
                     }
                     AppImageSandbox::Off => {
                         " You can enable the optional Bubblewrap AppImage sandbox in WADlock Settings → Compatibility for similar isolation."
@@ -3013,7 +3015,7 @@ impl WadlockApp {
             bullet(
                 ui,
                 Icon::Info,
-                "Each launch writes its command and UZDoom output to WADlock's log, which helps when a shortcut misbehaves.",
+                "Each launch writes its command and UZDoom's output to WADlock's log, which helps when a shortcut misbehaves.",
             );
             ui.add_space(6.0);
             row_divider(ui);
@@ -3248,7 +3250,7 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.label(
                 RichText::new(
-                    "1280 × 800 (8:5) PNG shown on library cards and in the spotlight artwork card. WADlock extracts title screens, logos, intermission/credit/help backdrops and more from enabled mods and the game IWAD. Pick an option on the right or choose your own image.",
+                    "1280 × 800 (8:5) PNG shown on library cards and in the spotlight artwork card. WADlock pulls title screens, logos, intermission screens and more from enabled mods and the game IWAD. Pick an extracted option or choose your own image.",
                 )
                 .font(theme::body(12.5))
                 .color(TEXT_FAINT),
@@ -3320,7 +3322,7 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.label(
                 RichText::new(
-                    "1600 × 900 (16:9) PNG used as the faded backdrop behind this profile's header, the Library spotlight and page backgrounds. It is separate from the banner: WADlock extracts title/extra backdrops from enabled mods and the game IWAD automatically, or you can choose your own image.",
+                    "1600 × 900 (16:9) PNG used as a faded backdrop behind this profile's page and the Library spotlight. It is separate from the banner: WADlock pulls backdrops from enabled mods and the game IWAD automatically, or you can choose your own image.",
                 )
                 .font(theme::body(12.5))
                 .color(TEXT_FAINT),
@@ -3395,7 +3397,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Custom backgrounds: PNG, JPG or WebP up to 64 MB, centre-cropped to 16:9 and stored as PNG in WADlock's artwork folder.",
+                        "Custom background images: PNG, JPG or WebP up to 64 MB, centre-cropped to 16:9 and stored as PNG in WADlock's artwork folder.",
                     )
                     .font(theme::body(11.5))
                     .color(TEXT_FAINT),
@@ -3422,11 +3424,9 @@ impl WadlockApp {
             );
             ui.add_space(1.0);
             ui.label(
-                RichText::new(if cfg!(windows) {
-                    "512 × 512 PNG shown beside the profile title and used as the Start Menu shortcut icon."
-                } else {
-                    "512 × 512 PNG shown beside the profile title and used as the desktop shortcut icon."
-                })
+                RichText::new(
+                    "512 × 512 PNG shown beside the profile title and used as the shortcut icon.",
+                )
                 .font(theme::body(12.5))
                 .color(TEXT_FAINT),
             );
@@ -3450,7 +3450,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(
-                                    "Automatic artwork uses the latest enabled mod's title screen or logo, then the game IWAD's. Icons come from M_DOOM* (including variants such as Project Brutality's HIRES/M_DOOMPB.png), M_HTIC, M_HEXEN, M_STRIFE or M_CHEX. WADlock scans enabled mods in reverse load order, then the IWAD, using the game palette.",
+                                    "Automatic artwork scans enabled mods in reverse load order, then the game IWAD, using the game palette. Banners and backgrounds come from title screens and other artwork; icons come from M_DOOM* (including variants such as Project Brutality's HIRES/M_DOOMPB.png), M_HTIC, M_HEXEN, M_STRIFE or M_CHEX.",
                                 )
                                 .font(theme::body(13.0))
                                 .color(TEXT_MUTED),
@@ -3461,7 +3461,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(
-                                    "If no artwork is found, WADlock generates a cyan lock icon. Automatic banner/icon artwork refreshes when the loadout changes; custom images stay fixed.",
+                                    "If no artwork is found, WADlock generates a cyan lock icon. Automatic banner, background and icon artwork refreshes when the loadout changes; custom images stay fixed.",
                                 )
                                 .font(theme::body(12.0))
                                 .color(TEXT_FAINT),
@@ -3483,7 +3483,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "Custom banner or icon artwork is active. Regenerating replaces the banner, icon and background with automatic ones.",
+                            "Custom banner, background or icon artwork is active. Regenerating replaces all three with automatic artwork.",
                         )
                         .font(theme::body(12.5))
                         .color(HIGHLIGHT),
@@ -3494,13 +3494,13 @@ impl WadlockApp {
             }
             if ui
                 .add(
-                    Btn::primary("Regenerate from mods & IWADs")
+                    Btn::primary("Regenerate artwork")
                         .icon(Icon::Refresh)
                         .height(34.0)
                         .fill_width(),
                 )
                 .on_hover_text(
-                    "Rebuild the banner, icon and background from enabled mods and the game IWAD, and turn automatic artwork back on",
+                    "Rebuild the banner, background and icon from enabled mods and the game IWAD, then turn automatic artwork back on",
                 )
                 .clicked()
             {
@@ -3534,7 +3534,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Custom banner/icon images: PNG, JPG or WebP up to 64 MB, centre-cropped to 8:5 (banner) or 1:1 (icon) and stored as PNG in WADlock's artwork folder.",
+                        "Custom banner and icon images: PNG, JPG or WebP up to 64 MB, centre-cropped to 8:5 (banner) or 1:1 (icon) and stored as PNG in WADlock's artwork folder.",
                     )
                     .font(theme::body(11.5))
                     .color(TEXT_FAINT),
@@ -3555,7 +3555,7 @@ impl WadlockApp {
         let custom_art_active = !profile.artwork_auto;
         let custom_note = custom_art_active.then(|| {
             if banner_is_custom {
-                "A custom banner image is active. Picking an extracted banner below switches back to WAD artwork and re-enables automatic banner/icon artwork.".to_string()
+                "A custom banner image is active. Picking an extracted banner below switches back to automatic banner and icon artwork.".to_string()
             } else {
                 "A custom icon is active. Picking an extracted banner below restores automatic banner and icon artwork.".to_string()
             }
@@ -3563,7 +3563,7 @@ impl WadlockApp {
         self.artwork_choices_card(
             ui,
             "Banner options",
-            "More banner artwork from enabled mods (last loaded first) and the game IWAD. Click a preview to use it for this profile; previews render at 1280 × 800 (8:5).",
+            "More banner artwork from enabled mods (last loaded first) and the game IWAD. Click a preview to use it for this profile; previews are cropped to 1280 × 800 (8:5).",
             &choices,
             profile.banner.as_deref(),
             custom_art_active,
@@ -3581,12 +3581,12 @@ impl WadlockApp {
         let choices = profile.background_choices.clone();
         let custom_active = !profile.background_auto;
         let custom_note = custom_active.then_some(
-            "A custom background image is active. Picking an extracted background below switches back to WAD artwork for the background without changing your banner or icon.",
+            "A custom background image is active. Picking an extracted background below switches the background back to automatic artwork without changing your banner or icon.",
         );
         self.artwork_choices_card(
             ui,
             "Background options",
-            "More background artwork extracted from enabled mods (last loaded first) and the game IWAD, excluding logos. Click a preview to use it behind this profile's header and the Library spotlight; previews render at 1600 × 900 (16:9).",
+            "More background artwork from enabled mods (last loaded first) and the game IWAD, excluding logos. Click a preview to use it behind this profile's page and the Library spotlight; previews are cropped to 1600 × 900 (16:9).",
             &choices,
             profile.background.as_deref(),
             custom_active,
@@ -3627,7 +3627,7 @@ impl WadlockApp {
                     if !choices.is_empty() {
                         ui.label(
                             RichText::new(format!(
-                                "{} extracted from your mods & IWADs",
+                                "{} extracted from your mods and game IWAD",
                                 choices.len()
                             ))
                             .font(theme::medium(12.5))
@@ -3662,7 +3662,7 @@ impl WadlockApp {
                     format!("Scanning enabled mods and the game IWAD for {empty_kind}…")
                 } else {
                     format!(
-                        "No {empty_kind} found in enabled mods or the game IWAD yet. Use \"Regenerate from mods & IWADs\" to scan again."
+                        "No {empty_kind} found in enabled mods or the game IWAD yet. Use \"Regenerate artwork\" to scan again."
                     )
                 };
                 ui.label(

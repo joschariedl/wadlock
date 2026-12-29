@@ -118,27 +118,29 @@ pub fn resolve_engine_with(
     let chosen = match cfg.kind {
         EngineKind::Flatpak => {
             if flatpak.is_none() {
-                bail!("UZDoom is not installed as the {id} Flatpak yet. Install it from Settings.");
+                bail!(
+                    "UZDoom isn't installed as the {id} Flatpak yet. Install it from Engine & IWADs."
+                );
             }
             EngineKind::Flatpak
         }
         EngineKind::AppImage => {
             if appimage.is_none() {
                 bail!(
-                    "The UZDoom AppImage is not configured or is missing. Reinstall it from Settings."
+                    "The UZDoom AppImage isn't configured or is missing. Reinstall it from Engine & IWADs."
                 );
             }
             EngineKind::AppImage
         }
         EngineKind::WindowsZip => {
             bail!(
-                "The official Windows UZDoom build is only available on Windows. Locate a system uzdoom binary or use Flatpak/AppImage."
+                "The official UZDoom build for Windows is only available on Windows. Locate a system UZDoom executable or use Flatpak or the official AppImage."
             );
         }
         EngineKind::System => {
             if system.is_none() {
                 bail!(
-                    "No system uzdoom executable was found in PATH. Locate it in Settings or use Flatpak/AppImage."
+                    "No system UZDoom executable was found in PATH. Locate it in Engine & IWADs or use Flatpak or the official AppImage."
                 );
             }
             EngineKind::System
@@ -152,7 +154,7 @@ pub fn resolve_engine_with(
                 EngineKind::Flatpak
             } else {
                 bail!(
-                    "No UZDoom engine found. Install the Flatpak or the official AppImage from Settings."
+                    "No UZDoom engine found. Install the Flatpak or the official AppImage from Engine & IWADs."
                 );
             }
         }
@@ -173,7 +175,7 @@ pub fn resolve_engine_with(
             let path = appimage.expect("checked above").to_path_buf();
             if !is_executable(&path) {
                 bail!(
-                    "The UZDoom engine at {} is not executable. Reinstall or fix permissions.",
+                    "The UZDoom engine at {} isn't executable. Reinstall it or fix its permissions.",
                     path.display()
                 );
             }
@@ -210,7 +212,7 @@ pub fn resolve_engine_with(
         EngineKind::WindowsZip => {
             if managed.is_none() {
                 bail!(
-                    "The official Windows UZDoom build is not downloaded yet. Download it from Engine & IWADs."
+                    "The official Windows UZDoom build isn't downloaded yet. Download it from Engine & IWADs."
                 );
             }
             EngineKind::WindowsZip
@@ -218,7 +220,7 @@ pub fn resolve_engine_with(
         EngineKind::System => {
             if system.is_none() {
                 bail!(
-                    "No uzdoom.exe was found in PATH. Locate it in Settings or download the official Windows build."
+                    "No uzdoom.exe was found in PATH. Locate it in Engine & IWADs or download the official Windows build."
                 );
             }
             EngineKind::System
@@ -230,7 +232,7 @@ pub fn resolve_engine_with(
                 EngineKind::WindowsZip
             } else {
                 bail!(
-                    "No UZDoom engine found. Download the official Windows build or locate your UZDoom executable in Settings."
+                    "No UZDoom engine found. Download the official Windows build or locate your UZDoom executable in Engine & IWADs."
                 );
             }
         }
@@ -279,7 +281,7 @@ pub fn resolve_engine_with(
         }
         EngineKind::System | EngineKind::Auto => {
             let Some(path) = system else {
-                bail!("No UZDoom engine found. Locate your UZDoom executable in Settings.");
+                bail!("No UZDoom engine found. Locate your UZDoom executable in Engine & IWADs.");
             };
             Ok(resolved_system(path))
         }

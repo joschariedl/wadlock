@@ -237,7 +237,7 @@ fn build_manifest(state: &AppState) -> LibraryArchiveManifest {
 
 fn validate_manifest(manifest: &LibraryArchiveManifest) -> Result<()> {
     if manifest.format != LIBRARY_ARCHIVE_FORMAT {
-        bail!("This file is not a WADlock library archive.");
+        bail!("This file isn't a WADlock library archive.");
     }
     if manifest.format_version != LIBRARY_ARCHIVE_VERSION {
         bail!(
@@ -247,7 +247,7 @@ fn validate_manifest(manifest: &LibraryArchiveManifest) -> Result<()> {
         );
     }
     if manifest.app_version.len() > 64 || manifest.app_version.chars().any(char::is_control) {
-        bail!("The library archive contains invalid version metadata.");
+        bail!("The library archive contains an invalid version.");
     }
     Ok(())
 }
@@ -264,7 +264,7 @@ fn read_entry_bounded<R: Read + ?Sized>(
     entry
         .take(max + 1)
         .read_to_end(&mut bytes)
-        .with_context(|| format!("Cannot read {what} from the library archive"))?;
+        .with_context(|| format!("Couldn't read {what} from the library archive"))?;
     if bytes.len() as u64 > max {
         bail!("{what} is larger than the allowed limit.");
     }
@@ -286,7 +286,7 @@ pub fn write_library_archive(
     let manifest_bytes = serde_json::to_vec_pretty(&manifest)?;
     let state_bytes = serde_json::to_vec_pretty(state)?;
     if state_bytes.len() as u64 > MAX_STATE_BYTES {
-        bail!("The library state is larger than 64 MB and cannot be exported.");
+        bail!("The library state is larger than 64 MB and can't be exported.");
     }
     let mut files: Vec<(String, PathBuf, u64)> = Vec::new();
     let mut total_bytes = manifest_bytes.len() as u64 + state_bytes.len() as u64;
@@ -319,44 +319,44 @@ pub fn write_library_archive(
         && !parent.as_os_str().is_empty()
     {
         fs::create_dir_all(parent)
-            .with_context(|| format!("Cannot create folder {}", parent.display()))?;
+            .with_context(|| format!("Couldn't create folder {}", parent.display()))?;
     }
     let temp = unique_temp_sibling(dest, "tmp")?;
     let result = (|| -> Result<()> {
         let file = File::create(&temp)
-            .with_context(|| format!("Cannot create library archive {}", temp.display()))?;
+            .with_context(|| format!("Couldn't create library archive {}", temp.display()))?;
         let mut writer = ZipWriter::new(file);
         let options = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Deflated)
             .unix_permissions(0o600);
         writer
             .start_file(MANIFEST_NAME, options)
-            .context("Cannot write archive manifest")?;
+            .context("Couldn't write archive manifest")?;
         writer
             .write_all(&manifest_bytes)
-            .context("Cannot write archive manifest")?;
+            .context("Couldn't write archive manifest")?;
         writer
             .start_file(STATE_NAME, options)
-            .context("Cannot write library state")?;
+            .context("Couldn't write library state")?;
         writer
             .write_all(&state_bytes)
-            .context("Cannot write library state")?;
+            .context("Couldn't write library state")?;
         for (name, path, _) in &files {
             writer
                 .start_file(name, options)
-                .with_context(|| format!("Cannot add {name} to the library archive"))?;
+                .with_context(|| format!("Couldn't add {name} to the library archive"))?;
             let mut src = File::open(path)
-                .with_context(|| format!("Cannot read library file {}", path.display()))?;
+                .with_context(|| format!("Couldn't read library file {}", path.display()))?;
             let copied = io::copy(&mut src, &mut writer)
-                .with_context(|| format!("Cannot write {name} to the library archive"))?;
+                .with_context(|| format!("Couldn't write {name} to the library archive"))?;
             let _ = copied;
         }
         let file = writer
             .finish()
-            .context("Cannot finish the library archive")?;
+            .context("Couldn't finish the library archive")?;
         file.sync_all().ok();
         fs::rename(&temp, dest)
-            .with_context(|| format!("Cannot move library archive into {}", dest.display()))?;
+            .with_context(|| format!("Couldn't move library archive into {}", dest.display()))?;
         Ok(())
     })();
     if result.is_err() {
@@ -384,16 +384,17 @@ fn read_archive(
     extract_dir: Option<&Path>,
 ) -> Result<(LibraryArchiveSummary, AppState)> {
     let meta =
-        fs::metadata(src).with_context(|| format!("Cannot read archive {}", src.display()))?;
+        fs::metadata(src).with_context(|| format!("Couldn't read archive {}", src.display()))?;
     if !meta.is_file() {
-        bail!("The selected library archive is not a file.");
+        bail!("The selected library archive isn't a file.");
     }
     if meta.len() > MAX_LIBRARY_ARCHIVE_BYTES {
-        bail!("The library archive is larger than 8 GB and was not opened.");
+        bail!("The library archive is larger than 8 GB and wasn't opened.");
     }
-    let file = File::open(src).with_context(|| format!("Cannot open archive {}", src.display()))?;
+    let file =
+        File::open(src).with_context(|| format!("Couldn't open archive {}", src.display()))?;
     let mut archive = ZipArchive::new(file)
-        .with_context(|| format!("{} is not a valid ZIP archive", src.display()))?;
+        .with_context(|| format!("{} isn't a valid ZIP archive", src.display()))?;
     if archive.len() > MAX_LIBRARY_ARCHIVE_ENTRIES {
         bail!("The library archive contains more than {MAX_LIBRARY_ARCHIVE_ENTRIES} entries.");
     }
@@ -406,11 +407,11 @@ fn read_archive(
     for index in 0..archive.len() {
         let mut entry = archive
             .by_index(index)
-            .with_context(|| format!("Cannot read an entry in {}", src.display()))?;
+            .with_context(|| format!("Couldn't read an entry in {}", src.display()))?;
         if entry.encrypted() {
-            bail!("Encrypted library archives are not supported.");
+            bail!("Encrypted library archives aren't supported.");
         }
-        let name = entry.name().context("ZIP entry name is not valid UTF-8")?;
+        let name = entry.name().context("ZIP entry name isn't valid UTF-8")?;
         if is_symlink_mode(entry.unix_mode()) {
             bail!("The library archive contains a symbolic link entry.");
         }
@@ -462,10 +463,10 @@ fn read_archive(
     let manifest_bytes = manifest_bytes.context("The library archive has no manifest.json.")?;
     let state_bytes = state_bytes.context("The library archive has no state.json.")?;
     let manifest: LibraryArchiveManifest = serde_json::from_slice(&manifest_bytes)
-        .context("The library archive manifest is not valid JSON.")?;
+        .context("The library archive manifest isn't valid JSON.")?;
     validate_manifest(&manifest)?;
     let mut state: AppState = serde_json::from_slice(&state_bytes)
-        .context("The library archive state is not valid JSON.")?;
+        .context("The library archive state isn't valid JSON.")?;
     if state.version > STATE_VERSION {
         bail!("The library archive was created by a newer WADlock version.");
     }
@@ -494,7 +495,7 @@ fn read_archive(
         || manifest.iwad_count != state.iwads.len()
         || manifest.map_playlist_count != state.map_playlists.len()
     {
-        bail!("The library archive manifest does not match its state.");
+        bail!("The library archive manifest doesn't match its state.");
     }
     let warnings = state::normalize_imported_state(&mut state);
     for warning in warnings {
@@ -504,7 +505,7 @@ fn read_archive(
     if let Some(extract_dir) = extract_dir {
         fs::create_dir_all(extract_dir).with_context(|| {
             format!(
-                "Cannot create library import staging folder {}",
+                "Couldn't create library import staging folder {}",
                 extract_dir.display()
             )
         })?;
@@ -512,20 +513,22 @@ fn read_archive(
         for entry in &entries {
             let mut zip_entry = archive
                 .by_index(entry.index)
-                .with_context(|| "Cannot read a library archive entry")?;
+                .with_context(|| "Couldn't read a library archive entry")?;
             if zip_entry.size() != entry.size {
                 bail!("The library archive changed while it was being imported.");
             }
             let dest = extract_dir.join(&entry.path);
             if let Some(parent) = dest.parent() {
-                fs::create_dir_all(parent)
-                    .with_context(|| format!("Cannot create import folder {}", parent.display()))?;
+                fs::create_dir_all(parent).with_context(|| {
+                    format!("Couldn't create import folder {}", parent.display())
+                })?;
             }
-            let mut out = File::create(&dest)
-                .with_context(|| format!("Cannot create staged import file {}", dest.display()))?;
+            let mut out = File::create(&dest).with_context(|| {
+                format!("Couldn't create staged import file {}", dest.display())
+            })?;
             let remaining = MAX_LIBRARY_ARCHIVE_BYTES.saturating_sub(written);
             let copied = io::copy(&mut (&mut zip_entry).take(remaining + 1), &mut out)
-                .with_context(|| format!("Cannot stage {}", entry.path.display()))?;
+                .with_context(|| format!("Couldn't stage {}", entry.path.display()))?;
             written = written.saturating_add(copied);
             if written > MAX_LIBRARY_ARCHIVE_BYTES {
                 bail!("The library archive expands to more than 8 GB and was rejected.");
@@ -559,13 +562,13 @@ fn copy_tree_files(source: &Path, dest_root: &Path) -> Result<()> {
         let dest = dest_root.join(relative);
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)
-                .with_context(|| format!("Cannot create folder {}", parent.display()))?;
+                .with_context(|| format!("Couldn't create folder {}", parent.display()))?;
         }
         if dest.exists() {
             let _ = fs::remove_file(&dest);
         }
         fs::copy(&path, &dest)
-            .with_context(|| format!("Cannot copy {} to {}", path.display(), dest.display()))?;
+            .with_context(|| format!("Couldn't copy {} to {}", path.display(), dest.display()))?;
     }
     Ok(())
 }
@@ -595,7 +598,7 @@ pub fn import_library_archive(
             ));
             fs::copy(&paths.state_file, &backup).with_context(|| {
                 format!(
-                    "Cannot create safety backup {} before importing",
+                    "Couldn't create safety backup {} before importing",
                     backup.display()
                 )
             })?;
@@ -617,7 +620,7 @@ pub fn import_library_archive(
                     let backup = safety_dir.join(profile_id);
                     fs::rename(&old, &backup).with_context(|| {
                         format!(
-                            "Cannot move existing profile folder {} aside",
+                            "Couldn't move existing profile folder {} aside",
                             old.display()
                         )
                     })?;
@@ -626,7 +629,7 @@ pub fn import_library_archive(
                 let staged = temp_root.join("profiles").join(profile_id);
                 if staged.is_dir() {
                     fs::rename(&staged, &old).with_context(|| {
-                        format!("Cannot install imported profile folder {}", old.display())
+                        format!("Couldn't install imported profile folder {}", old.display())
                     })?;
                     moved_new.push((staged, old));
                 }

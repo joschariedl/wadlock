@@ -279,8 +279,8 @@ pub fn title_from_path(path: &Path) -> String {
 }
 
 pub fn hash_file(path: &Path) -> Result<String> {
-    let mut file =
-        File::open(path).with_context(|| format!("Cannot open {} for hashing", path.display()))?;
+    let mut file = File::open(path)
+        .with_context(|| format!("Couldn't open {} for hashing", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1024 * 1024];
     loop {
@@ -298,7 +298,7 @@ pub fn sha256_bytes(bytes: &[u8]) -> String {
 }
 
 pub fn ensure_dir(path: &Path) -> Result<()> {
-    fs::create_dir_all(path).with_context(|| format!("Cannot create {}", path.display()))
+    fs::create_dir_all(path).with_context(|| format!("Couldn't create {}", path.display()))
 }
 
 /// Write bytes to a temporary sibling and rename into place, so a crash or
@@ -321,18 +321,19 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
             .write(true)
             .create_new(true)
             .open(&tmp)
-            .with_context(|| format!("Cannot create temporary file {}", tmp.display()))?;
+            .with_context(|| format!("Couldn't create temporary file {}", tmp.display()))?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
 
         #[cfg(windows)]
         if path.exists() {
-            fs::remove_file(path).with_context(|| format!("Cannot replace {}", path.display()))?;
+            fs::remove_file(path)
+                .with_context(|| format!("Couldn't replace {}", path.display()))?;
         }
 
         fs::rename(&tmp, path)
-            .with_context(|| format!("Cannot move temporary file into {}", path.display()))?;
+            .with_context(|| format!("Couldn't move temporary file into {}", path.display()))?;
         Ok(())
     })();
 
@@ -478,7 +479,7 @@ pub fn valid_map_name(map: &str) -> bool {
 pub fn open_path(path: &Path) -> Result<()> {
     crate::platform::util::open_external(
         path.as_os_str(),
-        &format!("Cannot open {}", path.display()),
+        &format!("Couldn't open {}", path.display()),
     )
 }
 
@@ -488,7 +489,7 @@ pub fn open_url(url: &str) -> Result<()> {
     if !url.starts_with("https://") || url.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
         anyhow::bail!("Refusing to open a non-HTTPS address");
     }
-    crate::platform::util::open_external(OsStr::new(url), &format!("Cannot open {url}"))
+    crate::platform::util::open_external(OsStr::new(url), &format!("Couldn't open {url}"))
 }
 
 /// Best-effort desktop notification for failures that happen outside the GUI

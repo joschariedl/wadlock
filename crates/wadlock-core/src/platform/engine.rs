@@ -99,7 +99,7 @@ fn run_flatpak(args: &[&str]) -> Result<String> {
     let output = Command::new("flatpak")
         .args(args)
         .output()
-        .context("Could not run flatpak. Is Flatpak installed?")?;
+        .context("Couldn't run flatpak. Is Flatpak installed?")?;
     let mut text = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if !stderr.is_empty() {
@@ -130,14 +130,14 @@ fn tail_lines(text: &str, n: usize) -> String {
 fn ensure_flathub_user_remote() -> Result<()> {
     // `install --user` only looks at remotes in the *user* installation. A
     // system-wide Flathub remote (common on Fedora/SteamOS/custom setups) is
-    // listed by plain `flatpak remotes`, but is not usable for a per-user
+    // listed by plain `flatpak remotes`, but isn't usable for a per-user
     // install: flatpak then fails with an error like "No remote named
     // 'flathub'" or a not-found error for the app. Check the user installation
     // specifically and add its own Flathub remote when it is missing.
     let output = Command::new("flatpak")
         .args(["remotes", "--user", "--columns=name"])
         .output()
-        .context("Could not run flatpak")?;
+        .context("Couldn't run flatpak")?;
     if output.status.success()
         && String::from_utf8_lossy(&output.stdout)
             .lines()
@@ -162,7 +162,7 @@ pub fn install_flatpak(id: &str) -> Result<String> {
         bail!("Invalid Flatpak application id");
     }
     if !flatpak_binary_available() {
-        bail!("Flatpak is not installed on this system.");
+        bail!("Flatpak isn't installed on this system.");
     }
     ensure_flathub_user_remote()?;
     let text = run_flatpak(&[
@@ -211,7 +211,7 @@ pub fn uninstall_flatpak(id: &str) -> Result<String> {
         bail!("Invalid Flatpak application id");
     }
     if !flatpak_binary_available() {
-        bail!("Flatpak is not installed on this system.");
+        bail!("Flatpak isn't installed on this system.");
     }
     if flatpak_is_user_installed(id) {
         let text = run_flatpak(&["uninstall", "--user", "--noninteractive", "-y", id])?;
@@ -224,7 +224,7 @@ pub fn uninstall_flatpak(id: &str) -> Result<String> {
             "UZDoom is installed system-wide as {id}. WADlock only uninstalls per-user Flatpaks; remove the system installation with your system package manager."
         )
     } else {
-        bail!("UZDoom is not installed as a per-user Flatpak.")
+        bail!("UZDoom isn't installed as a per-user Flatpak.")
     }
 }
 
@@ -237,10 +237,10 @@ pub fn uninstall_flatpak(id: &str) -> Result<String> {
 fn validate_override_path(path: &Path) -> Result<String> {
     let text = path
         .to_str()
-        .ok_or_else(|| anyhow::anyhow!("Path is not valid UTF-8: {}", path.display()))?;
+        .ok_or_else(|| anyhow::anyhow!("Path isn't valid UTF-8: {}", path.display()))?;
     if text.contains(':') || text.contains(';') || text.contains('\n') || text.contains('\r') {
         bail!(
-            "Flatpak cannot express a path containing ':', ';' or newlines: {}",
+            "Flatpak can't express a path containing ':', ';' or newlines: {}",
             path.display()
         );
     }
@@ -281,7 +281,7 @@ fn save_flatpak_managed_state(path: &Path, state: &FlatpakManagedState) -> Resul
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
-                return Err(err).with_context(|| format!("Cannot remove {}", path.display()));
+                return Err(err).with_context(|| format!("Couldn't remove {}", path.display()));
             }
         }
         return Ok(());
@@ -448,7 +448,7 @@ fn refresh_flatpak_overrides_in(
         if !path.exists() {
             std::fs::create_dir_all(path).with_context(|| {
                 format!(
-                    "Cannot create folder for Flatpak access: {}",
+                    "Couldn't create folder for Flatpak access: {}",
                     path.display()
                 )
             })?;
@@ -475,7 +475,10 @@ fn refresh_flatpak_overrides_in(
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => {
             return Err(err).with_context(|| {
-                format!("Cannot read Flatpak overrides {}", override_file.display())
+                format!(
+                    "Couldn't read Flatpak overrides {}",
+                    override_file.display()
+                )
             });
         }
     };
@@ -497,7 +500,7 @@ fn refresh_flatpak_overrides_in(
             Err(err) => {
                 return Err(err).with_context(|| {
                     format!(
-                        "Cannot update Flatpak overrides {}",
+                        "Couldn't update Flatpak overrides {}",
                         override_file.display()
                     )
                 });
@@ -521,7 +524,7 @@ pub fn flatpak_reset_overrides(id: &str, managed_file: &Path) -> Result<String> 
         bail!("Invalid Flatpak application id");
     }
     if !flatpak_binary_available() {
-        bail!("Flatpak is not installed on this system.");
+        bail!("Flatpak isn't installed on this system.");
     }
     let text = run_flatpak(&["override", "--user", "--reset", id])?;
     let mut state = load_flatpak_managed_state(managed_file);
@@ -582,7 +585,10 @@ fn reconcile_flatpak_overrides_in(
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => {
             return Err(err).with_context(|| {
-                format!("Cannot read Flatpak overrides {}", override_file.display())
+                format!(
+                    "Couldn't read Flatpak overrides {}",
+                    override_file.display()
+                )
             });
         }
     };
@@ -603,7 +609,7 @@ fn reconcile_flatpak_overrides_in(
             Err(err) => {
                 return Err(err).with_context(|| {
                     format!(
-                        "Cannot update Flatpak overrides {}",
+                        "Couldn't update Flatpak overrides {}",
                         override_file.display()
                     )
                 });
@@ -663,7 +669,7 @@ pub fn flatpak_apply_overrides(
         bail!("Invalid Flatpak application id");
     }
     let user_dir = flatpak_user_dir().context(
-        "Could not determine the Flatpak user data directory (FLATPAK_USER_DIR / XDG_DATA_HOME / HOME)",
+        "Couldn't determine the Flatpak user data directory (FLATPAK_USER_DIR / XDG_DATA_HOME / HOME)",
     )?;
     refresh_flatpak_overrides_in(id, read_only, read_write, managed_file, &user_dir)
 }

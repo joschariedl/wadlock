@@ -42,7 +42,7 @@ impl WadlockApp {
                     ui.add(
                         Label::new(
                             RichText::new(
-                                "Start with a game IWAD, add optional mods, then name the profile. It gets its own settings, saves and artwork.",
+                                "Start with a game IWAD, add optional mods and name the profile. It gets its own settings, saves and artwork.",
                             )
                             .font(theme::body(14.0))
                             .color(TEXT_FAINT),
@@ -100,10 +100,10 @@ impl WadlockApp {
                             Label::new(
                                 RichText::new(if let Some(name) = &loaded {
                                     format!(
-                                        "{name} is loaded. Its settings, loadout list and other profile options will be applied when you create the profile. Matching IWAD and mod files were prefilled below; missing files stay listed for relinking. Bundles never include actual files, saves or artwork."
+                                        "{name} is loaded. Its settings, loadout list and other profile options will apply when you create the profile. Matching game IWAD and mod files were prefilled below; missing files stay listed for relinking. Bundles never include actual files, saves or artwork."
                                     )
                                 } else {
-                                    "Bringing a profile from another library? Load a bundle to prefill its settings, loadout list and other profile options. WADlock matches local IWAD and mod files by path or hash; actual files, saves and artwork are not included."
+                                    "Bringing a profile from another library? Load a bundle to prefill its settings, loadout list and other profile options. WADlock matches local game IWAD and mod files by path or hash; the bundle never includes actual files, saves or artwork."
                                         .to_string()
                                 })
                                 .font(theme::body(12.2))
@@ -143,7 +143,7 @@ impl WadlockApp {
                     if loaded.is_some()
                         && ui
                             .add(Btn::ghost("Remove").small().height(32.0))
-                            .on_hover_text("Do not apply this bundle to the new profile")
+                            .on_hover_text("Remove this bundle from the new profile")
                             .clicked()
                     {
                         remove_clicked = true;
@@ -179,7 +179,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "Install Freedoom (free and open source) or import a game IWAD you already own, such as doom.wad, doom2.wad, heretic.wad or hexen.wad. Freedoom is available in Engine & IWADs.",
+                            "Install Freedoom (free and open source) or import a game IWAD you already own, such as doom2.wad, heretic.wad or hexen.wad. You can download Freedoom from Engine & IWADs.",
                         )
                         .font(theme::body(13.5))
                         .color(TEXT_MUTED),
@@ -195,7 +195,7 @@ impl WadlockApp {
                         open_engine = true;
                     }
                     if ui
-                        .add(Btn::new("Import an IWAD…").icon(Icon::Folder))
+                        .add(Btn::new("Import IWADs…").icon(Icon::Folder))
                         .clicked()
                     {
                         import = true;
@@ -239,7 +239,7 @@ impl WadlockApp {
             ui.label(RichText::new("Identity").font(theme::display(21.0)).color(TEXT));
             ui.add_space(1.0);
             ui.label(
-                RichText::new("Shown on library cards, the Spotlight and shortcut icons.")
+                RichText::new("Shown on library cards, the Spotlight and shortcut names.")
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
             );
@@ -273,7 +273,7 @@ impl WadlockApp {
                 TextEdit::multiline(&mut self.ui.create.description)
                     .char_limit(600)
                     .desired_rows(3)
-                    .hint_text("A short description for this profile and what makes it fun")
+                    .hint_text("A short description of this profile and what you enjoy about it")
                     .font(theme::body(14.0))
                     .margin(egui::Margin::symmetric(10, 8))
                     .desired_width(ui.available_width()),
@@ -472,9 +472,9 @@ impl WadlockApp {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let note = if onboarding {
-                    "Banner and icon are generated automatically from the game and mod art."
+                    "Banner, background and icon are generated automatically."
                 } else {
-                    "Banner and icon are generated automatically; you can change them in the Artwork tab."
+                    "Artwork is generated automatically; you can change it in the Artwork tab."
                 };
                 ui.add(
                     Label::new(

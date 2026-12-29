@@ -118,7 +118,7 @@ impl LaunchStatus {
         match self {
             Self::Ready => "Ready",
             Self::Warnings => "Check loadout",
-            Self::Blocked => "Cannot launch",
+            Self::Blocked => "Can't launch",
         }
     }
 }
@@ -543,7 +543,7 @@ pub fn scan_profile_with_mod_options_cached(
                     Ok(hash) => Some(hash),
                     Err(err) => {
                         warn!(
-                            "Could not rehash modified mod {}: {err:#}",
+                            "Couldn't rehash modified mod {}: {err:#}",
                             entry.path.display()
                         );
                         entry.sha256.clone()
@@ -640,8 +640,8 @@ pub fn check_profile(
         report.issues.push(Issue::new(
             Severity::Error,
             "missing-iwad",
-            "No IWAD selected",
-            "Choose the core game IWAD (Freedoom, Doom, Heretic, ...) before launching.",
+            "No game IWAD selected",
+            "Choose a game IWAD, such as Freedoom, Doom, Heretic or Hexen, before launching.",
         ));
         return report;
     };
@@ -650,7 +650,7 @@ pub fn check_profile(
         report.issues.push(Issue::new(
             Severity::Error,
             "iwad-file-missing",
-            "The selected IWAD is missing",
+            "The selected game IWAD is missing",
             format!("{} no longer exists.", iwad.path.display()),
         ));
     }
@@ -665,7 +665,7 @@ pub fn check_profile(
             report.issues.push(Issue::new(
                 Severity::Error,
                 "iwad-invalid",
-                "The IWAD cannot be read",
+                "The game IWAD can't be read",
                 error.clone(),
             ));
         }
@@ -673,8 +673,8 @@ pub fn check_profile(
             report.issues.push(Issue::new(
                 Severity::Error,
                 "iwad-not-iwad",
-                "That file is not an IWAD",
-                "A profile must start from an IWAD or a standalone .ipk3/.iwad game with IWADINFO. PWADs and mods belong in the mod list.",
+                "That file isn't a game IWAD",
+                "A profile must start from a game IWAD or a standalone .ipk3/.iwad game with IWADINFO. PWADs and mods belong in the mod list.",
             ));
         }
     }
@@ -710,14 +710,14 @@ pub fn check_profile(
             }
             if info.is_iwad() {
                 let detail = if info.iwad_info.is_some() {
-                    "A standalone game IWAD (with IWADINFO) must not be loaded as a mod. Move it to the IWAD slot."
+                    "A standalone game IWAD (with IWADINFO) must not be loaded as a mod. Move it to the game IWAD slot."
                 } else {
-                    "An IWAD must not be loaded as a mod. Move it to the IWAD slot."
+                    "A game IWAD must not be loaded as a mod. Move it to the game IWAD slot."
                 };
                 report.issues.push(Issue::new(
                     Severity::Error,
                     "iwad-in-mods",
-                    format!("IWAD in the mod list: {}", m.name),
+                    format!("Game IWAD in the mod list: {}", m.name),
                     detail,
                 ));
             }
@@ -741,7 +741,7 @@ pub fn check_profile(
                 Severity::Warning,
                 "duplicate-path",
                 format!("File added twice: {}", m.name),
-                format!("Also entry #{previous}. Duplicate paths waste loading time and can confuse overrides."),
+                format!("Already added as entry #{previous}. Duplicate paths slow loading and can confuse overrides."),
             ));
         }
         if let Some(hash) = m.sha256.as_deref().filter(|h| !h.is_empty())
@@ -774,14 +774,14 @@ pub fn check_profile(
                     Severity::Warning,
                     "map-family-doom2-on-doom1",
                     format!("Doom 2 map format in a Doom 1 loadout: {}", m.name),
-                    "This file defines MAP## maps, but the selected IWAD is Doom 1 / Freedoom Phase 1. The maps may load, but Doom 2 resources or actors can be missing.",
+                    "This file defines MAP## maps, but the profile uses a Doom 1 game IWAD. The maps may load, but Doom 2 resources or actors can be missing.",
                 ));
             } else if iwad_doom2 && family == GameFamily::Doom1 {
                 report.issues.push(Issue::new(
                     Severity::Warning,
                     "map-family-doom1-on-doom2",
                     format!("Doom 1 map format in a Doom 2 loadout: {}", m.name),
-                    "This file defines E#M# maps, but the selected IWAD is Doom 2 / Freedoom Phase 2. The maps may load, but the intended resources can differ.",
+                    "This file defines E#M# maps, but the profile uses a Doom 2 game IWAD. The maps may load, but the intended resources can differ.",
                 ));
             }
         }
@@ -866,7 +866,7 @@ pub fn check_profile(
             "actor-collision",
             format!("{} overlapping actor/class names", collisions.len()),
             format!(
-                "Two or more enabled files define the same actors/classes: {names}{suffix}. This is normal for a compatibility patch, but a red flag between two gameplay mods."
+                "Two or more enabled files define the same actors/classes: {names}{suffix}. This can be normal for a compatibility patch, but is a warning sign between two gameplay mods."
             ),
         ));
     }

@@ -317,7 +317,7 @@ impl WadlockApp {
                                 .width(150.0),
                         )
                         .on_hover_text(
-                            "Add mod files to the shared library without assigning them to a profile",
+                            "Add mods to the Mod Library without assigning them to a profile",
                         )
                         .clicked()
                     {
@@ -332,7 +332,7 @@ impl WadlockApp {
                                     .height(38.0),
                             )
                             .on_hover_text(
-                                "Rehash changed or never-hashed mods and refresh profiles that use them",
+                                "Recheck changed files and update the profiles that use them",
                             )
                             .clicked()
                     {
@@ -472,7 +472,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(
-                                    "No mods match this search. Try a filename, path, format or SHA-256 prefix.",
+                                    "No mods match. Try a name, note, path, format or SHA-256 prefix.",
                                 )
                                 .font(theme::body(13.5))
                                 .color(TEXT_MUTED),
@@ -563,7 +563,7 @@ impl WadlockApp {
         }
         let (usage_line, usage_color) = if usage.is_empty() {
             (
-                "Not used in any profile yet. Open a profile's Loadout and choose Reuse from mod library to add it."
+                "Not used in any profile yet. Open a profile's Loadout and choose Reuse from Mod Library to add it."
                     .to_string(),
                 TEXT_MUTED,
             )
@@ -804,7 +804,9 @@ impl WadlockApp {
                                     .size(32.0)
                                     .label("Edit title and note"),
                             )
-                            .on_hover_text("Edit title and note")
+                            .on_hover_text(
+                                "Change the display title or note; the file is untouched",
+                            )
                             .clicked()
                         {
                             edit_clicked = true;
@@ -837,7 +839,7 @@ impl WadlockApp {
                                     .size(32.0)
                                     .label("Refresh mod metadata"),
                             )
-                            .on_hover_text("Rehash this file now and refresh its metadata")
+                            .on_hover_text("Recheck this file and refresh its details")
                             .on_disabled_hover_text(if missing {
                                 "The mod file is missing from disk"
                             } else {
@@ -926,7 +928,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "The title replaces the filename in the Mod Library, Map Library and profile loadouts. The note appears on this row. The path, hash, timestamps and file stay unchanged, and profiles using this mod update too.",
+                            "The title is shown instead of the filename in the Mod Library, Map Library and profile loadouts. The note appears on this row. The path, SHA-256 checksum, dates and file stay unchanged; profiles using this mod update too.",
                         )
                         .font(theme::body(12.0))
                         .color(TEXT_FAINT),
@@ -943,7 +945,7 @@ impl WadlockApp {
                     TextEdit::singleline(&mut draft.title)
                         .align(Align2::LEFT_CENTER)
                         .char_limit(80)
-                        .hint_text("Empty uses the filename")
+                        .hint_text("Leave empty to use the filename")
                         .font(theme::body(14.0))
                         .margin(egui::Margin::symmetric(10, 8))
                         .desired_width(ui.available_width()),
@@ -972,7 +974,7 @@ impl WadlockApp {
                                 .small()
                                 .height(32.0),
                         )
-                        .on_hover_text("Save mod title and note (Enter in a field)")
+                        .on_hover_text("Save title and note (Enter in a field)")
                         .clicked()
                     {
                         save_clicked = true;
@@ -1041,7 +1043,7 @@ impl WadlockApp {
                 paint_icon(ui.painter(), rect, Icon::Mods, TEXT_FAINT);
                 ui.add_space(10.0);
                 ui.label(
-                    RichText::new("No mods in the library yet")
+                    RichText::new("No mods yet")
                         .font(theme::semibold(17.0))
                         .color(TEXT),
                 );
@@ -1049,7 +1051,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "The Mod Library stores size, timestamp and SHA-256 metadata for the WAD, PK3/ZIP, PK7 and DeHackEd files you use. Add mods here, drop files or folders onto this page, or add them from a profile loadout. Unchanged files are reused without rehashing.",
+                            "The Mod Library keeps track of the WAD, PK3/ZIP, PK7 and DeHackEd files you use: where they are, their size and their SHA-256 checksum. Add mods here, drop files or folders onto this page, or add them from a profile loadout. WADlock skips files that haven't changed.",
                         )
                         .font(theme::body(13.5))
                         .color(TEXT_MUTED),

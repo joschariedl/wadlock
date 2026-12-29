@@ -61,15 +61,15 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
     let iwad_id = profile
         .iwad_id
         .as_deref()
-        .context("This profile has no IWAD selected.")?;
+        .context("This profile has no game IWAD selected.")?;
     let iwad = state.iwad(iwad_id).with_context(|| {
-        format!("The IWAD for this profile is no longer registered ({iwad_id}).")
+        format!("The game IWAD for this profile is no longer registered ({iwad_id}).")
     })?;
     if !iwad.path.is_file() {
-        bail!("The IWAD is missing: {}", iwad.path.display());
+        bail!("The game IWAD is missing: {}", iwad.path.display());
     }
     validate_iwad(&iwad.path)
-        .with_context(|| format!("The IWAD is not usable: {}", iwad.path.display()))?;
+        .with_context(|| format!("The game IWAD isn't usable: {}", iwad.path.display()))?;
 
     let mut files: Vec<PathBuf> = Vec::new();
     let mut dehacked: Vec<PathBuf> = Vec::new();
@@ -81,7 +81,7 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
         }
         if !entry.path.is_file() {
             bail!(
-                "Enabled mod file is missing: {} (disable or remove it first).",
+                "An enabled mod file is missing: {} (disable or remove it first).",
                 entry.path.display()
             );
         }
@@ -91,7 +91,7 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
                     .with_context(|| format!("Mod WAD is unreadable: {}", entry.path.display()))?;
                 if info.header == WadKind::Iwad {
                     bail!(
-                        "An IWAD cannot be loaded as a mod: {}. Move it to the IWAD slot.",
+                        "A game IWAD can't be loaded as a mod: {}. Move it to the game IWAD slot.",
                         entry.path.display()
                     );
                 }
@@ -107,7 +107,7 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
                     .is_some()
                 {
                     bail!(
-                        "{} is a standalone game IWAD, not a mod. Move it to the IWAD slot.",
+                        "{} is a standalone game IWAD, not a mod. Move it to the game IWAD slot.",
                         entry.path.display()
                     );
                 }
@@ -229,7 +229,7 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
     let map = profile.launch.map.trim();
     if !map.is_empty() {
         if !valid_map_name(map) {
-            bail!("Map name '{map}' is not valid. Use a lump name such as MAP01 or E1M1.");
+            bail!("Map name '{map}' isn't valid. Use a name such as MAP01 or E1M1.");
         }
         args.push("+map".into());
         args.push(map.to_ascii_uppercase().into());
@@ -275,7 +275,7 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
             &read_write,
             &paths.flatpak_overrides_file(),
         )
-        .context("Could not prepare Flatpak sandbox access for this launch")?;
+        .context("Couldn't prepare Flatpak sandbox access for this launch")?;
     }
 
     let mut program = resolved.program.clone();
@@ -286,7 +286,7 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
         && is_appimage_program(&resolved.program)
     {
         let bwrap = crate::engine::find_in_path("bwrap").context(
-            "Bubblewrap AppImage sandboxing is enabled, but `bwrap` was not found in PATH. Install bubblewrap or turn off AppImage sandboxing in WADlock Settings.",
+            "Bubblewrap AppImage sandboxing is enabled, but `bwrap` wasn't found in PATH. Install bubblewrap or turn off AppImage sandboxing in WADlock Settings.",
         )?;
         if !env.iter().any(|(key, _)| key == "APPIMAGE_EXTRACT_AND_RUN") {
             env.push(("APPIMAGE_EXTRACT_AND_RUN".into(), "1".into()));
@@ -753,7 +753,7 @@ fn parse_extra_args(input: &str) -> Result<Vec<OsString>> {
             bail!("An extra argument is longer than 4096 bytes.");
         }
         if part.contains('\0') {
-            bail!("Extra arguments cannot contain NUL bytes.");
+            bail!("Extra arguments can't contain NUL bytes.");
         }
         out.push(part.into());
     }
@@ -770,7 +770,7 @@ pub fn spawn_plan(plan: &LaunchPlan) -> Result<Child> {
         .create(true)
         .append(true)
         .open(&plan.log_path)
-        .with_context(|| format!("Cannot open log file {}", plan.log_path.display()))?;
+        .with_context(|| format!("Couldn't open the log file {}", plan.log_path.display()))?;
     writeln!(
         log,
         "\n[{}] launch profile={} engine={:?}",
@@ -781,8 +781,8 @@ pub fn spawn_plan(plan: &LaunchPlan) -> Result<Child> {
     writeln!(log, "$ {}", plan.display_command())?;
     log.flush().ok();
 
-    let stdout = log.try_clone().context("Cannot duplicate log handle")?;
-    let stderr = log.try_clone().context("Cannot duplicate log handle")?;
+    let stdout = log.try_clone().context("Couldn't duplicate log handle")?;
+    let stderr = log.try_clone().context("Couldn't duplicate log handle")?;
 
     let mut command = Command::new(&plan.program);
     command
@@ -795,7 +795,7 @@ pub fn spawn_plan(plan: &LaunchPlan) -> Result<Child> {
 
     command.spawn().with_context(|| {
         format!(
-            "Cannot start {} ({})",
+            "Couldn't start {} ({})",
             plan.program.display(),
             plan.display_command()
         )

@@ -25,9 +25,11 @@ impl WadlockApp {
                     h1(ui, "WADlock Settings");
                     ui.add_space(-2.0);
                     ui.label(
-                        RichText::new(
-                            "Choose your monitor, Linux compatibility workarounds, storage locations, Global defaults backups and app info for WADlock itself. UZDoom engine and profile options live in UZDoom Options.",
-                        )
+                        RichText::new(if cfg!(windows) {
+                            "Set up your monitor and update checks, manage storage and backups, and view app info. Engine and profile options live in UZDoom Options."
+                        } else {
+                            "Set up your monitor and Linux compatibility workarounds, manage storage and backups, and view app info. Engine and profile options live in UZDoom Options."
+                        })
                         .font(theme::body(13.5))
                         .color(TEXT_FAINT),
                     );
@@ -111,7 +113,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Choose which monitor UZDoom opens on. This is saved in Global defaults and applied on the next launch. You can also change it in UZDoom Options under Video mode.",
+                        "Choose which monitor UZDoom opens on. WADlock saves this in Global defaults and uses it on the next launch. You can also change it in UZDoom Options under Video mode.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -144,8 +146,8 @@ impl WadlockApp {
             self.toast_info(match refreshed.len() {
                 0 => "No monitors were reported by the system. Check your desktop display tools."
                     .to_string(),
-                1 => "Refreshed display list: 1 monitor detected.".to_string(),
-                count => format!("Refreshed display list: {count} monitors detected."),
+                1 => "Display list refreshed: 1 monitor detected.".to_string(),
+                count => format!("Display list refreshed: {count} monitors detected."),
             });
             return;
         }
@@ -173,9 +175,9 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.label(
                 RichText::new(if cfg!(windows) {
-                    "Update checks and compatibility options."
+                    "UZDoom update checks and compatibility options."
                 } else {
-                    "Update checks and workarounds for UZDoom's window on Linux desktops."
+                    "UZDoom update checks and Linux window workarounds."
                 })
                 .font(theme::body(12.5))
                 .color(TEXT_FAINT),
@@ -191,11 +193,11 @@ impl WadlockApp {
             let display = wadlock_core::launch::detect_display();
             let display_line = match (selected, display) {
                 (Some(selected), _) if displays.len() <= 1 => format!(
-                    "Detected single display: {} × {} — fullscreen windows are also pinned to its top-left corner.",
+                    "Detected display: {} × {}.",
                     selected.width, selected.height
                 ),
                 (Some(selected), _) => format!(
-                    "Detected {} displays; fullscreen windows target the selected monitor {} ({} × {} at {}, {}) and are pinned to its top-left corner.",
+                    "Detected {} displays. Fullscreen windows open on {} ({} × {} at {}, {}).",
                     displays.len(),
                     if selected.name.is_empty() {
                         "Display"
@@ -208,11 +210,11 @@ impl WadlockApp {
                     selected.y,
                 ),
                 (None, Some(display)) if display.count <= 1 => format!(
-                    "Detected single display: {} × {} — fullscreen windows are also pinned to its top-left corner.",
+                    "Detected display: {} × {}.",
                     display.width, display.height
                 ),
                 (None, Some(display)) => format!(
-                    "Detected {} displays; fullscreen windows use the {} ({} × {} at {}, {}) and are pinned to its top-left corner.",
+                    "Detected {} displays. Fullscreen windows open on the {} ({} × {} at {}, {}).",
                     display.count,
                     display.selection.label(),
                     display.width,
@@ -220,10 +222,10 @@ impl WadlockApp {
                     display.x,
                     display.y,
                 ),
-                (None, None) => "No display detected (display query unavailable). Only an explicit Resolution sets the window size; no display position is pinned.".to_string(),
+                (None, None) => "No display detected, so only an explicit Resolution sets the window size. No window position is pinned.".to_string(),
             };
             let help = format!(
-                "On Wayland/XWayland with fractional scaling, UZDoom can open clipped with black bars on the right and bottom.\nWhile this is on (default), WADlock sets the window size from the profile's Resolution — or from the detected display in fullscreen — and pins the window to the top-left of that display. {display_line}\nTurn off to let UZDoom size and position its own window."
+                "With fractional scaling on Wayland/XWayland, UZDoom can open clipped with black bars on the right and bottom.\nWhen this is on (default), WADlock sizes the window from the profile's Resolution or the detected display in fullscreen, then pins it to that display's top-left corner. {display_line}\nTurn off to let UZDoom size and position its own window."
             );
             let mut new_value = fix_on;
             setting_row(
@@ -252,7 +254,7 @@ impl WadlockApp {
                 self.toast_info(if new_value {
                     "Wayland window fix enabled for future launches."
                 } else {
-                    "Wayland window fix disabled. UZDoom will choose its own window size and position."
+                    "Wayland window fix disabled. UZDoom will size and position its own window."
                 });
             }
             }
@@ -263,7 +265,7 @@ impl WadlockApp {
                 setting_row(
                     ui,
                     "UZDoom SDL video backend",
-                    "Choose the Linux video backend for UZDoom. Auto lets SDL decide (usually Wayland); Wayland and X11 / XWayland force SDL_VIDEODRIVER=wayland or x11. Applies on the next launch and does not change WADlock's own window.",
+                    "Choose the video backend UZDoom uses on Linux. Auto lets SDL decide (usually Wayland). Wayland and X11 / XWayland force SDL_VIDEODRIVER to wayland or x11. Applies on the next launch and leaves WADlock's own window unchanged.",
                     |ui| {
                         widgets::Select::new(
                             egui::Id::unique("sdl-video-driver"),
@@ -292,10 +294,10 @@ impl WadlockApp {
                             "UZDoom video backend set to Auto for future launches."
                         }
                         SdlVideoDriver::Wayland => {
-                            "UZDoom video backend set to Wayland (SDL_VIDEODRIVER=wayland) for future launches."
+                            "UZDoom video backend set to Wayland for future launches."
                         }
                         SdlVideoDriver::X11 => {
-                            "UZDoom video backend set to X11 / XWayland (SDL_VIDEODRIVER=x11) for future launches."
+                            "UZDoom video backend set to X11 / XWayland for future launches."
                         }
                     });
                 }
@@ -307,11 +309,11 @@ impl WadlockApp {
                     ui,
                     "AppImage sandbox (Bubblewrap)",
                     &format!(
-                        "Runs an AppImage engine inside Bubblewrap with system libraries read-only and only the profile folder writable. The selected IWAD and enabled mods are exposed read-only; network stays available for multiplayer. Flatpak already runs sandboxed. {} Applies on the next launch.",
+                        "Runs an AppImage engine inside Bubblewrap. System libraries, the selected game IWAD and enabled mods are read-only; only each profile's folder is writable, and network access stays on for multiplayer. Flatpak is already sandboxed. {} Applies on the next launch.",
                         if bwrap_available {
-                            "bwrap was found in PATH."
+                            "Bubblewrap (bwrap) was found."
                         } else {
-                            "bwrap was not found in PATH — install bubblewrap to use this option."
+                            "Bubblewrap (bwrap) wasn't found — install it to use this option."
                         }
                     ),
                     |ui| {
@@ -342,7 +344,7 @@ impl WadlockApp {
                             "AppImage sandbox disabled for future launches."
                         }
                         AppImageSandbox::Bubblewrap => {
-                            "AppImage launches will use the Bubblewrap sandbox when bwrap is available."
+                            "AppImage launches will use Bubblewrap when it is available."
                         }
                     });
                 }
@@ -353,7 +355,7 @@ impl WadlockApp {
             setting_row(
                 ui,
                 "Check GitHub for UZDoom updates",
-                "Opening Engine & IWADs checks GitHub for the latest UZDoom release and reuses the result for six hours. Turn off to skip the automatic check; Check now and Retry still work.",
+                "WADlock checks GitHub for the latest UZDoom release when you open Engine & IWADs, and reuses that result for six hours. Turn this off to skip the automatic check; Check now and Retry still work.",
                 |ui| {
                     if widgets::toggle_labeled(ui, auto_check, "Check GitHub for UZDoom updates").clicked() {
                         new_auto_check = !auto_check;
@@ -371,7 +373,7 @@ impl WadlockApp {
                 self.toast_info(if new_auto_check {
                     "Automatic UZDoom update checks enabled."
                 } else {
-                    "Automatic UZDoom update checks disabled. You can still check manually from Engine & IWADs."
+                    "Automatic UZDoom update checks disabled. You can still check manually in Engine & IWADs."
                 });
             }
         });
@@ -396,9 +398,9 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.label(
                 RichText::new(if cfg!(windows) {
-                    "WADlock keeps its state under %APPDATA%\\wadlock and its library under %LOCALAPPDATA%\\wadlock in plain files you can inspect or back up."
+                    "WADlock stores its settings under %APPDATA%\\wadlock and its library under %LOCALAPPDATA%\\wadlock as plain files you can inspect or back up."
                 } else {
-                    "WADlock follows the Linux XDG base directories and keeps everything in plain files you can inspect or back up."
+                    "WADlock stores everything under the Linux XDG base directories as plain files you can inspect or back up."
                 })
                 .font(theme::body(12.5))
                 .color(TEXT_FAINT),
@@ -408,14 +410,14 @@ impl WadlockApp {
             storage_row(
                 ui,
                 "Configuration",
-                "Library state, global and profile configs.",
+                "Library state and configuration files.",
                 &paths.config_dir,
                 &mut open_target,
             );
             storage_row(
                 ui,
                 "Data",
-                "Profiles, artwork, installed engines, IWADs and logs.",
+                "Profiles, artwork, installed engines, game IWADs and logs.",
                 &paths.data_dir,
                 &mut open_target,
             );
@@ -429,10 +431,10 @@ impl WadlockApp {
             let mut selected_auto = auto_saves;
             setting_row(
                 ui,
-                "Save-game snapshots",
-                "Keeps up to 8 automatic ZIP snapshots per profile before loadout changes and restore replacements. Manual backups still work when off, and restores always take a safety snapshot.",
+                "Automatic save-game snapshots",
+                "Keeps up to 8 automatic ZIP snapshots per profile: before loadout changes, and before saves are replaced. Manual backups still work when off, and every restore takes a safety snapshot first.",
                 |ui| {
-                    if widgets::toggle_labeled(ui, auto_saves, "Save-game snapshots").clicked() {
+                    if widgets::toggle_labeled(ui, auto_saves, "Automatic save-game snapshots").clicked() {
                         selected_auto = !auto_saves;
                     }
                     ui.label(
@@ -447,7 +449,7 @@ impl WadlockApp {
             setting_row(
                 ui,
                 "Auto-refresh changed files",
-                "Rehashes changed mod and map files after they stop changing. Useful for active mod folders, but large archives can use extra disk and CPU — leave off to refresh manually.",
+                "Rechecks changed mod and map files once they stop changing, updating their saved details and map slots. Useful for active mod folders, though large archives can use extra disk and CPU. Leave off to refresh manually with Refresh changed.",
                 |ui| {
                     if widgets::toggle_labeled(ui, auto_refresh, "Auto-refresh changed files")
                         .clicked()
@@ -481,7 +483,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Every launch writes its command line and UZDoom's output here, including launches from shortcuts.",
+                        "WADlock writes each launch's command line and UZDoom's output here, including launches from shortcuts.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -523,7 +525,7 @@ impl WadlockApp {
             self.toast_info(if new_auto_refresh {
                 "Auto-refresh enabled for changed library files."
             } else {
-                "Auto-refresh disabled. Changed files wait for Refresh changed."
+                "Auto-refresh disabled. Use Refresh changed to update files manually."
             });
         }
     }
@@ -558,7 +560,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "WADlock is a local-first library and launcher for UZDoom: engines, IWADs, mods, per-profile settings, artwork and shortcuts in one native window — no account, telemetry or web view.",
+                        "WADlock is a local-first library and launcher for UZDoom: engines, game IWADs, mods, per-profile settings, artwork and shortcuts in one native window — no account, telemetry or web view.",
                     )
                     .font(theme::body(13.5))
                     .color(TEXT_MUTED),
@@ -579,9 +581,9 @@ impl WadlockApp {
                 ui,
                 "No shell at launch",
                 if cfg!(windows) {
-                    "Engine and game arguments are passed directly as a vector, never through a shell; shortcuts only run wadlock.exe --launch <profile-id>."
+                    "WADlock passes engine and game arguments directly to the program, never through a shell. Shortcuts only run wadlock.exe --launch <profile-id>."
                 } else {
-                    "Engine and game arguments are passed directly as a vector, never through a shell; desktop entries only run wadlock --launch <profile-id>."
+                    "WADlock passes engine and game arguments directly to the program, never through a shell. Desktop entries only run wadlock --launch <profile-id>."
                 },
             );
             about_bullet(
@@ -618,7 +620,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Includes app version, platform, engine and path status, library counts, recent profiles and the WADlock log tail. Your home folder is shown as ~; review profile titles and paths before sharing.",
+                        "Includes the app version, platform, engine and path status, library counts, recent profiles and the end of WADlock's log. Your home folder is shown as ~; review profile titles and paths before sharing.",
                     )
                     .font(theme::body(11.8))
                     .color(TEXT_FAINT),
@@ -679,7 +681,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "UZDoom options, overrides and key bindings shared by profiles that inherit Global defaults. Profiles, game IWADs, mods, saves, artwork, launch options, tags and shortcuts are not included.",
+                        "The UZDoom options, overrides and key bindings shared by profiles that inherit Global defaults. Profiles, game IWADs, mods, saves, artwork, launch options, tags and shortcuts aren't included.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -724,7 +726,7 @@ impl WadlockApp {
                 backup_annotation_row(
                     ui,
                     "Profile bundle (JSON)",
-                    "Profile → Backup/Restore → Profile bundle. Saves this profile's setup and ordered loadout list (game IWAD and mods, with hashes) as JSON; actual files, saves and artwork are not included.",
+                    "Profile → Backup/Restore → Profile bundle. Saves this profile's setup and ordered loadout list (game IWAD and mods, with file hashes) as JSON; actual files, saves and artwork aren't included.",
                 );
             });
         });
@@ -752,7 +754,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "A portable ZIP for moving WADlock to another computer or restoring everything at once: Global defaults, profiles, map playlists, loadout metadata, saves, automatic snapshots and artwork.",
+                        "A portable ZIP for moving WADlock to another computer or restoring everything at once: Global defaults, profiles, loadout lists, map playlists, saves, automatic snapshots and artwork.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -772,7 +774,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "ZIP archive · includes metadata, saves, snapshots and artwork · excludes game IWADs, mods, engines and downloads · import replaces the current library after confirmation and keeps a safety copy of the state file.",
+                        "ZIP archive · includes profile data, saves, snapshots and artwork · excludes game IWADs, mods, engines and downloads · import replaces the current library after confirmation and saves a safety copy first.",
                     )
                     .font(theme::body(11.8))
                     .color(TEXT_FAINT),
@@ -793,7 +795,7 @@ fn library_backup_tile(ui: &mut Ui, width: f32, export: bool, clicked: &mut bool
     let (title, desc, button_label, icon, icon_color, fill, border) = if export {
         (
             "Export full library archive",
-            "Writes a ZIP with your profiles, settings, saves, snapshots and artwork, without the WAD, mod or engine files.",
+            "Writes a ZIP with your Global defaults, profiles, saves, snapshots and artwork — without the actual game IWAD, mod or engine files.",
             "Export full library…",
             Icon::Backup,
             ACCENT,

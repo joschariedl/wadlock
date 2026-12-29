@@ -1143,7 +1143,7 @@ pub fn extract_profile_changes(profile: &mut Profile, paths: &AppPaths) -> Resul
         return Ok(false);
     }
     let text = fs::read_to_string(&runtime_path)
-        .with_context(|| format!("Cannot read {}", runtime_path.display()))?;
+        .with_context(|| format!("Couldn't read {}", runtime_path.display()))?;
     let final_map = effective_values(&text, &snapshot.prefix);
     let mut changes: BTreeMap<String, Option<String>> = BTreeMap::new();
     for (key, final_val) in &final_map {

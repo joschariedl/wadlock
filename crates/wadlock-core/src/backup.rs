@@ -229,7 +229,7 @@ pub fn create_backup(state: &AppState) -> Result<SettingsBackup> {
     let settings = normalize_settings(state.global_settings.clone());
     let errors = settings::validate_settings(&settings);
     if let Some(first) = errors.first() {
-        bail!("Cannot back up these settings: {first}");
+        bail!("Couldn't back up these settings: {first}");
     }
     Ok(SettingsBackup {
         format: BACKUP_FORMAT.to_string(),
@@ -244,7 +244,7 @@ pub fn create_backup(state: &AppState) -> Result<SettingsBackup> {
 /// Validate format metadata and settings before applying a backup.
 pub fn validate_backup(backup: &SettingsBackup) -> Result<()> {
     if backup.format != BACKUP_FORMAT {
-        bail!("This file is not a WADlock Settings backup.");
+        bail!("This file isn't a WADlock Settings backup.");
     }
     if backup.format_version != BACKUP_VERSION {
         bail!(
@@ -254,7 +254,7 @@ pub fn validate_backup(backup: &SettingsBackup) -> Result<()> {
         );
     }
     if backup.app_version.len() > 64 || backup.app_version.chars().any(char::is_control) {
-        bail!("The backup contains invalid version metadata.");
+        bail!("The backup contains an invalid version.");
     }
     if let Some(BackupSource::Profile { id, title }) = &backup.source
         && (id.is_empty()
@@ -263,7 +263,7 @@ pub fn validate_backup(backup: &SettingsBackup) -> Result<()> {
             || title.len() > 512
             || id.chars().chain(title.chars()).any(char::is_control))
     {
-        bail!("The backup contains invalid source metadata.");
+        bail!("The backup contains an invalid source.");
     }
     let errors = settings::validate_settings(&backup.settings);
     if !errors.is_empty() {
@@ -281,24 +281,24 @@ pub fn write_backup(path: &Path, backup: &SettingsBackup) -> Result<()> {
 /// Read, normalize and validate a backup JSON file.
 pub fn read_backup(path: &Path) -> Result<SettingsBackup> {
     let meta = fs::metadata(path)
-        .with_context(|| format!("Cannot read backup file {}", path.display()))?;
+        .with_context(|| format!("Couldn't read backup file {}", path.display()))?;
     if !meta.is_file() {
-        bail!("The selected backup path is not a file.");
+        bail!("The selected backup path isn't a file.");
     }
     if meta.len() > MAX_BACKUP_BYTES {
-        bail!("The backup file is larger than 16 MB and was not opened.");
+        bail!("The backup file is larger than 16 MB and wasn't opened.");
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     fs::File::open(path)
-        .with_context(|| format!("Cannot read backup file {}", path.display()))?
+        .with_context(|| format!("Couldn't read backup file {}", path.display()))?
         .take(MAX_BACKUP_BYTES + 1)
         .read_to_end(&mut bytes)
-        .with_context(|| format!("Cannot read backup file {}", path.display()))?;
+        .with_context(|| format!("Couldn't read backup file {}", path.display()))?;
     if bytes.len() as u64 > MAX_BACKUP_BYTES {
-        bail!("The backup file is larger than 16 MB and was not opened.");
+        bail!("The backup file is larger than 16 MB and wasn't opened.");
     }
     let mut backup: SettingsBackup = serde_json::from_slice(&bytes)
-        .with_context(|| format!("{} is not a valid WADlock Settings backup", path.display()))?;
+        .with_context(|| format!("{} isn't a valid WADlock Settings backup", path.display()))?;
     backup.settings = normalize_settings(backup.settings);
     validate_backup(&backup)?;
     Ok(backup)
@@ -382,7 +382,7 @@ fn normalize_bundle(mut bundle: ProfileBundle) -> ProfileBundle {
 /// Validate format, lengths, settings and launch options of a profile bundle.
 pub fn validate_profile_bundle(bundle: &ProfileBundle) -> Result<()> {
     if bundle.format != PROFILE_BUNDLE_FORMAT {
-        bail!("This file is not a WADlock profile bundle.");
+        bail!("This file isn't a WADlock profile bundle.");
     }
     if bundle.format_version != PROFILE_BUNDLE_VERSION {
         bail!(
@@ -392,7 +392,7 @@ pub fn validate_profile_bundle(bundle: &ProfileBundle) -> Result<()> {
         );
     }
     if bundle.app_version.len() > 64 || bundle.app_version.chars().any(char::is_control) {
-        bail!("The profile bundle contains invalid version metadata.");
+        bail!("The profile bundle contains an invalid version.");
     }
     if bundle.source_title.chars().count() > 80
         || bundle.source_title.chars().any(char::is_control)
@@ -408,7 +408,7 @@ pub fn validate_profile_bundle(bundle: &ProfileBundle) -> Result<()> {
                 || tag.chars().any(char::is_control)
         })
     {
-        bail!("The profile bundle contains invalid title, description or tag metadata.");
+        bail!("The profile bundle contains an invalid title, description or tag.");
     }
     let errors = settings::validate_settings(&bundle.settings);
     if !errors.is_empty() {
@@ -513,7 +513,7 @@ pub fn profile_bundle_summary(bundle: &ProfileBundle) -> String {
         launch_parts.push("mute music".to_string());
     }
     if launch.no_sfx {
-        launch_parts.push("mute SFX".to_string());
+        launch_parts.push("mute sound effects".to_string());
     }
     if !launch.extra_args.trim().is_empty() {
         launch_parts.push("extra args".to_string());
@@ -592,24 +592,24 @@ pub fn write_profile_bundle(path: &Path, bundle: &ProfileBundle) -> Result<()> {
 /// Read, normalize and validate a profile bundle file.
 pub fn read_profile_bundle(path: &Path) -> Result<ProfileBundle> {
     let meta = fs::metadata(path)
-        .with_context(|| format!("Cannot read profile bundle {}", path.display()))?;
+        .with_context(|| format!("Couldn't read profile bundle {}", path.display()))?;
     if !meta.is_file() {
-        bail!("The selected profile bundle path is not a file.");
+        bail!("The selected profile bundle path isn't a file.");
     }
     if meta.len() > MAX_PROFILE_BUNDLE_BYTES {
-        bail!("The profile bundle is larger than 4 MB and was not opened.");
+        bail!("The profile bundle is larger than 4 MB and wasn't opened.");
     }
     let mut bytes = Vec::with_capacity(meta.len() as usize);
     fs::File::open(path)
-        .with_context(|| format!("Cannot read profile bundle {}", path.display()))?
+        .with_context(|| format!("Couldn't read profile bundle {}", path.display()))?
         .take(MAX_PROFILE_BUNDLE_BYTES + 1)
         .read_to_end(&mut bytes)
-        .with_context(|| format!("Cannot read profile bundle {}", path.display()))?;
+        .with_context(|| format!("Couldn't read profile bundle {}", path.display()))?;
     if bytes.len() as u64 > MAX_PROFILE_BUNDLE_BYTES {
-        bail!("The profile bundle is larger than 4 MB and was not opened.");
+        bail!("The profile bundle is larger than 4 MB and wasn't opened.");
     }
     let bundle: ProfileBundle = serde_json::from_slice(&bytes)
-        .with_context(|| format!("{} is not a valid WADlock profile bundle", path.display()))?;
+        .with_context(|| format!("{} isn't a valid WADlock profile bundle", path.display()))?;
     let bundle = normalize_bundle(bundle);
     validate_profile_bundle(&bundle)?;
     Ok(bundle)
@@ -626,7 +626,7 @@ pub fn apply_profile_settings(
     let new_settings = normalize_settings(settings);
     let errors = settings::validate_settings(&new_settings);
     if !errors.is_empty() {
-        bail!("Cannot apply these settings: {}", errors.join(" "));
+        bail!("Couldn't apply these settings: {}", errors.join(" "));
     }
     let index = state
         .profiles

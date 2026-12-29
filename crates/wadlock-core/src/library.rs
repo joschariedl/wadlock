@@ -68,8 +68,8 @@ pub fn prepare_iwad(
     version: Option<&str>,
 ) -> Result<Iwad> {
     paths.ensure()?;
-    let canonical =
-        fs::canonicalize(path).with_context(|| format!("Cannot access IWAD {}", path.display()))?;
+    let canonical = fs::canonicalize(path)
+        .with_context(|| format!("Couldn't access IWAD {}", path.display()))?;
     let info = inspect_iwad(&canonical)?;
     let size = fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
     let sha256 = hash_file(&canonical).ok();
@@ -99,7 +99,7 @@ pub fn prepare_iwad(
         Ok(art) => (Some(art.banner), Some(art.icon)),
         Err(err) => {
             warn!(
-                "Could not generate artwork for {}: {err:#}",
+                "Couldn't generate artwork for {}: {err:#}",
                 canonical.display()
             );
             (None, None)
@@ -127,7 +127,7 @@ pub fn prepare_iwad(
 pub fn add_prepared_iwad(state: &mut AppState, iwad: Iwad) -> Result<()> {
     if let Some(existing) = state.iwads.iter().find(|w| w.path == iwad.path) {
         bail!(
-            "This IWAD is already in the library as '{}'.",
+            "This game IWAD is already in the library as '{}'.",
             existing.name
         );
     }
@@ -146,11 +146,11 @@ pub fn add_iwad(
     version: Option<&str>,
 ) -> Result<Iwad> {
     paths.ensure()?;
-    let canonical =
-        fs::canonicalize(path).with_context(|| format!("Cannot access IWAD {}", path.display()))?;
+    let canonical = fs::canonicalize(path)
+        .with_context(|| format!("Couldn't access game IWAD {}", path.display()))?;
     if let Some(existing) = state.iwads.iter().find(|w| w.path == canonical) {
         bail!(
-            "This IWAD is already in the library as '{}'.",
+            "This game IWAD is already in the library as '{}'.",
             existing.name
         );
     }
@@ -163,22 +163,22 @@ pub fn add_iwad(
 /// resulting entry can be installed with [`add_prepared_mod_without_art`].
 pub fn prepare_mod_entry(path: &Path) -> Result<ModEntry> {
     let canonical = fs::canonicalize(path)
-        .with_context(|| format!("Cannot access mod file {}", path.display()))?;
+        .with_context(|| format!("Couldn't access mod file {}", path.display()))?;
     let kind = ModKind::from_path(&canonical);
     if !kind.extension_allowed() {
         bail!(
-            "{} is not a supported mod type. Use WAD, PK3/IPK3/PKE/ZIP, PK7, DEH or BEX.",
+            "{} isn't a supported mod type. Use WAD, PK3/IPK3/PKE/ZIP, PK7, DEH or BEX.",
             canonical.display()
         );
     }
     let info = inspect_mod(&canonical);
     if kind == ModKind::Wad {
         if let Some(err) = info.error.as_deref() {
-            bail!("{} is not a readable WAD: {err}", canonical.display());
+            bail!("{} isn't a readable WAD: {err}", canonical.display());
         }
         if info.header == Some(WadKind::Iwad) {
             bail!(
-                "{} is an IWAD, not a mod. Add core game IWADs in Engine & IWADs.",
+                "{} is a game IWAD, not a mod. Add game IWADs in Engine & IWADs.",
                 canonical.display()
             );
         }
@@ -259,8 +259,12 @@ pub fn apply_relink_mod(
     mut prepared: ModEntry,
     require_maps: bool,
 ) -> Result<RelinkOutcome> {
-    let new_path = fs::canonicalize(&prepared.path)
-        .with_context(|| format!("Cannot access replacement file {}", prepared.path.display()))?;
+    let new_path = fs::canonicalize(&prepared.path).with_context(|| {
+        format!(
+            "Couldn't access replacement file {}",
+            prepared.path.display()
+        )
+    })?;
     prepared.path = new_path.clone();
     if !prepared.path.is_file() {
         bail!(
@@ -421,8 +425,12 @@ pub fn apply_relink_iwad(
     iwad_id: &str,
     prepared: Iwad,
 ) -> Result<Vec<String>> {
-    let new_path = fs::canonicalize(&prepared.path)
-        .with_context(|| format!("Cannot access replacement IWAD {}", prepared.path.display()))?;
+    let new_path = fs::canonicalize(&prepared.path).with_context(|| {
+        format!(
+            "Couldn't access replacement IWAD {}",
+            prepared.path.display()
+        )
+    })?;
     if let Some(other) = state
         .iwads
         .iter()
@@ -507,7 +515,7 @@ pub fn refresh_changed_mod_metadata_with_info(profile: &mut Profile) -> Vec<Refr
                 Ok(hash) => Some(hash),
                 Err(err) => {
                     warn!(
-                        "Could not rehash modified mod {}: {err:#}",
+                        "Couldn't rehash modified mod {}: {err:#}",
                         entry.path.display()
                     );
                     None
@@ -836,7 +844,7 @@ pub fn map_entry_needs_scan(entry: &ModEntry) -> bool {
 /// run on a background job; apply the result with [`apply_mod_metadata_updates`].
 pub fn refresh_library_mod_metadata(entry: &ModEntry) -> Result<ModMetadataUpdate> {
     let stamp = file_stamp(&entry.path)
-        .with_context(|| format!("Cannot access mod file {}", entry.path.display()))?;
+        .with_context(|| format!("Couldn't access mod file {}", entry.path.display()))?;
     let sha256 = Some(hash_file(&entry.path)?);
     let info = inspect_mod(&entry.path);
     Ok(ModMetadataUpdate {
@@ -1225,7 +1233,7 @@ pub fn apply_profile_art(profile: &mut Profile, result: Result<ProfileArtwork>) 
             profile.banner_choices_scanned = true;
             profile.artwork_version = ARTWORK_VERSION;
             warn!(
-                "Could not generate artwork for profile '{}': {err:#}",
+                "Couldn't generate artwork for profile '{}': {err:#}",
                 profile.title
             );
             Err(err)
@@ -1312,7 +1320,7 @@ pub fn ensure_profile_banner_choices(
             logo.as_deref(),
         )
     {
-        warn!("Could not render profile hero for '{profile_id}': {err:#}");
+        warn!("Couldn't render profile hero for '{profile_id}': {err:#}");
     }
     Ok(())
 }
@@ -2046,7 +2054,7 @@ pub fn apply_prepared_custom_art(
             None,
         )
     {
-        warn!("Could not render profile hero for '{profile_id}': {err:#}");
+        warn!("Couldn't render profile hero for '{profile_id}': {err:#}");
     }
     Ok(())
 }
@@ -2091,7 +2099,7 @@ pub fn apply_prepared_custom_background(
         icon.as_deref(),
         logo.as_deref(),
     ) {
-        warn!("Could not render profile hero from custom background for '{profile_id}': {err:#}");
+        warn!("Couldn't render profile hero from custom background for '{profile_id}': {err:#}");
     }
     Ok(())
 }
@@ -2235,8 +2243,9 @@ pub fn remove_iwad(state: &mut AppState, iwad_id: &str) -> Result<()> {
         .collect();
     if !used_by.is_empty() {
         bail!(
-            "This IWAD is used by {} profile(s): {}. Change or delete those first.",
+            "This game IWAD is used by {} profile{}: {}. Switch or delete those profiles first.",
             used_by.len(),
+            if used_by.len() == 1 { "" } else { "s" },
             used_by
                 .iter()
                 .take(4)
@@ -2248,7 +2257,7 @@ pub fn remove_iwad(state: &mut AppState, iwad_id: &str) -> Result<()> {
     let before = state.iwads.len();
     state.iwads.retain(|w| w.id != iwad_id);
     if state.iwads.len() == before {
-        bail!("IWAD not found.");
+        bail!("Game IWAD not found.");
     }
     Ok(())
 }
@@ -2279,7 +2288,7 @@ pub fn ensure_profile_icon(
         .profile(profile_id)
         .and_then(|p| p.icon.clone())
         .filter(|p| p.is_file())
-        .context("Could not create an icon for this profile.")
+        .context("Couldn't create an icon for this profile.")
 }
 
 /// All map-containing files currently registered in the shared library.
@@ -2380,7 +2389,7 @@ pub fn map_playlist_add_entry(
         .iter()
         .find(|entry| entry.path == canonical)
     else {
-        bail!("That map file is not in the Map Library.");
+        bail!("That map file isn't in the Map Library.");
     };
     if !library_entry
         .maps
@@ -2388,7 +2397,7 @@ pub fn map_playlist_add_entry(
         .any(|candidate| candidate.eq_ignore_ascii_case(&map))
     {
         bail!(
-            "{} does not provide map {}.",
+            "{} doesn't provide map {}.",
             library_entry.display_name(),
             map
         );
@@ -2427,7 +2436,7 @@ pub fn map_playlist_add_all_maps(
             .iter()
             .find(|entry| entry.path == canonical)
         else {
-            bail!("That map file is not in the Map Library.");
+            bail!("That map file isn't in the Map Library.");
         };
         (
             library_entry.path.clone(),
@@ -2436,7 +2445,7 @@ pub fn map_playlist_add_all_maps(
         )
     };
     if maps.is_empty() {
-        bail!("{entry_name} does not provide any maps.");
+        bail!("{entry_name} doesn't provide any maps.");
     }
     let playlist = state
         .map_playlists

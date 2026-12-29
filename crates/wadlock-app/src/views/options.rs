@@ -103,7 +103,7 @@ impl WadlockApp {
                 bottom: 4,
             })
             .show(ui, |ui| {
-                let subtitle = "Browse every UZDoom engine, game, mod and custom option, plus key bindings. Vanilla UZDoom defaults are the baseline; Global defaults override vanilla, and profile or in-game edits override Global until reset.";
+                let subtitle = "Browse every UZDoom engine, game, mod and custom option, plus key bindings. Vanilla UZDoom defaults are the baseline; Global defaults override them, and profile or in-game edits override Global until reset.";
                 if ui.available_width() < 880.0 {
                     h1(ui, "UZDoom Options");
                     ui.add_space(1.0);
@@ -319,9 +319,9 @@ impl WadlockApp {
                 .font(theme::semibold(12.5))
                 .color(if changed > 0 { HIGHLIGHT } else { TEXT_FAINT });
             let subtitle = if scope.inherit_global {
-                "Rows start from bundled vanilla UZDoom defaults, then Global defaults. Profile edits and in-game changes override Global; Reset to Global removes the profile value so Global applies again. Each launch writes a fresh runtime config for this profile. Changes save automatically."
+                "Rows start from built-in vanilla UZDoom defaults, then Global defaults. Profile edits and in-game changes override Global; Reset to Global removes the profile value so Global applies again. Each launch writes a fresh profile config, and changes save automatically."
             } else {
-                "This profile doesn't inherit Global defaults, so vanilla UZDoom defaults are the baseline. Profile edits and in-game changes override them; reset an option to return to vanilla. Changes save automatically."
+                "This profile doesn't inherit Global defaults, so vanilla UZDoom defaults are the baseline. Profile edits and in-game changes override them; reset an option to return to vanilla. Each launch writes a fresh profile config, and changes save automatically."
             };
             if ui.available_width() < 840.0 {
                 ui.horizontal(|ui| {
@@ -418,9 +418,9 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(if scope.inherit_global {
-                        "Bindings start from vanilla UZDoom defaults, then Global defaults. Profile edits and in-game changes override Global; Reset to Global restores the inherited binding. Mod KEYCONF actions appear below automatically. Changes save automatically."
+                        "Bindings start from vanilla UZDoom defaults, then Global defaults. Profile edits and in-game changes override Global; Reset to Global restores the inherited binding. Mod key actions appear below automatically. Changes save automatically."
                     } else {
-                        "This profile doesn't inherit Global defaults, so vanilla UZDoom bindings are the baseline. Profile edits and in-game changes override them; reset an action to return to vanilla. Mod KEYCONF actions appear below automatically. Changes save automatically."
+                        "This profile doesn't inherit Global defaults, so vanilla UZDoom bindings are the baseline. Profile edits and in-game changes override them; reset an action to return to vanilla. Mod key actions appear below automatically. Changes save automatically."
                     })
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -739,7 +739,7 @@ fn explorer_controls(
             if scope.is_global {
                 "Global defaults".to_string()
             } else if scope.inherit_global {
-                "inheriting global".to_string()
+                "inherits Global".to_string()
             } else {
                 "profile only".to_string()
             }
@@ -867,7 +867,7 @@ fn category_rail(ui: &mut Ui, scope: &OptionsScope, selected: &mut String) {
         let is_selected = selected.as_str() == entry.id;
         if category_rail_item(ui, &entry, is_selected)
             .on_hover_text(format!(
-                "{}  ·  {} options  ·  {} changed",
+                "{}  ·  {} total  ·  {} changed",
                 entry.name, entry.total, entry.changed
             ))
             .clicked()
@@ -881,7 +881,7 @@ fn category_rail(ui: &mut Ui, scope: &OptionsScope, selected: &mut String) {
     ui.add(
         Label::new(
             RichText::new(
-                "Search looks across every category at once; Changed only narrows results to your overrides.",
+                "Search looks across every category; Changed only narrows results to your overrides.",
             )
             .font(theme::body(11.5))
             .color(TEXT_FAINT),
@@ -956,7 +956,7 @@ fn category_chips(ui: &mut Ui, scope: &OptionsScope, selected: &mut String) {
             }
             if category_chip(ui, &label, is_selected)
                 .on_hover_text(format!(
-                    "{}  ·  {} options  ·  {} changed",
+                    "{}  ·  {} total  ·  {} changed",
                     entry.name, entry.total, entry.changed
                 ))
                 .clicked()
@@ -1197,16 +1197,13 @@ fn empty_changed_card(ui: &mut Ui, opt_ui: &mut OptionsUiState, what: &str) {
             ui.add_space(2.0);
             ui.label(
                 RichText::new(
-                    "Override an option to see it here, or turn off Changed only to browse everything.",
+                    "Make a change here to see it, or turn off Changed only to see everything.",
                 )
                 .font(theme::body(13.0))
                 .color(TEXT_FAINT),
             );
             ui.add_space(10.0);
-            if ui
-                .add(Btn::new("Show all options").small())
-                .clicked()
-            {
+            if ui.add(Btn::new("Show everything").small()).clicked() {
                 opt_ui.modified_only = false;
             }
             ui.add_space(14.0);
@@ -1317,7 +1314,7 @@ fn options_search_results(
         ui.add(
             Label::new(
                 RichText::new(
-                    "Searching names, cvars, descriptions, categories and choice labels across every category.",
+                    "Searching every category, including option names, cvars, descriptions, mod options, key bindings and custom overrides.",
                 )
                 .font(theme::body(13.0))
                 .color(TEXT_MUTED),
@@ -2378,7 +2375,7 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
         ui.add(
             Label::new(
                 RichText::new(
-                    "Options declared by this profile's enabled mods. WADlock reads CVARINFO, MENUDEF and LANGUAGE metadata from PK3/ZIP, PK7 and WAD files automatically, even before UZDoom saves them. Edits are passed at launch as +cvar value overrides; in-game values appear as In-game profile values, and Reset also clears the saved game-section entry. Menu reset actions reset the affected options here in WADlock; other commands can be copied to the clipboard. Mod files are never modified.",
+                    "Options declared by this profile's enabled mods. WADlock reads CVARINFO, MENUDEF and LANGUAGE from PK3/ZIP, PK7 and WAD files automatically, even before UZDoom saves them. Edits are passed at launch as +cvar value overrides; values UZDoom saves in-game show as In-game profile values, and Reset also clears the saved game entry. Menu reset actions reset those options here; other commands can only be copied to the clipboard. Mod files are never modified.",
                 )
                 .font(theme::body(13.0))
                 .color(TEXT_MUTED),
@@ -2409,7 +2406,7 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
                     ui.add(
                         Label::new(
                             RichText::new(
-                                "Inspecting mod archives in the background — options appear here when the scan finishes.",
+                                "Scanning mod files in the background — options appear here when the scan finishes.",
                             )
                             .font(theme::body(12.5))
                             .color(TEXT_MUTED),
@@ -2436,7 +2433,7 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
             ui.add(
                 Label::new(
                     RichText::new(
-                        "None of this profile's enabled mods declare CVARINFO/MENUDEF options yet. WAD, PK3/ZIP and PK7 mods are scanned automatically when a profile opens or its load order changes.",
+                        "None of this profile's enabled mods declare options yet. WAD, PK3/ZIP and PK7 mods are scanned automatically when a profile opens or its load order changes.",
                     )
                     .font(theme::body(13.0))
                     .color(TEXT_MUTED),
@@ -2724,9 +2721,9 @@ fn mod_action_row_impl(ui: &mut Ui, scope: &mut OptionsScope, action: &ModAction
         "{}  ·  {}",
         action.command,
         if action.safe {
-            "SafeCommand"
+            "Safe command"
         } else {
-            "Command"
+            "Console command"
         }
     );
     if is_reset {
@@ -3293,7 +3290,7 @@ fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiStat
         ui.add(
             Label::new(
                 RichText::new(
-                    "Each launch builds a fresh runtime UZDoom config for this profile from the bundled vanilla baseline, Global defaults and profile settings. UZDoom saves per-game, per-WAD and per-mod values in sections like [Doom.Player], [Doom.Player.Mod] and [Doom.ConsoleVariables]. In-game changes are captured after UZDoom saves and become In-game profile values that override Global; Reset removes the profile value and clears that cvar from the runtime config so Global or vanilla applies again.",
+                    "Each launch builds a fresh config for this profile from the built-in vanilla baseline, Global defaults and profile settings. UZDoom saves per-game, per-WAD and per-mod values in sections like [Doom.Player], [Doom.Player.Mod] and [Doom.ConsoleVariables]. In-game changes become In-game profile values that override Global; Reset removes the profile value and clears it from the runtime config so Global or vanilla applies again.",
                 )
                 .font(theme::body(12.5))
                 .color(TEXT_MUTED),
@@ -3317,7 +3314,7 @@ fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiStat
         ui.add(
             Label::new(
                 RichText::new(
-                    "The runtime config is created on first launch from the bundled vanilla baseline; mod cvars and saved values then appear here and sync back into the profile after UZDoom saves.",
+                    "The runtime config is created on first launch from the built-in vanilla baseline. After that, mod cvars and saved values appear here and sync back into the profile when UZDoom saves.",
                 )
                 .font(theme::body(12.0))
                 .color(TEXT_FAINT),
@@ -3612,7 +3609,7 @@ fn custom_overrides_card(
         ui.add(
             Label::new(
                 RichText::new(
-                    "Any other cvar can be passed to UZDoom at launch as +name value. Names may use letters, digits, underscores and dots; values must be a single non-empty line not starting with '+'. Useful for mod cvars that are not saved yet or options missing from the catalog.",
+                    "Any other cvar can be passed to UZDoom at launch as +name value. Names may use letters, digits, underscores (_) and dots (.); values must be a single non-empty line not starting with '+'. Use this for mod cvars that UZDoom hasn't saved yet or options missing from UZDoom Options.",
                 )
                 .font(theme::body(12.5))
                 .color(TEXT_FAINT),
@@ -3673,7 +3670,7 @@ fn custom_overrides_card(
                 let dynamic = scope.wad_cvars.iter().any(|w| w.cvar == name);
                 let error = if name.is_empty() || !validate_cvar_name(&name) {
                     Some(
-                        "Enter a cvar name using letters, digits, '_' and '.' (for example pb_setting).".to_string(),
+                        "Enter a cvar name using letters, digits, underscores (_) and dots (.), such as pb_setting.".to_string(),
                     )
                 } else if !validate_cvar_value(&value) {
                     Some(
@@ -3717,7 +3714,7 @@ fn custom_overrides_card(
         ui.add(
             Label::new(
                 RichText::new(
-                    "Custom cvars layer into this profile's runtime config and launch arguments. In-game changes are captured as profile values after UZDoom saves.",
+                    "Custom overrides are added to this profile's runtime config and launch arguments. In-game changes are captured as profile values after UZDoom saves.",
                 )
                 .font(theme::body(11.5))
                 .color(TEXT_FAINT),
@@ -4808,7 +4805,7 @@ fn keymap_toolbar(ui: &mut Ui, opt_ui: &mut OptionsUiState, scope: &OptionsScope
                 if scope.is_global {
                     "Global defaults".to_string()
                 } else if scope.inherit_global {
-                    "inheriting global".to_string()
+                    "inherits Global".to_string()
                 } else {
                     "profile only".to_string()
                 }
@@ -5015,7 +5012,7 @@ fn keymap_content(
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Click a key chip to rebind, × to unbind, or press + Key and then a key, mouse button or controller button. Layering goes from vanilla UZDoom bindings to Global defaults to profile and in-game changes. Mod KEYCONF actions appear automatically; use Custom binding for any other console command.",
+                        "Click a key chip to rebind, × to unbind, or press + Key and then a key, mouse button or controller button. Layering goes from vanilla UZDoom bindings to Global defaults to profile and in-game changes. Mod key actions appear automatically; use Custom binding for any other console command.",
                     )
                     .font(theme::body(13.0))
                     .color(TEXT_MUTED),
@@ -5471,7 +5468,7 @@ fn keymap_row_text(
             let (label, tip) = if in_game {
                 (
                     "In-game",
-                    "Changed in UZDoom and saved into this profile's runtime config; overrides Global until reset.",
+                    "Changed in UZDoom and saved in this profile's config; overrides Global until reset.",
                 )
             } else if !scope.is_global && scope.inherit_global {
                 (

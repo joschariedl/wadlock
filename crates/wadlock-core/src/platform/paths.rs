@@ -10,7 +10,7 @@ use crate::paths::AppPaths;
 
 #[cfg(not(target_os = "windows"))]
 pub(crate) fn discover() -> Result<AppPaths> {
-    let base = BaseDirs::new().context("Cannot determine the user's home directory")?;
+    let base = BaseDirs::new().context("Couldn't determine the user's home directory")?;
     let desktop_folder_dir = base.home_dir().join("Desktop");
     Ok(AppPaths::assemble(
         base.config_dir().join("wadlock"),
@@ -27,7 +27,7 @@ pub(crate) fn discover() -> Result<AppPaths> {
 /// Desktop (known-folder, so OneDrive-redirected Desktops work).
 #[cfg(target_os = "windows")]
 pub(crate) fn discover() -> Result<AppPaths> {
-    let base = BaseDirs::new().context("Cannot determine the user's home directory")?;
+    let base = BaseDirs::new().context("Couldn't determine the user's home directory")?;
     let config_dir = base.config_dir().join("wadlock");
     let data_dir = base.data_local_dir().join("wadlock");
     let cache_dir = data_dir.join("cache");

@@ -29,7 +29,7 @@ pub fn load_state(paths: &AppPaths) -> Result<LoadedState> {
     }
 
     let bytes = fs::read(&paths.state_file)
-        .with_context(|| format!("Cannot read {}", paths.state_file.display()))?;
+        .with_context(|| format!("Couldn't read {}", paths.state_file.display()))?;
     let mut state: AppState = match serde_json::from_slice(&bytes) {
         Ok(state) => state,
         Err(err) => {
@@ -105,7 +105,7 @@ pub fn save_state(paths: &AppPaths, state: &mut AppState) -> Result<()> {
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&paths.state_file, fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("Cannot protect {}", paths.state_file.display()))?;
+            .with_context(|| format!("Couldn't protect {}", paths.state_file.display()))?;
     }
 
     Ok(())
