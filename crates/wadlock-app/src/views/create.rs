@@ -2,7 +2,7 @@
 //! and in the last onboarding step.
 
 use eframe::egui::{
-    self, Align, ComboBox, CornerRadius, Label, Layout, RichText, Stroke, TextEdit, Ui, Vec2, vec2,
+    self, Align, CornerRadius, Label, Layout, RichText, Stroke, TextEdit, Ui, Vec2, vec2,
 };
 use wadlock_core::library;
 use wadlock_core::model::{Iwad, ModEntry, ModKind};
@@ -308,22 +308,17 @@ impl WadlockApp {
                 None => "Select a game IWAD".to_owned(),
             };
             let previous_id = self.ui.create.iwad_id.clone();
-            ComboBox::from_id_salt("create-iwad")
-                .selected_text(
-                    RichText::new(selected_text)
-                        .font(theme::medium(14.0))
-                        .color(if current.is_some() { TEXT } else { WARNING }),
-                )
-                .width(ui.available_width().min(430.0))
-                .show_ui(ui, |ui| {
+            let combo_w = ui.available_width().min(430.0);
+            widgets::Select::new(egui::Id::unique("create-iwad"), selected_text)
+                .font(theme::medium(14.0))
+                .text_color(if current.is_some() { TEXT } else { WARNING })
+                .width(combo_w)
+                .menu_width(combo_w.max(300.0))
+                .show(ui, |ui| {
                     for w in &iwads {
                         let selected = self.ui.create.iwad_id.as_deref() == Some(w.id.as_str());
                         let label = format!("{}  ·  {}", w.name, w.game.short());
-                        if ui
-                            .selectable_label(selected, RichText::new(label).font(theme::body(14.0)))
-                            .clicked()
-                            && !selected
-                        {
+                        if widgets::combo_option(ui, &label, selected).clicked() && !selected {
                             self.ui.create.iwad_id = Some(w.id.clone());
                             // Friendly automatic titles/descriptions while the user has not customised them.
                             let old_name = previous_id
@@ -341,7 +336,8 @@ impl WadlockApp {
                             if self.ui.create.description.trim().is_empty()
                                 || old_desc.as_deref() == Some(self.ui.create.description.trim())
                             {
-                                self.ui.create.description = format!("{} running on UZDoom.", w.name);
+                                self.ui.create.description =
+                                    format!("{} running on UZDoom.", w.name);
                             }
                             self.ui.create.error = None;
                         }

@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    self, Align, Align2, CollapsingHeader, Color32, ComboBox, CornerRadius, CursorIcon, Frame,
-    Label, Layout, Margin, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui,
-    UiBuilder, Vec2, pos2, vec2,
+    self, Align, Align2, CollapsingHeader, Color32, CornerRadius, CursorIcon, Frame, Label, Layout,
+    Margin, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2,
+    vec2,
 };
 use wadlock_core::compat::{CheckedMod, CompatibilityReport, LaunchStatus, Severity};
 use wadlock_core::desktop;
@@ -743,14 +743,13 @@ impl WadlockApp {
                 Some(w) => format!("{}  ·  {}", w.name, w.game.short()),
                 None => "Select a game IWAD".to_owned(),
             };
-            ComboBox::from_id_salt("loadout-iwad")
-                .selected_text(
-                    RichText::new(selected_text)
-                        .font(theme::medium(14.0))
-                        .color(if current.is_some() { TEXT } else { WARNING }),
-                )
-                .width(ui.available_width().min(400.0))
-                .show_ui(ui, |ui| {
+            let combo_w = ui.available_width().min(400.0);
+            widgets::Select::new(egui::Id::unique("loadout-iwad"), selected_text)
+                .font(theme::medium(14.0))
+                .text_color(if current.is_some() { TEXT } else { WARNING })
+                .width(combo_w)
+                .menu_width(combo_w.max(320.0))
+                .show(ui, |ui| {
                     for w in &iwads {
                         let selected = current_id.as_deref() == Some(w.id.as_str());
                         let label = if w.path.is_file() {
@@ -758,14 +757,7 @@ impl WadlockApp {
                         } else {
                             format!("{}  ·  file missing", w.name)
                         };
-                        if ui
-                            .selectable_label(
-                                selected,
-                                RichText::new(label).font(theme::body(14.0)),
-                            )
-                            .clicked()
-                            && !selected
-                        {
+                        if widgets::combo_option(ui, &label, selected).clicked() && !selected {
                             chosen = Some(w.id.clone());
                         }
                     }
@@ -919,32 +911,29 @@ impl WadlockApp {
                             .font(theme::semibold(12.0))
                             .color(TEXT_FAINT),
                     );
-                    ComboBox::from_id_salt(("loadout-add-library", profile.id.as_str()))
-                        .selected_text(
-                            RichText::new("Choose a known mod…")
-                                .font(theme::medium(12.5))
-                                .color(TEXT_MUTED),
-                        )
-                        .width(220.0)
-                        .show_ui(ui, |ui| {
-                            for entry in &library_candidates {
-                                let label = format!(
-                                    "{}  ·  {}",
-                                    entry.display_name(),
-                                    util::human_size(entry.size)
-                                );
-                                if ui
-                                    .selectable_label(
-                                        false,
-                                        RichText::new(label).font(theme::body(13.0)),
-                                    )
-                                    .on_hover_text(entry.path.display().to_string())
-                                    .clicked()
-                                {
-                                    add_library_path = Some(entry.path.clone());
-                                }
+                    widgets::Select::new(
+                        egui::Id::unique("loadout-add-library").with(profile.id.as_str()),
+                        "Choose a known mod…",
+                    )
+                    .font(theme::medium(12.5))
+                    .text_color(TEXT_MUTED)
+                    .width(220.0)
+                    .menu_width(320.0)
+                    .show(ui, |ui| {
+                        for entry in &library_candidates {
+                            let label = format!(
+                                "{}  ·  {}",
+                                entry.display_name(),
+                                util::human_size(entry.size)
+                            );
+                            if widgets::combo_option(ui, &label, false)
+                                .on_hover_text(entry.path.display().to_string())
+                                .clicked()
+                            {
+                                add_library_path = Some(entry.path.clone());
                             }
-                        });
+                        }
+                    });
                     ui.label(
                         RichText::new(format!(
                             "{} known mod{} can be added without copying or rehashing",
@@ -1901,30 +1890,29 @@ impl WadlockApp {
                     "Starting skill",
                     "Jump straight into a difficulty, or leave it to the game's menu.",
                     |ui| {
-                        ComboBox::from_id_salt("launch-skill")
-                            .selected_text(
-                                RichText::new(LaunchOptions::skill_label(launch.skill))
-                                    .font(theme::medium(13.5))
-                                    .color(TEXT),
-                            )
-                            .width(196.0)
-                            .show_ui(ui, |ui| {
-                                for opt in [None, Some(1), Some(2), Some(3), Some(4), Some(5)] {
-                                    let selected = launch.skill == opt;
-                                    if ui
-                                        .selectable_label(
-                                            selected,
-                                            RichText::new(LaunchOptions::skill_label(opt))
-                                                .font(theme::body(13.5)),
-                                        )
-                                        .clicked()
-                                        && !selected
-                                    {
-                                        launch.skill = opt;
-                                        changed = true;
-                                    }
+                        widgets::Select::new(
+                            egui::Id::unique("launch-skill"),
+                            LaunchOptions::skill_label(launch.skill),
+                        )
+                        .font(theme::medium(13.5))
+                        .width(196.0)
+                        .menu_width(220.0)
+                        .show(ui, |ui| {
+                            for opt in [None, Some(1), Some(2), Some(3), Some(4), Some(5)] {
+                                let selected = launch.skill == opt;
+                                if widgets::combo_option(
+                                    ui,
+                                    LaunchOptions::skill_label(opt),
+                                    selected,
+                                )
+                                .clicked()
+                                    && !selected
+                                {
+                                    launch.skill = opt;
+                                    changed = true;
                                 }
-                            });
+                            }
+                        });
                     },
                 );
                 row_divider(ui);

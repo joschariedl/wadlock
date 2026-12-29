@@ -265,23 +265,23 @@ impl WadlockApp {
                     "UZDoom SDL video backend",
                     "Choose the Linux video backend for UZDoom. Auto lets SDL decide (usually Wayland); Wayland and X11 / XWayland force SDL_VIDEODRIVER=wayland or x11. Applies on the next launch and does not change WADlock's own window.",
                     |ui| {
-                        egui::ComboBox::from_id_salt("sdl-video-driver")
-                            .selected_text(
-                                RichText::new(current_driver.label())
-                                    .font(theme::medium(13.0))
-                                    .color(TEXT),
-                            )
-                            .width(196.0)
-                            .show_ui(ui, |ui| {
-                                for driver in SdlVideoDriver::ALL {
-                                    let selected = new_driver == driver;
-                                    if ui.selectable_label(selected, driver.label()).clicked()
-                                        && !selected
-                                    {
-                                        new_driver = driver;
-                                    }
+                        widgets::Select::new(
+                            egui::Id::unique("sdl-video-driver"),
+                            current_driver.label(),
+                        )
+                        .font(theme::medium(13.0))
+                        .width(196.0)
+                        .menu_width(220.0)
+                        .show(ui, |ui| {
+                            for driver in SdlVideoDriver::ALL {
+                                let selected = new_driver == driver;
+                                if widgets::combo_option(ui, driver.label(), selected).clicked()
+                                    && !selected
+                                {
+                                    new_driver = driver;
                                 }
-                            });
+                            }
+                        });
                     },
                 );
                 if new_driver != current_driver {
@@ -315,23 +315,23 @@ impl WadlockApp {
                         }
                     ),
                     |ui| {
-                        egui::ComboBox::from_id_salt("appimage-sandbox")
-                            .selected_text(
-                                RichText::new(new_sandbox.label())
-                                    .font(theme::medium(13.0))
-                                    .color(TEXT),
-                            )
-                            .width(196.0)
-                            .show_ui(ui, |ui| {
-                                for option in AppImageSandbox::ALL {
-                                    let selected = new_sandbox == option;
-                                    if ui.selectable_label(selected, option.label()).clicked()
-                                        && !selected
-                                    {
-                                        new_sandbox = option;
-                                    }
+                        widgets::Select::new(
+                            egui::Id::unique("appimage-sandbox"),
+                            new_sandbox.label(),
+                        )
+                        .font(theme::medium(13.0))
+                        .width(196.0)
+                        .menu_width(230.0)
+                        .show(ui, |ui| {
+                            for option in AppImageSandbox::ALL {
+                                let selected = new_sandbox == option;
+                                if widgets::combo_option(ui, option.label(), selected).clicked()
+                                    && !selected
+                                {
+                                    new_sandbox = option;
                                 }
-                            });
+                            }
+                        });
                     },
                 );
                 if new_sandbox != current_sandbox {

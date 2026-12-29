@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Align, Align2, ComboBox, CornerRadius, DragValue, Frame, Label, Layout, Margin, RichText,
+    self, Align, Align2, CornerRadius, DragValue, Frame, Label, Layout, Margin, RichText,
     ScrollArea, Sense, Slider, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2,
 };
 use wadlock_core::catalog::{self, IniValues, ManagedField, OptionDef, OptionKind, WadCvar};
@@ -633,40 +633,21 @@ fn options_scope_picker(ui: &mut Ui, selected: &mut Option<String>, profiles: &[
                     .map(|(_, title)| truncate(title, 28))
                     .unwrap_or_else(|| "Profile".to_string()),
             };
-            ComboBox::from_id_salt("options-scope-picker")
-                .selected_text(
-                    RichText::new(selected_text)
-                        .font(theme::medium(13.5))
-                        .color(TEXT),
-                )
+            widgets::Select::new(egui::Id::unique("options-scope-picker"), selected_text)
+                .font(theme::medium(13.5))
                 .width(228.0)
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(
-                            selected.is_none(),
-                            RichText::new("Global defaults").font(theme::body(13.5)),
-                        )
-                        .clicked()
-                    {
+                .menu_width(320.0)
+                .show(ui, |ui| {
+                    if widgets::combo_option(ui, "Global defaults", selected.is_none()).clicked() {
                         *selected = None;
                     }
                     if !profiles.is_empty() {
-                        ui.separator();
-                        ui.label(
-                            RichText::new("PROFILES")
-                                .font(theme::semibold(10.5))
-                                .color(TEXT_FAINT),
-                        );
+                        widgets::menu_divider(ui);
+                        widgets::combo_heading(ui, "PROFILES");
                     }
                     for (id, title) in profiles {
                         let is_selected = selected.as_deref() == Some(id.as_str());
-                        if ui
-                            .selectable_label(
-                                is_selected,
-                                RichText::new(truncate(title, 34)).font(theme::body(13.5)),
-                            )
-                            .clicked()
-                        {
+                        if widgets::combo_option(ui, &truncate(title, 34), is_selected).clicked() {
                             *selected = Some(id.clone());
                         }
                     }
@@ -1772,46 +1753,36 @@ fn option_control(
                         .map(|b| baseline_combo_text(baseline_word, &choice_label(def, b)))
                         .unwrap_or_else(|| baseline_word.to_string()),
                 };
-                ComboBox::from_id_salt(("opt-enum", def.cvar.as_str()))
-                    .selected_text(
-                        RichText::new(selected_text)
-                            .font(theme::medium(13.0))
-                            .color(if current.is_some() { TEXT } else { TEXT_MUTED }),
-                    )
-                    .width(combo_w)
-                    .show_ui(ui, |ui| {
-                        let reset_label = match baseline.as_deref() {
-                            Some(b) => baseline_combo_text(baseline_word, &choice_label(def, b)),
-                            None => baseline_word.to_string(),
-                        };
-                        if ui
-                            .selectable_label(
-                                current.is_none(),
-                                RichText::new(reset_label).font(theme::body(13.0)),
-                            )
+                widgets::Select::new(
+                    egui::Id::unique("opt-enum").with(def.cvar.as_str()),
+                    selected_text,
+                )
+                .font(theme::medium(13.0))
+                .text_color(if current.is_some() { TEXT } else { TEXT_MUTED })
+                .width(combo_w)
+                .menu_width(combo_w.max(270.0))
+                .show(ui, |ui| {
+                    let reset_label = match baseline.as_deref() {
+                        Some(b) => baseline_combo_text(baseline_word, &choice_label(def, b)),
+                        None => baseline_word.to_string(),
+                    };
+                    if widgets::combo_option(ui, &reset_label, current.is_none()).clicked() {
+                        changed |= reset_option(scope, &def.cvar);
+                    }
+                    widgets::menu_divider(ui);
+                    for (choice_value, label) in &def.choices {
+                        let selected = current
+                            .as_deref()
+                            .is_some_and(|v| catalog::values_equivalent(v, choice_value));
+                        let display_label = choice_option_label(choice_value, label);
+                        if widgets::combo_option(ui, &truncate(&display_label, 46), selected)
                             .clicked()
+                            && !selected
                         {
-                            changed |= reset_option(scope, &def.cvar);
+                            changed |= set_option_value(scope, &def.cvar, choice_value);
                         }
-                        ui.separator();
-                        for (choice_value, label) in &def.choices {
-                            let selected = current
-                                .as_deref()
-                                .is_some_and(|v| catalog::values_equivalent(v, choice_value));
-                            let display_label = choice_option_label(choice_value, label);
-                            if ui
-                                .selectable_label(
-                                    selected,
-                                    RichText::new(truncate(&display_label, 46))
-                                        .font(theme::body(13.0)),
-                                )
-                                .clicked()
-                                && !selected
-                            {
-                                changed |= set_option_value(scope, &def.cvar, choice_value);
-                            }
-                        }
-                    });
+                    }
+                });
             }
         }
         OptionKind::Number => {
@@ -2983,43 +2954,35 @@ fn mod_value_control(
                     Some(v) => truncate(&mod_choice_label(def, v), 38),
                     None => baseline_combo_text(baseline_word, &mod_choice_label(def, baseline)),
                 };
-                ComboBox::from_id_salt(("mod-enum", def.cvar.as_str(), def.flag_bit))
-                    .selected_text(
-                        RichText::new(selected_text)
-                            .font(theme::medium(13.0))
-                            .color(if current.is_some() { TEXT } else { TEXT_MUTED }),
-                    )
-                    .width(combo_w)
-                    .show_ui(ui, |ui| {
-                        let reset_label =
-                            baseline_combo_text(baseline_word, &mod_choice_label(def, baseline));
-                        if ui
-                            .selectable_label(
-                                current.is_none(),
-                                RichText::new(reset_label).font(theme::body(13.0)),
-                            )
+                widgets::Select::new(
+                    egui::Id::unique("mod-enum")
+                        .with(def.cvar.as_str())
+                        .with(def.flag_bit),
+                    selected_text,
+                )
+                .font(theme::medium(13.0))
+                .text_color(if current.is_some() { TEXT } else { TEXT_MUTED })
+                .width(combo_w)
+                .menu_width(combo_w.max(270.0))
+                .show(ui, |ui| {
+                    let reset_label =
+                        baseline_combo_text(baseline_word, &mod_choice_label(def, baseline));
+                    if widgets::combo_option(ui, &reset_label, current.is_none()).clicked() {
+                        changed |= reset_mod_option(scope, def);
+                    }
+                    widgets::menu_divider(ui);
+                    for (choice_value, label) in &def.choices {
+                        let selected =
+                            current.is_some_and(|v| catalog::values_equivalent(v, choice_value));
+                        let display_label = choice_option_label(choice_value, label);
+                        if widgets::combo_option(ui, &truncate(&display_label, 46), selected)
                             .clicked()
+                            && !selected
                         {
-                            changed |= reset_mod_option(scope, def);
+                            changed |= set_mod_option_value(scope, def, choice_value);
                         }
-                        ui.separator();
-                        for (choice_value, label) in &def.choices {
-                            let selected = current
-                                .is_some_and(|v| catalog::values_equivalent(v, choice_value));
-                            let display_label = choice_option_label(choice_value, label);
-                            if ui
-                                .selectable_label(
-                                    selected,
-                                    RichText::new(truncate(&display_label, 46))
-                                        .font(theme::body(13.0)),
-                                )
-                                .clicked()
-                                && !selected
-                            {
-                                changed |= set_mod_option_value(scope, def, choice_value);
-                            }
-                        }
-                    });
+                    }
+                });
             }
         }
         OptionKind::Number => {
@@ -5424,26 +5387,21 @@ fn keymap_custom_binding_card(
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.spacing_mut().item_spacing.y = 6.0;
-            ComboBox::from_id_salt("keymap-custom-kind")
-                .selected_text(
-                    RichText::new(opt_ui.keymap_custom_kind.label())
-                        .font(theme::medium(13.0))
-                        .color(TEXT),
-                )
-                .width(135.0)
-                .show_ui(ui, |ui| {
-                    for kind in BindingKind::ALL {
-                        if ui
-                            .selectable_label(
-                                opt_ui.keymap_custom_kind == kind,
-                                RichText::new(kind.label()).font(theme::body(13.0)),
-                            )
-                            .clicked()
-                        {
-                            opt_ui.keymap_custom_kind = kind;
-                        }
+            widgets::Select::new(
+                egui::Id::unique("keymap-custom-kind"),
+                opt_ui.keymap_custom_kind.label(),
+            )
+            .font(theme::medium(13.0))
+            .width(135.0)
+            .menu_width(190.0)
+            .show(ui, |ui| {
+                for kind in BindingKind::ALL {
+                    let selected = opt_ui.keymap_custom_kind == kind;
+                    if widgets::combo_option(ui, kind.label(), selected).clicked() && !selected {
+                        opt_ui.keymap_custom_kind = kind;
                     }
-                });
+                }
+            });
             key_resp = Some(ui.add(
                 TextEdit::singleline(&mut opt_ui.keymap_custom_key)
                     .align(Align2::LEFT_CENTER)

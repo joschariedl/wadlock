@@ -6,8 +6,8 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use eframe::egui::{
-    self, Align, Align2, ComboBox, CornerRadius, CursorIcon, Label, Layout, RichText, Sense,
-    Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2,
+    self, Align, Align2, CornerRadius, CursorIcon, Label, Layout, RichText, Sense, Stroke,
+    StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 
 use wadlock_core::model::{AppState, LibrarySort, Profile};
@@ -407,40 +407,31 @@ impl WadlockApp {
             self.ui.library_favorites_only = !favorites_selected;
         }
         let selected_tag = self.ui.library_tag_filter.clone();
-        ComboBox::from_id_salt("library-tag-filter")
-            .selected_text(
-                RichText::new(selected_tag.as_deref().unwrap_or("All tags"))
-                    .font(theme::medium(12.5))
-                    .color(if selected_tag.is_some() {
-                        HIGHLIGHT
-                    } else {
-                        TEXT_MUTED
-                    }),
-            )
-            .width(126.0)
-            .height(280.0)
-            .show_ui(ui, |ui| {
-                if ui
-                    .selectable_label(
-                        selected_tag.is_none(),
-                        RichText::new("All tags").font(theme::body(13.0)),
-                    )
-                    .clicked()
-                {
-                    self.ui.library_tag_filter = None;
+        widgets::Select::new(
+            egui::Id::unique("library-tag-filter"),
+            selected_tag.as_deref().unwrap_or("All tags"),
+        )
+        .font(theme::medium(12.5))
+        .text_color(if selected_tag.is_some() {
+            HIGHLIGHT
+        } else {
+            TEXT_MUTED
+        })
+        .width(126.0)
+        .menu_width(220.0)
+        .show(ui, |ui| {
+            if widgets::combo_option(ui, "All tags", selected_tag.is_none()).clicked() {
+                self.ui.library_tag_filter = None;
+            }
+            for tag in all_tags {
+                let selected = selected_tag
+                    .as_deref()
+                    .is_some_and(|current| current.eq_ignore_ascii_case(tag));
+                if widgets::combo_option(ui, tag, selected).clicked() {
+                    self.ui.library_tag_filter = Some(tag.clone());
                 }
-                for tag in all_tags {
-                    let selected = selected_tag
-                        .as_deref()
-                        .is_some_and(|current| current.eq_ignore_ascii_case(tag));
-                    if ui
-                        .selectable_label(selected, RichText::new(tag).font(theme::body(13.0)))
-                        .clicked()
-                    {
-                        self.ui.library_tag_filter = Some(tag.clone());
-                    }
-                }
-            });
+            }
+        });
     }
 
     /// Compact persisted slider in the grid header controlling the minimum

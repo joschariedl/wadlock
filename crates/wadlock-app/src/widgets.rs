@@ -1382,6 +1382,58 @@ pub fn dropdown_trigger(ui: &mut Ui, label: &str, open: bool, height: f32) -> Re
     response
 }
 
+fn popup_open_command(ui: &Ui, trigger: &Response, id: egui::Id) -> Option<egui::SetOpenCommand> {
+    let press_key = id.with("press-opened");
+    let was_open = egui::Popup::is_id_open(ui.ctx(), id);
+    if !was_open && trigger.is_pointer_button_down_on() {
+        // Open on pointer-down like a native menu so the click reacts
+        // immediately instead of waiting for release.
+        ui.data_mut(|data| data.insert_temp(press_key, true));
+        Some(egui::SetOpenCommand::Bool(true))
+    } else if trigger.clicked() {
+        let opened_on_press = ui
+            .data_mut(|data| data.remove_temp::<bool>(press_key))
+            .unwrap_or(false);
+        if opened_on_press {
+            None
+        } else {
+            Some(egui::SetOpenCommand::Toggle)
+        }
+    } else {
+        if !ui.input(|input| input.pointer.any_down()) {
+            ui.data_mut(|data| data.remove_temp::<bool>(press_key));
+        }
+        None
+    }
+}
+
+fn show_dropdown_popup<R>(
+    trigger: &Response,
+    id: egui::Id,
+    open_command: Option<egui::SetOpenCommand>,
+    align: egui::RectAlign,
+    gap: f32,
+    menu_width: f32,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    egui::Popup::from_response(trigger)
+        .id(id)
+        .kind(egui::PopupKind::Menu)
+        .layout(egui::Layout::top_down(egui::Align::Min))
+        .align(align)
+        .gap(gap)
+        .open_memory(open_command)
+        .frame(menu_frame())
+        .show(|ui| {
+            ui.set_width(menu_width);
+            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+            ui.add_space(2.0);
+            let result = add_contents(ui);
+            ui.add_space(2.0);
+            result
+        })
+}
+
 /// Combined dropdown trigger and app-styled popup. Opens immediately on
 /// pointer-down (clicking toggles), keeps the trigger highlighted while open
 /// and renders `add_contents` inside [`menu_frame`], right-aligned beneath the
@@ -1394,42 +1446,256 @@ pub fn dropdown_menu<R>(
     menu_width: f32,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> (Response, Option<egui::InnerResponse<R>>) {
-    let press_key = id.with("press-opened");
     let was_open = egui::Popup::is_id_open(ui.ctx(), id);
     let trigger = dropdown_trigger(ui, label, was_open, height);
-    let mut open_command: Option<egui::SetOpenCommand> = None;
-    if !was_open && trigger.is_pointer_button_down_on() {
-        // Open on pointer-down like a native menu so the click reacts
-        // immediately instead of waiting for release.
-        open_command = Some(egui::SetOpenCommand::Bool(true));
-        ui.data_mut(|data| data.insert_temp(press_key, true));
-    } else if trigger.clicked() {
-        let opened_on_press = ui
-            .data_mut(|data| data.remove_temp::<bool>(press_key))
-            .unwrap_or(false);
-        if !opened_on_press {
-            open_command = Some(egui::SetOpenCommand::Toggle);
-        }
-    } else if !ui.input(|input| input.pointer.any_down()) {
-        ui.data_mut(|data| data.remove_temp::<bool>(press_key));
-    }
-    let inner = egui::Popup::from_response(&trigger)
-        .id(id)
-        .kind(egui::PopupKind::Menu)
-        .layout(egui::Layout::top_down(egui::Align::Min))
-        .align(egui::RectAlign::BOTTOM_END)
-        .gap(6.0)
-        .open_memory(open_command)
-        .frame(menu_frame())
-        .show(|ui| {
-            ui.set_width(menu_width);
-            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
-            ui.add_space(2.0);
-            let result = add_contents(ui);
-            ui.add_space(2.0);
-            result
-        });
+    let open_command = popup_open_command(ui, &trigger, id);
+    let inner = show_dropdown_popup(
+        &trigger,
+        id,
+        open_command,
+        egui::RectAlign::BOTTOM_END,
+        6.0,
+        menu_width,
+        add_contents,
+    );
     (trigger, inner)
+}
+
+fn combo_trigger(
+    ui: &mut Ui,
+    text: &str,
+    font: egui::FontId,
+    text_color: Color32,
+    width: f32,
+    open: bool,
+) -> Response {
+    let enabled = ui.is_enabled();
+    let height = 34.0;
+    let pad = 12.0;
+    let gap = 8.0;
+    let chevron = 12.0;
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), sense);
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::new(egui::Role::ComboBox);
+        info.enabled = enabled;
+        info.current_text_value = Some(text.to_owned());
+        info
+    });
+    if enabled && response.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let hovering = enabled && (response.hovered() || response.has_focus());
+    let active = open || pressed;
+    let (fill, stroke, fg) = if !enabled {
+        (
+            alpha(INPUT, 150),
+            alpha(BORDER, 160),
+            alpha(TEXT_MUTED, 170),
+        )
+    } else if active {
+        (alpha(ACCENT, 22), ACCENT, HIGHLIGHT)
+    } else if hovering {
+        (CARD_HOVER, BORDER_STRONG, TEXT)
+    } else {
+        (INPUT, BORDER, text_color)
+    };
+    let painter = ui.painter_at(rect.expand(6.0));
+    let corner = CornerRadius::same(10);
+    painter.rect_filled(rect, corner, fill);
+    painter.rect_stroke(rect, corner, Stroke::new(1.0, stroke), StrokeKind::Inside);
+    if response.has_focus() && enabled {
+        paint_focus_ring(&painter, rect, 10);
+    }
+    let center_y = rect.center().y;
+    let max_text_w = (rect.width() - pad * 2.0 - chevron - gap).max(24.0);
+    let clipped = truncate_to_width(&painter, text, font.clone(), max_text_w);
+    let galley = painter.layout_no_wrap(clipped, font, fg);
+    painter.galley(
+        pos2(rect.min.x + pad, center_y - galley.size().y / 2.0),
+        galley,
+        fg,
+    );
+    paint_icon(
+        &painter,
+        Rect::from_center_size(
+            pos2(rect.max.x - pad - chevron / 2.0, center_y),
+            Vec2::splat(chevron),
+        ),
+        if open { Icon::ArrowUp } else { Icon::ArrowDown },
+        if active || hovering {
+            HIGHLIGHT
+        } else {
+            TEXT_MUTED
+        },
+    );
+    response
+}
+
+/// App-styled replacement for stock egui ComboBoxes: a painted form trigger
+/// with hover/pressed/open/focus states and a card-styled option popup.
+/// Callers add rows with [`combo_option`], [`combo_heading`] or
+/// [`menu_divider`] inside `show`.
+pub struct Select<'a> {
+    id: egui::Id,
+    selected_text: Cow<'a, str>,
+    text_color: Color32,
+    font: egui::FontId,
+    width: f32,
+    menu_width: Option<f32>,
+    max_height: Option<f32>,
+}
+
+impl<'a> Select<'a> {
+    pub fn new(id: egui::Id, selected_text: impl Into<Cow<'a, str>>) -> Self {
+        Self {
+            id,
+            selected_text: selected_text.into(),
+            text_color: TEXT,
+            font: theme::medium(13.0),
+            width: 196.0,
+            menu_width: None,
+            max_height: None,
+        }
+    }
+    pub fn text_color(mut self, color: Color32) -> Self {
+        self.text_color = color;
+        self
+    }
+    pub fn font(mut self, font: egui::FontId) -> Self {
+        self.font = font;
+        self
+    }
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = width;
+        self
+    }
+    pub fn menu_width(mut self, width: f32) -> Self {
+        self.menu_width = Some(width);
+        self
+    }
+    pub fn max_height(mut self, height: f32) -> Self {
+        self.max_height = Some(height);
+        self
+    }
+    pub fn show(self, ui: &mut Ui, add_options: impl FnOnce(&mut Ui)) -> Response {
+        let was_open = egui::Popup::is_id_open(ui.ctx(), self.id);
+        let trigger = combo_trigger(
+            ui,
+            &self.selected_text,
+            self.font,
+            self.text_color,
+            self.width,
+            was_open,
+        );
+        let open_command = popup_open_command(ui, &trigger, self.id);
+        let menu_width = self.menu_width.unwrap_or_else(|| self.width.max(220.0));
+        let max_height = self.max_height;
+        let id = self.id;
+        let _ = show_dropdown_popup(
+            &trigger,
+            id,
+            open_command,
+            egui::RectAlign::BOTTOM_START,
+            5.0,
+            menu_width,
+            |ui| {
+                if let Some(height) = max_height {
+                    theme::accent_scroll_area(
+                        ui,
+                        egui::ScrollArea::vertical()
+                            .id_salt(id.with("select-scroll"))
+                            .max_height(height),
+                        |ui| add_options(ui),
+                    );
+                } else {
+                    add_options(ui);
+                }
+            },
+        );
+        trigger
+    }
+}
+
+/// One single-line option row in a [`Select`] popup: no leading icon (only a
+/// trailing check mark for the selected entry). Clicking a row closes the
+/// popup automatically.
+pub fn combo_option(ui: &mut Ui, label: &str, selected: bool) -> Response {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, label)
+    });
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if response.clicked() {
+        ui.close();
+    }
+    let active = response.hovered() || response.has_focus();
+    let painter = ui.painter_at(rect.expand(6.0));
+    let corner = CornerRadius::same(8);
+    if active || selected {
+        let fill = if active && selected {
+            alpha(ACCENT, 24)
+        } else if active {
+            alpha(ACCENT, 16)
+        } else {
+            alpha(ACCENT, 12)
+        };
+        let stroke = if active {
+            alpha(ACCENT, 85)
+        } else {
+            alpha(ACCENT, 55)
+        };
+        painter.rect_filled(rect, corner, fill);
+        painter.rect_stroke(rect, corner, Stroke::new(1.0, stroke), StrokeKind::Inside);
+    }
+    if response.has_focus() {
+        paint_focus_ring(&painter, rect, 8);
+    }
+    let font = theme::body(13.0);
+    let text_color = if selected || active { HIGHLIGHT } else { TEXT };
+    let check_w = 14.0;
+    let text_x = rect.min.x + 10.0;
+    let max_text_w = (rect.max.x - text_x - 8.0 - check_w - 8.0).max(40.0);
+    let clipped = truncate_to_width(&painter, label, font.clone(), max_text_w);
+    let galley = painter.layout_no_wrap(clipped, font, text_color);
+    painter.galley(
+        pos2(text_x, rect.center().y - galley.size().y / 2.0),
+        galley,
+        text_color,
+    );
+    if selected {
+        paint_icon(
+            &painter,
+            Rect::from_center_size(
+                pos2(rect.max.x - 8.0 - check_w / 2.0, rect.center().y),
+                Vec2::splat(check_w),
+            ),
+            Icon::Check,
+            HIGHLIGHT,
+        );
+    }
+    response
+}
+
+/// Uppercase section heading inside a [`Select`] option list.
+pub fn combo_heading(ui: &mut Ui, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), theme::semibold(9.5), TEXT_FAINT);
+    ui.painter().galley(
+        pos2(rect.min.x + 10.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        TEXT_FAINT,
+    );
 }
 
 /// Frame for app-styled dropdown menus (matches cards, with a deeper shadow).
@@ -1802,5 +2068,170 @@ mod tests {
         assert_eq!(state.clicked_action, Some("duplicate"));
         run_dropdown_frame(&ctx, popup_id, &mut state, Vec::new());
         assert!(!egui::Popup::is_id_open(&ctx, popup_id));
+    }
+
+    struct SelectTestState {
+        selected: u8,
+        trigger_rect: Option<Rect>,
+        trigger_id: Option<egui::Id>,
+        option_rects: Vec<Rect>,
+        option_ids: Vec<egui::Id>,
+        hovered_option: Option<usize>,
+    }
+
+    fn run_select_frame(
+        ctx: &egui::Context,
+        id: egui::Id,
+        state: &mut SelectTestState,
+        events: Vec<egui::Event>,
+    ) {
+        state.hovered_option = None;
+        let labels = ["Auto", "Wayland", "X11 / XWayland"];
+        let selected_text = labels[state.selected as usize].to_string();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 420.0))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let trigger = Select::new(id, selected_text.clone())
+                .font(theme::medium(13.0))
+                .width(190.0)
+                .menu_width(220.0)
+                .show(ui, |ui| {
+                    state.option_rects.clear();
+                    state.option_ids.clear();
+                    for (index, label) in labels.into_iter().enumerate() {
+                        let value = index as u8;
+                        let selected = state.selected == value;
+                        let response = combo_option(ui, label, selected);
+                        if response.hovered() {
+                            state.hovered_option = Some(index);
+                        }
+                        state.option_rects.push(response.rect);
+                        state.option_ids.push(response.id);
+                        if response.clicked() && !selected {
+                            state.selected = value;
+                        }
+                    }
+                });
+            state.trigger_rect = Some(trigger.rect);
+            state.trigger_id = Some(trigger.id);
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn select_opens_on_press_and_picks_options_with_pointer_and_keyboard() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let select_id = egui::Id::unique("test-select-dropdown");
+        let mut state = SelectTestState {
+            selected: 0,
+            trigger_rect: None,
+            trigger_id: None,
+            option_rects: Vec::new(),
+            option_ids: Vec::new(),
+            hovered_option: None,
+        };
+        let pointer = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let key = |key: egui::Key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        run_select_frame(&ctx, select_id, &mut state, Vec::new());
+        let trigger_rect = state.trigger_rect.expect("trigger allocated");
+        let trigger_id = state.trigger_id.expect("trigger id");
+        let center = trigger_rect.center();
+        assert!(!egui::Popup::is_id_open(&ctx, select_id));
+
+        // Pointer-down opens immediately; release keeps it open.
+        run_select_frame(
+            &ctx,
+            select_id,
+            &mut state,
+            vec![egui::Event::PointerMoved(center)],
+        );
+        run_select_frame(&ctx, select_id, &mut state, vec![pointer(center, true)]);
+        assert!(egui::Popup::is_id_open(&ctx, select_id));
+        run_select_frame(&ctx, select_id, &mut state, vec![pointer(center, false)]);
+        assert!(egui::Popup::is_id_open(&ctx, select_id));
+        assert_eq!(state.option_rects.len(), 3);
+
+        // Hovering an option and clicking it updates the selection and closes.
+        let option_center = state.option_rects[1].center();
+        run_select_frame(
+            &ctx,
+            select_id,
+            &mut state,
+            vec![egui::Event::PointerMoved(option_center)],
+        );
+        run_select_frame(
+            &ctx,
+            select_id,
+            &mut state,
+            vec![egui::Event::PointerMoved(option_center)],
+        );
+        assert_eq!(state.hovered_option, Some(1));
+        run_select_frame(
+            &ctx,
+            select_id,
+            &mut state,
+            vec![pointer(option_center, true)],
+        );
+        run_select_frame(
+            &ctx,
+            select_id,
+            &mut state,
+            vec![pointer(option_center, false)],
+        );
+        assert_eq!(state.selected, 1);
+        run_select_frame(&ctx, select_id, &mut state, Vec::new());
+        assert!(!egui::Popup::is_id_open(&ctx, select_id));
+
+        // Keyboard: Enter toggles the trigger, Escape closes.
+        ctx.memory_mut(|memory| memory.request_focus(trigger_id));
+        run_select_frame(&ctx, select_id, &mut state, Vec::new());
+        run_select_frame(&ctx, select_id, &mut state, vec![key(egui::Key::Enter)]);
+        assert!(egui::Popup::is_id_open(&ctx, select_id));
+        run_select_frame(&ctx, select_id, &mut state, vec![key(egui::Key::Escape)]);
+        assert!(!egui::Popup::is_id_open(&ctx, select_id));
+
+        // Keyboard: focus an option and activate it with Enter.
+        ctx.memory_mut(|memory| memory.request_focus(trigger_id));
+        run_select_frame(&ctx, select_id, &mut state, Vec::new());
+        run_select_frame(&ctx, select_id, &mut state, vec![key(egui::Key::Enter)]);
+        assert!(egui::Popup::is_id_open(&ctx, select_id));
+        let third_option = state.option_ids[2];
+        ctx.memory_mut(|memory| memory.request_focus(third_option));
+        run_select_frame(&ctx, select_id, &mut state, Vec::new());
+        run_select_frame(&ctx, select_id, &mut state, vec![key(egui::Key::Enter)]);
+        assert_eq!(state.selected, 2);
+        run_select_frame(&ctx, select_id, &mut state, Vec::new());
+        assert!(!egui::Popup::is_id_open(&ctx, select_id));
+
+        // Clicking outside also dismisses the popup.
+        run_select_frame(
+            &ctx,
+            select_id,
+            &mut state,
+            vec![egui::Event::PointerMoved(center)],
+        );
+        run_select_frame(&ctx, select_id, &mut state, vec![pointer(center, true)]);
+        run_select_frame(&ctx, select_id, &mut state, vec![pointer(center, false)]);
+        assert!(egui::Popup::is_id_open(&ctx, select_id));
+        let outside = pos2(560.0, 380.0);
+        run_select_frame(&ctx, select_id, &mut state, vec![pointer(outside, true)]);
+        run_select_frame(&ctx, select_id, &mut state, vec![pointer(outside, false)]);
+        assert!(!egui::Popup::is_id_open(&ctx, select_id));
     }
 }

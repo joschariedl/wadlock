@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use eframe::egui::{
-    self, Align, Align2, ComboBox, CornerRadius, Label, Layout, RichText, ScrollArea, Sense,
-    Stroke, TextEdit, Ui, Vec2, vec2,
+    self, Align, Align2, CornerRadius, Label, Layout, RichText, ScrollArea, Sense, Stroke,
+    TextEdit, Ui, Vec2, vec2,
 };
 use wadlock_core::compat::CompatibilityReport;
 use wadlock_core::library;
@@ -1178,59 +1178,55 @@ impl WadlockApp {
                             .map(|entry| util::truncate_chars(&entry.display_name(), 28))
                             .unwrap_or_else(|| "Choose map file".to_string());
                         let mut new_path: Option<PathBuf> = None;
-                        ComboBox::from_id_salt(("playlist-map-file", playlist.id.as_str()))
-                            .selected_text(
-                                RichText::new(selected_text)
-                                    .font(theme::body(12.5))
-                                    .color(TEXT),
-                            )
-                            .width(230.0)
-                            .show_ui(ui, |ui| {
-                                for entry in entries {
-                                    let selected = selected_path
-                                        .as_ref()
-                                        .is_some_and(|path| path == &entry.path);
-                                    if ui
-                                        .selectable_label(
-                                            selected,
-                                            format!(
-                                                "{}  ({} maps)",
-                                                util::truncate_chars(&entry.display_name(), 36),
-                                                entry.maps.len()
-                                            ),
-                                        )
-                                        .clicked()
-                                        && !selected
-                                    {
-                                        new_path = Some(entry.path.clone());
-                                    }
+                        widgets::Select::new(
+                            egui::Id::unique("playlist-map-file").with(playlist.id.as_str()),
+                            selected_text,
+                        )
+                        .font(theme::body(12.5))
+                        .width(230.0)
+                        .menu_width(320.0)
+                        .show(ui, |ui| {
+                            for entry in entries {
+                                let selected = selected_path
+                                    .as_ref()
+                                    .is_some_and(|path| path == &entry.path);
+                                let label = format!(
+                                    "{}  ({} maps)",
+                                    util::truncate_chars(&entry.display_name(), 36),
+                                    entry.maps.len()
+                                );
+                                if widgets::combo_option(ui, &label, selected).clicked()
+                                    && !selected
+                                {
+                                    new_path = Some(entry.path.clone());
                                 }
-                            });
+                            }
+                        });
                         let slots: Vec<String> = selected_path
                             .as_ref()
                             .and_then(|path| entries.iter().find(|entry| &entry.path == path))
                             .map(|entry| entry.maps.clone())
                             .unwrap_or_default();
                         let mut new_slot: Option<String> = None;
-                        ComboBox::from_id_salt(("playlist-map-slot", playlist.id.as_str()))
-                            .selected_text(
-                                RichText::new(if selected_slot.is_empty() {
-                                    "Slot".to_string()
-                                } else {
-                                    selected_slot.clone()
-                                })
-                                .font(theme::mono(12.5))
-                                .color(TEXT),
-                            )
-                            .width(110.0)
-                            .show_ui(ui, |ui| {
-                                for slot in &slots {
-                                    let selected = selected_slot == *slot;
-                                    if ui.selectable_label(selected, slot).clicked() && !selected {
-                                        new_slot = Some(slot.clone());
-                                    }
+                        widgets::Select::new(
+                            egui::Id::unique("playlist-map-slot").with(playlist.id.as_str()),
+                            if selected_slot.is_empty() {
+                                "Slot".to_string()
+                            } else {
+                                selected_slot.clone()
+                            },
+                        )
+                        .font(theme::mono(12.5))
+                        .width(110.0)
+                        .menu_width(130.0)
+                        .show(ui, |ui| {
+                            for slot in &slots {
+                                let selected = selected_slot == *slot;
+                                if widgets::combo_option(ui, slot, selected).clicked() && !selected {
+                                    new_slot = Some(slot.clone());
                                 }
-                            });
+                            }
+                        });
                         if let Some(path) = new_path {
                             if let Some(entry) = entries.iter().find(|entry| entry.path == path) {
                                 self.ui.map_playlist_add_path = Some(path);
@@ -1412,52 +1408,47 @@ impl WadlockApp {
                     "Map playlist",
                     "Applying a playlist enables its map files in order and sets the first map as the start map. Choosing a map manually keeps your current map files.",
                     |ui| {
-                        ComboBox::from_id_salt("profile-map-playlist")
-                            .selected_text(
-                                RichText::new(&playlist_text)
-                                    .font(theme::medium(13.5))
-                                    .color(TEXT),
+                        widgets::Select::new(
+                            egui::Id::unique("profile-map-playlist"),
+                            playlist_text.clone(),
+                        )
+                        .font(theme::medium(13.5))
+                        .width(280.0)
+                        .menu_width(360.0)
+                        .show(ui, |ui| {
+                            if widgets::combo_option(
+                                ui,
+                                "Manual map selection",
+                                selected_playlist.is_none(),
                             )
-                            .width(280.0)
-                            .show_ui(ui, |ui| {
-                                if ui
-                                    .selectable_label(
-                                        selected_playlist.is_none(),
-                                        "Manual map selection",
-                                    )
-                                    .clicked()
-                                    && selected_playlist.is_some()
-                                {
-                                    chosen_playlist = Some(None);
+                            .clicked()
+                                && selected_playlist.is_some()
+                            {
+                                chosen_playlist = Some(None);
+                            }
+                            if !playlists.is_empty() {
+                                widgets::menu_divider(ui);
+                            }
+                            for playlist in &playlists {
+                                let selected =
+                                    selected_playlist.as_deref() == Some(playlist.id.as_str());
+                                let missing = playlist_missing_count(playlist);
+                                let missing_text = if missing > 0 {
+                                    format!(" · {missing} missing")
+                                } else {
+                                    String::new()
+                                };
+                                let label = format!(
+                                    "{}  ({} map{}{missing_text})",
+                                    playlist.name,
+                                    playlist.entries.len(),
+                                    if playlist.entries.len() == 1 { "" } else { "s" }
+                                );
+                                if widgets::combo_option(ui, &label, selected).clicked() {
+                                    chosen_playlist = Some(Some(playlist.id.clone()));
                                 }
-                                if !playlists.is_empty() {
-                                    ui.separator();
-                                }
-                                for playlist in &playlists {
-                                    let selected =
-                                        selected_playlist.as_deref() == Some(playlist.id.as_str());
-                                    let missing = playlist_missing_count(playlist);
-                                    let missing_text = if missing > 0 {
-                                        format!(" · {missing} missing")
-                                    } else {
-                                        String::new()
-                                    };
-                                    if ui
-                                        .selectable_label(
-                                            selected,
-                                            format!(
-                                                "{}  ({} map{}{missing_text})",
-                                                playlist.name,
-                                                playlist.entries.len(),
-                                                if playlist.entries.len() == 1 { "" } else { "s" }
-                                            ),
-                                        )
-                                        .clicked()
-                                    {
-                                        chosen_playlist = Some(Some(playlist.id.clone()));
-                                    }
-                                }
-                            });
+                            }
+                        });
                     },
                 );
                 if let Some(choice) = chosen_playlist {
@@ -1557,40 +1548,32 @@ impl WadlockApp {
                         };
                         let mut choose_custom = false;
                         let mut chosen: Option<Option<String>> = None;
-                        ComboBox::from_id_salt("profile-start-map")
-                            .selected_text(
-                                RichText::new(selected_text)
-                                    .font(theme::medium(13.5))
-                                    .color(TEXT),
-                            )
+                        widgets::Select::new(egui::Id::unique("profile-start-map"), selected_text)
+                            .font(theme::medium(13.5))
                             .width(196.0)
-                            .show_ui(ui, |ui| {
-                                egui::ScrollArea::vertical()
-                                    .id_salt("profile-start-map-list")
-                                    .max_height(260.0)
-                                    .show(ui, |ui| {
-                                        if ui
-                                            .selectable_label(
-                                                !custom_map && current.is_empty(),
-                                                "Default (menu)",
-                                            )
-                                            .clicked()
-                                        {
-                                            chosen = Some(None);
-                                        }
-                                        for map in &all_slots {
-                                            let selected =
-                                                !custom_map && current.eq_ignore_ascii_case(map);
-                                            if ui.selectable_label(selected, map).clicked() {
-                                                chosen = Some(Some(map.clone()));
-                                            }
-                                        }
-                                        ui.separator();
-                                        if ui.selectable_label(custom_map, "Custom map…").clicked()
-                                        {
-                                            choose_custom = true;
-                                        }
-                                    });
+                            .menu_width(240.0)
+                            .max_height(260.0)
+                            .show(ui, |ui| {
+                                if widgets::combo_option(
+                                    ui,
+                                    "Default (menu)",
+                                    !custom_map && current.is_empty(),
+                                )
+                                .clicked()
+                                {
+                                    chosen = Some(None);
+                                }
+                                for map in &all_slots {
+                                    let selected = !custom_map && current.eq_ignore_ascii_case(map);
+                                    if widgets::combo_option(ui, map, selected).clicked() {
+                                        chosen = Some(Some(map.clone()));
+                                    }
+                                }
+                                widgets::menu_divider(ui);
+                                if widgets::combo_option(ui, "Custom map…", custom_map).clicked()
+                                {
+                                    choose_custom = true;
+                                }
                             });
                         if choose_custom {
                             custom_map = true;
