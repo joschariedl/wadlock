@@ -2200,8 +2200,8 @@ impl WadlockApp {
                         ScrollArea::vertical()
                             .id_salt(("profile-save-files", profile.id.as_str()))
                             .auto_shrink([false, true])
-                            .min_scrolled_height(720.0)
-                            .max_height(720.0),
+                            .min_scrolled_height(240.0)
+                            .max_height(240.0),
                         |ui| {
                             ui.spacing_mut().item_spacing.y = 5.0;
                             for entry in save_files.iter().take(shown_max) {
@@ -2313,8 +2313,8 @@ impl WadlockApp {
                         ScrollArea::vertical()
                             .id_salt(("profile-save-snapshots", profile.id.as_str()))
                             .auto_shrink([false, true])
-                            .min_scrolled_height(880.0)
-                            .max_height(880.0),
+                            .min_scrolled_height(240.0)
+                            .max_height(240.0),
                         |ui| {
                             ui.spacing_mut().item_spacing.y = 6.0;
                             for snapshot in &snapshots {
