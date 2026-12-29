@@ -1074,7 +1074,101 @@ impl WadlockApp {
         app.start_engine_probe();
         app.sync_file_watches();
         app.cleanup_flatpak_overrides();
+        app.prewarm_sidebar_text_cache();
         app
+    }
+
+    /// Pre-layout the sidebar's static text at startup so the first
+    /// expand/collapse animation does not pay font-layout/glyph setup costs.
+    fn prewarm_sidebar_text_cache(&self) {
+        let ctx = self.ctx.clone();
+        let profile_titles: Vec<String> = self
+            .state
+            .profiles
+            .iter()
+            .map(|profile| profile.title.clone())
+            .collect();
+        let engine_title = if self.engine_probing {
+            "Checking engine…".to_string()
+        } else {
+            self.engine.summary.clone()
+        };
+        ctx.fonts_mut(|fonts| {
+            let subtitle = fonts.layout_delayed_color(
+                "UZDOOM LIBRARY & LAUNCHER".to_string(),
+                theme::semibold(10.0),
+                f32::INFINITY,
+            );
+            let probe = fonts.layout_delayed_color(
+                "WADlock".to_string(),
+                theme::display_bold(10.0),
+                f32::INFINITY,
+            );
+            let title_size = 10.0 * subtitle.size().x / probe.size().x;
+            fonts.layout_delayed_color(
+                "WADlock".to_string(),
+                theme::display_bold(title_size),
+                f32::INFINITY,
+            );
+            for text in [
+                "MAIN",
+                "OPTIONS",
+                "QUICK LAUNCH",
+                "GitHub",
+                "Website",
+                "Library",
+                "Engine & IWADs",
+                "Mod Library",
+                "Map Library",
+                "UZDoom Options",
+                "WADlock Settings",
+            ] {
+                fonts.layout_delayed_color(text.to_string(), theme::semibold(10.0), f32::INFINITY);
+            }
+            for text in [
+                "Library",
+                "Engine & IWADs",
+                "Mod Library",
+                "Map Library",
+                "UZDoom Options",
+                "WADlock Settings",
+            ] {
+                fonts.layout_delayed_color(text.to_string(), theme::semibold(14.5), f32::INFINITY);
+                fonts.layout_delayed_color(text.to_string(), theme::medium(14.5), f32::INFINITY);
+            }
+            let version_label = format!("v{}", env!("CARGO_PKG_VERSION"));
+            for (text, font) in [
+                ("PLAY".to_string(), theme::semibold(8.0)),
+                (version_label.clone(), theme::semibold(8.0)),
+                (version_label, theme::body(8.5)),
+                ("Ready to launch".to_string(), theme::body(9.5)),
+                ("Not set up yet".to_string(), theme::body(9.5)),
+                (
+                    "Looking for installed engines…".to_string(),
+                    theme::body(9.5),
+                ),
+                ("AUTO".to_string(), theme::semibold(8.5)),
+                ("FLATPAK".to_string(), theme::semibold(8.5)),
+                ("APPIMAGE".to_string(), theme::semibold(8.5)),
+                ("WINDOWS".to_string(), theme::semibold(8.5)),
+                ("SYSTEM".to_string(), theme::semibold(8.5)),
+            ] {
+                fonts.layout_delayed_color(text, font, f32::INFINITY);
+            }
+            fonts.layout(
+                engine_title.clone(),
+                theme::semibold(11.5),
+                TEXT,
+                f32::INFINITY,
+            );
+            fonts.layout_delayed_color(engine_title, theme::semibold(11.5), f32::INFINITY);
+            for title in &profile_titles {
+                for font in [theme::medium(12.5), theme::semibold(12.5)] {
+                    fonts.layout(title.clone(), font.clone(), TEXT, f32::INFINITY);
+                    fonts.layout_delayed_color(title.clone(), font, f32::INFINITY);
+                }
+            }
+        });
     }
 
     /// Apply a documentation screenshot scene selected by `--screenshot`.
@@ -6207,32 +6301,45 @@ impl WadlockApp {
         if t > 0.01 {
             let word_alpha = fade_in(255);
             let text_x = 14.0 + 48.0 + 9.0 + (1.0 - t) * 4.0;
-            let subtitle = painter.layout_no_wrap(
-                "UZDOOM LIBRARY & LAUNCHER".to_string(),
-                theme::semibold(10.0),
-                alpha(TEXT_FAINT, word_alpha),
-            );
-            let probe =
-                painter.layout_no_wrap("WADlock".to_string(), theme::display_bold(10.0), TEXT);
+            let subtitle = ctx.fonts_mut(|fonts| {
+                fonts.layout_delayed_color(
+                    "UZDOOM LIBRARY & LAUNCHER".to_string(),
+                    theme::semibold(10.0),
+                    f32::INFINITY,
+                )
+            });
+            let probe = ctx.fonts_mut(|fonts| {
+                fonts.layout_delayed_color(
+                    "WADlock".to_string(),
+                    theme::display_bold(10.0),
+                    f32::INFINITY,
+                )
+            });
             let title_size = 10.0 * subtitle.size().x / probe.size().x;
-            let title = painter.layout_no_wrap(
-                "WADlock".to_string(),
-                theme::display_bold(title_size),
-                alpha(TEXT, word_alpha),
-            );
+            let title = ctx.fonts_mut(|fonts| {
+                fonts.layout_delayed_color(
+                    "WADlock".to_string(),
+                    theme::display_bold(title_size),
+                    f32::INFINITY,
+                )
+            });
             let visual_gap = 5.0;
             let title_bounds = title.mesh_bounds;
             let subtitle_bounds = subtitle.mesh_bounds;
             let block_height = title_bounds.height() + visual_gap + subtitle_bounds.height();
             let block_top = 16.0 + 24.0 - block_height / 2.0;
-            painter.galley(pos(text_x, block_top - title_bounds.min.y), title, TEXT);
-            painter.galley(
+            painter.galley_with_override_text_color(
+                pos(text_x, block_top - title_bounds.min.y),
+                title,
+                alpha(TEXT, word_alpha),
+            );
+            painter.galley_with_override_text_color(
                 pos(
                     text_x,
                     block_top + title_bounds.height() + visual_gap - subtitle_bounds.min.y,
                 ),
                 subtitle,
-                TEXT_FAINT,
+                alpha(TEXT_FAINT, word_alpha),
             );
         }
         if brand_resp.clicked() {
@@ -6307,8 +6414,6 @@ impl WadlockApp {
         if toggle_clicked {
             self.state.ui.sidebar_expanded = !self.state.ui.sidebar_expanded;
             self.dirty();
-            self.save_now();
-            ctx.request_repaint();
         }
 
         // ── Primary navigation ───────────────────────────────────────────
@@ -6365,14 +6470,18 @@ impl WadlockApp {
         let expanded_tops = [112.0, 150.0, 188.0, 226.0, 290.0, 328.0];
         if t > 0.01 {
             let label_alpha = fade_in(255);
-            painter.text(
+            sidebar_text(
+                &ctx,
+                &painter,
                 pos(22.0, 90.0),
                 Align2::LEFT_TOP,
                 "MAIN",
                 theme::semibold(10.0),
                 alpha(TEXT_FAINT, label_alpha),
             );
-            painter.text(
+            sidebar_text(
+                &ctx,
+                &painter,
                 pos(22.0, 274.0),
                 Align2::LEFT_TOP,
                 "OPTIONS",
@@ -6438,7 +6547,9 @@ impl WadlockApp {
                 } else {
                     TEXT_MUTED
                 };
-                painter.text(
+                sidebar_text(
+                    &ctx,
+                    &painter,
                     pos(50.0, rect.center().y - origin.y),
                     Align2::LEFT_CENTER,
                     *label,
@@ -6450,7 +6561,9 @@ impl WadlockApp {
                     alpha(label_color, fade_in(255)),
                 );
                 if let Some(badge) = badge {
-                    painter.text(
+                    sidebar_text(
+                        &ctx,
+                        &painter,
                         pos(rect.max.x - origin.x - 14.0, rect.center().y - origin.y),
                         Align2::RIGHT_CENTER,
                         badge,
@@ -6483,7 +6596,9 @@ impl WadlockApp {
                 [pos(23.0, 423.0), pos(53.0, 423.0)],
                 Stroke::new(1.0, alpha(BORDER, divider_alpha)),
             );
-            painter.text(
+            sidebar_text(
+                &ctx,
+                &painter,
                 pos(38.0, 438.0),
                 Align2::CENTER_TOP,
                 "PLAY",
@@ -6492,7 +6607,9 @@ impl WadlockApp {
             );
         }
         if t > 0.01 {
-            painter.text(
+            sidebar_text(
+                &ctx,
+                &painter,
                 pos(22.0, 382.0),
                 Align2::LEFT_TOP,
                 "QUICK LAUNCH",
@@ -6584,7 +6701,9 @@ impl WadlockApp {
                     };
                     let shown =
                         widgets::truncate_to_width(&painter, title, label_font.clone(), 156.0);
-                    painter.text(
+                    sidebar_text(
+                        &ctx,
+                        &painter,
                         pos(55.0, row_rect.center().y - origin.y),
                         Align2::LEFT_CENTER,
                         shown,
@@ -6681,7 +6800,9 @@ impl WadlockApp {
                     if resp.has_focus() {
                         paint_focus_ring(&painter, overflow_rect, 6);
                     }
-                    painter.text(
+                    sidebar_text(
+                        &ctx,
+                        &painter,
                         pos(26.0, overflow_rect.center().y - origin.y),
                         Align2::LEFT_CENTER,
                         format!("+{more} in Library"),
@@ -6703,7 +6824,9 @@ impl WadlockApp {
                         self.go(View::Library);
                     }
                 } else if t > 0.01 {
-                    painter.text(
+                    sidebar_text(
+                        &ctx,
+                        &painter,
                         pos(26.0, overflow_rect.center().y - origin.y),
                         Align2::LEFT_CENTER,
                         format!("+{more} in Library"),
@@ -6790,12 +6913,7 @@ impl WadlockApp {
             EngineKind::System => "SYSTEM",
         };
         let pill_font = theme::semibold(8.5);
-        let pill_w = (painter
-            .layout_no_wrap(pill_label.to_string(), pill_font.clone(), ACCENT)
-            .size()
-            .x
-            + 12.0)
-            .max(34.0);
+        let pill_w = (sidebar_text_width(&ctx, pill_label, pill_font.clone()) + 12.0).max(34.0);
         let pill_rect = egui::Rect::from_min_size(
             pos(
                 engine_expanded.max.x - origin.x - 10.0 - pill_w,
@@ -6811,7 +6929,9 @@ impl WadlockApp {
                 Stroke::new(1.0, alpha(ACCENT, (72.0 * t) as u8)),
                 StrokeKind::Inside,
             );
-            painter.text(
+            sidebar_text(
+                &ctx,
+                &painter,
                 pill_rect.center(),
                 Align2::CENTER_CENTER,
                 pill_label,
@@ -6834,14 +6954,18 @@ impl WadlockApp {
             let title_avail = (pill_rect.min.x - origin.x - 8.0 - 39.0).max(24.0);
             let title =
                 widgets::truncate_to_width(&painter, &title, title_font.clone(), title_avail);
-            painter.text(
+            sidebar_text(
+                &ctx,
+                &painter,
                 pos(39.0, engine_expanded.min.y - origin.y + 12.0),
                 Align2::LEFT_TOP,
                 title,
                 title_font,
                 alpha(TEXT, card_alpha),
             );
-            painter.text(
+            sidebar_text(
+                &ctx,
+                &painter,
                 pos(39.0, engine_expanded.min.y - origin.y + 28.0),
                 Align2::LEFT_TOP,
                 meta,
@@ -6915,13 +7039,19 @@ impl WadlockApp {
                         egui::WidgetInfo::labeled(egui::Role::Link, true, accessible)
                     });
                     let clicked = resp.clicked();
-                    let _ = resp.on_hover_text(format!("Open {url}"));
+                    let _ = resp.on_hover_text(if url == SITE_URL {
+                        "Visit WADlock Website"
+                    } else {
+                        "WADlock on GitHub"
+                    });
                     if clicked {
                         url_click = Some(url);
                     }
                 }
             }
-            painter.text(
+            sidebar_text(
+                &ctx,
+                &painter,
                 pos(38.0, height - 16.0),
                 Align2::CENTER_CENTER,
                 &version_full,
@@ -6939,12 +7069,7 @@ impl WadlockApp {
             ];
             let mut x = 14.0;
             for (icon, label, url, accessible) in links {
-                let link_w = 13.0
-                    + 5.0
-                    + painter
-                        .layout_no_wrap(label.to_string(), label_font.clone(), TEXT_FAINT)
-                        .size()
-                        .x;
+                let link_w = 13.0 + 5.0 + sidebar_text_width(&ctx, label, label_font.clone());
                 let rect = egui::Rect::from_min_size(pos(x, footer_y - 2.0), vec2(link_w, 20.0));
                 let interactive = t > 0.5;
                 let resp = interactive.then(|| {
@@ -6965,7 +7090,9 @@ impl WadlockApp {
                     icon,
                     alpha(color, full_alpha),
                 );
-                painter.text(
+                sidebar_text(
+                    &ctx,
+                    &painter,
                     pos(x + 18.0, footer_y + 8.0),
                     Align2::LEFT_CENTER,
                     label,
@@ -6980,14 +7107,20 @@ impl WadlockApp {
                         egui::WidgetInfo::labeled(egui::Role::Link, true, accessible)
                     });
                     let clicked = resp.clicked();
-                    let _ = resp.on_hover_text(format!("Open {url}"));
+                    let _ = resp.on_hover_text(if url == SITE_URL {
+                        "Visit WADlock Website"
+                    } else {
+                        "WADlock on GitHub"
+                    });
                     if clicked {
                         url_click = Some(url);
                     }
                 }
                 x += link_w + 12.0;
             }
-            painter.text(
+            sidebar_text(
+                &ctx,
+                &painter,
                 pos(width - 14.0, footer_y + 8.0),
                 Align2::RIGHT_CENTER,
                 version_full,
@@ -8225,6 +8358,46 @@ impl eframe::App for WadlockApp {
             ctx.request_repaint_after(Duration::from_millis(150));
         }
     }
+}
+
+/// Cached sidebar text painting: layouts are keyed by placeholder color so
+/// expanding/collapsing can fade text by overriding only the painted color.
+fn sidebar_text(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    anchor: egui::Pos2,
+    align: Align2,
+    text: impl ToString,
+    font: egui::FontId,
+    color: Color32,
+) {
+    let galley =
+        ctx.fonts_mut(|fonts| fonts.layout_delayed_color(text.to_string(), font, f32::INFINITY));
+    let size = galley.size();
+    let sign = align.to_sign();
+    let x = anchor.x
+        - if sign.x > 0.0 {
+            size.x
+        } else if sign.x == 0.0 {
+            size.x / 2.0
+        } else {
+            0.0
+        };
+    let y = anchor.y
+        - if sign.y > 0.0 {
+            size.y
+        } else if sign.y == 0.0 {
+            size.y / 2.0
+        } else {
+            0.0
+        };
+    painter.galley_with_override_text_color(pos2(x, y), galley, color);
+}
+
+fn sidebar_text_width(ctx: &egui::Context, text: &str, font: egui::FontId) -> f32 {
+    ctx.fonts_mut(|fonts| fonts.layout_delayed_color(text.to_owned(), font, f32::INFINITY))
+        .size()
+        .x
 }
 
 // ── Loadout actions dispatched from the detail view ────────────────────────
