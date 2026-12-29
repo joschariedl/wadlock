@@ -300,17 +300,16 @@ impl WadlockApp {
         let mut forget_clicked = false;
         let mut edit_clicked = false;
         let mut relink_clicked = false;
-        let hash = match entry.sha256.as_deref() {
-            Some(hash) if !hash.is_empty() => {
-                format!("SHA-256 {}…", util::truncate_chars(hash, 12))
-            }
-            _ => "No SHA-256 yet".to_string(),
-        };
+        let checksum = entry
+            .sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|hash| !hash.is_empty());
+        let hash_text = checksum.unwrap_or("No SHA-256 yet");
         let mut meta = format!(
-            "{}  ·  {}  ·  {}",
+            "{}  ·  {}",
             entry.kind.label(),
-            util::human_size(entry.size),
-            hash
+            util::human_size(entry.size)
         );
         if !entry.note.trim().is_empty() {
             meta.push_str(&format!("  ·  {}", entry.note.trim()));
@@ -345,6 +344,7 @@ impl WadlockApp {
             )
         };
         let path_line = util::truncate_chars(&pretty_path(&entry.path), 140);
+        let mut checksum_clicked: Option<String> = None;
 
         let row_response = egui::Frame::new()
             .fill(CARD)
@@ -365,17 +365,43 @@ impl WadlockApp {
                 let title_font = theme::semibold(16.0);
                 let meta_font = theme::body(12.5);
                 let path_font = theme::mono(11.0);
-                let (title_h, body_h, path_h) = ui.ctx().fonts_mut(|fonts| {
+                let hash_font = theme::mono(11.0);
+                let hint_font = theme::semibold(9.0);
+                let hint_text = "CLICK CHECKSUM TO COPY TO CLIPBOARD";
+                let (title_h, body_h, path_h, hash_h, hint_h) = ui.ctx().fonts_mut(|fonts| {
                     (
                         fonts.row_height(&title_font).max(21.0),
                         fonts.row_height(&meta_font),
                         fonts.row_height(&path_font),
+                        fonts.row_height(&hash_font),
+                        fonts.row_height(&hint_font),
                     )
                 });
                 let gap = 3.0;
-                let text_h = title_h + body_h * 2.0 + path_h + gap * 3.0;
-                let row_h = text_h.max(44.0).max(32.0);
                 let row_w = ui.available_width();
+                let action_count = if missing { 5.0 } else { 4.0 };
+                let actions_w = action_count * 32.0 + 8.0 * action_count + 8.0;
+                let text_w = (row_w - 56.0 - actions_w).max(180.0);
+                let (hash_width, hint_width) = ui.ctx().fonts_mut(|fonts| {
+                    (
+                        fonts
+                            .layout_no_wrap(hash_text.to_owned(), hash_font.clone(), HIGHLIGHT)
+                            .size()
+                            .x,
+                        fonts
+                            .layout_no_wrap(hint_text.to_owned(), hint_font.clone(), TEXT_FAINT)
+                            .size()
+                            .x,
+                    )
+                });
+                let hint_inline = checksum.is_some() && hash_width + 10.0 + hint_width <= text_w;
+                let checksum_row_h = if checksum.is_some() && !hint_inline {
+                    hash_h + 2.0 + hint_h
+                } else {
+                    hash_h
+                };
+                let text_h = title_h + body_h * 2.0 + checksum_row_h + path_h + gap * 4.0;
+                let row_h = text_h.max(44.0).max(32.0);
                 ui.allocate_ui_with_layout(
                     vec2(row_w, row_h),
                     Layout::left_to_right(Align::Center),
@@ -395,9 +421,6 @@ impl WadlockApp {
                             kind_color,
                         );
                         ui.add_space(4.0);
-                        let action_count = if missing { 5.0 } else { 4.0 };
-                        let actions_w = action_count * 32.0 + 8.0 * action_count + 8.0;
-                        let text_w = (ui.available_width() - actions_w).max(180.0);
                         ui.allocate_ui_with_layout(
                             vec2(text_w, text_h),
                             Layout::top_down(Align::Min),
@@ -452,6 +475,60 @@ impl WadlockApp {
                                             )
                                             .truncate(),
                                         );
+                                    },
+                                );
+                                ui.allocate_ui_with_layout(
+                                    vec2(text_w, checksum_row_h),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        ui.set_width(text_w);
+                                        ui.spacing_mut().item_spacing.y = 2.0;
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 10.0;
+                                            let label = Label::new(
+                                                RichText::new(hash_text)
+                                                    .font(hash_font.clone())
+                                                    .color(if checksum.is_some() {
+                                                        HIGHLIGHT
+                                                    } else {
+                                                        TEXT_FAINT
+                                                    })
+                                                    .underline(),
+                                            );
+                                            let response = ui.add(if checksum.is_some() {
+                                                label.sense(Sense::click())
+                                            } else {
+                                                label
+                                            });
+                                            if checksum.is_some() {
+                                                if response.hovered() {
+                                                    ui.ctx().set_cursor_icon(
+                                                        egui::CursorIcon::PointingHand,
+                                                    );
+                                                }
+                                                let clicked = response.clicked();
+                                                let _ = response.on_hover_text(
+                                                    "Click to copy the full SHA-256 checksum",
+                                                );
+                                                if clicked {
+                                                    checksum_clicked = Some(hash_text.to_owned());
+                                                }
+                                                if hint_inline {
+                                                    ui.add(Label::new(
+                                                        RichText::new(hint_text)
+                                                            .font(hint_font.clone())
+                                                            .color(TEXT_FAINT),
+                                                    ));
+                                                }
+                                            }
+                                        });
+                                        if checksum.is_some() && !hint_inline {
+                                            ui.add(Label::new(
+                                                RichText::new(hint_text)
+                                                    .font(hint_font.clone())
+                                                    .color(TEXT_FAINT),
+                                            ));
+                                        }
                                     },
                                 );
                                 ui.allocate_ui_with_layout(
@@ -597,6 +674,10 @@ impl WadlockApp {
                 path: entry.path.clone(),
                 name: entry.display_name(),
             });
+        }
+        if let Some(checksum) = checksum_clicked {
+            self.ctx.copy_text(checksum);
+            self.toast_success("SHA-256 checksum copied to clipboard.");
         }
     }
 

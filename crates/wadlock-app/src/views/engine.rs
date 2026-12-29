@@ -150,67 +150,152 @@ impl WadlockApp {
                     );
                     ui.add_space(4.0);
                     let text_w = (ui.available_width() - 82.0).max(140.0);
-                    ui.allocate_ui_with_layout(
-                        vec2(text_w, 0.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_width(text_w);
-                            ui.label(
-                                RichText::new("ACTIVE ENGINE")
-                                    .font(theme::semibold(10.5))
-                                    .color(TEXT_FAINT),
-                            );
-                            match &resolved {
-                                Ok(eng) => {
-                                    ui.add(
-                                        Label::new(
-                                            RichText::new(&eng.description)
-                                                .font(theme::semibold(16.0))
-                                                .color(TEXT),
-                                        )
-                                        .wrap(),
-                                    );
-                                    ui.add(
-                                        Label::new(
-                                            RichText::new(format!(
-                                                "Strategy: {strategy}  ·  Profiles launched with Play use this engine."
-                                            ))
-                                            .font(theme::body(12.5))
-                                            .color(TEXT_FAINT),
-                                        )
-                                        .wrap(),
-                                    );
+                    let spacing = ui.spacing().item_spacing.y;
+                    let detail_font = theme::body(12.5);
+                    let measure = |title: &str, title_font: egui::FontId, detail: &str| -> f32 {
+                        let kicker = ui.painter().layout(
+                            "ACTIVE ENGINE".to_owned(),
+                            theme::semibold(10.5),
+                            TEXT_FAINT,
+                            text_w,
+                        );
+                        let title_galley = ui.painter().layout(
+                            title.to_owned(),
+                            title_font,
+                            TEXT,
+                            text_w,
+                        );
+                        let detail_galley = ui.painter().layout(
+                            detail.to_owned(),
+                            detail_font.clone(),
+                            TEXT_MUTED,
+                            text_w,
+                        );
+                        kicker.size().y
+                            + spacing
+                            + title_galley.size().y
+                            + spacing
+                            + detail_galley.size().y
+                    };
+                    let (title_text, title_font, detail_text, detail_color) = match &resolved {
+                        Ok(eng) => (
+                            eng.description.clone(),
+                            theme::semibold(16.0),
+                            format!(
+                                "Strategy: {strategy}  ·  Profiles launched with Play use this engine."
+                            ),
+                            TEXT_FAINT,
+                        ),
+                        Err(err) => (
+                            if probing {
+                                "Checking installed engines…".to_owned()
+                            } else {
+                                "No usable UZDoom engine yet".to_owned()
+                            },
+                            theme::semibold(17.0),
+                            if probing {
+                                if cfg!(windows) {
+                                    "Looking for the official Windows build and system UZDoom…"
+                                        .to_owned()
+                                } else {
+                                    "Looking for Flatpak, AppImage and system UZDoom…".to_owned()
                                 }
-                                Err(err) => {
-                                    ui.label(
-                                        RichText::new(if probing {
-                                            "Checking installed engines…"
-                                        } else {
-                                            "No usable UZDoom engine yet"
-                                        })
-                                        .font(theme::semibold(17.0))
-                                        .color(TEXT),
-                                    );
-                                    ui.add(
-                                        Label::new(
-                                            RichText::new(if probing {
-                                                if cfg!(windows) {
-                                                    "Looking for the official Windows build and system UZDoom…"
-                                                } else {
-                                                    "Looking for Flatpak, AppImage and system UZDoom…"
-                                                }
-                                                    .to_string()
-                                            } else {
-                                                err.clone()
-                                            })
-                                            .font(theme::body(12.5))
-                                            .color(TEXT_MUTED),
-                                        )
-                                        .wrap(),
-                                    );
-                                }
-                            }
+                            } else {
+                                err.clone()
+                            },
+                            TEXT_MUTED,
+                        ),
+                    };
+                    // Reserve the tallest possible body across configured engines,
+                    // error messages and probing states so the active-engine card
+                    // never changes height or shifts the masonry below it.
+                    let strategy_detail = format!(
+                        "Strategy: {strategy}  ·  Profiles launched with Play use this engine."
+                    );
+                    let mut resolved_title_samples = vec![format!(
+                        "UZDoom AppImage {}",
+                        self.paths
+                            .engines_dir
+                            .join("UZDoom-5.0.5-x86_64.AppImage")
+                            .display()
+                    )];
+                    if let Ok(eng) = &resolved {
+                        resolved_title_samples.push(eng.description.clone());
+                    }
+                    let resolved_height = resolved_title_samples
+                        .iter()
+                        .map(|title| measure(title, theme::semibold(16.0), &strategy_detail))
+                        .fold(0.0, f32::max);
+                    let mut error_details = vec![
+                        "No system uzdoom executable was found in PATH. Locate it in Settings or use Flatpak/AppImage.".to_owned(),
+                    ];
+                    if probing {
+                        error_details.push(if cfg!(windows) {
+                            "Looking for the official Windows build and system UZDoom…"
+                                .to_owned()
+                        } else {
+                            "Looking for Flatpak, AppImage and system UZDoom…".to_owned()
+                        });
+                    }
+                    if let Err(err) = &resolved {
+                        error_details.push(err.clone());
+                    }
+                    let error_height = error_details
+                        .iter()
+                        .map(|detail| {
+                            measure(
+                                "No usable UZDoom engine yet",
+                                theme::semibold(17.0),
+                                detail,
+                            )
+                        })
+                        .fold(0.0, f32::max);
+                    let probing_height = measure(
+                        "Checking installed engines…",
+                        theme::semibold(17.0),
+                        if cfg!(windows) {
+                            "Looking for the official Windows build and system UZDoom…"
+                        } else {
+                            "Looking for Flatpak, AppImage and system UZDoom…"
                         },
+                    );
+                    let text_block_h = resolved_height.max(error_height).max(probing_height);
+                    let (text_rect, _) =
+                        ui.allocate_exact_size(vec2(text_w, text_block_h), Sense::hover());
+                    let painter = ui.painter();
+                    let mut y = text_rect.min.y;
+                    let kicker = painter.layout(
+                        "ACTIVE ENGINE".to_owned(),
+                        theme::semibold(10.5),
+                        TEXT_FAINT,
+                        text_w,
+                    );
+                    let kicker_h = kicker.size().y;
+                    painter.galley(
+                        egui::pos2(text_rect.min.x, y),
+                        kicker,
+                        TEXT_FAINT,
+                    );
+                    y += kicker_h + spacing;
+                    let title_galley = painter.layout(
+                        title_text,
+                        title_font,
+                        TEXT,
+                        text_w,
+                    );
+                    let title_h = title_galley.size().y;
+                    painter.galley(egui::pos2(text_rect.min.x, y), title_galley, TEXT);
+                    y += title_h + spacing;
+                    let detail_galley = painter.layout(
+                        detail_text,
+                        detail_font,
+                        detail_color,
+                        text_w,
+                    );
+                    painter.galley(
+                        egui::pos2(text_rect.min.x, y),
+                        detail_galley,
+                        detail_color,
                     );
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                         status_badge(
