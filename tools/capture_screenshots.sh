@@ -221,4 +221,6 @@ PY
   fi
 fi
 
+python3 "$ROOT/tools/check_screenshots.py" "$OUT"
+
 echo "Captured ${#SCENES[@]} screenshots into $OUT"
