@@ -915,68 +915,6 @@ pub fn library_mod_usage(state: &AppState, path: &Path) -> usize {
         .count()
 }
 
-/// Remove one entry from the shared mods library metadata cache. Refuses
-/// while any profile still uses that path (remove it from their loadouts
-/// first) and never deletes the mod file itself.
-pub fn remove_library_mod(state: &mut AppState, path: &Path) -> Result<()> {
-    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let users = library_mod_usage(state, &canonical);
-    if users > 0 {
-        bail!(
-            "This mod is still used by {} profile{}. Remove it from {} Loadout or Maps tab first; the file itself is never deleted.",
-            users,
-            if users == 1 { "" } else { "s" },
-            if users == 1 {
-                "that profile's"
-            } else {
-                "those profiles'"
-            }
-        );
-    }
-    let playlist_uses = map_playlist_usage(state, &canonical);
-    if playlist_uses > 0 {
-        bail!(
-            "This map is still used by {} map playlist{}. Remove it from {} playlist{} first; the file itself is never deleted.",
-            playlist_uses,
-            if playlist_uses == 1 { "" } else { "s" },
-            if playlist_uses == 1 { "that" } else { "those" },
-            if playlist_uses == 1 { "" } else { "s" }
-        );
-    }
-    let removed_map_parent = state
-        .mod_library
-        .iter()
-        .find(|entry| entry.path == canonical && !entry.maps.is_empty())
-        .and_then(|entry| entry.path.parent().map(Path::to_path_buf));
-    let removed_mod_parent = state
-        .mod_library
-        .iter()
-        .find(|entry| entry.path == canonical && !entry.map_only)
-        .and_then(|entry| entry.path.parent().map(Path::to_path_buf));
-    let before = state.mod_library.len();
-    state.mod_library.retain(|entry| entry.path != canonical);
-    if state.mod_library.len() == before {
-        bail!("That mod is no longer in the Mod Library.");
-    }
-    if let Some(parent) = removed_map_parent
-        && !state
-            .mod_library
-            .iter()
-            .any(|entry| !entry.maps.is_empty() && entry.path.parent() == Some(parent.as_path()))
-    {
-        state.map_pack_names.retain(|pack| pack.path != parent);
-    }
-    if let Some(parent) = removed_mod_parent
-        && !state
-            .mod_library
-            .iter()
-            .any(|entry| !entry.map_only && entry.path.parent() == Some(parent.as_path()))
-    {
-        state.mod_pack_names.retain(|pack| pack.path != parent);
-    }
-    Ok(())
-}
-
 /// Result of forgetting one or more shared Mod/Map Library files.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ForgetFilesOutcome {

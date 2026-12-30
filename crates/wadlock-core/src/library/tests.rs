@@ -540,8 +540,16 @@ fn profile_map_files_are_scanned_but_stay_out_of_visible_loadout() {
     assert!(profile.map_files[0].enabled);
     assert_eq!(profile.mods.len(), 1);
     assert_eq!(library_mod_usage(&state, &canonical_map), 1);
-    let err = remove_library_mod(&mut state, &canonical_map).unwrap_err();
-    assert!(err.to_string().contains("still used by 1 profile"), "{err}");
+    let outcome = forget_library_files(&mut state, std::slice::from_ref(&canonical_map)).unwrap();
+    assert_eq!(outcome.forgotten, vec![canonical_map.clone()]);
+    assert!(state.profile(&profile_id).unwrap().map_files.is_empty());
+    assert!(
+        state
+            .mod_library
+            .iter()
+            .all(|entry| entry.path != canonical_map)
+    );
+    assert!(map_path.is_file());
 }
 
 #[test]
@@ -682,9 +690,12 @@ fn map_pack_names_trim_persist_and_prune_with_last_map_file() {
 
     let canonical_first = fs::canonicalize(&first).unwrap();
     let canonical_second = fs::canonicalize(&second).unwrap();
-    remove_library_mod(&mut state, &canonical_first).unwrap();
+    let outcome = forget_library_files(&mut state, std::slice::from_ref(&canonical_first)).unwrap();
+    assert_eq!(outcome.removed_map_pack_names, 0);
     assert_eq!(map_pack_name(&state, &canonical_dir), stored);
-    remove_library_mod(&mut state, &canonical_second).unwrap();
+    let outcome =
+        forget_library_files(&mut state, std::slice::from_ref(&canonical_second)).unwrap();
+    assert_eq!(outcome.removed_map_pack_names, 1);
     assert!(state.map_pack_names.is_empty());
     assert_eq!(map_pack_name(&state, &canonical_dir), "My Maps");
     assert!(set_map_pack_name(&mut state, &canonical_dir, "Gone").is_err());
@@ -1145,9 +1156,13 @@ fn mod_library_standalone_entries_refresh_and_forget_safely() {
         state.profile(&profile.id).unwrap().mods[0].note,
         "Favourite maps"
     );
-    let err = remove_library_mod(&mut state, &canonical).unwrap_err();
-    assert!(err.to_string().contains("still used by 1 profile"));
-    assert_eq!(state.mod_library.len(), 1);
+    let preview = preview_forget_library_files(&state, std::slice::from_ref(&canonical)).unwrap();
+    assert_eq!(preview.removed_loadout_entries, 1);
+    assert_eq!(
+        state.mod_library.len(),
+        1,
+        "preview must not mutate the library"
+    );
 
     // External edit: metadata refresh updates the library and every profile
     // sharing the path, and clears the changed-on-disk flag.
@@ -1166,10 +1181,11 @@ fn mod_library_standalone_entries_refresh_and_forget_safely() {
     // then be forgotten explicitly without deleting the file on disk.
     remove_mod_without_art(&mut state, &paths, &profile.id, 0).unwrap();
     assert_eq!(state.mod_library.len(), 1);
-    remove_library_mod(&mut state, &canonical).unwrap();
+    let outcome = forget_library_files(&mut state, std::slice::from_ref(&canonical)).unwrap();
+    assert_eq!(outcome.forgotten, vec![canonical.clone()]);
     assert!(state.mod_library.is_empty());
     assert!(mod_path.is_file());
-    assert!(remove_library_mod(&mut state, &canonical).is_err());
+    assert!(forget_library_files(&mut state, std::slice::from_ref(&canonical)).is_err());
 }
 
 #[test]
@@ -1215,9 +1231,12 @@ fn mod_pack_names_trim_persist_and_prune_with_last_mod_file() {
 
     let canonical_first = fs::canonicalize(&first).unwrap();
     let canonical_second = fs::canonicalize(&second).unwrap();
-    remove_library_mod(&mut state, &canonical_first).unwrap();
+    let outcome = forget_library_files(&mut state, std::slice::from_ref(&canonical_first)).unwrap();
+    assert_eq!(outcome.removed_mod_pack_names, 0);
     assert_eq!(mod_pack_name(&state, &canonical_dir), stored);
-    remove_library_mod(&mut state, &canonical_second).unwrap();
+    let outcome =
+        forget_library_files(&mut state, std::slice::from_ref(&canonical_second)).unwrap();
+    assert_eq!(outcome.removed_mod_pack_names, 1);
     assert!(state.mod_pack_names.is_empty());
     assert_eq!(mod_pack_name(&state, &canonical_dir), "My Mods");
     assert!(set_mod_pack_name(&mut state, &canonical_dir, "Gone").is_err());
@@ -1291,16 +1310,20 @@ fn map_library_and_playlists_apply_maps_to_profile() {
     }
     assert_eq!(map_playlist_usage(&state, &canonical), 1);
 
-    // Forgetting the map file is refused while used by the profile or playlist.
-    assert!(remove_library_mod(&mut state, &canonical).is_err());
+    // Previewing forget reports the affected profile map file and playlist
+    // entries without mutating while the playlist is still selected.
+    let preview = preview_forget_library_files(&state, std::slice::from_ref(&canonical)).unwrap();
+    assert_eq!(preview.forgotten, vec![canonical.clone()]);
+    assert_eq!(preview.removed_profile_map_entries, 1);
+    assert_eq!(preview.removed_playlist_entries, 2);
+    assert_eq!(state.mod_library.len(), 1);
     apply_map_playlist_to_profile(&mut state, &profile_id, None).unwrap();
     let profile = state.profile(&profile_id).unwrap();
     assert!(profile.launch.map_playlist_id.is_none());
     assert!(profile.map_files.is_empty(), "playlist maps are removed");
-    let err = remove_library_mod(&mut state, &canonical).unwrap_err();
-    assert!(err.to_string().contains("map playlist"), "{err}");
     remove_map_playlist(&mut state, &playlist_id).unwrap();
-    remove_library_mod(&mut state, &canonical).unwrap();
+    let outcome = forget_library_files(&mut state, std::slice::from_ref(&canonical)).unwrap();
+    assert_eq!(outcome.forgotten, vec![canonical.clone()]);
     assert!(map_library_entries(&state).is_empty());
     assert!(map_path.is_file());
 }

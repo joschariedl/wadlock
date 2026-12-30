@@ -244,12 +244,6 @@ pub enum RelinkTarget {
 }
 
 impl RelinkTarget {
-    pub(crate) fn old_path(&self) -> &Path {
-        match self {
-            Self::Mod { old_path, .. } | Self::Iwad { old_path, .. } => old_path,
-        }
-    }
-
     pub(crate) fn file_kind(&self) -> library::RelinkFileKind {
         match self {
             Self::Mod {
@@ -259,12 +253,6 @@ impl RelinkTarget {
             Self::Iwad { .. } => library::RelinkFileKind::Iwad,
         }
     }
-}
-
-#[derive(Debug, Clone)]
-pub enum RelinkModalChoice {
-    Use(PathBuf),
-    Browse,
 }
 
 /// Library item or pack targeted by a Forget action.
@@ -291,36 +279,50 @@ impl LibraryItemKind {
     }
 }
 
-/// Container type for the bulk missing-file relink dialog.
+/// Container type for the missing-file relink dialog. Single missing files,
+/// packs, playlists and game IWADs all use the same inline dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BulkRelinkKind {
+    ModFile,
+    MapFile,
     ModPack,
     MapPack,
     Playlist,
+    Iwad,
 }
 
 impl BulkRelinkKind {
     fn file_kind(self) -> library::RelinkFileKind {
         match self {
-            Self::ModPack => library::RelinkFileKind::Mod,
-            Self::MapPack | Self::Playlist => library::RelinkFileKind::Map,
+            Self::ModFile | Self::ModPack => library::RelinkFileKind::Mod,
+            Self::MapFile | Self::MapPack | Self::Playlist => library::RelinkFileKind::Map,
+            Self::Iwad => library::RelinkFileKind::Iwad,
         }
     }
 
     fn require_maps(self) -> bool {
-        !matches!(self, Self::ModPack)
+        matches!(self, Self::MapFile | Self::MapPack | Self::Playlist)
     }
 
     fn title(self) -> &'static str {
         match self {
+            Self::ModFile => "Relink missing mod file",
+            Self::MapFile => "Relink missing map file",
             Self::ModPack => "Relink missing mods",
             Self::MapPack => "Relink missing maps",
             Self::Playlist => "Relink missing playlist files",
+            Self::Iwad => "Relink missing game IWAD",
         }
     }
 
     fn subtitle(self) -> &'static str {
         match self {
+            Self::ModFile => {
+                "Choose the moved mod file, match it by name in a folder, or pick it directly. Existing files are left unchanged."
+            }
+            Self::MapFile => {
+                "Choose the moved map file, match it by name in a folder, or pick it directly. Replacements must contain any map slots playlists use from this file."
+            }
             Self::ModPack => {
                 "Choose the folder the mod pack moved to, or pick files one by one. Existing files are left unchanged."
             }
@@ -330,6 +332,31 @@ impl BulkRelinkKind {
             Self::Playlist => {
                 "Choose a folder to find missing files, or pick them one by one. Replacements must contain the map slots this playlist uses."
             }
+            Self::Iwad => {
+                "Choose the moved game IWAD, match it by name in a folder, or pick it directly. Profiles, saves and artwork are kept."
+            }
+        }
+    }
+
+    fn choose_folder_title(self) -> &'static str {
+        match self {
+            Self::ModFile => "Choose the folder containing the missing mod file",
+            Self::MapFile => "Choose the folder containing the missing map file",
+            Self::ModPack => "Choose the moved mod pack folder",
+            Self::MapPack => "Choose the moved map pack folder",
+            Self::Playlist => "Choose a folder with the missing playlist files",
+            Self::Iwad => "Choose the folder containing the missing game IWAD",
+        }
+    }
+
+    fn choose_file_title(self) -> &'static str {
+        match self {
+            Self::ModFile => "Choose replacement mod file",
+            Self::MapFile => "Choose replacement map file",
+            Self::ModPack => "Choose replacement mod file",
+            Self::MapPack => "Choose replacement map file",
+            Self::Playlist => "Choose replacement playlist map file",
+            Self::Iwad => "Choose replacement game IWAD",
         }
     }
 }
@@ -347,6 +374,8 @@ pub struct BulkRelinkEntry {
 pub struct BulkRelinkDraft {
     pub id: u64,
     pub kind: BulkRelinkKind,
+    /// Target IWAD identity for `BulkRelinkKind::Iwad`.
+    pub iwad_id: Option<String>,
     pub name: String,
     pub entries: Vec<BulkRelinkEntry>,
     pub folder: Option<PathBuf>,
@@ -355,9 +384,15 @@ pub struct BulkRelinkDraft {
 }
 
 #[derive(Debug)]
-struct BulkRelinkPrepared {
-    old_path: PathBuf,
-    result: Result<ModEntry, String>,
+enum BulkRelinkPrepared {
+    Mod {
+        old_path: PathBuf,
+        result: Result<ModEntry, String>,
+    },
+    Iwad {
+        old_path: PathBuf,
+        result: Result<Iwad, String>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -445,10 +480,6 @@ pub enum ModalState {
         name: String,
         paths: Vec<PathBuf>,
         preview: library::ForgetFilesOutcome,
-    },
-    RelinkSuggestions {
-        target: RelinkTarget,
-        candidates: Vec<PathBuf>,
     },
 }
 
@@ -1865,7 +1896,7 @@ impl WadlockApp {
             })
             .collect();
         let ctx = self.ctx.clone();
-        let handle = jobs::spawn_job(
+        let handle = jobs::spawn_silent_job(
             &ctx,
             "Preparing startup",
             false,
@@ -2263,7 +2294,7 @@ impl WadlockApp {
         };
         let paths = self.paths.clone();
         let ctx = self.ctx.clone();
-        let handle = jobs::spawn_job(
+        let handle = jobs::spawn_silent_job(
             &ctx,
             "Preparing playlist campaign",
             false,
@@ -4244,6 +4275,7 @@ impl WadlockApp {
         self.ui.bulk_relink = Some(BulkRelinkDraft {
             id: self.ui.bulk_relink_seq,
             kind,
+            iwad_id: None,
             name,
             entries: merged
                 .into_iter()
@@ -4272,12 +4304,7 @@ impl WadlockApp {
             return;
         };
         let start = draft.folder.clone();
-        let title = match draft.kind {
-            BulkRelinkKind::ModPack => "Choose the moved mod pack folder",
-            BulkRelinkKind::MapPack => "Choose the moved map pack folder",
-            BulkRelinkKind::Playlist => "Choose a folder with the missing playlist files",
-        }
-        .to_string();
+        let title = draft.kind.choose_folder_title().to_string();
         self.start_dialog(move || {
             let mut dialog = rfd::FileDialog::new().set_title(title);
             if let Some(dir) = start {
@@ -4458,12 +4485,7 @@ impl WadlockApp {
             return;
         };
         let old_for_dialog = old_path.clone();
-        let title = match kind {
-            BulkRelinkKind::ModPack => "Choose replacement mod file",
-            BulkRelinkKind::MapPack => "Choose replacement map file",
-            BulkRelinkKind::Playlist => "Choose replacement playlist map file",
-        }
-        .to_string();
+        let title = kind.choose_file_title().to_string();
         self.start_dialog(move || {
             let mut dialog = rfd::FileDialog::new().set_title(title);
             if let Some(dir) = start_dir {
@@ -4477,7 +4499,11 @@ impl WadlockApp {
                     "Doom map files (WAD, PK3, ZIP, PK7)",
                     &["wad", "pk3", "ipk3", "pke", "zip", "pk7"],
                 ),
-                _ => dialog.add_filter(
+                library::RelinkFileKind::Iwad => dialog.add_filter(
+                    "Game IWADs and standalone games (WAD, IPK3, IWAD)",
+                    &["wad", "ipk3", "iwad"],
+                ),
+                library::RelinkFileKind::Mod => dialog.add_filter(
                     "Doom mods (WAD, PK3, PK7, DEH, BEX)",
                     &["wad", "pk3", "ipk3", "pke", "zip", "pk7", "deh", "bex"],
                 ),
@@ -4485,6 +4511,7 @@ impl WadlockApp {
             let picked = dialog.pick_file();
             move |app: &mut WadlockApp| {
                 if let Some(new_path) = picked {
+                    app.remember_relink_dir(kind.file_kind(), &new_path);
                     if let Some(entry) = app
                         .ui
                         .bulk_relink
@@ -4515,7 +4542,7 @@ impl WadlockApp {
     }
 
     fn apply_bulk_relink(&mut self, draft_id: u64) {
-        let Some((kind, selected)) = self
+        let Some((kind, iwad_id, selected)) = self
             .ui
             .bulk_relink
             .as_ref()
@@ -4523,6 +4550,7 @@ impl WadlockApp {
             .map(|draft| {
                 (
                     draft.kind,
+                    draft.iwad_id.clone(),
                     draft
                         .entries
                         .iter()
@@ -4541,6 +4569,19 @@ impl WadlockApp {
         if selected.is_empty() || !self.can_start_job(JobLane::Library) {
             return;
         }
+        let old_iwad = if kind == BulkRelinkKind::Iwad {
+            let Some(iwad) = iwad_id
+                .as_deref()
+                .and_then(|id| self.state.iwad(id))
+                .cloned()
+            else {
+                self.toast_error("That game IWAD is no longer in the library.");
+                return;
+            };
+            Some(iwad)
+        } else {
+            None
+        };
         if let Some(draft) = self
             .ui
             .bulk_relink
@@ -4556,6 +4597,7 @@ impl WadlockApp {
         }
         let total = selected.len();
         let ctx = self.ctx.clone();
+        let paths = self.paths.clone();
         let handle = jobs::spawn_job(
             &ctx,
             "Relinking missing files",
@@ -4570,10 +4612,32 @@ impl WadlockApp {
                         .unwrap_or("file");
                     progress.set(*index as u64, Some(total as u64));
                     progress.set_stage(format!("Checking {} of {}: {}", index + 1, total, name));
-                    let result = library::prepare_mod_entry(new).map_err(|err| format!("{err:#}"));
-                    BulkRelinkPrepared {
-                        old_path: old.clone(),
-                        result,
+                    match kind {
+                        BulkRelinkKind::Iwad => {
+                            let result = match old_iwad.as_ref() {
+                                Some(old) => library::prepare_iwad(
+                                    &paths,
+                                    new,
+                                    old.source,
+                                    Some(&old.name),
+                                    old.version.as_deref(),
+                                )
+                                .map_err(|err| format!("{err:#}")),
+                                None => Err("The game IWAD is no longer in the library.".into()),
+                            };
+                            BulkRelinkPrepared::Iwad {
+                                old_path: old.clone(),
+                                result,
+                            }
+                        }
+                        _ => {
+                            let result =
+                                library::prepare_mod_entry(new).map_err(|err| format!("{err:#}"));
+                            BulkRelinkPrepared::Mod {
+                                old_path: old.clone(),
+                                result,
+                            }
+                        }
                     }
                 });
                 move |app: &mut WadlockApp| app.finish_bulk_relink_apply(draft_id, kind, results)
@@ -4588,23 +4652,30 @@ impl WadlockApp {
         kind: BulkRelinkKind,
         results: Vec<BulkRelinkPrepared>,
     ) {
+        if kind == BulkRelinkKind::Iwad {
+            self.finish_bulk_relink_iwad_apply(draft_id, results);
+            return;
+        }
         let mut failures: HashMap<PathBuf, String> = HashMap::new();
         let mut successes = Vec::new();
         for prepared in results {
-            match prepared.result {
+            let BulkRelinkPrepared::Mod { old_path, result } = prepared else {
+                continue;
+            };
+            match result {
                 Ok(entry) => match library::apply_relink_mod(
                     &mut self.state,
-                    &prepared.old_path,
+                    &old_path,
                     entry,
                     kind.require_maps(),
                 ) {
                     Ok(outcome) => successes.push(outcome),
                     Err(err) => {
-                        failures.insert(prepared.old_path, format!("{err:#}"));
+                        failures.insert(old_path, format!("{err:#}"));
                     }
                 },
                 Err(err) => {
-                    failures.insert(prepared.old_path, err);
+                    failures.insert(old_path, err);
                 }
             }
         }
@@ -4726,11 +4797,110 @@ impl WadlockApp {
         }
     }
 
-    fn relink_dir(&self, kind: library::RelinkFileKind) -> Option<PathBuf> {
-        match kind {
-            library::RelinkFileKind::Mod => self.state.ui.relink_mod_dir.clone(),
-            library::RelinkFileKind::Map => self.state.ui.relink_map_dir.clone(),
-            library::RelinkFileKind::Iwad => self.state.ui.relink_iwad_dir.clone(),
+    fn finish_bulk_relink_iwad_apply(&mut self, draft_id: u64, results: Vec<BulkRelinkPrepared>) {
+        let Some(iwad_id) = self
+            .ui
+            .bulk_relink
+            .as_ref()
+            .filter(|draft| draft.id == draft_id)
+            .and_then(|draft| draft.iwad_id.clone())
+        else {
+            return;
+        };
+        let mut failures: HashMap<PathBuf, String> = HashMap::new();
+        let mut successes: Vec<(PathBuf, Vec<String>)> = Vec::new();
+        for prepared in results {
+            let BulkRelinkPrepared::Iwad { old_path, result } = prepared else {
+                continue;
+            };
+            match result {
+                Ok(iwad) => match library::apply_relink_iwad(&mut self.state, &iwad_id, iwad) {
+                    Ok(profiles) => successes.push((old_path, profiles)),
+                    Err(err) => {
+                        failures.insert(old_path, format!("{err:#}"));
+                    }
+                },
+                Err(err) => {
+                    failures.insert(old_path, err);
+                }
+            }
+        }
+        if !successes.is_empty() {
+            self.report_key_cache.clear();
+            self.invalidate_report();
+            self.invalidate_file_checks();
+            self.sync_file_watches();
+            self.ui.launch_preview = None;
+            for (_, profiles) in &successes {
+                for profile_id in profiles {
+                    self.schedule_artwork_refresh(profile_id, false);
+                }
+            }
+            self.dirty();
+            self.save_now();
+        }
+        let relinked = successes.len();
+        if let Some(draft) = self
+            .ui
+            .bulk_relink
+            .as_mut()
+            .filter(|draft| draft.id == draft_id)
+        {
+            draft.busy = false;
+            let success_paths: HashSet<&PathBuf> = successes.iter().map(|(path, _)| path).collect();
+            draft
+                .entries
+                .retain(|entry| !success_paths.contains(&entry.old_path));
+            for entry in &mut draft.entries {
+                if let Some(message) = failures.remove(&entry.old_path) {
+                    entry.message = Some(message);
+                    entry.replacement = None;
+                    entry.manual = false;
+                }
+            }
+            if relinked > 0 && !draft.entries.is_empty() {
+                draft.summary = Some(format!(
+                    "Relinked {relinked} file{}; {} still need attention.",
+                    if relinked == 1 { "" } else { "s" },
+                    draft.entries.len()
+                ));
+            } else if relinked == 0 {
+                draft.summary = Some(
+                    "Couldn't relink the selected file. Check the message and choose another file."
+                        .to_string(),
+                );
+            }
+        }
+        let done = self
+            .ui
+            .bulk_relink
+            .as_ref()
+            .is_some_and(|draft| draft.entries.is_empty());
+        if done {
+            self.ui.bulk_relink = None;
+            self.modal_last_frame = None;
+        }
+        if relinked > 0 {
+            let name = self
+                .state
+                .iwad(&iwad_id)
+                .map(|iwad| iwad.name.clone())
+                .unwrap_or_else(|| "game IWAD".to_string());
+            let remaining = if self
+                .ui
+                .bulk_relink
+                .as_ref()
+                .is_some_and(|draft| !draft.entries.is_empty())
+            {
+                " Remaining files are still listed."
+            } else {
+                ""
+            };
+            self.toast_success(format!("Relinked {name}.{remaining}"));
+        } else if !failures.is_empty() {
+            self.toast_error(
+                "Couldn't relink the game IWAD. Check the message and choose another file.",
+            );
         }
     }
 
@@ -4750,17 +4920,6 @@ impl WadlockApp {
         }
     }
 
-    fn relink_dialog_dir(&self, kind: library::RelinkFileKind, old_path: &Path) -> Option<PathBuf> {
-        self.relink_dir(kind)
-            .filter(|dir| dir.is_dir())
-            .or_else(|| {
-                old_path
-                    .parent()
-                    .filter(|parent| parent.is_dir())
-                    .map(Path::to_path_buf)
-            })
-    }
-
     fn choose_relink_file(&mut self, target: RelinkTarget, new_path: PathBuf) {
         self.remember_relink_dir(target.file_kind(), &new_path);
         match target {
@@ -4772,71 +4931,73 @@ impl WadlockApp {
         }
     }
 
-    fn begin_relink(&mut self, target: RelinkTarget) {
-        let candidates =
-            library::find_relink_candidates(&self.state, target.old_path(), target.file_kind());
-        if candidates.is_empty() {
-            self.open_relink_browser(target);
-        } else {
-            self.ui.modal = Some(ModalState::RelinkSuggestions { target, candidates });
+    /// Pre-fill the single-file relink dialog when a same-name candidate is
+    /// already visible in the known library folders.
+    fn seed_single_relink_candidates(&mut self, kind: BulkRelinkKind, old_path: &Path) {
+        let candidates = library::find_relink_candidates(&self.state, old_path, kind.file_kind());
+        let mut matched = false;
+        let Some(draft) = self.ui.bulk_relink.as_mut() else {
+            return;
+        };
+        let Some(entry) = draft
+            .entries
+            .iter_mut()
+            .find(|entry| entry.old_path == old_path)
+        else {
+            return;
+        };
+        match candidates.as_slice() {
+            [single] => {
+                entry.replacement = Some(single.clone());
+                entry.message = None;
+                matched = true;
+            }
+            [] => {}
+            many => {
+                entry.message = Some(format!(
+                    "{} matching files were found in your library folders — choose one manually or scan a folder.",
+                    many.len()
+                ));
+            }
+        }
+        if matched {
+            draft.summary = Some(
+                "Found a matching file in your library folders. Review it or choose another file."
+                    .to_string(),
+            );
         }
     }
 
-    fn open_relink_browser(&mut self, target: RelinkTarget) {
-        let old_path = target.old_path().to_path_buf();
-        let kind = target.file_kind();
-        let title = match &target {
-            RelinkTarget::Mod {
-                require_maps: true, ..
-            } => "Relink missing map file".to_string(),
-            RelinkTarget::Mod { .. } => "Relink missing WAD or mod file".to_string(),
-            RelinkTarget::Iwad { iwad_id, .. } => self
-                .state
-                .iwad(iwad_id)
-                .map(|iwad| format!("Relink missing game IWAD — {}", iwad.name))
-                .unwrap_or_else(|| "Relink missing game IWAD".to_string()),
+    /// Open the shared relink dialog for a single missing mod or map file.
+    /// Same-name files in the configured library roots are pre-filled; the
+    /// dialog also offers folder matching and direct file selection.
+    pub(crate) fn start_relink_mod_dialog(&mut self, old_path: PathBuf, require_maps: bool) {
+        let kind = if require_maps {
+            BulkRelinkKind::MapFile
+        } else {
+            BulkRelinkKind::ModFile
         };
-        let start_dir = self.relink_dialog_dir(kind, &old_path);
-        let old_for_dialog = old_path.clone();
-        self.start_dialog(move || {
-            let mut dialog = rfd::FileDialog::new().set_title(title);
-            if let Some(dir) = start_dir.as_ref() {
-                dialog = dialog.set_directory(dir);
-            }
-            if let Some(name) = old_for_dialog.file_name().and_then(|name| name.to_str()) {
-                dialog = dialog.set_file_name(name);
-            }
-            dialog = match kind {
-                library::RelinkFileKind::Map => dialog.add_filter(
-                    "Doom map files (WAD, PK3, ZIP, PK7)",
-                    &["wad", "pk3", "ipk3", "pke", "zip", "pk7"],
-                ),
-                library::RelinkFileKind::Iwad => dialog.add_filter(
-                    "Game IWADs and standalone games (WAD, IPK3, IWAD)",
-                    &["wad", "ipk3", "iwad"],
-                ),
-                library::RelinkFileKind::Mod => dialog.add_filter(
-                    "Doom mods (WAD, PK3, PK7, DEH, BEX)",
-                    &["wad", "pk3", "ipk3", "pke", "zip", "pk7", "deh", "bex"],
-                ),
-            };
-            let picked = dialog.pick_file();
-            move |app: &mut WadlockApp| {
-                if let Some(new_path) = picked {
-                    app.choose_relink_file(target, new_path);
+        let name = old_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("Missing file")
+            .to_string();
+        let mut required_maps = Vec::new();
+        if require_maps {
+            for playlist in &self.state.map_playlists {
+                for entry in &playlist.entries {
+                    if entry.path == old_path
+                        && !required_maps
+                            .iter()
+                            .any(|map: &String| map.eq_ignore_ascii_case(&entry.map))
+                    {
+                        required_maps.push(entry.map.clone());
+                    }
                 }
             }
-        });
-    }
-
-    /// Open the relink flow for a missing mod or map file. Same-name files in
-    /// the configured library roots are offered first; otherwise (or after
-    /// choosing Browse) the native file browser opens.
-    pub(crate) fn start_relink_mod_dialog(&mut self, old_path: PathBuf, require_maps: bool) {
-        self.begin_relink(RelinkTarget::Mod {
-            old_path,
-            require_maps,
-        });
+        }
+        self.start_bulk_relink(kind, name, vec![(old_path.clone(), required_maps)]);
+        self.seed_single_relink_candidates(kind, &old_path);
     }
 
     fn start_relink_mod_job(&mut self, old_path: PathBuf, new_path: PathBuf, require_maps: bool) {
@@ -4928,13 +5089,21 @@ impl WadlockApp {
         }
     }
 
-    /// Open the relink flow for a missing game IWAD, preserving the IWAD
-    /// identity, artwork and every profile that uses it.
+    /// Open the shared relink dialog for a missing game IWAD, preserving the
+    /// IWAD identity, artwork and every profile that uses it.
     pub(crate) fn start_relink_iwad_dialog(&mut self, iwad_id: String, old_path: PathBuf) {
-        if self.state.iwad(&iwad_id).is_none() {
+        let Some(iwad) = self.state.iwad(&iwad_id).cloned() else {
             return;
+        };
+        self.start_bulk_relink(
+            BulkRelinkKind::Iwad,
+            iwad.name,
+            vec![(old_path.clone(), Vec::new())],
+        );
+        if let Some(draft) = self.ui.bulk_relink.as_mut() {
+            draft.iwad_id = Some(iwad_id);
         }
-        self.begin_relink(RelinkTarget::Iwad { iwad_id, old_path });
+        self.seed_single_relink_candidates(BulkRelinkKind::Iwad, &old_path);
     }
 
     fn start_relink_iwad_job(&mut self, iwad_id: String, new_path: PathBuf) {
@@ -9098,7 +9267,6 @@ impl WadlockApp {
         let enter_pressed = ctx.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.any());
         let escape_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut decision: Option<bool> = None;
-        let mut relink_action: Option<RelinkModalChoice> = None;
         let response = egui::Modal::new(Id::unique("wadlock-modal"))
             .frame(
                 Frame::new()
@@ -9867,89 +10035,8 @@ impl WadlockApp {
                             true,
                         );
                     }
-                    ModalState::RelinkSuggestions { candidates, .. } => {
-                        ui.label(
-                            RichText::new("Choose a matching file")
-                                .font(theme::display(23.0))
-                                .color(TEXT),
-                        );
-                        ui.add_space(4.0);
-                        ui.add(
-                            Label::new(
-                                RichText::new(format!(
-                                    "Found {} file{} with the same name in your library folders. Pick one to relink, or browse for a different file.",
-                                    candidates.len(),
-                                    if candidates.len() == 1 { "" } else { "s" }
-                                ))
-                                .font(theme::body(13.5))
-                                .color(TEXT_MUTED),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(10.0);
-                        for candidate in candidates {
-                            let filename = candidate
-                                .file_name()
-                                .and_then(|name| name.to_str())
-                                .unwrap_or("File");
-                            let parent = candidate
-                                .parent()
-                                .map(pretty_path)
-                                .unwrap_or_default();
-                            let label = format!(
-                                "{}  ·  {}",
-                                filename,
-                                util::truncate_chars(&parent, 42)
-                            );
-                            if ui
-                                .add(
-                                    Btn::new(label)
-                                        .icon(Icon::Link)
-                                        .small()
-                                        .height(34.0)
-                                        .fill_width(),
-                                )
-                                .on_hover_text(candidate.display().to_string())
-                                .clicked()
-                            {
-                                relink_action = Some(RelinkModalChoice::Use(candidate.clone()));
-                            }
-                            ui.add_space(4.0);
-                        }
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            if ui
-                                .add(
-                                    Btn::new("Browse for file…")
-                                        .icon(Icon::Folder)
-                                        .small()
-                                        .height(32.0),
-                                )
-                                .clicked()
-                            {
-                                relink_action = Some(RelinkModalChoice::Browse);
-                            }
-                            if ui
-                                .add(Btn::new("Cancel").small().height(32.0))
-                                .clicked()
-                            {
-                                decision = Some(false);
-                            }
-                        });
-                    }
                 }
             });
-        if let Some(action) = relink_action
-            && let ModalState::RelinkSuggestions { target, .. } = modal
-        {
-            self.ui.modal = None;
-            self.modal_last_frame = None;
-            match action {
-                RelinkModalChoice::Use(path) => self.choose_relink_file(target, path),
-                RelinkModalChoice::Browse => self.open_relink_browser(target),
-            }
-            return;
-        }
         if decision.is_none() {
             decision = modal_keyboard_decision(
                 fresh_modal,
@@ -10017,7 +10104,6 @@ impl WadlockApp {
                     ModalState::ForgetLibraryItem {
                         kind, name, paths, ..
                     } => self.forget_library_item(kind, &name, &paths),
-                    ModalState::RelinkSuggestions { .. } => {}
                 }
             }
         }
@@ -10092,7 +10178,11 @@ impl WadlockApp {
                         .as_ref()
                         .map(|folder| pretty_path(folder))
                         .unwrap_or_else(|| {
-                            "Auto-match missing files by name in one folder".to_string()
+                            if draft.entries.len() == 1 {
+                                "Match the missing file by name in a folder".to_string()
+                            } else {
+                                "Auto-match missing files by name in one folder".to_string()
+                            }
                         });
                     ui.add(
                         Label::new(
@@ -10245,7 +10335,11 @@ impl WadlockApp {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let ready_text = if ready == 0 {
-                        "Choose a folder or pick files to relink.".to_string()
+                        if draft.entries.len() == 1 {
+                            "Choose a folder or pick a file to relink.".to_string()
+                        } else {
+                            "Choose a folder or pick files to relink.".to_string()
+                        }
                     } else if draft.entries.len() == ready {
                         format!(
                             "{} file{} ready",
@@ -10354,6 +10448,7 @@ impl WadlockApp {
         let cards: Vec<JobCardSnapshot> = self
             .jobs
             .iter()
+            .filter(|active| !active.handle.silent)
             .map(|active| {
                 let job = &active.handle;
                 JobCardSnapshot {
@@ -11368,6 +11463,37 @@ mod tests {
             t0 + Duration::from_millis(500)
         ));
         assert!(!profile_draft_autosave_due(None, t0));
+    }
+
+    #[test]
+    fn bulk_relink_kinds_map_to_file_kinds_and_required_maps() {
+        assert_eq!(
+            BulkRelinkKind::ModFile.file_kind(),
+            library::RelinkFileKind::Mod
+        );
+        assert!(!BulkRelinkKind::ModFile.require_maps());
+        assert_eq!(
+            BulkRelinkKind::MapFile.file_kind(),
+            library::RelinkFileKind::Map
+        );
+        assert!(BulkRelinkKind::MapFile.require_maps());
+        assert_eq!(
+            BulkRelinkKind::ModPack.file_kind(),
+            library::RelinkFileKind::Mod
+        );
+        assert_eq!(
+            BulkRelinkKind::MapPack.file_kind(),
+            library::RelinkFileKind::Map
+        );
+        assert!(BulkRelinkKind::Playlist.require_maps());
+        assert_eq!(
+            BulkRelinkKind::Iwad.file_kind(),
+            library::RelinkFileKind::Iwad
+        );
+        assert!(!BulkRelinkKind::Iwad.require_maps());
+        assert!(BulkRelinkKind::ModFile.title().contains("mod file"));
+        assert!(BulkRelinkKind::MapFile.title().contains("map file"));
+        assert!(BulkRelinkKind::Iwad.title().contains("game IWAD"));
     }
 
     #[test]

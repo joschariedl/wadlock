@@ -64,6 +64,9 @@ struct MapGroupedLayout {
 struct MapPackGroup {
     dir: PathBuf,
     indices: Vec<usize>,
+    total_files: usize,
+    total_maps: usize,
+    total_size: u64,
 }
 
 impl MapLibrarySnapshot {
@@ -190,8 +193,32 @@ pub(crate) struct ProfileMapsDerived {
     winners: BTreeMap<String, String>,
     all_slots: BTreeSet<String>,
     conflicts: Vec<String>,
-    playlist_missing_counts: HashMap<String, usize>,
+    playlist_missing_counts: HashMap<String, PlaylistMissingCount>,
     profile_mod_state: HashMap<PathBuf, ProfileMapState>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PlaylistMissingCount {
+    /// Unique playlist files that are missing or no longer in the Map Library.
+    pub files: usize,
+    /// Playlist entries pointing at those missing files (a file may repeat).
+    pub entries: usize,
+}
+
+fn playlist_missing_count_for(
+    playlist: &MapPlaylist,
+    mut is_missing: impl FnMut(&Path) -> bool,
+) -> PlaylistMissingCount {
+    let mut count = PlaylistMissingCount::default();
+    let mut paths: HashSet<&Path> = HashSet::new();
+    for entry in &playlist.entries {
+        if is_missing(&entry.path) {
+            count.entries += 1;
+            paths.insert(entry.path.as_path());
+        }
+    }
+    count.files = paths.len();
+    count
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -433,16 +460,38 @@ fn map_folder_paths(entries: &[ModEntry]) -> HashMap<PathBuf, Arc<[PathBuf]>> {
         .collect()
 }
 
+fn map_pack_totals(entries: &[ModEntry]) -> HashMap<PathBuf, (usize, usize, u64)> {
+    let mut totals: HashMap<PathBuf, (usize, usize, u64)> = HashMap::new();
+    for entry in entries {
+        let total = totals.entry(map_entry_parent_dir(&entry.path)).or_default();
+        total.0 += 1;
+        total.1 += entry.maps.len();
+        total.2 = total.2.saturating_add(entry.size);
+    }
+    totals
+}
+
 fn build_map_layout(
     entries: &[ModEntry],
     indices: &[usize],
     folder_counts: &HashMap<PathBuf, usize>,
 ) -> MapGroupedLayout {
+    let totals = map_pack_totals(entries);
     let mut packs = Vec::new();
     let mut singles = Vec::new();
     for item in group_map_entries(entries, indices, folder_counts) {
         match item {
-            MapLibraryListItem::Pack { dir, indices } => packs.push(MapPackGroup { dir, indices }),
+            MapLibraryListItem::Pack { dir, indices } => {
+                let (total_files, total_maps, total_size) =
+                    totals.get(&dir).copied().unwrap_or_default();
+                packs.push(MapPackGroup {
+                    dir,
+                    indices,
+                    total_files,
+                    total_maps,
+                    total_size,
+                });
+            }
             MapLibraryListItem::Single(index) => singles.push(index),
         }
     }
@@ -496,23 +545,14 @@ fn map_pack_header(
     ui: &mut Ui,
     dir: &Path,
     name: &str,
-    indices: &[usize],
-    entries: &[ModEntry],
+    visible_count: usize,
+    file_count: usize,
+    map_count: usize,
+    total_size: u64,
     expanded: bool,
     allow_edit: bool,
     missing: usize,
 ) -> MapPackHeaderAction {
-    let file_count = indices.len();
-    let map_count: usize = indices
-        .iter()
-        .filter_map(|&index| entries.get(index))
-        .map(|entry| entry.maps.len())
-        .sum();
-    let total_size: u64 = indices
-        .iter()
-        .filter_map(|&index| entries.get(index))
-        .map(|entry| entry.size)
-        .sum();
     let width = ui.available_width().max(160.0);
     let (rect, response) = ui.allocate_exact_size(vec2(width, 72.0), Sense::click());
     let hovered = response.hovered() || response.has_focus();
@@ -573,6 +613,7 @@ fn map_pack_header(
     );
     let map_text = format!("{map_count} map{}", if map_count == 1 { "" } else { "s" });
     let pack_text = "Map pack";
+    let shown_text = (visible_count < file_count).then(|| format!("{visible_count} shown"));
     let missing_text = (missing > 0).then(|| format!("{missing} missing"));
     row_ui.allocate_ui_with_layout(vec2(text_w, 48.0), Layout::top_down(Align::Min), |ui| {
         ui.set_width(text_w);
@@ -591,6 +632,10 @@ fn map_pack_header(
                 + pill_w(&file_text)
                 + pill_w(&map_text)
                 + 12.0
+                + shown_text
+                    .as_deref()
+                    .map(|text| 6.0 + pill_w(text))
+                    .unwrap_or(0.0)
                 + missing_text
                     .as_deref()
                     .map(|text| 6.0 + pill_w(text))
@@ -610,6 +655,11 @@ fn map_pack_header(
             pill(ui, pack_text, HIGHLIGHT, alpha(ACCENT, 32));
             pill(ui, &file_text, ACCENT_HOVER, alpha(ACCENT, 22));
             pill(ui, &map_text, TEXT_MUTED, alpha(TEXT, 16));
+            if let Some(text) = shown_text.as_deref() {
+                pill(ui, text, TEXT_MUTED, alpha(TEXT, 16)).on_hover_text(
+                    "Only files matching the current search are listed below; pack counts and actions cover the whole pack.",
+                );
+            }
             if let Some(text) = missing_text.as_deref() {
                 pill(ui, text, DANGER, alpha(DANGER, 26)).on_hover_text(
                     "Some files in this pack are missing from disk — use the \u{22ef} menu to relink them.",
@@ -626,12 +676,18 @@ fn map_pack_header(
             .truncate(),
         )
         .on_hover_text(format!(
-            "{}\n{} file{} · {} map{} · click to {}",
+            "{}\n{} file{} · {} map{} · {}{} · click to {}",
             dir.display(),
             file_count,
             if file_count == 1 { "" } else { "s" },
             map_count,
             if map_count == 1 { "" } else { "s" },
+            util::human_size(total_size),
+            if visible_count < file_count {
+                format!(" · {visible_count} of {file_count} shown by search")
+            } else {
+                String::new()
+            },
             if expanded { "collapse" } else { "expand" }
         ));
     });
@@ -704,7 +760,13 @@ fn map_pack_header(
         egui::WidgetInfo::labeled(
             egui::Role::Button,
             true,
-            format!("Map pack {name}: {file_count} files, {map_count} maps"),
+            if visible_count < file_count {
+                format!(
+                    "Map pack {name}: {file_count} files, {map_count} maps, {visible_count} shown"
+                )
+            } else {
+                format!("Map pack {name}: {file_count} files, {map_count} maps")
+            },
         )
     });
     let keyboard_toggle = response.has_focus()
@@ -1445,14 +1507,16 @@ impl WadlockApp {
                         .filter(|path| !self.file_check(path).present())
                         .count();
                     if pack_editing {
-                        self.map_pack_edit_header(ui, dir, indices, entries, expanded);
+                        self.map_pack_edit_header(ui, dir, pack.total_size, expanded);
                     } else {
                         match map_pack_header(
                             ui,
                             dir,
                             pack_name,
-                            indices,
-                            entries,
+                            indices.len(),
+                            pack.total_files,
+                            pack.total_maps,
+                            pack.total_size,
                             expanded,
                             true,
                             missing_count,
@@ -1551,14 +1615,7 @@ impl WadlockApp {
         });
     }
 
-    fn map_pack_edit_header(
-        &mut self,
-        ui: &mut Ui,
-        dir: &Path,
-        indices: &[usize],
-        entries: &[ModEntry],
-        expanded: bool,
-    ) {
+    fn map_pack_edit_header(&mut self, ui: &mut Ui, dir: &Path, total_size: u64, expanded: bool) {
         let Some(mut draft) = self.ui.map_pack_edit.take() else {
             return;
         };
@@ -1566,11 +1623,6 @@ impl WadlockApp {
             self.ui.map_pack_edit = Some(draft);
             return;
         }
-        let total_size: u64 = indices
-            .iter()
-            .filter_map(|&index| entries.get(index))
-            .map(|entry| entry.size)
-            .sum();
         let width = ui.available_width().max(160.0);
         let (rect, _) = ui.allocate_exact_size(vec2(width, 72.0), Sense::hover());
         let painter = ui.painter();
@@ -2146,13 +2198,13 @@ impl WadlockApp {
         let mut edit = false;
         let mut relink = false;
         let mut delete = false;
-        let mut missing = 0usize;
+        let mut missing_entries = 0usize;
         let mut missing_paths: Vec<(PathBuf, Vec<String>)> = Vec::new();
         for entry in &playlist.entries {
             if self.file_check(&entry.path).present() && map_names.contains_key(&entry.path) {
                 continue;
             }
-            missing += 1;
+            missing_entries += 1;
             if let Some((_, maps)) = missing_paths
                 .iter_mut()
                 .find(|(path, _)| path == &entry.path)
@@ -2167,6 +2219,7 @@ impl WadlockApp {
                 missing_paths.push((entry.path.clone(), vec![entry.map.clone()]));
             }
         }
+        let missing = missing_paths.len();
         let has_description = !playlist.description.trim().is_empty();
         let description = if has_description {
             playlist.description.trim().to_string()
@@ -2250,10 +2303,20 @@ impl WadlockApp {
                                         alpha(ACCENT, 28),
                                     );
                                     if let Some(missing_text) = missing_text.as_deref() {
+                                        let mut tip = format!(
+                                            "{missing} map file{} in this playlist {} missing or no longer in the Map Library",
+                                            if missing == 1 { "" } else { "s" },
+                                            if missing == 1 { "is" } else { "are" }
+                                        );
+                                        if missing_entries > missing {
+                                            tip.push_str(&format!(
+                                                " across {missing_entries} playlist entr{}",
+                                                if missing_entries == 1 { "y" } else { "ies" }
+                                            ));
+                                        }
+                                        tip.push_str(". Use the \u{22ef} menu to relink missing files or edit the playlist to remove entries.");
                                         pill(ui, missing_text, DANGER, alpha(DANGER, 26))
-                                            .on_hover_text(
-                                                "Some map files in this playlist are missing or no longer in the Map Library. Use the \u{22ef} menu to relink missing files or edit the playlist to remove entries.",
-                                            );
+                                            .on_hover_text(tip);
                                     }
                                 });
                                 ui.add_space(2.0);
@@ -3272,14 +3335,9 @@ impl WadlockApp {
             .collect();
         let mut playlist_missing_counts = HashMap::with_capacity(snapshot.playlists.len());
         for playlist in snapshot.playlists.iter() {
-            let mut missing = 0usize;
-            for entry in &playlist.entries {
-                if !known_paths.contains(entry.path.as_path())
-                    || !self.file_check(&entry.path).present()
-                {
-                    missing += 1;
-                }
-            }
+            let missing = playlist_missing_count_for(playlist, |path| {
+                !known_paths.contains(path) || !self.file_check(path).present()
+            });
             playlist_missing_counts.insert(playlist.id.clone(), missing);
         }
         let mut profile_mod_state: HashMap<PathBuf, ProfileMapState> = profile
@@ -3354,7 +3412,7 @@ impl WadlockApp {
                 .playlist_missing_counts
                 .get(&playlist.id)
                 .copied()
-                .unwrap_or(0)
+                .unwrap_or_default()
         };
         let mut apply_playlist: Option<Option<String>> = None;
         let mut map_action: Option<ProfileMapAction> = None;
@@ -3420,8 +3478,8 @@ impl WadlockApp {
                                 let selected =
                                     selected_playlist.as_deref() == Some(playlist.id.as_str());
                                 let missing = playlist_missing_count(playlist);
-                                let missing_text = if missing > 0 {
-                                    format!(" · {missing} missing")
+                                let missing_text = if missing.files > 0 {
+                                    format!(" · {} missing", missing.files)
                                 } else {
                                     String::new()
                                 };
@@ -3497,15 +3555,25 @@ impl WadlockApp {
                             .wrap(),
                         );
                         let missing = playlist_missing_count(playlist);
-                        if missing > 0 {
+                        if missing.files > 0 {
+                            let entry_note = if missing.entries > missing.files {
+                                format!(
+                                    " across {} playlist entr{}",
+                                    missing.entries,
+                                    if missing.entries == 1 { "y" } else { "ies" }
+                                )
+                            } else {
+                                String::new()
+                            };
                             ui.add(
                                 Label::new(
                                     RichText::new(format!(
-                                        "{} playlist map file{} {} missing or no longer in the Map Library. Remove or re-add {} in the Map Library before applying.",
-                                        missing,
-                                        if missing == 1 { "" } else { "s" },
-                                        if missing == 1 { "is" } else { "are" },
-                                        if missing == 1 { "it" } else { "them" },
+                                        "{} playlist map file{}{} {} missing or no longer in the Map Library. Remove or re-add {} in the Map Library before applying.",
+                                        missing.files,
+                                        if missing.files == 1 { "" } else { "s" },
+                                        entry_note,
+                                        if missing.files == 1 { "is" } else { "are" },
+                                        if missing.files == 1 { "it" } else { "them" },
                                     ))
                                     .font(theme::body(12.0))
                                     .color(WARNING),
@@ -3847,8 +3915,10 @@ impl WadlockApp {
                                         ui,
                                         dir,
                                         snapshot.pack_name(dir),
-                                        indices,
-                                        map_entries,
+                                        indices.len(),
+                                        pack.total_files,
+                                        pack.total_maps,
+                                        pack.total_size,
                                         expanded,
                                         false,
                                         0,
@@ -4071,14 +4141,54 @@ mod tests {
     }
 
     #[test]
+    fn playlist_missing_count_uses_unique_files_and_reports_entries() {
+        let playlist = MapPlaylist {
+            id: "p".into(),
+            name: "Tour".into(),
+            description: String::new(),
+            entries: vec![
+                MapPlaylistEntry {
+                    path: PathBuf::from("/maps/a.wad"),
+                    map: "MAP01".into(),
+                },
+                MapPlaylistEntry {
+                    path: PathBuf::from("/maps/a.wad"),
+                    map: "MAP02".into(),
+                },
+                MapPlaylistEntry {
+                    path: PathBuf::from("/maps/keep.wad"),
+                    map: "MAP03".into(),
+                },
+            ],
+        };
+        let missing = playlist_missing_count_for(&playlist, |path| path.ends_with("a.wad"));
+        assert_eq!(missing.files, 1);
+        assert_eq!(missing.entries, 2);
+        let none = playlist_missing_count_for(&playlist, |_| false);
+        assert_eq!(none.files, 0);
+        assert_eq!(none.entries, 0);
+    }
+
+    #[test]
+    fn filtered_pack_layout_keeps_full_pack_totals() {
+        let mut a = entry("/maps/pack/a.wad", &["MAP01"]);
+        let mut b = entry("/maps/pack/b.wad", &["MAP02", "MAP03"]);
+        a.size = 150;
+        b.size = 350;
+        let entries = vec![a, b, entry("/maps/other/c.wad", &["MAP04"])];
+        let counts = map_folder_counts(&entries);
+        let layout = build_map_layout(&entries, &[1], &counts);
+        assert_eq!(layout.packs.len(), 1);
+        assert_eq!(layout.packs[0].indices, vec![1]);
+        assert_eq!(layout.packs[0].total_files, 2);
+        assert_eq!(layout.packs[0].total_maps, 3);
+        assert_eq!(layout.packs[0].total_size, 500);
+    }
+
+    #[test]
     fn map_pack_header_overflow_opens_menu_without_toggling() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
-        let entries = vec![
-            entry("/maps/pack/a.wad", &["MAP01"]),
-            entry("/maps/pack/b.wad", &["MAP02"]),
-        ];
-        let indices = [0usize, 1usize];
         let dir = Path::new("/maps/pack");
         let popup_id = egui::Id::unique("map-pack-actions").with(dir);
         let mut action = MapPackHeaderAction::None;
@@ -4093,7 +4203,7 @@ mod tests {
                     ..Default::default()
                 };
                 let mut output = ctx.run_ui(input, |ui| {
-                    *action = map_pack_header(ui, dir, "pack", &indices, &entries, false, true, 1);
+                    *action = map_pack_header(ui, dir, "pack", 2, 2, 2, 0, false, true, 1);
                 });
                 output.textures_delta.clear();
             };
@@ -4131,11 +4241,6 @@ mod tests {
     fn map_pack_header_click_reports_toggle() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
-        let entries = vec![
-            entry("/maps/pack/a.wad", &["MAP01"]),
-            entry("/maps/pack/b.wad", &["MAP02"]),
-        ];
-        let indices = [0usize, 1usize];
         let run = |events: Vec<egui::Event>| -> (bool, egui::Rect) {
             let mut clicked = false;
             let mut header_rect = egui::Rect::NOTHING;
@@ -4154,8 +4259,10 @@ mod tests {
                     ui,
                     Path::new("/maps/pack"),
                     "pack",
-                    &indices,
-                    &entries,
+                    2,
+                    2,
+                    2,
+                    0,
                     false,
                     false,
                     0,

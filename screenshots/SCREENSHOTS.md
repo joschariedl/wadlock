@@ -201,7 +201,7 @@ Example data is a real library with Doom IWADs, Freedoom, Project Brutality and 
   - Original file path; WADlock never moves or copies the file.
   - Row actions:
     - **Edit title and note** (inline rename/note used in lists and load orders),
-    - **Forget** from the library (refused while a profile or playlist uses it; never deletes the file),
+    - **Forget** from the library (removes profile and playlist references after confirmation; never deletes the file),
     - **Refresh / rehash** changed file,
     - **Open containing folder**.
 - **Shared library behaviour**
@@ -252,7 +252,7 @@ Example data is a real library with Doom IWADs, Freedoom, Project Brutality and 
   - Path and per-file actions:
     - **Refresh map metadata** (rehash + rescan slots),
     - **Edit title and note**,
-    - **Forget** map from library (only when unused by profiles/playlists),
+    - **Forget** map from library (removes profile and playlist references after confirmation; never deletes the file),
     - **Open containing folder**.
   - Missing files show a **Missing** pill; externally changed files show **Changed on disk**; Playlist rows also surface missing entries.
 

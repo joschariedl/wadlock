@@ -163,6 +163,9 @@ pub struct JobHandle {
     pub progress: Arc<JobProgress>,
     pub cancel: Arc<AtomicBool>,
     pub cancellable: bool,
+    /// Silent jobs still run on their lane and apply their result on the UI
+    /// thread, but never show a progress card (startup housekeeping, prewarm).
+    pub silent: bool,
     rx: Receiver<Apply>,
 }
 
@@ -187,6 +190,36 @@ where
     W: FnOnce(Arc<JobProgress>, Arc<AtomicBool>) -> A + Send + 'static,
     A: FnOnce(&mut WadlockApp) + Send + 'static,
 {
+    spawn_job_with_visibility(ctx, label, cancellable, false, work)
+}
+
+/// Like [`spawn_job`], but without a visible progress card. Used for quick
+/// background housekeeping and campaign prewarming that should never flash a
+/// job overlay on launch or playlist edits.
+pub fn spawn_silent_job<W, A>(
+    ctx: &egui::Context,
+    label: &str,
+    cancellable: bool,
+    work: W,
+) -> JobHandle
+where
+    W: FnOnce(Arc<JobProgress>, Arc<AtomicBool>) -> A + Send + 'static,
+    A: FnOnce(&mut WadlockApp) + Send + 'static,
+{
+    spawn_job_with_visibility(ctx, label, cancellable, true, work)
+}
+
+fn spawn_job_with_visibility<W, A>(
+    ctx: &egui::Context,
+    label: &str,
+    cancellable: bool,
+    silent: bool,
+    work: W,
+) -> JobHandle
+where
+    W: FnOnce(Arc<JobProgress>, Arc<AtomicBool>) -> A + Send + 'static,
+    A: FnOnce(&mut WadlockApp) + Send + 'static,
+{
     let progress = Arc::new(JobProgress::new(ctx.clone()));
     let cancel = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel::<Apply>();
@@ -205,6 +238,23 @@ where
         progress,
         cancel,
         cancellable,
+        silent,
         rx,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silent_jobs_are_marked_for_overlay_filtering() {
+        let ctx = egui::Context::default();
+        let visible = spawn_job(&ctx, "Visible", false, |_, _| |_app| {});
+        let silent = spawn_silent_job(&ctx, "Silent", false, |_, _| |_app| {});
+        assert!(!visible.silent);
+        assert!(silent.silent);
+        assert_eq!(visible.label, "Visible");
+        assert_eq!(silent.label, "Silent");
     }
 }

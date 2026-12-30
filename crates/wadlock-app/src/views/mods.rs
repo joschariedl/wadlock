@@ -68,6 +68,8 @@ struct ModsGroupedLayout {
 struct ModPackGroup {
     dir: PathBuf,
     indices: Vec<usize>,
+    total_files: usize,
+    total_size: u64,
 }
 
 impl ModsViewSnapshot {
@@ -322,16 +324,35 @@ fn mod_folder_paths(entries: &[ModEntry]) -> HashMap<PathBuf, Arc<[PathBuf]>> {
         .collect()
 }
 
+fn mod_pack_totals(entries: &[ModEntry]) -> HashMap<PathBuf, (usize, u64)> {
+    let mut totals: HashMap<PathBuf, (usize, u64)> = HashMap::new();
+    for entry in entries {
+        let total = totals.entry(mod_entry_parent_dir(&entry.path)).or_default();
+        total.0 += 1;
+        total.1 = total.1.saturating_add(entry.size);
+    }
+    totals
+}
+
 fn build_mod_layout(
     entries: &[ModEntry],
     indices: &[usize],
     folder_counts: &HashMap<PathBuf, usize>,
 ) -> ModsGroupedLayout {
+    let totals = mod_pack_totals(entries);
     let mut packs = Vec::new();
     let mut singles = Vec::new();
     for item in group_mod_entries(entries, indices, folder_counts) {
         match item {
-            ModLibraryListItem::Pack { dir, indices } => packs.push(ModPackGroup { dir, indices }),
+            ModLibraryListItem::Pack { dir, indices } => {
+                let (total_files, total_size) = totals.get(&dir).copied().unwrap_or_default();
+                packs.push(ModPackGroup {
+                    dir,
+                    indices,
+                    total_files,
+                    total_size,
+                });
+            }
             ModLibraryListItem::Single(index) => singles.push(index),
         }
     }
@@ -379,18 +400,13 @@ fn mod_pack_header(
     ui: &mut Ui,
     dir: &Path,
     name: &str,
-    indices: &[usize],
-    entries: &[ModEntry],
+    visible_count: usize,
+    file_count: usize,
+    total_size: u64,
     expanded: bool,
     allow_edit: bool,
     missing: usize,
 ) -> ModPackHeaderAction {
-    let file_count = indices.len();
-    let total_size: u64 = indices
-        .iter()
-        .filter_map(|&index| entries.get(index))
-        .map(|entry| entry.size)
-        .sum();
     let width = ui.available_width().max(160.0);
     let (rect, response) = ui.allocate_exact_size(vec2(width, 72.0), Sense::click());
     let hovered = response.hovered() || response.has_focus();
@@ -452,6 +468,7 @@ fn mod_pack_header(
     );
     let size_text = util::human_size(total_size);
     let pack_text = "Mod pack";
+    let shown_text = (visible_count < file_count).then(|| format!("{visible_count} shown"));
     let missing_text = (missing > 0).then(|| format!("{missing} missing"));
     row_ui.allocate_ui_with_layout(vec2(text_w, 48.0), Layout::top_down(Align::Min), |ui| {
         ui.set_width(text_w);
@@ -470,6 +487,10 @@ fn mod_pack_header(
                 + pill_w(&file_text)
                 + pill_w(&size_text)
                 + 12.0
+                + shown_text
+                    .as_deref()
+                    .map(|text| 6.0 + pill_w(text))
+                    .unwrap_or(0.0)
                 + missing_text
                     .as_deref()
                     .map(|text| 6.0 + pill_w(text))
@@ -489,6 +510,11 @@ fn mod_pack_header(
             pill(ui, pack_text, HIGHLIGHT, alpha(ACCENT, 32));
             pill(ui, &file_text, ACCENT_HOVER, alpha(ACCENT, 22));
             pill(ui, &size_text, TEXT_MUTED, alpha(TEXT, 16));
+            if let Some(text) = shown_text.as_deref() {
+                pill(ui, text, TEXT_MUTED, alpha(TEXT, 16)).on_hover_text(
+                    "Only files matching the current search are listed below; pack counts and actions cover the whole pack.",
+                );
+            }
             if let Some(text) = missing_text.as_deref() {
                 pill(ui, text, DANGER, alpha(DANGER, 26)).on_hover_text(
                     "Some files in this pack are missing from disk — use the \u{22ef} menu to relink them.",
@@ -504,11 +530,16 @@ fn mod_pack_header(
             .truncate(),
         )
         .on_hover_text(format!(
-            "{}\n{} mod{} · {} · click to {}",
+            "{}\n{} mod{} · {}{} · click to {}",
             dir.display(),
             file_count,
             if file_count == 1 { "" } else { "s" },
             util::human_size(total_size),
+            if visible_count < file_count {
+                format!(" · {visible_count} of {file_count} shown by search")
+            } else {
+                String::new()
+            },
             if expanded { "collapse" } else { "expand" }
         ));
     });
@@ -581,7 +612,11 @@ fn mod_pack_header(
         egui::WidgetInfo::labeled(
             egui::Role::Button,
             true,
-            format!("Mod pack {name}: {file_count} mods, {size_text}"),
+            if visible_count < file_count {
+                format!("Mod pack {name}: {file_count} mods, {size_text}, {visible_count} shown")
+            } else {
+                format!("Mod pack {name}: {file_count} mods, {size_text}")
+            },
         )
     });
     let keyboard_toggle = response.has_focus()
@@ -1015,14 +1050,15 @@ impl WadlockApp {
                     .filter(|path| !self.file_check(path).present())
                     .count();
                 if pack_editing {
-                    self.mod_pack_edit_header(ui, dir, indices, entries, expanded);
+                    self.mod_pack_edit_header(ui, dir, pack.total_size, expanded);
                 } else {
                     match mod_pack_header(
                         ui,
                         dir,
                         pack_name,
-                        indices,
-                        entries,
+                        indices.len(),
+                        pack.total_files,
+                        pack.total_size,
                         expanded,
                         true,
                         missing_count,
@@ -1139,14 +1175,7 @@ impl WadlockApp {
         }
     }
 
-    fn mod_pack_edit_header(
-        &mut self,
-        ui: &mut Ui,
-        dir: &Path,
-        indices: &[usize],
-        entries: &[ModEntry],
-        expanded: bool,
-    ) {
+    fn mod_pack_edit_header(&mut self, ui: &mut Ui, dir: &Path, total_size: u64, expanded: bool) {
         let Some(mut draft) = self.ui.mod_pack_edit.take() else {
             return;
         };
@@ -1154,11 +1183,6 @@ impl WadlockApp {
             self.ui.mod_pack_edit = Some(draft);
             return;
         }
-        let total_size: u64 = indices
-            .iter()
-            .filter_map(|&index| entries.get(index))
-            .map(|entry| entry.size)
-            .sum();
         let width = ui.available_width().max(160.0);
         let (rect, _) = ui.allocate_exact_size(vec2(width, 72.0), Sense::hover());
         let painter = ui.painter();
@@ -1952,14 +1976,25 @@ mod tests {
     }
 
     #[test]
+    fn filtered_pack_layout_keeps_full_pack_totals() {
+        let mut a = pack_entry("/mods/pack/a.pk3");
+        let b = pack_entry("/mods/pack/b.pk3");
+        a.size = 120;
+        let mut b = b;
+        b.size = 380;
+        let entries = vec![a, b, pack_entry("/mods/other/c.pk3")];
+        let counts = mod_folder_counts(&entries);
+        let layout = build_mod_layout(&entries, &[1], &counts);
+        assert_eq!(layout.packs.len(), 1);
+        assert_eq!(layout.packs[0].indices, vec![1]);
+        assert_eq!(layout.packs[0].total_files, 2);
+        assert_eq!(layout.packs[0].total_size, 500);
+    }
+
+    #[test]
     fn mod_pack_header_overflow_opens_menu_without_toggling() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
-        let entries = vec![
-            pack_entry("/mods/pack/a.pk3"),
-            pack_entry("/mods/pack/b.pk3"),
-        ];
-        let indices = [0usize, 1usize];
         let dir = Path::new("/mods/pack");
         let popup_id = egui::Id::unique("mod-pack-actions").with(dir);
         let mut action = ModPackHeaderAction::None;
@@ -1974,7 +2009,7 @@ mod tests {
                     ..Default::default()
                 };
                 let mut output = ctx.run_ui(input, |ui| {
-                    *action = mod_pack_header(ui, dir, "pack", &indices, &entries, false, true, 1);
+                    *action = mod_pack_header(ui, dir, "pack", 2, 2, 0, false, true, 1);
                 });
                 output.textures_delta.clear();
             };
@@ -2012,11 +2047,6 @@ mod tests {
     fn mod_pack_header_click_reports_toggle() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
-        let entries = vec![
-            pack_entry("/mods/pack/a.pk3"),
-            pack_entry("/mods/pack/b.pk3"),
-        ];
-        let indices = [0usize, 1usize];
         let run = |events: Vec<egui::Event>| -> (ModPackHeaderAction, egui::Rect) {
             let mut action = ModPackHeaderAction::None;
             let mut header_rect = egui::Rect::NOTHING;
@@ -2035,8 +2065,9 @@ mod tests {
                     ui,
                     Path::new("/mods/pack"),
                     "pack",
-                    &indices,
-                    &entries,
+                    2,
+                    2,
+                    0,
                     false,
                     false,
                     0,
