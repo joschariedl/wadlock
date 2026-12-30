@@ -5917,10 +5917,6 @@ impl WadlockApp {
         }
     }
 
-    pub(crate) fn artwork_choices_scanning(&self, profile_id: &str) -> bool {
-        self.pending_artwork_choice_scans.contains(profile_id)
-    }
-
     pub(crate) fn select_profile_banner(&mut self, profile_id: &str, choice_id: &str) {
         match library::select_profile_banner(&mut self.state, &self.paths, profile_id, choice_id) {
             Ok(()) => {
