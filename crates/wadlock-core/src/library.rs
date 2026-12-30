@@ -15,7 +15,7 @@ use crate::artwork::{
     save_custom_icon,
 };
 use crate::model::{
-    ActivePlay, AppState, GameFamily, Iwad, IwadSource, MAP_SCAN_VERSION, MapPlaylist,
+    ActivePlay, AppState, GameFamily, Iwad, IwadSource, MAP_SCAN_VERSION, MapPackName, MapPlaylist,
     MapPlaylistEntry, ModEntry, ModKind, Profile, ProfileSource,
 };
 use crate::paths::AppPaths;
@@ -830,10 +830,23 @@ pub fn remove_library_mod(state: &mut AppState, path: &Path) -> Result<()> {
             if playlist_uses == 1 { "" } else { "s" }
         );
     }
+    let removed_parent = state
+        .mod_library
+        .iter()
+        .find(|entry| entry.path == canonical && !entry.maps.is_empty())
+        .and_then(|entry| entry.path.parent().map(Path::to_path_buf));
     let before = state.mod_library.len();
     state.mod_library.retain(|entry| entry.path != canonical);
     if state.mod_library.len() == before {
         bail!("That mod is no longer in the Mod Library.");
+    }
+    if let Some(parent) = removed_parent
+        && !state
+            .mod_library
+            .iter()
+            .any(|entry| !entry.maps.is_empty() && entry.path.parent() == Some(parent.as_path()))
+    {
+        state.map_pack_names.retain(|pack| pack.path != parent);
     }
     Ok(())
 }
@@ -2302,6 +2315,64 @@ pub fn ensure_profile_icon(
         .and_then(|p| p.icon.clone())
         .filter(|p| p.is_file())
         .context("Couldn't create an icon for this profile.")
+}
+
+/// Fallback folder-based display name for a Map Pack.
+pub fn map_pack_folder_name(folder: &Path) -> String {
+    folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let text = folder.to_string_lossy();
+            if text.trim().is_empty() {
+                "Map files".to_string()
+            } else {
+                text.into_owned()
+            }
+        })
+}
+
+/// Display name for one folder-based Map Pack: custom name when set, else the
+/// folder basename. The underlying folder path remains the pack key.
+pub fn map_pack_name(state: &AppState, folder: &Path) -> String {
+    state
+        .map_pack_names
+        .iter()
+        .find(|pack| pack.path == folder)
+        .map(|pack| pack.name.clone())
+        .unwrap_or_else(|| map_pack_folder_name(folder))
+}
+
+/// Set or clear (empty input) the custom display name for a Map Pack folder.
+/// Rejects folders that no longer contain any Map Library files.
+pub fn set_map_pack_name(state: &mut AppState, folder: &Path, raw: &str) -> Result<()> {
+    if !state
+        .mod_library
+        .iter()
+        .any(|entry| !entry.maps.is_empty() && entry.path.parent() == Some(folder))
+    {
+        bail!("That map folder is no longer in the Map Library.");
+    }
+    let name = crate::util::single_line(raw, 80);
+    if name.is_empty() {
+        state.map_pack_names.retain(|pack| pack.path != folder);
+        return Ok(());
+    }
+    if let Some(pack) = state
+        .map_pack_names
+        .iter_mut()
+        .find(|pack| pack.path == folder)
+    {
+        pack.name = name;
+    } else {
+        state.map_pack_names.push(MapPackName {
+            path: folder.to_path_buf(),
+            name,
+        });
+    }
+    Ok(())
 }
 
 /// Install or refresh a profile's desktop shortcut(s), generating its icon

@@ -382,6 +382,13 @@ pub struct ModEditDraft {
     pub note: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct MapPackEditDraft {
+    pub dir: PathBuf,
+    pub name: String,
+    pub focus: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CreateDraft {
     pub title: String,
@@ -525,6 +532,10 @@ pub struct UiState {
     pub map_library_auto_scan_attempted: bool,
     /// Inline playlist create/edit form.
     pub map_playlist_edit: Option<MapPlaylistDraft>,
+    /// Inline Map Pack rename form in the Map Library.
+    pub map_pack_edit: Option<MapPackEditDraft>,
+    /// Selected Map Pack folder, or `None` when adding from a single map file.
+    pub map_playlist_add_pack: Option<PathBuf>,
     /// Selected file/slot for the Map Library playlist entry adder.
     pub map_playlist_add_path: Option<PathBuf>,
     pub map_playlist_add_slot: String,
@@ -570,6 +581,8 @@ impl Default for UiState {
             expanded_map_packs: std::collections::HashSet::new(),
             map_library_auto_scan_attempted: false,
             map_playlist_edit: None,
+            map_pack_edit: None,
+            map_playlist_add_pack: None,
             map_playlist_add_path: None,
             map_playlist_add_slot: String::new(),
             launch_custom_map: false,
@@ -1976,6 +1989,25 @@ impl WadlockApp {
     fn flush_save(&mut self) {
         if self.dirty && self.dirty_at.elapsed() >= Duration::from_millis(220) {
             self.save_now();
+        }
+    }
+
+    pub(crate) fn set_map_pack_name(&mut self, dir: &Path, raw: &str) -> bool {
+        match library::set_map_pack_name(&mut self.state, dir, raw) {
+            Ok(()) => {
+                self.dirty();
+                self.save_now();
+                if raw.trim().is_empty() {
+                    self.toast_info("Map pack name reset to the folder name.");
+                } else {
+                    self.toast_success("Map pack renamed.");
+                }
+                true
+            }
+            Err(err) => {
+                self.toast_error(format!("Couldn't rename map pack: {err:#}"));
+                false
+            }
         }
     }
 

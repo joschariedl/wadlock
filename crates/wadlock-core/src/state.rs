@@ -149,6 +149,11 @@ fn normalize(state: &mut AppState, warnings: &mut Vec<String>) {
     }
     migrate_legacy_cvars(&mut state.global_settings);
     crate::library::populate_mod_library(state);
+    let mut pack_paths = HashSet::new();
+    state.map_pack_names.retain_mut(|pack| {
+        pack.name = crate::util::single_line(&pack.name, 80);
+        !pack.name.is_empty() && pack_paths.insert(pack.path.clone())
+    });
     let playlist_ids: HashSet<String> = state
         .map_playlists
         .iter()
@@ -239,10 +244,16 @@ mod tests {
             ingame_cvars: Default::default(),
             ingame_bindings: Default::default(),
         });
+        state.map_pack_names.push(crate::model::MapPackName {
+            path: std::path::PathBuf::from("/maps/favourites"),
+            name: "Favourites".into(),
+        });
         save_state(&paths, &mut state).unwrap();
         let loaded = load_state(&paths).unwrap();
         assert_eq!(loaded.state.profiles.len(), 1);
         assert_eq!(loaded.state.profiles[0].title, "Test");
+        assert_eq!(loaded.state.map_pack_names.len(), 1);
+        assert_eq!(loaded.state.map_pack_names[0].name, "Favourites");
     }
 
     #[test]

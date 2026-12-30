@@ -464,6 +464,57 @@ fn map_playlist_add_all_maps_skips_existing_and_preserves_order() {
 }
 
 #[test]
+fn map_pack_names_trim_persist_and_prune_with_last_map_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = AppState::default();
+    let pack_dir = dir.path().join("My Maps");
+    fs::create_dir_all(&pack_dir).unwrap();
+    let first = pack_dir.join("a.wad");
+    let second = pack_dir.join("b.wad");
+    write_map_wad(&first, &["MAP01"]);
+    write_map_wad(&second, &["MAP02"]);
+    for path in [&first, &second] {
+        let prepared = prepare_mod_entry(path).unwrap();
+        assert!(prepared.map_only);
+        add_prepared_library_mod(&mut state, prepared).unwrap();
+    }
+    let canonical_dir = fs::canonicalize(&pack_dir).unwrap();
+    assert_eq!(map_pack_name(&state, &canonical_dir), "My Maps");
+
+    assert!(set_map_pack_name(&mut state, &canonical_dir, "  ").is_ok());
+    assert!(state.map_pack_names.is_empty());
+    assert_eq!(map_pack_name(&state, &canonical_dir), "My Maps");
+
+    assert!(
+        set_map_pack_name(
+            &mut state,
+            &canonical_dir,
+            "  Chapter One\nsecond line ignored  "
+        )
+        .is_ok()
+    );
+    assert_eq!(map_pack_name(&state, &canonical_dir), "Chapter One");
+    assert_eq!(state.map_pack_names.len(), 1);
+
+    let long = "x".repeat(100);
+    set_map_pack_name(&mut state, &canonical_dir, &long).unwrap();
+    let stored = map_pack_name(&state, &canonical_dir);
+    assert_eq!(stored.chars().count(), 80);
+    assert!(stored.starts_with(&"x".repeat(70)));
+    let missing = dir.path().join("missing");
+    assert!(set_map_pack_name(&mut state, &missing, "Nope").is_err());
+
+    let canonical_first = fs::canonicalize(&first).unwrap();
+    let canonical_second = fs::canonicalize(&second).unwrap();
+    remove_library_mod(&mut state, &canonical_first).unwrap();
+    assert_eq!(map_pack_name(&state, &canonical_dir), stored);
+    remove_library_mod(&mut state, &canonical_second).unwrap();
+    assert!(state.map_pack_names.is_empty());
+    assert_eq!(map_pack_name(&state, &canonical_dir), "My Maps");
+    assert!(set_map_pack_name(&mut state, &canonical_dir, "Gone").is_err());
+}
+
+#[test]
 fn iwad_cannot_be_added_as_mod() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = AppState::default();

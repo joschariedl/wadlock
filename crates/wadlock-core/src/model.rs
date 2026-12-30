@@ -87,6 +87,9 @@ pub struct AppState {
     /// Named ordered map playlists managed from the Map Library.
     #[serde(default)]
     pub map_playlists: Vec<MapPlaylist>,
+    /// Custom display names for folder-based Map Packs (keyed by parent path).
+    #[serde(default)]
+    pub map_pack_names: Vec<MapPackName>,
     /// One-time migration marker from the legacy shared global.ini model to
     /// per-profile layered runtime configs.
     #[serde(default)]
@@ -136,6 +139,7 @@ impl Default for AppState {
             library_roots: Vec::new(),
             first_run_complete: false,
             map_playlists: Vec::new(),
+            map_pack_names: Vec::new(),
             layered_configs_migrated: false,
             wayland_window_fix: true,
             sdl_video_driver: SdlVideoDriver::Auto,
@@ -513,6 +517,14 @@ pub enum ProfileSource {
 pub struct MapPlaylistEntry {
     pub path: PathBuf,
     pub map: String,
+}
+
+/// Custom display name for one folder-based Map Pack. The path is the exact
+/// parent folder key used by the Map Library grouping; empty names are not stored.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct MapPackName {
+    pub path: PathBuf,
+    pub name: String,
 }
 
 /// A named ordered map playlist stored in the Map Library and selectable on

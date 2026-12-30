@@ -712,6 +712,10 @@ mod tests {
         source_paths.ensure().unwrap();
         let mut state = AppState::default();
         state.profiles.push(profile("abc123", "Archived Profile"));
+        state.map_pack_names.push(crate::model::MapPackName {
+            path: PathBuf::from("/maps/pack"),
+            name: "Archive Pack".to_string(),
+        });
         state.first_run_complete = true;
         let profile_dir = source_paths.profile_dir("abc123");
         let saves = source_paths.profile_saves("abc123");
@@ -798,5 +802,7 @@ mod tests {
         );
         let loaded = load_state(&dest_paths).unwrap();
         assert_eq!(loaded.state.profiles[0].title, "Archived Profile");
+        assert_eq!(loaded.state.map_pack_names.len(), 1);
+        assert_eq!(loaded.state.map_pack_names[0].name, "Archive Pack");
     }
 }
