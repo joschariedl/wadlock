@@ -259,7 +259,49 @@ fn selecting_extracted_banner_updates_profile_and_auto_mode() {
     refresh_profile_hero_for_profile(&state, &paths, &profile.id).unwrap();
     assert_eq!(fs::read(&hero_path).unwrap(), hero_transparent);
 
-    let title_choice = with_icon.banner_choices[0].clone();
+    // Map files (including playlist-managed mapsets) must not supply profile
+    // artwork: adding a map pack with a large M_DOOM must not replace the
+    // profile's logo or add it to the banner choices.
+    assert!(!crate::artwork::profile_logo_path(&paths, &profile.id).exists());
+    let map_zip_path = dir.path().join("map-art.pk3");
+    let map_file = std::fs::File::create(&map_zip_path).unwrap();
+    let mut map_writer = zip::ZipWriter::new(map_file);
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let map_logo = image::RgbaImage::from_pixel(160, 100, image::Rgba([250, 230, 20, 255]));
+    let mut map_logo_png = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(map_logo)
+        .write_to(&mut map_logo_png, image::ImageFormat::Png)
+        .unwrap();
+    map_writer
+        .start_file("Graphics/M_DOOM.png", options)
+        .unwrap();
+    map_writer.write_all(map_logo_png.get_ref()).unwrap();
+    map_writer.finish().unwrap();
+    let mut map_entry = prepare_mod_entry(&map_zip_path).unwrap();
+    map_entry.enabled = true;
+    state
+        .profile_mut(&profile.id)
+        .unwrap()
+        .map_files
+        .push(map_entry);
+    let map_iwad = state.iwad(&iwad.id).unwrap().clone();
+    refresh_auto_art(state.profile_mut(&profile.id).unwrap(), &map_iwad, &paths);
+    assert!(
+        !crate::artwork::profile_logo_path(&paths, &profile.id).exists(),
+        "map playlist files must not become the profile logo"
+    );
+    assert!(
+        state
+            .profile(&profile.id)
+            .unwrap()
+            .banner_choices
+            .iter()
+            .all(|choice| choice.asset != "M_DOOM"),
+        "map playlist files must not inject banner choices"
+    );
+
+    let title_choice = state.profile(&profile.id).unwrap().banner_choices[0].clone();
     select_profile_banner(&mut state, &paths, &profile.id, &title_choice.id).unwrap();
     let switched = state.profile(&profile.id).unwrap();
     assert_eq!(

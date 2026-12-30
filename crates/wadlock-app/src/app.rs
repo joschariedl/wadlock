@@ -2400,7 +2400,6 @@ impl WadlockApp {
             Ok(()) => {
                 if playlist_id.is_some() || had_playlist_maps {
                     self.report_key_cache.remove(profile_id);
-                    self.schedule_artwork_refresh(profile_id, false);
                 }
                 self.dirty();
                 self.save_now();
@@ -2421,7 +2420,6 @@ impl WadlockApp {
 
     pub(crate) fn invalidate_profile_map_files(&mut self, profile_id: &str) {
         self.report_key_cache.remove(profile_id);
-        self.schedule_artwork_refresh(profile_id, false);
     }
 
     pub(crate) fn toggle_profile_map_file(
@@ -2433,7 +2431,6 @@ impl WadlockApp {
         match library::set_profile_map_file_enabled(&mut self.state, profile_id, index, enabled) {
             Ok(()) => {
                 self.report_key_cache.remove(profile_id);
-                self.schedule_artwork_refresh(profile_id, false);
                 self.dirty();
             }
             Err(err) => self.toast_error(format!("Couldn't update map file: {err:#}")),
@@ -2444,7 +2441,6 @@ impl WadlockApp {
         match library::add_profile_map_file(&mut self.state, profile_id, path) {
             Ok(()) => {
                 self.report_key_cache.remove(profile_id);
-                self.schedule_artwork_refresh(profile_id, false);
                 self.dirty();
             }
             Err(err) => self.toast_error(format!("Couldn't add map file: {err:#}")),
@@ -2463,7 +2459,6 @@ impl WadlockApp {
         }
         if removed_playlist_maps {
             self.report_key_cache.remove(profile_id);
-            self.schedule_artwork_refresh(profile_id, false);
         }
         self.ui.launch_preview = None;
         self.ui.launch_custom_map = false;

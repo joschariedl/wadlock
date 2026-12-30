@@ -1519,9 +1519,14 @@ pub fn create_profile(
 }
 
 fn enabled_art_sources(profile: &Profile) -> Vec<ArtSource> {
+    // Only visible loadout mods supply profile artwork. Profile map files
+    // (including playlist-managed mapsets in `map_files`) are loaded after the
+    // mods for maps/resources, but must never replace the profile banner,
+    // background or logo artwork when a playlist is applied.
     profile
-        .all_mods()
-        .filter(|m| m.enabled)
+        .mods
+        .iter()
+        .filter(|m| m.enabled && !m.map_only)
         .map(|m| ArtSource {
             name: m.display_name(),
             path: m.path.clone(),

@@ -24,7 +24,7 @@
       "sha256": "a8772e088847032510d97ba2312406a6998f21cbab44d4ff10696faa9c0ecd4b",
       "banner": "@ROOT@/data/artwork/iwad-ab7376e8-574d-42a3-916e-d0a505be2ac2-banner.png",
       "icon": "@ROOT@/data/artwork/iwad-ab7376e8-574d-42a3-916e-d0a505be2ac2-icon.png",
-      "artwork_version": 6,
+      "artwork_version": 7,
       "added_at": 1797583006
     },
     {
@@ -38,7 +38,7 @@
       "sha256": "7323bcc168c5a45ff10749b339960e98314740a734c30d4b9f3337001f9e703d",
       "banner": "@ROOT@/data/artwork/iwad-4c1f420c-5e2e-4dbb-9618-fba0e482fa93-banner.png",
       "icon": "@ROOT@/data/artwork/iwad-4c1f420c-5e2e-4dbb-9618-fba0e482fa93-icon.png",
-      "artwork_version": 6,
+      "artwork_version": 7,
       "added_at": 1798059078
     },
     {
@@ -52,7 +52,7 @@
       "sha256": "d9adc4d792627e7fc47b09067b15486da724010c71dd12831e1cf8e0755b68ad",
       "banner": "@ROOT@/data/artwork/iwad-3e106872-9afc-4c8b-981d-90061d8444e1-banner.png",
       "icon": "@ROOT@/data/artwork/iwad-3e106872-9afc-4c8b-981d-90061d8444e1-icon.png",
-      "artwork_version": 6,
+      "artwork_version": 7,
       "added_at": 1798059082
     },
     {
@@ -66,7 +66,7 @@
       "sha256": "10d67824b11025ddd9198e8cfc87ca335ee6e2d3e63af4180fa9b8a471893255",
       "banner": "@ROOT@/data/artwork/iwad-9013977b-8fe0-421d-b3ba-0979cbc98b8b-banner.png",
       "icon": "@ROOT@/data/artwork/iwad-9013977b-8fe0-421d-b3ba-0979cbc98b8b-icon.png",
-      "artwork_version": 6,
+      "artwork_version": 7,
       "added_at": 1798059584
     },
     {
@@ -80,7 +80,7 @@
       "sha256": "05ec0118cc130036d04bf6e6f7fe4792dfafc2d4bd98de349dd63e2022925365",
       "banner": "@ROOT@/data/artwork/iwad-19e7bf7b-8e62-4d9b-9b1d-072369a20061-banner.png",
       "icon": "@ROOT@/data/artwork/iwad-19e7bf7b-8e62-4d9b-9b1d-072369a20061-icon.png",
-      "artwork_version": 6,
+      "artwork_version": 7,
       "added_at": 1798059600
     },
     {
@@ -94,7 +94,7 @@
       "sha256": "a83b00c636fa3308286e76b1b3153fc14507caf994b0450770421260b08efed8",
       "banner": "@ROOT@/data/artwork/iwad-18c541d4-077d-409c-b13c-02e856fe2f30-banner.png",
       "icon": "@ROOT@/data/artwork/iwad-18c541d4-077d-409c-b13c-02e856fe2f30-icon.png",
-      "artwork_version": 6,
+      "artwork_version": 7,
       "added_at": 1798059610
     },
     {
@@ -108,7 +108,7 @@
       "sha256": "c0a9c29d023af2737953663d0e03177d9b7b7b64146c158dcc2a07f9ec18f353",
       "banner": "@ROOT@/data/artwork/iwad-fcc1c501-0080-44fa-983b-3d8c1c06a311-banner.png",
       "icon": "@ROOT@/data/artwork/iwad-fcc1c501-0080-44fa-983b-3d8c1c06a311-icon.png",
-      "artwork_version": 6,
+      "artwork_version": 7,
       "added_at": 1798059619
     },
     {
@@ -122,7 +122,7 @@
       "sha256": "6fdf361847b46228cfebd9f3af09cd844282ac75f3edbb61ca4cb27103ce2e7f",
       "banner": "@ROOT@/data/artwork/iwad-984fccb5-a6d1-48d3-8f96-c5e24d372c61-banner.png",
       "icon": "@ROOT@/data/artwork/iwad-984fccb5-a6d1-48d3-8f96-c5e24d372c61-icon.png",
-      "artwork_version": 6,
+      "artwork_version": 7,
       "added_at": 1798231199
     }
   ],
@@ -147,7 +147,7 @@
       ],
       "selected_banner": "57791265988f6cdc",
       "banner_choices_scanned": true,
-      "artwork_version": 6,
+      "artwork_version": 7,
       "inherit_global_settings": true,
       "settings": {
         "fullscreen": null,
@@ -227,7 +227,7 @@
       ],
       "selected_banner": null,
       "banner_choices_scanned": true,
-      "artwork_version": 6,
+      "artwork_version": 7,
       "inherit_global_settings": true,
       "settings": {
         "fullscreen": null,
@@ -307,7 +307,7 @@
       ],
       "selected_banner": "1c8b8b9d33851008",
       "banner_choices_scanned": true,
-      "artwork_version": 6,
+      "artwork_version": 7,
       "inherit_global_settings": true,
       "settings": {
         "fullscreen": null,
@@ -387,7 +387,7 @@
       ],
       "selected_banner": "ba6c7349cef09b5f",
       "banner_choices_scanned": true,
-      "artwork_version": 6,
+      "artwork_version": 7,
       "inherit_global_settings": true,
       "settings": {
         "fullscreen": null,
@@ -482,7 +482,7 @@
       ],
       "selected_banner": "c946990d04c4d67e",
       "banner_choices_scanned": true,
-      "artwork_version": 6,
+      "artwork_version": 7,
       "inherit_global_settings": true,
       "settings": {
         "fullscreen": null,
@@ -756,7 +756,7 @@
       ],
       "selected_banner": "ec5e10bdd58c9927",
       "banner_choices_scanned": true,
-      "artwork_version": 6,
+      "artwork_version": 7,
       "inherit_global_settings": true,
       "settings": {
         "fullscreen": null,
@@ -990,7 +990,7 @@
       ],
       "selected_banner": null,
       "banner_choices_scanned": true,
-      "artwork_version": 6,
+      "artwork_version": 7,
       "inherit_global_settings": true,
       "settings": {
         "fullscreen": null,
@@ -1136,7 +1136,7 @@
       ],
       "selected_banner": null,
       "banner_choices_scanned": true,
-      "artwork_version": 6,
+      "artwork_version": 7,
       "inherit_global_settings": true,
       "settings": {
         "fullscreen": null,
