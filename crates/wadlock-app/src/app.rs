@@ -1561,6 +1561,7 @@ impl WadlockApp {
             app.start_runtime_sync_background();
             app.start_startup_artwork_refresh();
         }
+        wadlock_core::playlist::prune_cached_playlist_campaigns(&app.state, &app.paths);
         app.start_engine_probe();
         app.sync_file_watches();
         app.cleanup_flatpak_overrides();
@@ -2068,6 +2069,7 @@ impl WadlockApp {
             Ok(()) => {
                 self.dirty();
                 self.save_now();
+                self.prewarm_playlist_campaign(id);
                 true
             }
             Err(err) => {
@@ -2075,6 +2077,65 @@ impl WadlockApp {
                 false
             }
         }
+    }
+
+    /// Build the active playlist campaign wrapper on a background lane right
+    /// after a playlist is applied or edited, so the first Play click only has
+    /// to reuse the cache. Failures stay silent here; the launch itself
+    /// reports any problem.
+    fn prewarm_playlist_campaign(&mut self, playlist_id: &str) {
+        let targets: Vec<(Profile, Iwad)> = self
+            .state
+            .profiles
+            .iter()
+            .filter(|profile| profile.launch.map_playlist_id.as_deref() == Some(playlist_id))
+            .filter_map(|profile| {
+                let iwad = self.state.iwad(profile.iwad_id.as_deref()?).cloned()?;
+                Some((profile.clone(), iwad))
+            })
+            .collect();
+        if targets.is_empty() {
+            return;
+        }
+        let lane = if !self.jobs.lane_active(JobLane::Library) {
+            JobLane::Library
+        } else if !self.jobs.lane_active(JobLane::Background) {
+            JobLane::Background
+        } else {
+            return;
+        };
+        let launch_state = AppState {
+            map_playlists: self.state.map_playlists.clone(),
+            ..Default::default()
+        };
+        let paths = self.paths.clone();
+        let ctx = self.ctx.clone();
+        let handle = jobs::spawn_job(
+            &ctx,
+            "Preparing playlist campaign",
+            false,
+            move |progress, _cancel| {
+                let total = targets.len();
+                for (index, (profile, iwad)) in targets.into_iter().enumerate() {
+                    progress.set(index as u64, Some(total as u64));
+                    progress.set_stage(format!("Preparing campaign for {}", profile.title));
+                    if let Err(err) = wadlock_core::playlist::prepare_playlist_campaign(
+                        &launch_state,
+                        &profile,
+                        &paths,
+                        &iwad,
+                    ) {
+                        eprintln!(
+                            "WADlock: couldn't prewarm playlist campaign for {}: {err:#}",
+                            profile.title
+                        );
+                    }
+                }
+                progress.set(total as u64, Some(total as u64));
+                |_app: &mut WadlockApp| {}
+            },
+        );
+        self.jobs.start(lane, handle);
     }
 
     pub(crate) fn remove_map_playlist(&mut self, id: &str) -> bool {
@@ -2133,6 +2194,9 @@ impl WadlockApp {
                 }
                 self.dirty();
                 self.save_now();
+                if let Some(id) = playlist_id {
+                    self.prewarm_playlist_campaign(id);
+                }
                 if playlist_id.is_some()
                     && let Some(name) = selected_name
                 {
@@ -5577,7 +5641,7 @@ impl WadlockApp {
             false,
             move |progress, _cancel| {
                 progress.set_stage(format!("Building launch command for {}", profile.title));
-                let result = launch::build_plan(&launch_state, &profile, &paths)
+                let result = launch::preview_plan(&launch_state, &profile, &paths)
                     .map(|plan| plan.display_command())
                     .map_err(|err| format!("{err:#}"));
                 move |app: &mut WadlockApp| app.finish_launch_preview(id, result)

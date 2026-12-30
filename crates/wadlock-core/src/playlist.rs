@@ -8,31 +8,47 @@
 //! textures, flats, sprites, music and mod resources; the wrapper is loaded
 //! last and gives UZDoom a continuous, ordered campaign in one session.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::model::{AppState, GameFamily, Iwad, ModKind, Profile};
+use crate::model::{AppState, GameFamily, Iwad, MapPlaylist, ModKind, Profile};
 use crate::paths::AppPaths;
 use crate::util::{self, ensure_dir, file_stamp};
 
-/// Format version of generated playlist campaign archives.
-pub const CAMPAIGN_VERSION: u32 = 1;
+/// Format version of generated playlist campaign archives and cache manifests.
+pub const CAMPAIGN_VERSION: u32 = 2;
 const VIRTUAL_MAP_PREFIX: &str = "WLP";
 const MAX_WAD_LUMPS: usize = 1_000_000;
 const MAX_MAP_WAD_BYTES: usize = 512 * 1024 * 1024;
+const MAX_ARCHIVE_SCAN_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_PK7_SCAN_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_META_TEXT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_META_TOTAL_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ARCHIVE_CANDIDATES: usize = 64;
-const MAX_PK7_CANDIDATES: usize = 8;
+const MAX_PK7_CANDIDATES: usize = 32;
+const MAX_CAMPAIGN_CACHE_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_CAMPAIGN_CACHE_FILES: usize = 48;
+/// Fast deflate gives a big archive size win over Stored without spending the
+/// CPU time of default level 6 on first launch.
+const CAMPAIGN_DEFLATE_LEVEL: i64 = 1;
+/// Serializes wrapper validation/builds within this process so background
+/// prewarming and a Launch click for the same playlist never race to replace
+/// the cached archive and manifest.
+static CAMPAIGN_PREPARE_LOCK: Mutex<()> = Mutex::new(());
+const GAME_TAGS: [&str; 7] = [
+    "doom1", "doom2", "heretic", "hexen", "strife", "chex", "unknown",
+];
 
 /// Result of preparing a continuous playlist campaign.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,14 +61,72 @@ pub struct PlaylistCampaign {
     pub map_count: usize,
 }
 
-/// Prepare (or reuse a cached) generated campaign wrapper for the profile's
-/// active map playlist. Returns `None` when the profile isn't using a playlist.
-pub fn prepare_playlist_campaign(
-    state: &AppState,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CampaignManifest {
+    format: String,
+    version: u32,
+    fingerprint: String,
+    playlist_id: String,
+    playlist_name: String,
+    game: String,
+    map_count: usize,
+    archive_size: u64,
+    created_at: u64,
+    entries: Vec<ManifestEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ManifestEntry {
+    path: String,
+    map: String,
+    size: u64,
+    modified: Option<u64>,
+    changed: Option<u64>,
+}
+
+struct CampaignTarget<'a> {
+    playlist: &'a MapPlaylist,
+    fingerprint: String,
+    stem: String,
+    archive_path: PathBuf,
+    key_path: PathBuf,
+    manifest_entries: Vec<ManifestEntry>,
+}
+
+fn game_cache_tag(game: GameFamily) -> &'static str {
+    match game {
+        GameFamily::Doom1 => "doom1",
+        GameFamily::Doom2 => "doom2",
+        GameFamily::Heretic => "heretic",
+        GameFamily::Hexen => "hexen",
+        GameFamily::Strife => "strife",
+        GameFamily::Chex => "chex",
+        GameFamily::Unknown => "unknown",
+    }
+}
+
+fn safe_playlist_stem(playlist_id: &str) -> String {
+    if util::valid_id(playlist_id) {
+        playlist_id.to_string()
+    } else {
+        hex::encode(Sha256::digest(playlist_id.as_bytes()))
+    }
+}
+
+fn cache_stem_for_tag(playlist_id: &str, game_tag: &str) -> String {
+    format!("{}--{game_tag}", safe_playlist_stem(playlist_id))
+}
+
+fn cache_stem(playlist_id: &str, game: GameFamily) -> String {
+    cache_stem_for_tag(playlist_id, game_cache_tag(game))
+}
+
+fn campaign_target<'a>(
+    state: &'a AppState,
     profile: &Profile,
     paths: &AppPaths,
     iwad: &Iwad,
-) -> Result<Option<PlaylistCampaign>> {
+) -> Result<Option<CampaignTarget<'a>>> {
     let Some(playlist_id) = profile.launch.map_playlist_id.as_deref() else {
         return Ok(None);
     };
@@ -67,6 +141,16 @@ pub fn prepare_playlist_campaign(
     if playlist.entries.len() > 99_999 {
         bail!("This playlist has too many maps for a campaign wrapper.");
     }
+    let mut hasher = Sha256::new();
+    hasher.update(CAMPAIGN_VERSION.to_le_bytes());
+    hasher.update(playlist.id.as_bytes());
+    hasher.update([0]);
+    hasher.update(playlist.name.as_bytes());
+    hasher.update([0]);
+    hasher.update(format!("{:?}", iwad.game).as_bytes());
+    hasher.update([0]);
+    hasher.update((playlist.entries.len() as u64).to_le_bytes());
+    let mut manifest_entries = Vec::with_capacity(playlist.entries.len());
     for entry in &playlist.entries {
         if !entry.path.is_file() {
             bail!(
@@ -78,67 +162,149 @@ pub fn prepare_playlist_campaign(
         if !util::valid_map_name(&entry.map) {
             bail!("Playlist map name '{}' isn't valid.", entry.map);
         }
+        hasher.update(entry.path.to_string_lossy().as_bytes());
+        hasher.update([0]);
+        hasher.update(entry.map.as_bytes());
+        hasher.update([0]);
+        let stamp = file_stamp(&entry.path);
+        let size = stamp.as_ref().map(|stamp| stamp.len).unwrap_or(0);
+        let modified = stamp.as_ref().and_then(|stamp| stamp.modified);
+        let changed = stamp.as_ref().and_then(|stamp| stamp.changed);
+        hasher.update(size.to_le_bytes());
+        hasher.update(modified.unwrap_or(0).to_le_bytes());
+        hasher.update(changed.unwrap_or(0).to_le_bytes());
+        manifest_entries.push(ManifestEntry {
+            path: entry.path.to_string_lossy().into_owned(),
+            map: entry.map.clone(),
+            size,
+            modified,
+            changed,
+        });
     }
-
-    let fingerprint = campaign_fingerprint(playlist, iwad);
+    let stem = cache_stem(playlist_id, iwad.game);
     let cache_dir = paths.cache_dir.join("playlists");
-    let key_name = cache_stem(&playlist.id);
-    let archive_path = cache_dir.join(format!("{key_name}.pk3"));
-    let key_path = cache_dir.join(format!("{key_name}.key"));
-    let start_map = virtual_map_name(0);
-    if archive_path.is_file()
-        && fs::read_to_string(&key_path)
-            .ok()
-            .is_some_and(|value| value.trim() == fingerprint)
+    Ok(Some(CampaignTarget {
+        playlist,
+        fingerprint: hex::encode(hasher.finalize()),
+        archive_path: cache_dir.join(format!("{stem}.pk3")),
+        key_path: cache_dir.join(format!("{stem}.key")),
+        stem,
+        manifest_entries,
+    }))
+}
+
+/// Return the campaign wrapper path/arguments that a launch would use without
+/// creating or rewriting any cached files. Used by the command preview so
+/// editing launch options does not materialize large map wrappers.
+pub fn planned_playlist_campaign(
+    state: &AppState,
+    profile: &Profile,
+    paths: &AppPaths,
+    iwad: &Iwad,
+) -> Result<Option<PlaylistCampaign>> {
+    let Some(target) = campaign_target(state, profile, paths, iwad)? else {
+        return Ok(None);
+    };
+    Ok(Some(PlaylistCampaign {
+        archive_path: target.archive_path,
+        start_map: virtual_map_name(0),
+        map_count: target.playlist.entries.len(),
+    }))
+}
+
+/// Prepare (or reuse a cached) generated campaign wrapper for the profile's
+/// active map playlist. Returns `None` when the profile isn't using a playlist.
+pub fn prepare_playlist_campaign(
+    state: &AppState,
+    profile: &Profile,
+    paths: &AppPaths,
+    iwad: &Iwad,
+) -> Result<Option<PlaylistCampaign>> {
+    let Some(target) = campaign_target(state, profile, paths, iwad)? else {
+        return Ok(None);
+    };
+    let _prepare_guard = CAMPAIGN_PREPARE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let cache_dir = paths.cache_dir.join("playlists");
+    ensure_dir(&cache_dir)?;
+    let mut valid_stems = HashSet::new();
+    for playlist in &state.map_playlists {
+        for tag in GAME_TAGS {
+            valid_stems.insert(cache_stem_for_tag(&playlist.id, tag));
+        }
+    }
+    prune_playlist_campaign_cache(&cache_dir, &valid_stems, &target.stem);
+    if target.archive_path.is_file()
+        && manifest_matches(&target.key_path, &target.archive_path, &target.fingerprint)
     {
         return Ok(Some(PlaylistCampaign {
-            archive_path,
-            start_map,
-            map_count: playlist.entries.len(),
+            archive_path: target.archive_path,
+            start_map: virtual_map_name(0),
+            map_count: target.playlist.entries.len(),
         }));
     }
 
-    ensure_dir(&cache_dir)?;
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let temp_path = cache_dir.join(format!(
-        ".{key_name}.tmp-{}-{nonce}.pk3",
+        ".{}.tmp-{}-{nonce}.pk3",
+        target.stem,
         std::process::id()
     ));
     let result = (|| -> Result<()> {
-        let virtual_names: Vec<String> =
-            (0..playlist.entries.len()).map(virtual_map_name).collect();
-        let mut metas = Vec::with_capacity(playlist.entries.len());
-        for entry in &playlist.entries {
-            metas.push(read_map_metadata(&entry.path, &entry.map));
-        }
+        let virtual_names: Vec<String> = (0..target.playlist.entries.len())
+            .map(virtual_map_name)
+            .collect();
+        let mut metas = vec![SourceMapMeta::default(); target.playlist.entries.len()];
+        let groups = group_playlist_sources(target.playlist);
 
         let file = File::create(&temp_path)
             .with_context(|| format!("Couldn't create {}", temp_path.display()))?;
         let mut zip = ZipWriter::new(file);
-        let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
-        for (entry, virtual_name) in playlist.entries.iter().zip(&virtual_names) {
-            let map_wad =
-                extract_map_wad(&entry.path, &entry.map, virtual_name).with_context(|| {
-                    format!(
-                        "Couldn't prepare playlist map {} from {}",
-                        entry.map,
-                        entry.path.display()
-                    )
-                })?;
-            zip.start_file(format!("maps/{virtual_name}.wad"), options)?;
-            zip.write_all(&map_wad)?;
+        let options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .compression_level(Some(CAMPAIGN_DEFLATE_LEVEL));
+        for group in &groups {
+            match group.kind {
+                ModKind::Wad => {
+                    process_wad_group(group, &virtual_names, &mut metas, &mut zip, options)?
+                }
+                ModKind::Archive => {
+                    process_zip_group(group, &virtual_names, &mut metas, &mut zip, options)?
+                }
+                ModKind::Pk7 => {
+                    process_pk7_group(group, &virtual_names, &mut metas, &mut zip, options)?
+                }
+                ModKind::Dehacked | ModKind::Other => bail!(
+                    "{} isn't a WAD, PK3/ZIP or PK7 map file.",
+                    group.path.display()
+                ),
+            }
         }
-        let zmapinfo = build_zmapinfo(playlist, &virtual_names, &metas, iwad.game);
+        let zmapinfo = build_zmapinfo(target.playlist, &virtual_names, &metas, iwad.game);
         zip.start_file("ZMAPINFO", options)?;
         zip.write_all(zmapinfo.as_bytes())?;
         let file = zip.finish()?;
         file.sync_all().ok();
+        let archive_size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
         drop(file);
-        replace_file(&temp_path, &archive_path)?;
-        util::atomic_write(&key_path, format!("{fingerprint}\n").as_bytes())?;
+        replace_file(&temp_path, &target.archive_path)?;
+        let manifest = CampaignManifest {
+            format: "wadlock-playlist-campaign".into(),
+            version: CAMPAIGN_VERSION,
+            fingerprint: target.fingerprint.clone(),
+            playlist_id: target.playlist.id.clone(),
+            playlist_name: target.playlist.name.clone(),
+            game: game_cache_tag(iwad.game).to_string(),
+            map_count: target.playlist.entries.len(),
+            archive_size,
+            created_at: util::now_unix(),
+            entries: target.manifest_entries.clone(),
+        };
+        util::atomic_write_json(&target.key_path, &manifest)?;
         Ok(())
     })();
     if result.is_err() {
@@ -146,25 +312,143 @@ pub fn prepare_playlist_campaign(
     }
     result?;
     Ok(Some(PlaylistCampaign {
-        archive_path,
-        start_map,
-        map_count: playlist.entries.len(),
+        archive_path: target.archive_path,
+        start_map: virtual_map_name(0),
+        map_count: target.playlist.entries.len(),
     }))
 }
 
-/// Remove any cached campaign wrapper for a deleted playlist.
+/// Remove every cached campaign wrapper for a deleted playlist.
 pub fn remove_cached_playlist_campaign(paths: &AppPaths, playlist_id: &str) {
     let cache_dir = paths.cache_dir.join("playlists");
-    let key_name = cache_stem(playlist_id);
-    let _ = fs::remove_file(cache_dir.join(format!("{key_name}.pk3")));
-    let _ = fs::remove_file(cache_dir.join(format!("{key_name}.key")));
+    for tag in GAME_TAGS {
+        let stem = cache_stem_for_tag(playlist_id, tag);
+        let _ = fs::remove_file(cache_dir.join(format!("{stem}.pk3")));
+        let _ = fs::remove_file(cache_dir.join(format!("{stem}.key")));
+    }
 }
 
-fn cache_stem(playlist_id: &str) -> String {
-    if util::valid_id(playlist_id) {
-        playlist_id.to_string()
-    } else {
-        hex::encode(Sha256::digest(playlist_id.as_bytes()))
+fn manifest_matches(key_path: &Path, archive_path: &Path, fingerprint: &str) -> bool {
+    fs::read(key_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<CampaignManifest>(&bytes).ok())
+        .is_some_and(|manifest| {
+            manifest.format == "wadlock-playlist-campaign"
+                && manifest.version == CAMPAIGN_VERSION
+                && manifest.fingerprint == fingerprint
+                && fs::metadata(archive_path)
+                    .map(|meta| meta.len() == manifest.archive_size)
+                    .unwrap_or(false)
+        })
+}
+
+/// Remove cached playlist campaign wrappers whose playlist no longer exists
+/// (and cap cache size). Safe to call at startup or after deleting playlists.
+pub fn prune_cached_playlist_campaigns(state: &AppState, paths: &AppPaths) {
+    let cache_dir = paths.cache_dir.join("playlists");
+    if !cache_dir.is_dir() {
+        return;
+    }
+    let _prepare_guard = CAMPAIGN_PREPARE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut valid_stems = HashSet::new();
+    for playlist in &state.map_playlists {
+        for tag in GAME_TAGS {
+            valid_stems.insert(cache_stem_for_tag(&playlist.id, tag));
+        }
+    }
+    prune_playlist_campaign_cache(&cache_dir, &valid_stems, "");
+}
+
+fn prune_playlist_campaign_cache(
+    cache_dir: &Path,
+    valid_stems: &HashSet<String>,
+    protect_stem: &str,
+) {
+    let Ok(read_dir) = fs::read_dir(cache_dir) else {
+        return;
+    };
+    let now = SystemTime::now();
+    let mut groups: HashMap<String, (Option<PathBuf>, Option<PathBuf>, SystemTime, u64)> =
+        HashMap::new();
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let meta = entry.metadata().ok();
+        if name.starts_with('.') {
+            if name.contains(".tmp-")
+                && meta
+                    .as_ref()
+                    .and_then(|meta| meta.modified().ok())
+                    .and_then(|modified| now.duration_since(modified).ok())
+                    .is_some_and(|age| age.as_secs() > 3600)
+            {
+                let _ = fs::remove_file(&path);
+            }
+            continue;
+        }
+        let (stem, is_key) = if let Some(stem) = name.strip_suffix(".pk3") {
+            (stem, false)
+        } else if let Some(stem) = name.strip_suffix(".key") {
+            (stem, true)
+        } else {
+            continue;
+        };
+        let modified = meta
+            .as_ref()
+            .and_then(|meta| meta.modified().ok())
+            .unwrap_or(UNIX_EPOCH);
+        let size = meta.as_ref().map(|meta| meta.len()).unwrap_or(0);
+        let group = groups
+            .entry(stem.to_string())
+            .or_insert((None, None, UNIX_EPOCH, 0));
+        if is_key {
+            group.1 = Some(path);
+        } else {
+            group.0 = Some(path);
+            group.3 = size;
+        }
+        if modified > group.2 {
+            group.2 = modified;
+        }
+    }
+    let mut kept = Vec::new();
+    for (stem, (pk3, key, modified, size)) in groups {
+        if !valid_stems.contains(&stem) && stem != protect_stem {
+            if let Some(path) = pk3 {
+                let _ = fs::remove_file(path);
+            }
+            if let Some(path) = key {
+                let _ = fs::remove_file(path);
+            }
+        } else {
+            kept.push((stem, pk3, key, modified, size));
+        }
+    }
+    let mut total_bytes: u64 = kept.iter().map(|(_, _, _, _, size)| *size).sum();
+    let mut over_count = kept.len().saturating_sub(MAX_CAMPAIGN_CACHE_FILES);
+    if total_bytes <= MAX_CAMPAIGN_CACHE_BYTES && over_count == 0 {
+        return;
+    }
+    kept.sort_by_key(|(_, _, _, modified, _)| *modified);
+    for (stem, pk3, key, _, size) in kept {
+        if total_bytes <= MAX_CAMPAIGN_CACHE_BYTES && over_count == 0 {
+            break;
+        }
+        if stem == protect_stem {
+            continue;
+        }
+        if let Some(path) = pk3 {
+            let _ = fs::remove_file(path);
+        }
+        if let Some(path) = key {
+            let _ = fs::remove_file(path);
+        }
+        total_bytes = total_bytes.saturating_sub(size);
+        over_count = over_count.saturating_sub(1);
     }
 }
 
@@ -172,39 +456,52 @@ fn virtual_map_name(index: usize) -> String {
     format!("{VIRTUAL_MAP_PREFIX}{:05}", index + 1)
 }
 
-fn campaign_fingerprint(playlist: &crate::model::MapPlaylist, iwad: &Iwad) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(CAMPAIGN_VERSION.to_le_bytes());
-    hasher.update(playlist.id.as_bytes());
-    hasher.update([0]);
-    hasher.update(playlist.name.as_bytes());
-    hasher.update([0]);
-    hasher.update(format!("{:?}", iwad.game).as_bytes());
-    hasher.update([0]);
-    hasher.update((playlist.entries.len() as u64).to_le_bytes());
-    for entry in &playlist.entries {
-        hasher.update(entry.path.to_string_lossy().as_bytes());
-        hasher.update([0]);
-        hasher.update(entry.map.as_bytes());
-        hasher.update([0]);
-        if let Some(stamp) = file_stamp(&entry.path) {
-            hasher.update(stamp.len.to_le_bytes());
-            hasher.update(stamp.modified.unwrap_or(0).to_le_bytes());
-            hasher.update(stamp.changed.unwrap_or(0).to_le_bytes());
-        } else {
-            hasher.update([0u8; 24]);
-        }
-    }
-    hex::encode(hasher.finalize())
-}
-
 fn replace_file(temp: &Path, dest: &Path) -> Result<()> {
     #[cfg(windows)]
     if dest.exists() {
         fs::remove_file(dest).with_context(|| format!("Couldn't replace {}", dest.display()))?;
     }
-    fs::rename(temp, dest)
-        .with_context(|| format!("Couldn't move campaign archive to {}", dest.display()))
+    if let Err(err) = fs::rename(temp, dest) {
+        // A concurrent preview/launch/prewarm may have installed the same
+        // archive first. On Windows remove-and-retry once before failing.
+        if dest.is_file() {
+            #[cfg(windows)]
+            {
+                let _ = fs::remove_file(dest);
+                if fs::rename(temp, dest).is_ok() {
+                    return Ok(());
+                }
+            }
+            let _ = fs::remove_file(temp);
+            return Ok(());
+        }
+        return Err(err)
+            .with_context(|| format!("Couldn't move campaign archive to {}", dest.display()));
+    }
+    Ok(())
+}
+
+struct SourceGroup {
+    path: PathBuf,
+    kind: ModKind,
+    entries: Vec<(usize, String)>,
+}
+
+fn group_playlist_sources(playlist: &MapPlaylist) -> Vec<SourceGroup> {
+    let mut groups: Vec<SourceGroup> = Vec::new();
+    let mut by_path: HashMap<PathBuf, usize> = HashMap::new();
+    for (index, entry) in playlist.entries.iter().enumerate() {
+        let position = *by_path.entry(entry.path.clone()).or_insert_with(|| {
+            groups.push(SourceGroup {
+                path: entry.path.clone(),
+                kind: ModKind::from_path(&entry.path),
+                entries: Vec::new(),
+            });
+            groups.len() - 1
+        });
+        groups[position].entries.push((index, entry.map.clone()));
+    }
+    groups
 }
 
 #[derive(Debug, Clone)]
@@ -391,101 +688,224 @@ fn map_lump_range(dir: &[RawLump], map: &str, source: &Path) -> Result<(usize, u
     Ok((start, end))
 }
 
-fn build_map_wad(
-    lumps: &[RawLump],
-    virtual_name: &str,
-    read_lump: &mut dyn FnMut(&RawLump) -> Result<Vec<u8>>,
-) -> Result<Vec<u8>> {
-    let mut total = 12usize
+fn map_wad_geometry(lumps: &[RawLump]) -> Result<(usize, usize)> {
+    let body: usize = lumps
+        .iter()
+        .try_fold(0usize, |total, lump| total.checked_add(lump.size))
+        .context("Map WAD size overflow")?;
+    let dir_offset = 12usize.checked_add(body).context("Map WAD size overflow")?;
+    let total = dir_offset
         .checked_add(lumps.len().saturating_mul(16))
         .context("Map WAD size overflow")?;
-    for lump in lumps {
-        total = total
-            .checked_add(lump.size)
-            .context("Map WAD size overflow")?;
-        if total > MAX_MAP_WAD_BYTES {
-            bail!("Map is larger than the playlist campaign size limit.");
-        }
+    if total > MAX_MAP_WAD_BYTES || dir_offset > i32::MAX as usize {
+        bail!("Map is larger than the playlist campaign size limit.");
     }
-    let mut out = Vec::with_capacity(total);
-    out.extend_from_slice(b"PWAD");
-    out.extend_from_slice(&(lumps.len() as i32).to_le_bytes());
-    out.extend_from_slice(&0i32.to_le_bytes());
+    Ok((dir_offset, total))
+}
+
+fn wad_directory_entry(name: &str, offset: usize, size: usize) -> Result<[u8; 16]> {
+    if offset > i32::MAX as usize || size > i32::MAX as usize {
+        bail!("Map is too large for the WAD format.");
+    }
+    let mut entry = [0u8; 16];
+    entry[0..4].copy_from_slice(&(offset as i32).to_le_bytes());
+    entry[4..8].copy_from_slice(&(size as i32).to_le_bytes());
+    let bytes = name.as_bytes();
+    entry[8..16][..bytes.len().min(8)].copy_from_slice(&bytes[..bytes.len().min(8)]);
+    Ok(entry)
+}
+
+fn write_wad_header(writer: &mut impl Write, lump_count: usize, dir_offset: usize) -> Result<()> {
+    writer.write_all(b"PWAD")?;
+    writer.write_all(&(lump_count as i32).to_le_bytes())?;
+    writer.write_all(&(dir_offset as i32).to_le_bytes())?;
+    Ok(())
+}
+
+fn write_map_wad_from_file(
+    writer: &mut ZipWriter<File>,
+    file: &mut File,
+    lumps: &[RawLump],
+    virtual_name: &str,
+    dir_offset: usize,
+) -> Result<()> {
+    write_wad_header(writer, lumps.len(), dir_offset)?;
     let mut directory = Vec::with_capacity(lumps.len() * 16);
+    let mut offset = 12usize;
     for (index, lump) in lumps.iter().enumerate() {
-        let data = read_lump(lump)?;
-        let offset = out.len();
-        if offset > i32::MAX as usize || data.len() > i32::MAX as usize {
-            bail!("Map is too large for the WAD format.");
+        file.seek(SeekFrom::Start(lump.offset as u64))?;
+        let mut reader = Read::by_ref(file).take(lump.size as u64);
+        let copied = io::copy(&mut reader, writer)?;
+        if copied != lump.size as u64 {
+            bail!("Map lump {} ended unexpectedly.", lump.name);
         }
-        out.extend_from_slice(&data);
         let name = if index == 0 {
             virtual_name
         } else {
             lump.name.as_str()
         };
-        let mut padded = [0u8; 8];
-        let bytes = name.as_bytes();
-        padded[..bytes.len().min(8)].copy_from_slice(&bytes[..bytes.len().min(8)]);
-        directory.extend_from_slice(&(offset as i32).to_le_bytes());
-        directory.extend_from_slice(&(data.len() as i32).to_le_bytes());
-        directory.extend_from_slice(&padded);
+        directory.extend_from_slice(&wad_directory_entry(name, offset, lump.size)?);
+        offset += lump.size;
     }
-    let dir_offset = out.len();
-    if dir_offset > i32::MAX as usize {
-        bail!("Map is too large for the WAD format.");
-    }
-    out[8..12].copy_from_slice(&(dir_offset as i32).to_le_bytes());
-    out.extend_from_slice(&directory);
-    Ok(out)
+    writer.write_all(&directory)?;
+    Ok(())
 }
 
-fn extract_map_from_wad_bytes(
+fn write_map_wad_from_bytes(
+    writer: &mut ZipWriter<File>,
     bytes: &[u8],
-    map: &str,
+    lumps: &[RawLump],
     virtual_name: &str,
-    source: &Path,
-) -> Result<Vec<u8>> {
-    let dir = parse_wad_directory_bytes(bytes, source)?;
-    let (start, end) = map_lump_range(&dir, map, source)?;
-    let selected = dir[start..end].to_vec();
-    let mut read_lump = |lump: &RawLump| -> Result<Vec<u8>> {
-        Ok(bytes[lump.offset..lump.offset + lump.size].to_vec())
-    };
-    build_map_wad(&selected, virtual_name, &mut read_lump)
+    dir_offset: usize,
+) -> Result<()> {
+    write_wad_header(writer, lumps.len(), dir_offset)?;
+    let mut directory = Vec::with_capacity(lumps.len() * 16);
+    let mut offset = 12usize;
+    for (index, lump) in lumps.iter().enumerate() {
+        writer.write_all(&bytes[lump.offset..lump.offset + lump.size])?;
+        let name = if index == 0 {
+            virtual_name
+        } else {
+            lump.name.as_str()
+        };
+        directory.extend_from_slice(&wad_directory_entry(name, offset, lump.size)?);
+        offset += lump.size;
+    }
+    writer.write_all(&directory)?;
+    Ok(())
 }
 
-fn extract_map_from_wad_file(source: &Path, map: &str, virtual_name: &str) -> Result<Vec<u8>> {
+fn read_wad_file_lump_limited(
+    file: &mut File,
+    dir: &[RawLump],
+    wanted: &str,
+    limit: usize,
+) -> Result<Option<Vec<u8>>> {
+    let Some(lump) = dir
+        .iter()
+        .find(|lump| lump.name.eq_ignore_ascii_case(wanted))
+    else {
+        return Ok(None);
+    };
+    if lump.size > limit {
+        return Ok(None);
+    }
+    let mut data = vec![0u8; lump.size];
+    file.seek(SeekFrom::Start(lump.offset as u64))?;
+    file.read_exact(&mut data)?;
+    Ok(Some(data))
+}
+
+fn fill_group_metas(
+    group: &SourceGroup,
+    parsed: &HashMap<String, SourceMapMeta>,
+    metas: &mut [SourceMapMeta],
+) {
+    for (index, map) in &group.entries {
+        if let Some(meta) = parsed.get(&map.to_ascii_uppercase()) {
+            metas[*index] = meta.clone();
+        }
+    }
+}
+
+fn process_wad_group(
+    group: &SourceGroup,
+    virtual_names: &[String],
+    metas: &mut [SourceMapMeta],
+    zip: &mut ZipWriter<File>,
+    options: SimpleFileOptions,
+) -> Result<()> {
+    let source = &group.path;
     let mut file = File::open(source)
         .with_context(|| format!("Couldn't open map WAD {}", source.display()))?;
     let dir = read_wad_file_lumps(&mut file, source)?;
-    let (start, end) = map_lump_range(&dir, map, source)?;
-    let selected = dir[start..end].to_vec();
-    let mut read_lump = |lump: &RawLump| -> Result<Vec<u8>> {
-        let mut data = vec![0u8; lump.size];
-        file.seek(SeekFrom::Start(lump.offset as u64))?;
-        file.read_exact(&mut data)?;
-        Ok(data)
-    };
-    build_map_wad(&selected, virtual_name, &mut read_lump)
+    let mut parsed = HashMap::new();
+    for lump in ["MAPINFO", "ZMAPINFO", "UMAPINFO"] {
+        if let Some(bytes) = read_wad_file_lump_limited(&mut file, &dir, lump, MAX_META_TEXT_BYTES)?
+        {
+            parse_mapinfo_all(&String::from_utf8_lossy(&bytes), &mut parsed);
+        }
+    }
+    fill_group_metas(group, &parsed, metas);
+    for (index, map) in &group.entries {
+        let virtual_name = &virtual_names[*index];
+        let (start, end) = map_lump_range(&dir, map, source).with_context(|| {
+            format!(
+                "Couldn't prepare playlist map {} from {}",
+                map,
+                source.display()
+            )
+        })?;
+        let selected = &dir[start..end];
+        let (dir_offset, _) = map_wad_geometry(selected)?;
+        zip.start_file(format!("maps/{virtual_name}.wad"), options)?;
+        write_map_wad_from_file(zip, &mut file, selected, virtual_name, dir_offset)?;
+    }
+    Ok(())
 }
 
-fn entry_map_score(lower: &str, map_lower: &str) -> u32 {
+fn entry_any_map_score(lower: &str, requested_lower: &HashSet<String>) -> u32 {
     let base = lower.rsplit('/').next().unwrap_or(lower);
     let stem = base.strip_suffix(".wad").unwrap_or(base);
-    if stem == map_lower {
+    if requested_lower.contains(stem) {
         return 0;
     }
-    if lower
-        .split('/')
-        .any(|part| part == map_lower || part == format!("{map_lower}.wad"))
-    {
+    if lower.split('/').any(|part| {
+        let part = part.strip_suffix(".wad").unwrap_or(part);
+        requested_lower.contains(part)
+    }) {
         return 1;
     }
     2
 }
 
-fn extract_map_from_zip(source: &Path, map: &str, virtual_name: &str) -> Result<Vec<u8>> {
+struct BufferMapExtractor<'a> {
+    source: &'a Path,
+    virtual_names: &'a [String],
+    remaining: &'a mut HashMap<String, Vec<usize>>,
+    zip: &'a mut ZipWriter<File>,
+    options: SimpleFileOptions,
+    errors: &'a mut Vec<String>,
+}
+
+impl BufferMapExtractor<'_> {
+    fn extract(&mut self, bytes: &[u8], entry_name: &str) -> Result<()> {
+        let dir = match parse_wad_directory_bytes(bytes, self.source) {
+            Ok(dir) => dir,
+            Err(err) => {
+                self.errors.push(format!("{entry_name}: {err:#}"));
+                return Ok(());
+            }
+        };
+        let maps: Vec<String> = self.remaining.keys().cloned().collect();
+        for map in maps {
+            let Ok((start, end)) = map_lump_range(&dir, &map, self.source) else {
+                continue;
+            };
+            let selected = &dir[start..end];
+            let (dir_offset, _) = map_wad_geometry(selected)?;
+            let Some(indices) = self.remaining.remove(&map) else {
+                continue;
+            };
+            for index in indices {
+                let virtual_name = &self.virtual_names[index];
+                self.zip
+                    .start_file(format!("maps/{virtual_name}.wad"), self.options)?;
+                write_map_wad_from_bytes(self.zip, bytes, selected, virtual_name, dir_offset)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn process_zip_group(
+    group: &SourceGroup,
+    virtual_names: &[String],
+    metas: &mut [SourceMapMeta],
+    zip: &mut ZipWriter<File>,
+    options: SimpleFileOptions,
+) -> Result<()> {
+    let source = &group.path;
     let file = File::open(source)
         .with_context(|| format!("Couldn't open map archive {}", source.display()))?;
     let mut archive = ZipArchive::new(file)
@@ -493,8 +913,13 @@ fn extract_map_from_zip(source: &Path, map: &str, virtual_name: &str) -> Result<
     if archive.len() > crate::wad::MAX_ZIP_ENTRIES {
         bail!("{} contains too many archive entries", source.display());
     }
-    let map_lower = map.to_ascii_lowercase();
-    let mut candidates: Vec<(u32, usize, String, u64)> = Vec::new();
+    let requested_lower: HashSet<String> = group
+        .entries
+        .iter()
+        .map(|(_, map)| map.to_ascii_lowercase())
+        .collect();
+    let mut meta_indices = Vec::new();
+    let mut candidate_wads = Vec::new();
     for index in 0..archive.len() {
         let entry = archive.by_index(index)?;
         if entry.is_dir() {
@@ -502,87 +927,220 @@ fn extract_map_from_zip(source: &Path, map: &str, virtual_name: &str) -> Result<
         }
         let name = entry.name()?.replace('\\', "/");
         let lower = name.to_ascii_lowercase();
-        if !lower.ends_with(".wad") || entry.size() < 12 {
-            continue;
+        if is_mapinfo_entry(&lower) && entry.size() <= MAX_META_TEXT_BYTES as u64 {
+            meta_indices.push((index, entry.size()));
+        } else if lower.ends_with(".wad")
+            && entry.size() >= 12
+            && entry.size() <= MAX_MAP_WAD_BYTES as u64
+        {
+            let score = entry_any_map_score(&lower, &requested_lower);
+            candidate_wads.push((score, index, name, entry.size()));
         }
-        if entry.size() > MAX_MAP_WAD_BYTES as u64 {
-            continue;
-        }
-        let score = entry_map_score(&lower, &map_lower);
-        candidates.push((score, index, name, entry.size()));
     }
-    candidates.sort_by_key(|(score, index, ..)| (*score, *index));
-    candidates.truncate(MAX_ARCHIVE_CANDIDATES);
-    let mut errors = Vec::new();
-    for (_, index, name, size) in candidates {
+    candidate_wads.sort_by_key(|(score, index, ..)| (*score, *index));
+
+    let mut parsed = HashMap::new();
+    let mut meta_total = 0usize;
+    for (index, size) in meta_indices {
+        if meta_total >= MAX_META_TOTAL_BYTES {
+            break;
+        }
         let mut entry = archive.by_index(index)?;
-        let mut bytes = Vec::with_capacity(size.min(MAX_MAP_WAD_BYTES as u64) as usize);
+        let mut bytes = Vec::with_capacity(size.min(MAX_META_TEXT_BYTES as u64) as usize);
         entry
             .by_ref()
-            .take(MAX_MAP_WAD_BYTES as u64 + 1)
+            .take(MAX_META_TEXT_BYTES as u64)
             .read_to_end(&mut bytes)?;
-        if bytes.len() > MAX_MAP_WAD_BYTES {
-            errors.push(format!("{name}: map is too large"));
-            continue;
-        }
-        match extract_map_from_wad_bytes(&bytes, map, virtual_name, source) {
-            Ok(wad) => return Ok(wad),
-            Err(err) => errors.push(format!("{name}: {err:#}")),
+        meta_total += bytes.len();
+        parse_mapinfo_all(&String::from_utf8_lossy(&bytes), &mut parsed);
+    }
+    fill_group_metas(group, &parsed, metas);
+
+    let mut remaining: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, map) in &group.entries {
+        remaining
+            .entry(map.to_ascii_uppercase())
+            .or_default()
+            .push(*index);
+    }
+    let mut scanned_bytes = 0u64;
+    let mut errors = Vec::new();
+    let mut tried = 0usize;
+    {
+        let mut extractor = BufferMapExtractor {
+            source,
+            virtual_names,
+            remaining: &mut remaining,
+            zip,
+            options,
+            errors: &mut errors,
+        };
+        for (_, index, name, size) in candidate_wads.into_iter().take(MAX_ARCHIVE_CANDIDATES) {
+            if extractor.remaining.is_empty() {
+                break;
+            }
+            if tried > 0 && scanned_bytes.saturating_add(size) > MAX_ARCHIVE_SCAN_BYTES {
+                break;
+            }
+            let mut entry = archive.by_index(index)?;
+            let mut bytes = Vec::with_capacity(size.min(MAX_MAP_WAD_BYTES as u64) as usize);
+            entry
+                .by_ref()
+                .take(MAX_MAP_WAD_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() > MAX_MAP_WAD_BYTES {
+                extractor.errors.push(format!("{name}: map is too large"));
+                continue;
+            }
+            scanned_bytes = scanned_bytes.saturating_add(bytes.len() as u64);
+            tried += 1;
+            extractor.extract(&bytes, &name)?;
         }
     }
-    let detail = if errors.is_empty() {
-        "no embedded map WAD entries were found".to_string()
-    } else {
-        format!(
-            "tried {} embedded WAD entr{}; loose map directories in PK3/ZIP files aren't supported for playlist campaigns yet",
-            errors.len(),
-            if errors.len() == 1 { "y" } else { "ies" }
-        )
-    };
-    bail!(
-        "Couldn't find map {} inside {} ({detail}).",
-        map,
-        source.display()
-    )
+    if !remaining.is_empty() {
+        let mut missing: Vec<&str> = remaining.keys().map(String::as_str).collect();
+        missing.sort_unstable();
+        let detail = if errors.is_empty() {
+            format!(
+                "tried {} embedded WAD entr{}; loose map directories in PK3/ZIP files aren't supported for playlist campaigns yet",
+                tried,
+                if tried == 1 { "y" } else { "ies" }
+            )
+        } else {
+            format!(
+                "tried {} WAD entr{} ({}); loose map directories in PK3/ZIP files aren't supported for playlist campaigns yet",
+                tried,
+                if tried == 1 { "y" } else { "ies" },
+                errors
+                    .iter()
+                    .take(2)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )
+        };
+        bail!(
+            "Couldn't find map{} {} inside {} ({detail}).",
+            if missing.len() == 1 { "" } else { "s" },
+            missing.join(", "),
+            source.display()
+        );
+    }
+    Ok(())
 }
 
-fn extract_map_from_pk7(source: &Path, map: &str, virtual_name: &str) -> Result<Vec<u8>> {
-    let map_lower = map.to_ascii_lowercase();
-    let candidates = crate::wad::read_pk7_entries_matching(
+fn process_pk7_group(
+    group: &SourceGroup,
+    virtual_names: &[String],
+    metas: &mut [SourceMapMeta],
+    zip: &mut ZipWriter<File>,
+    options: SimpleFileOptions,
+) -> Result<()> {
+    use sevenz_rust2::EntryDecision;
+
+    let source = &group.path;
+    let mut parsed = HashMap::new();
+    let mut meta_total = 0usize;
+    let mut remaining: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, map) in &group.entries {
+        remaining
+            .entry(map.to_ascii_uppercase())
+            .or_default()
+            .push(*index);
+    }
+    let mut reader = crate::wad::pk7_open(source)?;
+    let solid = reader.archive().is_solid;
+    let mut failure: Option<anyhow::Error> = None;
+    let mut candidate_wads = 0usize;
+    let mut scanned_bytes = 0u64;
+    let mut errors = Vec::new();
+    let mut extractor = BufferMapExtractor {
         source,
-        MAX_MAP_WAD_BYTES,
-        MAX_PK7_CANDIDATES,
-        |lower| {
-            if !lower.ends_with(".wad") {
-                return None;
+        virtual_names,
+        remaining: &mut remaining,
+        zip,
+        options,
+        errors: &mut errors,
+    };
+    let result = reader.for_each_entries_with_decision(|entry, data| {
+        if failure.is_some() {
+            return Ok(EntryDecision::Stop);
+        }
+        let skip = if solid {
+            EntryDecision::Continue
+        } else {
+            EntryDecision::SkipBlock
+        };
+        if entry.is_directory() || entry.is_anti_item() || !entry.has_stream() {
+            return Ok(skip);
+        }
+        let raw = entry.name().replace('\\', "/");
+        let lower = raw.to_ascii_lowercase();
+        if is_mapinfo_entry(&lower)
+            && entry.size <= MAX_META_TEXT_BYTES as u64
+            && meta_total < MAX_META_TOTAL_BYTES
+        {
+            let take = entry.size.min((MAX_META_TOTAL_BYTES - meta_total) as u64) as usize;
+            let mut bytes = Vec::with_capacity(take);
+            if let Err(err) = data.take(take as u64).read_to_end(&mut bytes) {
+                failure = Some(anyhow::anyhow!(
+                    "Couldn't read playlist metadata from {}: {err}",
+                    source.display()
+                ));
+                return Ok(EntryDecision::Stop);
             }
-            Some(entry_map_score(lower, &map_lower))
-        },
-    )?;
-    for (name, bytes) in candidates {
-        match extract_map_from_wad_bytes(&bytes, map, virtual_name, source) {
-            Ok(wad) => return Ok(wad),
-            Err(err) => {
-                log::debug!("Skipping PK7 entry {name} for {map}: {err:#}");
+            meta_total += bytes.len();
+            parse_mapinfo_all(&String::from_utf8_lossy(&bytes), &mut parsed);
+            return Ok(skip);
+        }
+        if !extractor.remaining.is_empty()
+            && lower.ends_with(".wad")
+            && entry.size >= 12
+            && entry.size <= MAX_MAP_WAD_BYTES as u64
+            && candidate_wads < MAX_PK7_CANDIDATES
+            && (candidate_wads == 0
+                || scanned_bytes.saturating_add(entry.size) <= MAX_PK7_SCAN_BYTES)
+        {
+            candidate_wads += 1;
+            scanned_bytes = scanned_bytes.saturating_add(entry.size);
+            let mut bytes = Vec::with_capacity(entry.size as usize);
+            if let Err(err) = data.take(entry.size).read_to_end(&mut bytes) {
+                failure = Some(anyhow::anyhow!(
+                    "Couldn't read embedded map WAD {} from {}: {err}",
+                    raw,
+                    source.display()
+                ));
+                return Ok(EntryDecision::Stop);
+            }
+            if let Err(err) = extractor.extract(&bytes, &raw) {
+                failure = Some(err);
+                return Ok(EntryDecision::Stop);
             }
         }
+        Ok(skip)
+    });
+    if let Some(err) = failure {
+        return Err(err);
     }
-    bail!(
-        "Couldn't find map {} as an embedded map WAD inside PK7 archive {}.",
-        map,
-        source.display()
-    )
-}
+    result.map_err(|err| {
+        anyhow::anyhow!(
+            "Couldn't read playlist maps from PK7 archive {}: {err}",
+            source.display()
+        )
+    })?;
 
-fn extract_map_wad(source: &Path, map: &str, virtual_name: &str) -> Result<Vec<u8>> {
-    match ModKind::from_path(source) {
-        ModKind::Wad => extract_map_from_wad_file(source, map, virtual_name),
-        ModKind::Archive => extract_map_from_zip(source, map, virtual_name),
-        ModKind::Pk7 => extract_map_from_pk7(source, map, virtual_name),
-        ModKind::Dehacked | ModKind::Other => {
-            bail!("{} isn't a WAD, PK3/ZIP or PK7 map file.", source.display())
-        }
+    fill_group_metas(group, &parsed, metas);
+    if !remaining.is_empty() {
+        let mut missing: Vec<&str> = remaining.keys().map(String::as_str).collect();
+        missing.sort_unstable();
+        bail!(
+            "Couldn't find map{} {} as embedded map WADs inside PK7 archive {}.",
+            if missing.len() == 1 { "" } else { "s" },
+            missing.join(", "),
+            source.display()
+        );
     }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -607,71 +1165,6 @@ fn is_mapinfo_entry(lower: &str) -> bool {
         base,
         "mapinfo" | "mapinfo.txt" | "zmapinfo" | "zmapinfo.txt" | "umapinfo" | "umapinfo.txt"
     ) || (lower.starts_with("mapinfo/") && (lower.ends_with(".txt") || lower.ends_with(".lmp")))
-}
-
-fn read_map_metadata(source: &Path, map: &str) -> SourceMapMeta {
-    let mut meta = SourceMapMeta::default();
-    match ModKind::from_path(source) {
-        ModKind::Wad => {
-            for lump in ["MAPINFO", "ZMAPINFO", "UMAPINFO"] {
-                if let Ok(Some(bytes)) =
-                    crate::wad::read_lump_limited(source, lump, MAX_META_TEXT_BYTES)
-                {
-                    parse_mapinfo_text(&String::from_utf8_lossy(&bytes), map, &mut meta);
-                }
-            }
-        }
-        ModKind::Archive => {
-            let mut total = 0usize;
-            if let Ok(file) = File::open(source)
-                && let Ok(mut archive) = ZipArchive::new(file)
-            {
-                for index in 0..archive.len().min(16_384) {
-                    let Ok(entry) = archive.by_index(index) else {
-                        break;
-                    };
-                    if entry.is_dir() {
-                        continue;
-                    }
-                    let name = entry.name().unwrap_or_default().replace('\\', "/");
-                    let lower = name.to_ascii_lowercase();
-                    if !is_mapinfo_entry(&lower)
-                        || entry.size() > MAX_META_TEXT_BYTES as u64
-                        || total > MAX_META_TOTAL_BYTES
-                    {
-                        continue;
-                    }
-                    let mut bytes = Vec::new();
-                    if entry
-                        .take(MAX_META_TEXT_BYTES as u64)
-                        .read_to_end(&mut bytes)
-                        .is_ok()
-                    {
-                        total += bytes.len();
-                        parse_mapinfo_text(&String::from_utf8_lossy(&bytes), map, &mut meta);
-                    }
-                }
-            }
-        }
-        ModKind::Pk7 => {
-            if let Ok(entries) =
-                crate::wad::read_pk7_entries_matching(source, MAX_META_TEXT_BYTES, 16, |lower| {
-                    is_mapinfo_entry(lower).then_some(0)
-                })
-            {
-                let mut total = 0usize;
-                for (_, bytes) in entries {
-                    if total > MAX_META_TOTAL_BYTES {
-                        break;
-                    }
-                    total += bytes.len();
-                    parse_mapinfo_text(&String::from_utf8_lossy(&bytes), map, &mut meta);
-                }
-            }
-        }
-        ModKind::Dehacked | ModKind::Other => {}
-    }
-    meta
 }
 
 fn strip_mapinfo_comment(line: &str) -> String {
@@ -705,12 +1198,16 @@ fn strip_mapinfo_comment(line: &str) -> String {
 }
 
 fn map_header_rest(line: &str) -> Option<&str> {
-    if line.len() < 4 || !line[..3].eq_ignore_ascii_case("map") {
+    let bytes = line.as_bytes();
+    if bytes.len() < 4 || !bytes[..3].eq_ignore_ascii_case(b"map") {
         return None;
     }
-    let rest = &line[3..];
-    rest.chars().next().filter(|ch| ch.is_ascii_whitespace())?;
-    Some(rest.trim_start())
+    let rest = line.get(3..)?;
+    let mut chars = rest.chars();
+    if !chars.next()?.is_ascii_whitespace() {
+        return None;
+    }
+    Some(chars.as_str().trim_start())
 }
 
 fn take_token(input: &str) -> (String, &str) {
@@ -742,9 +1239,8 @@ fn take_token(input: &str) -> (String, &str) {
     (input[..split].to_string(), &input[split..])
 }
 
-fn parse_mapinfo_text(text: &str, target: &str, meta: &mut SourceMapMeta) {
-    let target = target.to_ascii_uppercase();
-    let mut current_match = false;
+fn parse_mapinfo_all(text: &str, out: &mut HashMap<String, SourceMapMeta>) {
+    let mut current: Option<String> = None;
     let mut depth = 0i32;
     for raw in text.lines() {
         let line = strip_mapinfo_comment(raw);
@@ -753,22 +1249,32 @@ fn parse_mapinfo_text(text: &str, target: &str, meta: &mut SourceMapMeta) {
         }
         if let Some(rest) = map_header_rest(&line) {
             let (name, tail) = take_token(rest);
-            current_match = name.trim_matches('"').eq_ignore_ascii_case(&target);
-            depth = if tail.contains('{') { 1 } else { 0 };
-            if current_match {
-                parse_map_header_title(tail.trim(), meta);
+            let key = name.trim_matches('"').to_ascii_uppercase();
+            if !key.is_empty() {
+                let meta = out.entry(key.clone()).or_default();
+                if !tail.trim().is_empty() {
+                    parse_map_header_title(tail.trim(), meta);
+                }
+                current = Some(key);
+            } else {
+                current = None;
             }
+            depth = if tail.contains('{') { 1 } else { 0 };
             continue;
         }
         let opens = line.matches('{').count() as i32;
         let closes = line.matches('}').count() as i32;
-        if current_match && depth > 0 {
+        if let Some(name) = current.as_deref()
+            && depth > 0
+        {
             let content = line
                 .trim_end_matches('}')
                 .trim()
                 .trim_end_matches(';')
                 .trim();
-            if !content.is_empty() {
+            if !content.is_empty()
+                && let Some(meta) = out.get_mut(name)
+            {
                 parse_map_property(content, meta);
             }
         }
@@ -776,11 +1282,21 @@ fn parse_mapinfo_text(text: &str, target: &str, meta: &mut SourceMapMeta) {
         if depth <= 0 {
             depth = 0;
             if closes > 0 {
-                current_match = false;
+                current = None;
             }
-        } else if !current_match && opens > 0 && line.starts_with('{') {
-            // Keep brace counting for unrelated blocks.
         }
+    }
+}
+
+/// Parse one MAPINFO/UMAPINFO text and extract only the requested map. Used
+/// by unit tests and simple callers; source processing parses whole texts once
+/// into a `map name -> metadata` table.
+#[cfg(test)]
+fn parse_mapinfo_text(text: &str, target: &str, meta: &mut SourceMapMeta) {
+    let mut all = HashMap::new();
+    parse_mapinfo_all(text, &mut all);
+    if let Some(found) = all.remove(&target.to_ascii_uppercase()) {
+        *meta = found;
     }
 }
 
@@ -789,10 +1305,12 @@ fn parse_map_header_title(tail: &str, meta: &mut SourceMapMeta) {
     if tail.is_empty() {
         return;
     }
-    if let Some(rest) = tail.strip_prefix("lookup")
-        && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+    let tail_bytes = tail.as_bytes();
+    if tail_bytes.len() >= 6
+        && tail_bytes[..6].eq_ignore_ascii_case(b"lookup")
+        && (tail_bytes.len() == 6 || tail_bytes[6].is_ascii_whitespace())
     {
-        let (key, _) = take_token(rest);
+        let (key, _) = take_token(&tail[6..]);
         if !key.is_empty() {
             meta.title = Some(MapTitle::Lookup(key));
         }
@@ -1014,9 +1532,10 @@ fn build_zmapinfo(
             name
         }
     };
+    let empty_meta = SourceMapMeta::default();
     for (index, entry) in playlist.entries.iter().enumerate() {
         let virtual_name = &virtual_names[index];
-        let meta = metas.get(index).cloned().unwrap_or_default();
+        let meta = metas.get(index).unwrap_or(&empty_meta);
         let title = meta
             .title
             .clone()
@@ -1037,35 +1556,25 @@ fn build_zmapinfo(
         let _ = writeln!(out, "    next = {}", quote_mapinfo(next));
         let _ = writeln!(out, "    secretnext = {}", quote_mapinfo(next));
         let _ = writeln!(out, "    label = {}", quote_mapinfo(&label));
-        let sky = meta
-            .sky
-            .clone()
-            .or_else(|| fallback_sky(game).map(str::to_string));
-        if let Some(sky) = sky {
-            let _ = writeln!(out, "    sky1 = {}", quote_mapinfo(&sky));
+        if let Some(sky) = meta.sky.as_deref().or_else(|| fallback_sky(game)) {
+            let _ = writeln!(out, "    sky1 = {}", quote_mapinfo(sky));
         }
-        let music = meta
-            .music
-            .clone()
-            .or_else(|| fallback_music(game, &entry.map));
-        if let Some(music) = music {
+        if let Some(music) = meta.music.as_deref() {
+            let _ = writeln!(out, "    music = {}", quote_mapinfo(music));
+        } else if let Some(music) = fallback_music(game, &entry.map) {
             let _ = writeln!(out, "    music = {}", quote_mapinfo(&music));
         }
         if let Some(par) = meta.par {
             let _ = writeln!(out, "    par = {par}");
         }
-        if let Some(author) = meta.author.clone() {
-            let _ = writeln!(out, "    author = {}", quote_mapinfo(&author));
+        if let Some(author) = meta.author.as_deref() {
+            let _ = writeln!(out, "    author = {}", quote_mapinfo(author));
         }
-        let mut flags: Vec<String> = meta.flags.clone();
-        for flag in legacy_slot_flags(&entry.map) {
-            if !flags.iter().any(|existing| existing == flag) {
-                flags.push(flag.to_string());
-            }
-        }
+        let mut flags: Vec<&str> = meta.flags.iter().map(String::as_str).collect();
+        flags.extend(legacy_slot_flags(&entry.map));
         let mut seen = HashSet::new();
         for flag in flags {
-            if seen.insert(flag.clone()) && is_copyable_map_flag(&flag) {
+            if seen.insert(flag) && is_copyable_map_flag(flag) {
                 let _ = writeln!(out, "    {flag}");
             }
         }
@@ -1265,6 +1774,17 @@ mod tests {
             .unwrap();
         assert_eq!(cached.archive_path, campaign.archive_path);
 
+        // A damaged/truncated cache archive is detected via the manifest size
+        // and rebuilt instead of being handed to the engine.
+        fs::write(&campaign.archive_path, b"truncated").unwrap();
+        let repaired = prepare_playlist_campaign(&state, &profile, &paths, &iwad)
+            .unwrap()
+            .unwrap();
+        assert!(fs::metadata(&repaired.archive_path).unwrap().len() > 9);
+        let repaired_zmapinfo =
+            String::from_utf8(read_zip_entry(&repaired.archive_path, "ZMAPINFO")).unwrap();
+        assert!(repaired_zmapinfo.contains("map WLP00001 \"Hangar Redux\""));
+
         // Adding another playlist entry changes the fingerprint and regenerates.
         let third = dir.path().join("third.wad");
         fs::write(&third, map_wad("MAP02", b"THIRD-THINGS", &[])).unwrap();
@@ -1283,15 +1803,134 @@ mod tests {
         assert!(zmapinfo.contains("map WLP00003 \"MAP02\""));
         assert!(zmapinfo.contains("next = \"WLP00003\""));
 
+        let manifest: CampaignManifest =
+            serde_json::from_slice(&fs::read(campaign.archive_path.with_extension("key")).unwrap())
+                .unwrap();
+        assert_eq!(manifest.playlist_name, "Weekend Run");
+        assert_eq!(manifest.map_count, 3);
+        assert_eq!(manifest.game, "doom2");
+        assert_eq!(manifest.entries.len(), 3);
+        assert_eq!(
+            manifest.archive_size,
+            fs::metadata(&campaign.archive_path).unwrap().len()
+        );
+
         remove_cached_playlist_campaign(&paths, "playlist1");
         assert!(!campaign.archive_path.exists());
-        assert!(
-            !paths
-                .cache_dir
-                .join("playlists")
-                .join("playlist1.key")
-                .exists()
+        assert!(!campaign.archive_path.with_extension("key").exists());
+    }
+
+    #[test]
+    fn groups_multiple_maps_from_one_wad_and_prunes_orphaned_cache_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        let cache = paths.cache_dir.join("playlists");
+        fs::create_dir_all(&cache).unwrap();
+        let orphan_pk3 = cache.join("deleted--doom2.pk3");
+        let orphan_key = cache.join("deleted--doom2.key");
+        fs::write(&orphan_pk3, b"old").unwrap();
+        fs::write(&orphan_key, b"old").unwrap();
+
+        let multi = dir.path().join("multi.wad");
+        let mapinfo = br#"
+            map MAP01 "First Map"
+            {
+                music = "D_STALKS"
+            }
+            map MAP02 "Second Map"
+            {
+                music = "D_COUNTD"
+            }
+        "#;
+        fs::write(
+            &multi,
+            write_wad_bytes(&[
+                ("MAP01", &[]),
+                ("THINGS", b"A-THINGS"),
+                ("MAP02", &[]),
+                ("THINGS", b"B-THINGS"),
+                ("MAPINFO", mapinfo),
+            ]),
+        )
+        .unwrap();
+        let mut state = AppState::default();
+        state
+            .map_playlists
+            .push(playlist(vec![(&multi, "MAP01"), (&multi, "MAP02")]));
+        let profile = test_profile();
+        let iwad = test_iwad(GameFamily::Doom2);
+        let campaign = prepare_playlist_campaign(&state, &profile, &paths, &iwad)
+            .unwrap()
+            .unwrap();
+        assert_eq!(campaign.map_count, 2);
+        assert!(!orphan_pk3.exists());
+        assert!(!orphan_key.exists());
+
+        let first = read_zip_entry(&campaign.archive_path, "maps/WLP00001.wad");
+        let lumps = parse_wad_directory_bytes(&first, Path::new("wrapper")).unwrap();
+        assert_eq!(
+            &first[lumps[1].offset..lumps[1].offset + lumps[1].size],
+            b"A-THINGS"
         );
+        let second = read_zip_entry(&campaign.archive_path, "maps/WLP00002.wad");
+        let lumps = parse_wad_directory_bytes(&second, Path::new("wrapper")).unwrap();
+        assert_eq!(
+            &second[lumps[1].offset..lumps[1].offset + lumps[1].size],
+            b"B-THINGS"
+        );
+        let zmapinfo =
+            String::from_utf8(read_zip_entry(&campaign.archive_path, "ZMAPINFO")).unwrap();
+        assert!(zmapinfo.contains("map WLP00001 \"First Map\""));
+        assert!(zmapinfo.contains("music = \"D_STALKS\""));
+        assert!(zmapinfo.contains("map WLP00002 \"Second Map\""));
+        assert!(zmapinfo.contains("music = \"D_COUNTD\""));
+    }
+
+    #[test]
+    fn extracts_multiple_maps_from_pk7_in_one_streaming_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        let src = dir.path().join("pk7src");
+        fs::create_dir_all(src.join("maps")).unwrap();
+        fs::write(src.join("maps/a.wad"), map_wad("MAP01", b"PK7-A", &[])).unwrap();
+        fs::write(src.join("maps/b.wad"), map_wad("MAP02", b"PK7-B", &[])).unwrap();
+        fs::write(
+            src.join("MAPINFO"),
+            b"map MAP01 \"PK7 First\"\n{\n music = \"D_STALKS\"\n}\nmap MAP02 \"PK7 Second\"\n{\n}\n",
+        )
+        .unwrap();
+        let pk7 = dir.path().join("maps.pk7");
+        sevenz_rust2::compress_to_path(&src, &pk7).unwrap();
+
+        let mut state = AppState::default();
+        state
+            .map_playlists
+            .push(playlist(vec![(&pk7, "MAP01"), (&pk7, "MAP02")]));
+        let profile = test_profile();
+        let iwad = test_iwad(GameFamily::Doom2);
+        let campaign = prepare_playlist_campaign(&state, &profile, &paths, &iwad)
+            .unwrap()
+            .unwrap();
+        assert_eq!(campaign.map_count, 2);
+        let first = read_zip_entry(&campaign.archive_path, "maps/WLP00001.wad");
+        let lumps = parse_wad_directory_bytes(&first, Path::new("wrapper")).unwrap();
+        assert_eq!(
+            &first[lumps[1].offset..lumps[1].offset + lumps[1].size],
+            b"PK7-A"
+        );
+        let second = read_zip_entry(&campaign.archive_path, "maps/WLP00002.wad");
+        let lumps = parse_wad_directory_bytes(&second, Path::new("wrapper")).unwrap();
+        assert_eq!(
+            &second[lumps[1].offset..lumps[1].offset + lumps[1].size],
+            b"PK7-B"
+        );
+        let zmapinfo =
+            String::from_utf8(read_zip_entry(&campaign.archive_path, "ZMAPINFO")).unwrap();
+        assert!(zmapinfo.contains("map WLP00001 \"PK7 First\""));
+        assert!(zmapinfo.contains("music = \"D_STALKS\""));
+        assert!(zmapinfo.contains("map WLP00002 \"PK7 Second\""));
     }
 
     #[test]

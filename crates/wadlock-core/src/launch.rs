@@ -54,6 +54,23 @@ impl LaunchPlan {
 }
 
 pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Result<LaunchPlan> {
+    build_plan_with_campaign(state, profile, paths, true)
+}
+
+/// Build the same launch plan for the UI's command preview without
+/// materializing (or rewriting) a generated playlist campaign wrapper. The
+/// wrapper path and virtual start map are predicted from current state; only
+/// an actual launch builds the cache on its own lane.
+pub fn preview_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Result<LaunchPlan> {
+    build_plan_with_campaign(state, profile, paths, false)
+}
+
+fn build_plan_with_campaign(
+    state: &AppState,
+    profile: &Profile,
+    paths: &AppPaths,
+    materialize_campaign: bool,
+) -> Result<LaunchPlan> {
     paths.ensure()?;
 
     if !valid_id(&profile.id) {
@@ -126,8 +143,11 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
         all_mods.push(entry.path.clone());
     }
 
-    let playlist_campaign =
-        crate::playlist::prepare_playlist_campaign(state, profile, paths, iwad)?;
+    let playlist_campaign = if materialize_campaign {
+        crate::playlist::prepare_playlist_campaign(state, profile, paths, iwad)?
+    } else {
+        crate::playlist::planned_playlist_campaign(state, profile, paths, iwad)?
+    };
     let campaign_start_map = playlist_campaign
         .as_ref()
         .map(|campaign| campaign.start_map.clone());
@@ -1257,6 +1277,39 @@ mod tests {
         let map_arg = args.iter().position(|a| a == "+map").unwrap();
         assert_eq!(args[map_arg + 1], "WLP00001");
         assert_eq!(plan.playlist_campaign, Some(campaign));
+    }
+
+    #[test]
+    fn preview_plan_predicts_campaign_wrapper_without_building_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, mut state, mut profile) = state_with_profile(dir.path());
+        let map_path = dir.path().join("playlist_map.wad");
+        write_test_map_wad(&map_path, "MAP01");
+        state.map_playlists.push(crate::model::MapPlaylist {
+            id: "pl1".into(),
+            name: "Campaign".into(),
+            description: String::new(),
+            entries: vec![crate::model::MapPlaylistEntry {
+                path: map_path,
+                map: "MAP01".into(),
+            }],
+        });
+        profile.launch.map_playlist_id = Some("pl1".into());
+
+        let preview = preview_plan(&state, &profile, &paths).unwrap();
+        let campaign = preview.playlist_campaign.clone().unwrap();
+        assert!(
+            !campaign.exists(),
+            "preview must not materialize the campaign wrapper"
+        );
+        let args = args_strings(&preview);
+        assert!(args.iter().any(|a| a == &campaign.to_string_lossy()));
+        let map_arg = args.iter().position(|a| a == "+map").unwrap();
+        assert_eq!(args[map_arg + 1], "WLP00001");
+
+        let plan = build_plan(&state, &profile, &paths).unwrap();
+        assert!(campaign.is_file());
+        assert_eq!(preview.display_command(), plan.display_command());
     }
 
     #[test]
