@@ -166,17 +166,36 @@ for scene in "${SCENES[@]}"; do
   "$BIN" --screenshot "$scene" > "$TMP/app-$scene.log" 2>&1 &
   APP_PID=$!
   # Give the app time to map its window, decode artwork and finish background
-  # compatibility/mod-option scanning before capturing the frame.
+  # compatibility/mod-option scanning before capturing the frame. The first
+  # scene on a fresh runner can take longer while shader/GL caches warm up.
+  for _ in $(seq 1 100); do
+    if swaymsg -t get_tree 2>/dev/null | grep -q '"app_id": "wadlock"'; then
+      break
+    fi
+    sleep 0.1
+  done
   sleep 7
-  grim -o HEADLESS-1 "$OUT/$scene.png"
+  captured=0
+  for _ in 1 2 3; do
+    grim -o HEADLESS-1 "$OUT/$scene.png"
+    if [[ -s "$OUT/$scene.png" ]] && (( $(stat -c%s "$OUT/$scene.png") > 30000 )); then
+      captured=1
+      break
+    fi
+    sleep 3
+  done
+  if [[ "$captured" != 1 ]]; then
+    echo "Failed to capture a rendered frame for $scene (blank or missing PNG)" >&2
+    kill "$APP_PID" 2>/dev/null || true
+    wait "$APP_PID" 2>/dev/null || true
+    APP_PID=""
+    rm -f "$DEMO/config/gui.lock"
+    exit 1
+  fi
   kill "$APP_PID" 2>/dev/null || true
   wait "$APP_PID" 2>/dev/null || true
   APP_PID=""
   rm -f "$DEMO/config/gui.lock"
-  if [[ ! -s "$OUT/$scene.png" ]]; then
-    echo "Failed to capture $scene" >&2
-    exit 1
-  fi
 done
 
 if [[ -f "$GUIDE" ]]; then
