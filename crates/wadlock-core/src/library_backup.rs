@@ -717,6 +717,10 @@ mod tests {
             path: PathBuf::from("/maps/pack"),
             name: "Archive Pack".to_string(),
         });
+        state.mod_pack_names.push(crate::model::ModPackName {
+            path: PathBuf::from("/mods/pack"),
+            name: "Archive Mods".to_string(),
+        });
         state.first_run_complete = true;
         let profile_dir = source_paths.profile_dir("abc123");
         let saves = source_paths.profile_saves("abc123");
@@ -805,5 +809,7 @@ mod tests {
         assert_eq!(loaded.state.profiles[0].title, "Archived Profile");
         assert_eq!(loaded.state.map_pack_names.len(), 1);
         assert_eq!(loaded.state.map_pack_names[0].name, "Archive Pack");
+        assert_eq!(loaded.state.mod_pack_names.len(), 1);
+        assert_eq!(loaded.state.mod_pack_names[0].name, "Archive Mods");
     }
 }

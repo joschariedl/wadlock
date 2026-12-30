@@ -90,6 +90,9 @@ pub struct AppState {
     /// Custom display names for folder-based Map Packs (keyed by parent path).
     #[serde(default)]
     pub map_pack_names: Vec<MapPackName>,
+    /// Custom display names for folder-based Mod Packs (keyed by parent path).
+    #[serde(default)]
+    pub mod_pack_names: Vec<ModPackName>,
     /// One-time migration marker moving legacy playlist map files out of the
     /// visible profile loadout into `Profile::map_files`.
     #[serde(default)]
@@ -144,6 +147,7 @@ impl Default for AppState {
             first_run_complete: false,
             map_playlists: Vec::new(),
             map_pack_names: Vec::new(),
+            mod_pack_names: Vec::new(),
             map_files_migrated: false,
             layered_configs_migrated: false,
             wayland_window_fix: true,
@@ -575,6 +579,14 @@ pub struct MapPlaylistEntry {
 /// parent folder key used by the Map Library grouping; empty names are not stored.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct MapPackName {
+    pub path: PathBuf,
+    pub name: String,
+}
+
+/// Custom display name for one folder-based Mod Pack. The path is the exact
+/// parent folder key used by the Mod Library grouping; empty names are not stored.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ModPackName {
     pub path: PathBuf,
     pub name: String,
 }

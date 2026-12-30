@@ -209,6 +209,11 @@ fn normalize(state: &mut AppState, warnings: &mut Vec<String>) {
         pack.name = crate::util::single_line(&pack.name, 80);
         !pack.name.is_empty() && pack_paths.insert(pack.path.clone())
     });
+    let mut mod_pack_paths = HashSet::new();
+    state.mod_pack_names.retain_mut(|pack| {
+        pack.name = crate::util::single_line(&pack.name, 80);
+        !pack.name.is_empty() && mod_pack_paths.insert(pack.path.clone())
+    });
     for profile in &mut state.profiles {
         migrate_legacy_cvars(&mut profile.settings);
         if profile.created_at == 0 {
@@ -300,12 +305,18 @@ mod tests {
             path: std::path::PathBuf::from("/maps/favourites"),
             name: "Favourites".into(),
         });
+        state.mod_pack_names.push(crate::model::ModPackName {
+            path: std::path::PathBuf::from("/mods/collection"),
+            name: "Collection".into(),
+        });
         save_state(&paths, &mut state).unwrap();
         let loaded = load_state(&paths).unwrap();
         assert_eq!(loaded.state.profiles.len(), 1);
         assert_eq!(loaded.state.profiles[0].title, "Test");
         assert_eq!(loaded.state.map_pack_names.len(), 1);
         assert_eq!(loaded.state.map_pack_names[0].name, "Favourites");
+        assert_eq!(loaded.state.mod_pack_names.len(), 1);
+        assert_eq!(loaded.state.mod_pack_names[0].name, "Collection");
     }
 
     #[test]

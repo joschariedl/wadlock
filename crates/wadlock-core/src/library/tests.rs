@@ -1173,6 +1173,57 @@ fn mod_library_standalone_entries_refresh_and_forget_safely() {
 }
 
 #[test]
+fn mod_pack_names_trim_persist_and_prune_with_last_mod_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = AppState::default();
+    let pack_dir = dir.path().join("My Mods");
+    fs::create_dir_all(&pack_dir).unwrap();
+    let first = pack_dir.join("a.wad");
+    let second = pack_dir.join("b.wad");
+    write_minimal_wad(&first, b"PWAD");
+    write_minimal_wad(&second, b"PWAD");
+    for path in [&first, &second] {
+        let prepared = prepare_mod_entry(path).unwrap();
+        assert!(!prepared.map_only);
+        add_prepared_library_mod(&mut state, prepared).unwrap();
+    }
+    let canonical_dir = fs::canonicalize(&pack_dir).unwrap();
+    assert_eq!(mod_pack_name(&state, &canonical_dir), "My Mods");
+
+    assert!(set_mod_pack_name(&mut state, &canonical_dir, "  ").is_ok());
+    assert!(state.mod_pack_names.is_empty());
+    assert_eq!(mod_pack_name(&state, &canonical_dir), "My Mods");
+
+    assert!(
+        set_mod_pack_name(
+            &mut state,
+            &canonical_dir,
+            "  Collection One\nsecond line ignored  "
+        )
+        .is_ok()
+    );
+    assert_eq!(mod_pack_name(&state, &canonical_dir), "Collection One");
+    assert_eq!(state.mod_pack_names.len(), 1);
+
+    let long = "x".repeat(100);
+    set_mod_pack_name(&mut state, &canonical_dir, &long).unwrap();
+    let stored = mod_pack_name(&state, &canonical_dir);
+    assert_eq!(stored.chars().count(), 80);
+    assert!(stored.starts_with(&"x".repeat(70)));
+    let missing = dir.path().join("missing");
+    assert!(set_mod_pack_name(&mut state, &missing, "Nope").is_err());
+
+    let canonical_first = fs::canonicalize(&first).unwrap();
+    let canonical_second = fs::canonicalize(&second).unwrap();
+    remove_library_mod(&mut state, &canonical_first).unwrap();
+    assert_eq!(mod_pack_name(&state, &canonical_dir), stored);
+    remove_library_mod(&mut state, &canonical_second).unwrap();
+    assert!(state.mod_pack_names.is_empty());
+    assert_eq!(mod_pack_name(&state, &canonical_dir), "My Mods");
+    assert!(set_mod_pack_name(&mut state, &canonical_dir, "Gone").is_err());
+}
+
+#[test]
 fn map_library_and_playlists_apply_maps_to_profile() {
     let dir = tempfile::tempdir().unwrap();
     let paths = AppPaths::with_root(dir.path());

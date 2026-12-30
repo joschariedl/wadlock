@@ -16,7 +16,7 @@ use crate::artwork::{
 };
 use crate::model::{
     ActivePlay, AppState, GameFamily, Iwad, IwadSource, MAP_SCAN_VERSION, MapPackName, MapPlaylist,
-    MapPlaylistEntry, ModEntry, ModKind, Profile, ProfileSource,
+    MapPlaylistEntry, ModEntry, ModKind, ModPackName, Profile, ProfileSource,
 };
 use crate::paths::AppPaths;
 use crate::util::{
@@ -918,23 +918,36 @@ pub fn remove_library_mod(state: &mut AppState, path: &Path) -> Result<()> {
             if playlist_uses == 1 { "" } else { "s" }
         );
     }
-    let removed_parent = state
+    let removed_map_parent = state
         .mod_library
         .iter()
         .find(|entry| entry.path == canonical && !entry.maps.is_empty())
+        .and_then(|entry| entry.path.parent().map(Path::to_path_buf));
+    let removed_mod_parent = state
+        .mod_library
+        .iter()
+        .find(|entry| entry.path == canonical && !entry.map_only)
         .and_then(|entry| entry.path.parent().map(Path::to_path_buf));
     let before = state.mod_library.len();
     state.mod_library.retain(|entry| entry.path != canonical);
     if state.mod_library.len() == before {
         bail!("That mod is no longer in the Mod Library.");
     }
-    if let Some(parent) = removed_parent
+    if let Some(parent) = removed_map_parent
         && !state
             .mod_library
             .iter()
             .any(|entry| !entry.maps.is_empty() && entry.path.parent() == Some(parent.as_path()))
     {
         state.map_pack_names.retain(|pack| pack.path != parent);
+    }
+    if let Some(parent) = removed_mod_parent
+        && !state
+            .mod_library
+            .iter()
+            .any(|entry| !entry.map_only && entry.path.parent() == Some(parent.as_path()))
+    {
+        state.mod_pack_names.retain(|pack| pack.path != parent);
     }
     Ok(())
 }
@@ -2452,6 +2465,64 @@ pub fn set_map_pack_name(state: &mut AppState, folder: &Path, raw: &str) -> Resu
         pack.name = name;
     } else {
         state.map_pack_names.push(MapPackName {
+            path: folder.to_path_buf(),
+            name,
+        });
+    }
+    Ok(())
+}
+
+/// Fallback folder-based display name for a Mod Pack.
+pub fn mod_pack_folder_name(folder: &Path) -> String {
+    folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let text = folder.to_string_lossy();
+            if text.trim().is_empty() {
+                "Mod files".to_string()
+            } else {
+                text.into_owned()
+            }
+        })
+}
+
+/// Display name for one folder-based Mod Pack: custom name when set, else the
+/// folder basename. The underlying folder path remains the pack key.
+pub fn mod_pack_name(state: &AppState, folder: &Path) -> String {
+    state
+        .mod_pack_names
+        .iter()
+        .find(|pack| pack.path == folder)
+        .map(|pack| pack.name.clone())
+        .unwrap_or_else(|| mod_pack_folder_name(folder))
+}
+
+/// Set or clear (empty input) the custom display name for a Mod Pack folder.
+/// Rejects folders that no longer contain any visible Mod Library files.
+pub fn set_mod_pack_name(state: &mut AppState, folder: &Path, raw: &str) -> Result<()> {
+    if !state
+        .mod_library
+        .iter()
+        .any(|entry| !entry.map_only && entry.path.parent() == Some(folder))
+    {
+        bail!("That mod folder is no longer in the Mod Library.");
+    }
+    let name = crate::util::single_line(raw, 80);
+    if name.is_empty() {
+        state.mod_pack_names.retain(|pack| pack.path != folder);
+        return Ok(());
+    }
+    if let Some(pack) = state
+        .mod_pack_names
+        .iter_mut()
+        .find(|pack| pack.path == folder)
+    {
+        pack.name = name;
+    } else {
+        state.mod_pack_names.push(ModPackName {
             path: folder.to_path_buf(),
             name,
         });

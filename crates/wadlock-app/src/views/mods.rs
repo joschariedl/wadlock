@@ -4,19 +4,21 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, Label, Layout, RichText, Sense, Stroke, TextEdit,
-    Ui, Vec2, vec2,
+    self, Align, Align2, Color32, CornerRadius, Label, Layout, Margin, RichText, Sense, Stroke,
+    StrokeKind, TextEdit, Ui, UiBuilder, Vec2, vec2,
 };
 
 use wadlock_core::library;
 use wadlock_core::model::{AppState, ModEntry, ModKind};
 use wadlock_core::util;
 
-use crate::app::{ModEditDraft, ModalState, RelinkTarget, WadlockApp, page_scroll};
+use crate::app::{
+    ModEditDraft, ModPackEditDraft, ModalState, RelinkTarget, WadlockApp, page_scroll,
+};
 use crate::theme::{self, *};
 use crate::widgets::{self, Btn, Icon, IconBtn, card_frame, h1, paint_icon, pill, pretty_path};
 
@@ -33,10 +35,13 @@ fn kind_color(kind: ModKind) -> Color32 {
 pub(crate) struct ModsViewSnapshot {
     pub entries: Arc<Vec<ModEntry>>,
     pub usage_by_path: Arc<HashMap<PathBuf, Vec<(String, bool)>>>,
+    pub folder_counts: Arc<HashMap<PathBuf, usize>>,
     pub used_total: usize,
     pub total_bytes: u64,
     entries_fingerprint: u64,
     usage_fingerprint: u64,
+    pack_names: Arc<HashMap<PathBuf, String>>,
+    pack_names_fingerprint: u64,
     /// Cached filtered index list for the current search query so repaints and
     /// scrolling never re-run lowercase path/note/hash matching over every mod.
     filter_cache: Mutex<Option<(String, Arc<Vec<usize>>)>>,
@@ -45,6 +50,13 @@ pub(crate) struct ModsViewSnapshot {
 }
 
 impl ModsViewSnapshot {
+    fn pack_name(&self, dir: &Path) -> String {
+        self.pack_names
+            .get(dir)
+            .cloned()
+            .unwrap_or_else(|| mod_pack_display_name(dir))
+    }
+
     fn row_sizing(
         &self,
         ctx: &egui::Context,
@@ -83,7 +95,13 @@ impl ModsViewSnapshot {
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, entry)| mod_matches_search(entry, &query))
+            .filter(|(_, entry)| {
+                let pack_name = self
+                    .pack_names
+                    .get(&mod_entry_parent_dir(&entry.path))
+                    .map(String::as_str);
+                mod_matches_search(entry, &query, pack_name)
+            })
             .map(|(index, _)| index)
             .collect();
         let indices = Arc::new(indices);
@@ -169,11 +187,12 @@ fn mod_row_sizing(
     }
 }
 
-fn mod_matches_search(entry: &ModEntry, query: &str) -> bool {
+fn mod_matches_search(entry: &ModEntry, query: &str, pack_name: Option<&str>) -> bool {
     if query.is_empty() {
         return true;
     }
     entry.display_name().to_lowercase().contains(query)
+        || pack_name.is_some_and(|name| name.to_lowercase().contains(query))
         || entry.path.to_string_lossy().to_lowercase().contains(query)
         || entry.kind.label().to_lowercase().contains(query)
         || entry.note.to_lowercase().contains(query)
@@ -181,6 +200,281 @@ fn mod_matches_search(entry: &ModEntry, query: &str) -> bool {
             .sha256
             .as_deref()
             .is_some_and(|hash| hash.to_lowercase().starts_with(query))
+}
+
+fn mod_entry_parent_dir(path: &Path) -> PathBuf {
+    path.parent().unwrap_or_else(|| Path::new("")).to_path_buf()
+}
+
+fn mod_folder_counts(entries: &[ModEntry]) -> HashMap<PathBuf, usize> {
+    let mut counts = HashMap::new();
+    for entry in entries {
+        *counts.entry(mod_entry_parent_dir(&entry.path)).or_default() += 1;
+    }
+    counts
+}
+
+fn mod_pack_display_name(dir: &Path) -> String {
+    dir.file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let pretty = pretty_path(dir);
+            if pretty.trim().is_empty() {
+                "Mod files".to_string()
+            } else {
+                pretty
+            }
+        })
+}
+
+enum ModLibraryListItem {
+    Single(usize),
+    Pack { dir: PathBuf, indices: Vec<usize> },
+}
+
+/// Group filtered Mod Library indices by exact parent folder while preserving
+/// the library's sorted order. Folders with 2+ visible mods become collapsible
+/// Mod Packs; a lone mod in its folder stays a normal row.
+fn group_mod_entries(
+    entries: &[ModEntry],
+    indices: &[usize],
+    folder_counts: &HashMap<PathBuf, usize>,
+) -> Vec<ModLibraryListItem> {
+    let mut order = Vec::new();
+    let mut packs: HashMap<PathBuf, Vec<usize>> = HashMap::new();
+    for &index in indices {
+        let Some(entry) = entries.get(index) else {
+            continue;
+        };
+        let dir = mod_entry_parent_dir(&entry.path);
+        if folder_counts.get(&dir).copied().unwrap_or(0) >= 2 {
+            if !packs.contains_key(&dir) {
+                order.push(ModLibraryListItem::Pack {
+                    dir: dir.clone(),
+                    indices: Vec::new(),
+                });
+            }
+            packs.entry(dir).or_default().push(index);
+        } else {
+            order.push(ModLibraryListItem::Single(index));
+        }
+    }
+    order
+        .into_iter()
+        .map(|item| match item {
+            ModLibraryListItem::Pack { dir, .. } => ModLibraryListItem::Pack {
+                indices: packs.remove(&dir).unwrap_or_default(),
+                dir,
+            },
+            ModLibraryListItem::Single(index) => ModLibraryListItem::Single(index),
+        })
+        .collect()
+}
+
+fn mod_pack_names_fingerprint(state: &AppState) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for pack in &state.mod_pack_names {
+        pack.path.hash(&mut hasher);
+        pack.name.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn paint_mod_pack_chevron(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    expanded: bool,
+    color: Color32,
+) {
+    let s = rect.width().min(rect.height()).max(4.0);
+    let rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(s));
+    let p = |x: f32, y: f32| egui::pos2(rect.min.x + x * s, rect.min.y + y * s);
+    let stroke = Stroke::new((s * 0.13).clamp(1.7, 2.4), color);
+    let points = if expanded {
+        vec![p(0.25, 0.38), p(0.50, 0.65), p(0.75, 0.38)]
+    } else {
+        vec![p(0.38, 0.25), p(0.65, 0.50), p(0.38, 0.75)]
+    };
+    painter.add(egui::Shape::line(points, stroke));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModPackHeaderAction {
+    None,
+    Toggle,
+    Edit,
+}
+
+fn mod_pack_header(
+    ui: &mut Ui,
+    dir: &Path,
+    name: &str,
+    indices: &[usize],
+    entries: &[ModEntry],
+    expanded: bool,
+    allow_edit: bool,
+) -> ModPackHeaderAction {
+    let file_count = indices.len();
+    let total_size: u64 = indices
+        .iter()
+        .filter_map(|&index| entries.get(index))
+        .map(|entry| entry.size)
+        .sum();
+    let width = ui.available_width().max(160.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 72.0), Sense::click());
+    let hovered = response.hovered() || response.has_focus();
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let fill = if hovered { CARD_HOVER } else { CARD };
+    let stroke = if expanded || hovered {
+        alpha(ACCENT, 120)
+    } else {
+        alpha(BORDER, 220)
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(14), fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(14),
+        Stroke::new(1.0, stroke),
+        StrokeKind::Inside,
+    );
+    if response.has_focus() {
+        widgets::paint_focus_ring(painter, rect, 14);
+    }
+
+    let inner = rect.shrink2(vec2(14.0, 10.0));
+    let mut row_ui = ui.new_child(
+        UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    row_ui.set_width(inner.width());
+    row_ui.set_height(inner.height());
+    row_ui.spacing_mut().item_spacing.x = 10.0;
+
+    let (tile, _) = row_ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+    row_ui
+        .painter()
+        .rect_filled(tile, CornerRadius::same(10), alpha(ACCENT, 20));
+    row_ui.painter().rect_stroke(
+        tile,
+        CornerRadius::same(10),
+        Stroke::new(1.0, alpha(ACCENT, 40)),
+        StrokeKind::Inside,
+    );
+    paint_icon(
+        row_ui.painter(),
+        egui::Rect::from_center_size(tile.center(), Vec2::splat(21.0)),
+        Icon::Folder,
+        ACCENT_HOVER,
+    );
+
+    let chevron_w = 24.0;
+    let controls_w = if allow_edit { 62.0 } else { chevron_w };
+    let text_w = (row_ui.available_width() - controls_w - 10.0).max(120.0);
+    let file_text = format!(
+        "{} mod{}",
+        file_count,
+        if file_count == 1 { "" } else { "s" }
+    );
+    let size_text = util::human_size(total_size);
+    let pack_text = "Mod pack";
+    row_ui.allocate_ui_with_layout(vec2(text_w, 48.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(text_w);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let pill_font = theme::semibold(11.0);
+            let pill_w = |text: &str| {
+                ui.painter()
+                    .layout_no_wrap(text.to_uppercase(), pill_font.clone(), TEXT)
+                    .size()
+                    .x
+                    + 16.0
+            };
+            let pills_w = pill_w(pack_text) + pill_w(&file_text) + pill_w(&size_text) + 12.0;
+            let name_w = (text_w - pills_w - 6.0).max(60.0);
+            let shown_name =
+                widgets::truncate_to_width(ui.painter(), name, theme::semibold(16.0), name_w);
+            ui.add(
+                Label::new(
+                    RichText::new(shown_name)
+                        .font(theme::semibold(16.0))
+                        .color(TEXT),
+                )
+                .truncate(),
+            )
+            .on_hover_text(name);
+            pill(ui, pack_text, HIGHLIGHT, alpha(ACCENT, 32));
+            pill(ui, &file_text, ACCENT_HOVER, alpha(ACCENT, 22));
+            pill(ui, &size_text, TEXT_MUTED, alpha(TEXT, 16));
+        });
+        ui.add(
+            Label::new(
+                RichText::new(pretty_path(dir))
+                    .font(theme::mono(11.5))
+                    .color(TEXT_FAINT),
+            )
+            .truncate(),
+        )
+        .on_hover_text(format!(
+            "{}\n{} mod{} · {} · click to {}",
+            dir.display(),
+            file_count,
+            if file_count == 1 { "" } else { "s" },
+            util::human_size(total_size),
+            if expanded { "collapse" } else { "expand" }
+        ));
+    });
+    let mut edit_clicked = false;
+    if allow_edit {
+        let edit = row_ui
+            .add(
+                IconBtn::ghost(Icon::Edit)
+                    .size(26.0)
+                    .icon_scale(0.45)
+                    .label("Rename mod pack"),
+            )
+            .on_hover_text("Rename mod pack");
+        if edit.clicked() {
+            edit_clicked = true;
+        }
+    }
+    let (chevron_rect, _) = row_ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+    paint_mod_pack_chevron(
+        row_ui.painter(),
+        chevron_rect,
+        expanded,
+        if hovered { ACCENT_HOVER } else { ACCENT },
+    );
+
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            true,
+            format!("Mod pack {name}: {file_count} mods, {size_text}"),
+        )
+    });
+    let keyboard_toggle = response.has_focus()
+        && ui.input(|input| {
+            input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space)
+        });
+    let clicked = response.clicked() || keyboard_toggle;
+    let _ = response.on_hover_text(format!(
+        "Mod pack \u{201c}{name}\u{201d} · click to {}",
+        if expanded { "collapse" } else { "expand" }
+    ));
+    if edit_clicked {
+        ModPackHeaderAction::Edit
+    } else if clicked {
+        ModPackHeaderAction::Toggle
+    } else {
+        ModPackHeaderAction::None
+    }
 }
 
 fn mods_entries_fingerprint(entries: &[ModEntry]) -> u64 {
@@ -219,9 +513,11 @@ impl WadlockApp {
         }
         let entries_fingerprint = mods_entries_fingerprint(&self.state.mod_library);
         let usage_fingerprint = mods_usage_fingerprint(&self.state);
+        let pack_names_fingerprint = mod_pack_names_fingerprint(&self.state);
         if let Some((_, previous)) = &self.mods_snapshot_cache
             && previous.entries_fingerprint == entries_fingerprint
             && previous.usage_fingerprint == usage_fingerprint
+            && previous.pack_names_fingerprint == pack_names_fingerprint
         {
             let snapshot = std::sync::Arc::clone(previous);
             self.mods_snapshot_cache =
@@ -273,13 +569,24 @@ impl WadlockApp {
             .filter(|entry| usage_by_path.contains_key(&entry.path))
             .count();
         let total_bytes: u64 = entries.iter().map(|entry| entry.size).sum();
+        let folder_counts = std::sync::Arc::new(mod_folder_counts(&entries));
+        let pack_names = std::sync::Arc::new(
+            self.state
+                .mod_pack_names
+                .iter()
+                .map(|pack| (pack.path.clone(), pack.name.clone()))
+                .collect(),
+        );
         let snapshot = std::sync::Arc::new(ModsViewSnapshot {
             entries,
             usage_by_path,
+            folder_counts,
             used_total,
             total_bytes,
             entries_fingerprint,
             usage_fingerprint,
+            pack_names,
+            pack_names_fingerprint,
             filter_cache: Mutex::new(None),
             sizing_cache: Mutex::new(HashMap::new()),
         });
@@ -310,6 +617,11 @@ impl WadlockApp {
             let changed_total = self.mods_changed_status();
 
             let stats = {
+                let pack_count = snapshot
+                    .folder_counts
+                    .values()
+                    .filter(|&&count| count >= 2)
+                    .count();
                 let mut parts = vec![
                     format!(
                         "{} mod{}",
@@ -319,6 +631,12 @@ impl WadlockApp {
                     format!("{used_total} in profiles"),
                     util::human_size(total_bytes),
                 ];
+                if pack_count > 0 {
+                    parts.push(format!(
+                        "{pack_count} mod pack{}",
+                        if pack_count == 1 { "" } else { "s" }
+                    ));
+                }
                 if changed_total > 0 {
                     parts.push(format!("{changed_total} changed on disk"));
                 }
@@ -504,42 +822,244 @@ impl WadlockApp {
                 return;
             }
 
-            let editing = self.ui.mod_edit.is_some();
-            let clip = ui.clip_rect();
-            let outer_w = ui.available_width();
-            for &index in indices.iter() {
-                let entry = &entries[index];
-                let usage = usage_by_path
-                    .get(&entry.path)
-                    .map(Vec::as_slice)
-                    .unwrap_or(&[]);
-                let check = self.file_check(&entry.path);
-                let missing = !check.present();
-                let has_checksum = entry
-                    .sha256
-                    .as_deref()
-                    .map(str::trim)
-                    .is_some_and(|hash| !hash.is_empty());
-                let sizing =
-                    snapshot.row_sizing(ui.ctx(), (outer_w - 28.0).max(1.0), missing, has_checksum);
-                let outer_h = sizing.outer_h;
-                let row_top = ui.cursor().min.y;
-                // Keep a small overscan so rows entering the viewport while
-                // scrolling are already laid out; offscreen rows still reserve
-                // their exact height without building widgets/text layouts.
-                let near_viewport = editing
-                    || (row_top <= clip.max.y + 80.0 && row_top + outer_h >= clip.min.y - 80.0);
-                if near_viewport {
-                    self.mods_row(ui, entry, usage, sizing);
-                    ui.add_space(8.0);
-                } else {
-                    // A rendered Frame advances outer_h + item spacing (8),
-                    // then the loop adds 8; add_space advances without item
-                    // spacing, so reserve the full outer_h + 16 here.
-                    ui.add_space(outer_h + 16.0);
+            if self.ui.mod_pack_edit.as_ref().is_some_and(|draft| {
+                snapshot.folder_counts.get(&draft.dir).copied().unwrap_or(0) < 2
+            }) {
+                self.ui.mod_pack_edit = None;
+            }
+            let editing = self.ui.mod_edit.is_some() || self.ui.mod_pack_edit.is_some();
+            let edit_path = self.ui.mod_edit.as_ref().map(|draft| draft.path.clone());
+            let items = group_mod_entries(entries, indices.as_slice(), &snapshot.folder_counts);
+            for item in items {
+                match item {
+                    ModLibraryListItem::Single(index) => {
+                        self.mods_list_row(ui, &snapshot, &entries[index], usage_by_path, editing);
+                    }
+                    ModLibraryListItem::Pack { dir, indices } => {
+                        let editing_inside = edit_path.as_ref().is_some_and(|path| {
+                            indices.iter().any(|&index| &entries[index].path == path)
+                        });
+                        let pack_editing = self
+                            .ui
+                            .mod_pack_edit
+                            .as_ref()
+                            .is_some_and(|draft| draft.dir == dir);
+                        let force_expanded = filtering || editing_inside || pack_editing;
+                        let stored_expanded = self.ui.expanded_mod_packs.contains(&dir);
+                        let expanded = force_expanded || stored_expanded;
+                        let pack_name = snapshot.pack_name(&dir);
+                        if pack_editing {
+                            self.mod_pack_edit_header(ui, &dir, &indices, entries, expanded);
+                        } else {
+                            match mod_pack_header(
+                                ui, &dir, &pack_name, &indices, entries, expanded, true,
+                            ) {
+                                ModPackHeaderAction::Toggle if !force_expanded => {
+                                    if stored_expanded {
+                                        self.ui.expanded_mod_packs.remove(&dir);
+                                    } else {
+                                        self.ui.expanded_mod_packs.insert(dir.clone());
+                                    }
+                                }
+                                ModPackHeaderAction::Edit => {
+                                    self.ui.mod_pack_edit = Some(ModPackEditDraft {
+                                        dir: dir.clone(),
+                                        name: pack_name,
+                                        focus: true,
+                                    });
+                                }
+                                _ => {}
+                            }
+                        }
+                        if expanded {
+                            ui.add_space(6.0);
+                            ui.indent(("mod-pack-children", &dir), |ui| {
+                                for &index in &indices {
+                                    self.mods_list_row(
+                                        ui,
+                                        &snapshot,
+                                        &entries[index],
+                                        usage_by_path,
+                                        editing,
+                                    );
+                                }
+                            });
+                        } else {
+                            ui.add_space(8.0);
+                        }
+                    }
                 }
             }
         });
+    }
+
+    fn mods_list_row(
+        &mut self,
+        ui: &mut Ui,
+        snapshot: &ModsViewSnapshot,
+        entry: &ModEntry,
+        usage_by_path: &HashMap<PathBuf, Vec<(String, bool)>>,
+        editing: bool,
+    ) {
+        let usage = usage_by_path
+            .get(&entry.path)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let check = self.file_check(&entry.path);
+        let missing = !check.present();
+        let has_checksum = entry
+            .sha256
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|hash| !hash.is_empty());
+        let outer_w = ui.available_width();
+        let sizing =
+            snapshot.row_sizing(ui.ctx(), (outer_w - 28.0).max(1.0), missing, has_checksum);
+        let outer_h = sizing.outer_h;
+        let row_top = ui.cursor().min.y;
+        let clip = ui.clip_rect();
+        // Keep a small overscan so rows entering the viewport while scrolling
+        // are already laid out; offscreen rows still reserve their exact height
+        // without building widgets/text layouts.
+        let near_viewport =
+            editing || (row_top <= clip.max.y + 80.0 && row_top + outer_h >= clip.min.y - 80.0);
+        if near_viewport {
+            self.mods_row(ui, entry, usage, sizing);
+            ui.add_space(8.0);
+        } else {
+            // A rendered Frame advances outer_h + item spacing (8), then the
+            // loop adds 8; add_space advances without item spacing, so reserve
+            // the full outer_h + 16 here.
+            ui.add_space(outer_h + 16.0);
+        }
+    }
+
+    fn mod_pack_edit_header(
+        &mut self,
+        ui: &mut Ui,
+        dir: &Path,
+        indices: &[usize],
+        entries: &[ModEntry],
+        expanded: bool,
+    ) {
+        let Some(mut draft) = self.ui.mod_pack_edit.take() else {
+            return;
+        };
+        if draft.dir != dir {
+            self.ui.mod_pack_edit = Some(draft);
+            return;
+        }
+        let total_size: u64 = indices
+            .iter()
+            .filter_map(|&index| entries.get(index))
+            .map(|entry| entry.size)
+            .sum();
+        let width = ui.available_width().max(160.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(width, 72.0), Sense::hover());
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::same(14), CARD);
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(14),
+            Stroke::new(1.0, alpha(ACCENT, 130)),
+            StrokeKind::Inside,
+        );
+        let inner = rect.shrink2(vec2(14.0, 10.0));
+        let mut row_ui = ui.new_child(
+            UiBuilder::new()
+                .max_rect(inner)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        row_ui.set_width(inner.width());
+        row_ui.set_height(inner.height());
+        row_ui.spacing_mut().item_spacing.x = 10.0;
+
+        let (tile, _) = row_ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+        row_ui
+            .painter()
+            .rect_filled(tile, CornerRadius::same(10), alpha(ACCENT, 20));
+        row_ui.painter().rect_stroke(
+            tile,
+            CornerRadius::same(10),
+            Stroke::new(1.0, alpha(ACCENT, 40)),
+            StrokeKind::Inside,
+        );
+        paint_icon(
+            row_ui.painter(),
+            egui::Rect::from_center_size(tile.center(), Vec2::splat(21.0)),
+            Icon::Folder,
+            ACCENT_HOVER,
+        );
+
+        let text_w = (row_ui.available_width() - 24.0 - 10.0).max(160.0);
+        let mut save = false;
+        let mut cancel = false;
+        let field_id = egui::Id::unique("mod-pack-name-edit").with(dir);
+        row_ui.allocate_ui_with_layout(vec2(text_w, 48.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(text_w);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let save_w = 58.0;
+                let cancel_w = 64.0;
+                let field_w = (text_w - save_w - cancel_w - 12.0).clamp(110.0, 360.0);
+                let response = ui.add(
+                    TextEdit::singleline(&mut draft.name)
+                        .id(field_id)
+                        .align(Align2::LEFT_CENTER)
+                        .hint_text(
+                            RichText::new(format!(
+                                "Mod pack name ({})",
+                                mod_pack_display_name(dir)
+                            ))
+                            .color(TEXT_FAINT),
+                        )
+                        .font(theme::body(13.0))
+                        .desired_width(field_w)
+                        .margin(Margin::symmetric(8, 5)),
+                );
+                if draft.focus {
+                    response.request_focus();
+                    draft.focus = false;
+                }
+                if ui
+                    .add(Btn::primary("Save").icon(Icon::Check).small().height(28.0))
+                    .clicked()
+                {
+                    save = true;
+                }
+                if ui.add(Btn::ghost("Cancel").small().height(28.0)).clicked() {
+                    cancel = true;
+                }
+            });
+            let path_text = format!("{}  ·  {}", pretty_path(dir), util::human_size(total_size));
+            ui.add(
+                Label::new(
+                    RichText::new(path_text)
+                        .font(theme::mono(11.5))
+                        .color(TEXT_FAINT),
+                )
+                .truncate(),
+            )
+            .on_hover_text(dir.display().to_string());
+        });
+        let (chevron_rect, _) = row_ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+        paint_mod_pack_chevron(row_ui.painter(), chevron_rect, expanded, ACCENT);
+        if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            cancel = true;
+        }
+        if ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+            save = true;
+        }
+        if save && !cancel {
+            if !self.set_mod_pack_name(dir, &draft.name) {
+                draft.focus = false;
+                self.ui.mod_pack_edit = Some(draft);
+            }
+        } else if !cancel {
+            draft.focus = false;
+            self.ui.mod_pack_edit = Some(draft);
+        }
     }
 
     fn mods_row(
@@ -1125,12 +1645,112 @@ mod tests {
             map_scan_version: 1,
             playlist_managed: false,
         };
-        assert!(mod_matches_search(&entry, ""));
-        assert!(mod_matches_search(&entry, "cool pack"));
-        assert!(mod_matches_search(&entry, "pk3"));
-        assert!(mod_matches_search(&entry, "mycoolmod"));
-        assert!(mod_matches_search(&entry, "abcdef"));
-        assert!(mod_matches_search(&entry, "favourite"));
-        assert!(!mod_matches_search(&entry, "herpq"));
+        assert!(mod_matches_search(&entry, "", None));
+        assert!(mod_matches_search(&entry, "cool pack", None));
+        assert!(mod_matches_search(&entry, "pk3", None));
+        assert!(mod_matches_search(&entry, "mycoolmod", None));
+        assert!(mod_matches_search(&entry, "abcdef", None));
+        assert!(mod_matches_search(&entry, "favourite", None));
+        assert!(!mod_matches_search(&entry, "herpq", None));
+        assert!(mod_matches_search(
+            &entry,
+            "cool collection",
+            Some("Cool Collection")
+        ));
+        assert!(!mod_matches_search(&entry, "cool collection", None));
+    }
+
+    fn pack_entry(path: &str) -> ModEntry {
+        ModEntry {
+            path: PathBuf::from(path),
+            map_only: false,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn groups_same_folder_mods_into_packs_and_keeps_single_files_plain() {
+        let entries = vec![
+            pack_entry("/mods/pack/a.pk3"),
+            pack_entry("/mods/single.pk3"),
+            pack_entry("/mods/pack/b.pk3"),
+            pack_entry("/other/c.pk3"),
+        ];
+        let counts = mod_folder_counts(&entries);
+        let items = group_mod_entries(&entries, &[0, 1, 2, 3], &counts);
+        assert_eq!(items.len(), 3);
+        match &items[0] {
+            ModLibraryListItem::Pack { dir, indices } => {
+                assert_eq!(dir, &PathBuf::from("/mods/pack"));
+                assert_eq!(indices, &vec![0, 2]);
+            }
+            _ => panic!("first item should be the /mods/pack pack"),
+        }
+        assert!(matches!(items[1], ModLibraryListItem::Single(1)));
+        assert!(matches!(items[2], ModLibraryListItem::Single(3)));
+
+        let filtered = group_mod_entries(&entries, &[2], &counts);
+        match &filtered[0] {
+            ModLibraryListItem::Pack { dir, indices } => {
+                assert_eq!(dir, &PathBuf::from("/mods/pack"));
+                assert_eq!(indices, &vec![2]);
+            }
+            _ => panic!("filtered pack file should stay in its pack"),
+        }
+    }
+
+    #[test]
+    fn mod_pack_header_click_reports_toggle() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let entries = vec![
+            pack_entry("/mods/pack/a.pk3"),
+            pack_entry("/mods/pack/b.pk3"),
+        ];
+        let indices = [0usize, 1usize];
+        let run = |events: Vec<egui::Event>| -> (ModPackHeaderAction, egui::Rect) {
+            let mut action = ModPackHeaderAction::None;
+            let mut header_rect = egui::Rect::NOTHING;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    vec2(900.0, 200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let before = ui.cursor().min;
+                let width = ui.available_width();
+                action = mod_pack_header(
+                    ui,
+                    Path::new("/mods/pack"),
+                    "pack",
+                    &indices,
+                    &entries,
+                    false,
+                    false,
+                );
+                header_rect = egui::Rect::from_min_size(before, vec2(width, 72.0));
+            });
+            output.textures_delta.clear();
+            (action, header_rect)
+        };
+        let (_, header_rect) = run(Vec::new());
+        let center = header_rect.center();
+        run(vec![egui::Event::PointerMoved(center)]);
+        run(vec![egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let (action, _) = run(vec![egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert_eq!(action, ModPackHeaderAction::Toggle);
     }
 }

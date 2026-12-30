@@ -389,6 +389,13 @@ pub struct MapPackEditDraft {
     pub focus: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct ModPackEditDraft {
+    pub dir: PathBuf,
+    pub name: String,
+    pub focus: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CreateDraft {
     pub title: String,
@@ -521,6 +528,10 @@ pub struct UiState {
     pub lump_filter: String,
     /// Search text for the Mod Library view.
     pub mods_search: String,
+    /// Folders the user has expanded as Mod Packs in the Mod Library.
+    pub expanded_mod_packs: std::collections::HashSet<PathBuf>,
+    /// Inline Mod Pack rename form in the Mod Library.
+    pub mod_pack_edit: Option<ModPackEditDraft>,
     /// Inline title/note editor for one Mod Library entry.
     pub mod_edit: Option<ModEditDraft>,
     /// Search text for the Map Library view.
@@ -576,6 +587,8 @@ impl Default for UiState {
             launch_preview: None,
             lump_filter: String::new(),
             mods_search: String::new(),
+            expanded_mod_packs: std::collections::HashSet::new(),
+            mod_pack_edit: None,
             mod_edit: None,
             maps_search: String::new(),
             expanded_map_packs: std::collections::HashSet::new(),
@@ -1989,6 +2002,25 @@ impl WadlockApp {
     fn flush_save(&mut self) {
         if self.dirty && self.dirty_at.elapsed() >= Duration::from_millis(220) {
             self.save_now();
+        }
+    }
+
+    pub(crate) fn set_mod_pack_name(&mut self, dir: &Path, raw: &str) -> bool {
+        match library::set_mod_pack_name(&mut self.state, dir, raw) {
+            Ok(()) => {
+                self.dirty();
+                self.save_now();
+                if raw.trim().is_empty() {
+                    self.toast_info("Mod pack name reset to the folder name.");
+                } else {
+                    self.toast_success("Mod pack renamed.");
+                }
+                true
+            }
+            Err(err) => {
+                self.toast_error(format!("Couldn't rename mod pack: {err:#}"));
+                false
+            }
         }
     }
 
