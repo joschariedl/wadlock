@@ -413,6 +413,6 @@ mod tests {
         cfg.kind = EngineKind::WindowsZip;
         cfg.windows_path = Some(dir.path().join("missing.exe"));
         let err = resolve_engine(&cfg).unwrap_err().to_string();
-        assert!(err.contains("not downloaded"), "{err}");
+        assert!(err.contains("isn't downloaded"), "{err}");
     }
 }

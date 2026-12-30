@@ -1690,10 +1690,8 @@ mod tests {
             .collect();
         let iwad_pos = args.iter().position(|arg| arg == "-iwad").unwrap();
         assert_eq!(
-            args[iwad_pos + 1],
-            fs::canonicalize(root.join("standalone-iwad.ipk3"))
-                .unwrap()
-                .to_string_lossy()
+            fs::canonicalize(&args[iwad_pos + 1]).unwrap(),
+            fs::canonicalize(root.join("standalone-iwad.ipk3")).unwrap()
         );
         assert!(!args.iter().any(|arg| arg == "-file"));
 
