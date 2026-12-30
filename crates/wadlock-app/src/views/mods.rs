@@ -17,8 +17,8 @@ use wadlock_core::model::{AppState, ModEntry, ModKind};
 use wadlock_core::util;
 
 use crate::app::{
-    BulkRelinkKind, LibraryPackKind, ModEditDraft, ModPackEditDraft, ModalState, RelinkTarget,
-    WadlockApp, page_scroll,
+    BulkRelinkKind, LibraryItemKind, ModEditDraft, ModPackEditDraft, RelinkTarget, WadlockApp,
+    page_scroll,
 };
 use crate::theme::{self, *};
 use crate::widgets::{self, Btn, Icon, IconBtn, card_frame, h1, paint_icon, pill, pretty_path};
@@ -973,8 +973,8 @@ impl WadlockApp {
                             );
                         }
                         ModPackHeaderAction::Forget => {
-                            self.open_forget_pack_dialog(
-                                LibraryPackKind::Mod,
+                            self.open_forget_dialog(
+                                LibraryItemKind::ModPack,
                                 pack_name,
                                 pack_paths,
                             );
@@ -1474,21 +1474,14 @@ impl WadlockApp {
                         {
                             edit_clicked = true;
                         }
-                        let can_forget = usage.is_empty();
                         if ui
-                            .add_enabled(
-                                can_forget,
+                            .add(
                                 IconBtn::ghost(Icon::Trash)
                                     .size(32.0)
                                     .label("Forget mod from library"),
                             )
-                            .on_hover_text(if can_forget {
-                                "Forget this entry from the Mod Library (the file stays on disk)"
-                            } else {
-                                "Still used by a profile; remove it from that loadout first"
-                            })
-                            .on_disabled_hover_text(
-                                "Still used by a profile; remove it from that loadout first",
+                            .on_hover_text(
+                                "Forget this mod (removes it from profiles and playlists; the file stays on disk)",
                             )
                             .clicked()
                         {
@@ -1558,10 +1551,11 @@ impl WadlockApp {
             });
         }
         if forget_clicked {
-            self.ui.modal = Some(ModalState::ForgetLibraryMod {
-                path: entry.path.clone(),
-                name: entry.display_name(),
-            });
+            self.open_forget_dialog(
+                LibraryItemKind::Mod,
+                entry.display_name(),
+                vec![entry.path.clone()],
+            );
         }
         if let Some(checksum) = checksum_clicked {
             self.ctx.copy_text(checksum);

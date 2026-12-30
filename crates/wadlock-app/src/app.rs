@@ -267,19 +267,27 @@ pub enum RelinkModalChoice {
     Browse,
 }
 
-/// Folder-grouped library collection targeted by bulk Forget actions.
+/// Library item or pack targeted by a Forget action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LibraryPackKind {
+pub enum LibraryItemKind {
     Mod,
     Map,
+    ModPack,
+    MapPack,
 }
 
-impl LibraryPackKind {
+impl LibraryItemKind {
     pub(crate) fn noun(self) -> &'static str {
         match self {
-            Self::Mod => "mod pack",
-            Self::Map => "map pack",
+            Self::Mod => "mod",
+            Self::Map => "map",
+            Self::ModPack => "mod pack",
+            Self::MapPack => "map pack",
         }
+    }
+
+    fn is_pack(self) -> bool {
+        matches!(self, Self::ModPack | Self::MapPack)
     }
 }
 
@@ -426,18 +434,14 @@ pub enum ModalState {
         path: PathBuf,
         version: Option<String>,
     },
-    ForgetLibraryMod {
-        path: PathBuf,
-        name: String,
-    },
     DeleteMapPlaylist {
         id: String,
         name: String,
         entry_count: usize,
         linked_profiles: usize,
     },
-    ForgetLibraryPack {
-        kind: LibraryPackKind,
+    ForgetLibraryItem {
+        kind: LibraryItemKind,
         name: String,
         paths: Vec<PathBuf>,
         preview: library::ForgetFilesOutcome,
@@ -5239,9 +5243,9 @@ impl WadlockApp {
         }
     }
 
-    pub(crate) fn open_forget_pack_dialog(
+    pub(crate) fn open_forget_dialog(
         &mut self,
-        kind: LibraryPackKind,
+        kind: LibraryItemKind,
         name: String,
         paths: Vec<PathBuf>,
     ) {
@@ -5251,31 +5255,38 @@ impl WadlockApp {
         match library::preview_forget_library_files(&self.state, &paths) {
             Ok(preview) => {
                 self.ui.bulk_relink = None;
-                self.ui.modal = Some(ModalState::ForgetLibraryPack {
+                self.ui.modal = Some(ModalState::ForgetLibraryItem {
                     kind,
                     name,
                     paths,
                     preview,
                 });
             }
-            Err(err) => self.toast_error(format!("Couldn't forget pack: {err:#}")),
+            Err(err) => self.toast_error(format!("Couldn't forget {}: {err:#}", kind.noun())),
         }
     }
 
-    fn forget_library_pack(&mut self, kind: LibraryPackKind, name: &str, paths: &[PathBuf]) {
+    fn forget_library_item(&mut self, kind: LibraryItemKind, name: &str, paths: &[PathBuf]) {
         match library::forget_library_files(&mut self.state, paths) {
             Ok(outcome) => {
                 self.after_forget_outcome(&outcome);
-                let mut parts = vec![format!(
-                    "Forgot {} {} file{} from the library",
-                    outcome.forgotten.len(),
-                    kind.noun(),
-                    if outcome.forgotten.len() == 1 {
-                        ""
-                    } else {
-                        "s"
-                    }
-                )];
+                let mut parts = if kind.is_pack() {
+                    vec![format!(
+                        "Forgot {} \u{201c}{name}\u{201d} ({} file{}) from the library",
+                        kind.noun(),
+                        outcome.forgotten.len(),
+                        if outcome.forgotten.len() == 1 {
+                            ""
+                        } else {
+                            "s"
+                        }
+                    )]
+                } else {
+                    vec![format!(
+                        "Forgot {} \u{201c}{name}\u{201d} from the library",
+                        kind.noun()
+                    )]
+                };
                 if outcome.removed_loadout_entries > 0 {
                     parts.push(format!(
                         "removed {} loadout entr{}",
@@ -5321,8 +5332,13 @@ impl WadlockApp {
                     ));
                 }
                 self.toast_info(format!(
-                    "{} \u{201c}{name}\u{201d}. Files stay on disk.",
-                    parts.join("; ")
+                    "{}. {} on disk.",
+                    parts.join("; "),
+                    if outcome.forgotten.len() == 1 {
+                        "The file stays"
+                    } else {
+                        "Files stay"
+                    }
                 ));
             }
             Err(err) => self.toast_error(format!("Couldn't forget {}: {err:#}", kind.noun())),
@@ -5398,28 +5414,6 @@ impl WadlockApp {
         }
         self.dirty();
         self.save_now();
-    }
-
-    fn forget_library_mod(&mut self, path: &Path) {
-        let name = self
-            .state
-            .mod_library
-            .iter()
-            .find(|entry| entry.path == path)
-            .map(|entry| entry.display_name())
-            .unwrap_or_else(|| "mod".into());
-        match library::remove_library_mod(&mut self.state, path) {
-            Ok(()) => {
-                self.invalidate_file_check(path);
-                self.sync_file_watches();
-                self.dirty();
-                self.save_now();
-                self.toast_info(format!(
-                    "Forgot {name} from the Mod Library. The file stays on disk."
-                ));
-            }
-            Err(err) => self.toast_error(format!("Couldn't forget mod: {err:#}")),
-        }
     }
 
     fn apply_added_mods(&mut self, profile_id: &str, files: Vec<PathBuf>) {
@@ -9556,7 +9550,7 @@ impl WadlockApp {
                             true,
                         );
                     }
-                    ModalState::ForgetLibraryPack {
+                    ModalState::ForgetLibraryItem {
                         kind,
                         name,
                         preview,
@@ -9569,15 +9563,22 @@ impl WadlockApp {
                                 .color(TEXT),
                         );
                         ui.add_space(8.0);
+                        let intro = if kind.is_pack() {
+                            format!(
+                                "\u{201c}{name}\u{201d} and its {} file{} will be removed from WADlock\u{2019}s library and from every profile and playlist that uses them. Files on disk are never deleted.",
+                                preview.forgotten.len(),
+                                if preview.forgotten.len() == 1 { "" } else { "s" },
+                            )
+                        } else {
+                            format!(
+                                "\u{201c}{name}\u{201d} will be removed from WADlock\u{2019}s library and from every profile and playlist that uses it. The file on disk is never deleted."
+                            )
+                        };
                         ui.add(
                             Label::new(
-                                RichText::new(format!(
-                                    "\u{201c}{name}\u{201d} and its {} file{} will be removed from WADlock\u{2019}s library and from every profile that uses them. Files on disk are never deleted.",
-                                    preview.forgotten.len(),
-                                    if preview.forgotten.len() == 1 { "" } else { "s" },
-                                ))
-                                .font(theme::body(14.0))
-                                .color(TEXT_MUTED),
+                                RichText::new(intro)
+                                    .font(theme::body(14.0))
+                                    .color(TEXT_MUTED),
                             )
                             .wrap(),
                         );
@@ -9684,33 +9685,6 @@ impl WadlockApp {
                             fresh_modal,
                             &mut decision,
                             Btn::danger_solid(format!("Forget {what}")).icon(Icon::Trash),
-                            true,
-                            true,
-                        );
-                    }
-                    ModalState::ForgetLibraryMod { name, .. } => {
-                        ui.label(
-                            RichText::new("Forget mod?")
-                                .font(theme::display(23.0))
-                                .color(TEXT),
-                        );
-                        ui.add_space(8.0);
-                        ui.add(
-                            Label::new(
-                                RichText::new(format!(
-                                    "\u{201c}{name}\u{201d} will be removed from the Mod Library's saved details and checksum history. The file stays on disk, isn't used by any profile, and can be added again later."
-                                ))
-                                .font(theme::body(14.0))
-                                .color(TEXT_MUTED),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(18.0);
-                        modal_actions(
-                            ui,
-                            fresh_modal,
-                            &mut decision,
-                            Btn::danger_solid("Forget mod").icon(Icon::Trash),
                             true,
                             true,
                         );
@@ -9984,13 +9958,12 @@ impl WadlockApp {
                     ModalState::UninstallWindowsBuild { path, .. } => {
                         self.start_windows_uninstall(&path)
                     }
-                    ModalState::ForgetLibraryMod { path, .. } => self.forget_library_mod(&path),
                     ModalState::DeleteMapPlaylist { id, .. } => {
                         self.remove_map_playlist(&id);
                     }
-                    ModalState::ForgetLibraryPack {
+                    ModalState::ForgetLibraryItem {
                         kind, name, paths, ..
-                    } => self.forget_library_pack(kind, &name, &paths),
+                    } => self.forget_library_item(kind, &name, &paths),
                     ModalState::RelinkSuggestions { .. } => {}
                 }
             }

@@ -15,7 +15,7 @@ use wadlock_core::model::{AppState, GameFamily, MapPlaylist, MapPlaylistEntry, M
 use wadlock_core::util;
 
 use crate::app::{
-    BulkRelinkKind, LibraryPackKind, LoadoutAction, MapPackEditDraft, MapPlaylistDraft, ModalState,
+    BulkRelinkKind, LibraryItemKind, LoadoutAction, MapPackEditDraft, MapPlaylistDraft, ModalState,
     RelinkTarget, View, WadlockApp, page_scroll,
 };
 use crate::options::{panel_card, row_divider, setting_row};
@@ -1403,8 +1403,8 @@ impl WadlockApp {
                                 );
                             }
                             MapPackHeaderAction::Forget => {
-                                self.open_forget_pack_dialog(
-                                    LibraryPackKind::Map,
+                                self.open_forget_dialog(
+                                    LibraryItemKind::MapPack,
                                     pack_name,
                                     pack_paths,
                                 );
@@ -1645,10 +1645,11 @@ impl WadlockApp {
                 });
             }
             MapEntryAction::Forget => {
-                self.ui.modal = Some(ModalState::ForgetLibraryMod {
-                    path: entry.path.clone(),
-                    name: entry.display_name(),
-                });
+                self.open_forget_dialog(
+                    LibraryItemKind::Map,
+                    entry.display_name(),
+                    vec![entry.path.clone()],
+                );
             }
         }
         if self
@@ -1817,21 +1818,14 @@ impl WadlockApp {
                         {
                             action = MapEntryAction::Edit;
                         }
-                        let can_forget = usage == 0 && playlist_uses == 0;
                         if ui
-                            .add_enabled(
-                                can_forget,
+                            .add(
                                 IconBtn::ghost(Icon::Trash)
                                     .size(30.0)
                                     .label("Forget map from library"),
                             )
-                            .on_hover_text(if can_forget {
-                                "Forget this file from the Map Library (the file stays on disk)"
-                            } else {
-                                "Still used by a profile or playlist; remove it there first"
-                            })
-                            .on_disabled_hover_text(
-                                "Still used by a profile or playlist; remove it there first",
+                            .on_hover_text(
+                                "Forget this map (removes it from profiles and playlists; the file stays on disk)",
                             )
                             .clicked()
                         {
