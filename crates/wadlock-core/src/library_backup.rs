@@ -20,7 +20,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::model::{AppState, STATE_VERSION};
 use crate::paths::AppPaths;
 use crate::state;
-use crate::util::{now_unix, valid_id};
+use crate::util::{now_unix, prefers_stored_zip, valid_id};
 
 pub const LIBRARY_ARCHIVE_FORMAT: &str = "wadlock-library-archive";
 pub const LIBRARY_ARCHIVE_VERSION: u32 = 1;
@@ -326,22 +326,30 @@ pub fn write_library_archive(
         let file = File::create(&temp)
             .with_context(|| format!("Couldn't create library archive {}", temp.display()))?;
         let mut writer = ZipWriter::new(file);
-        let options = SimpleFileOptions::default()
+        let text_options = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Deflated)
+            .compression_level(Some(1))
             .unix_permissions(0o600);
         writer
-            .start_file(MANIFEST_NAME, options)
+            .start_file(MANIFEST_NAME, text_options)
             .context("Couldn't write archive manifest")?;
         writer
             .write_all(&manifest_bytes)
             .context("Couldn't write archive manifest")?;
         writer
-            .start_file(STATE_NAME, options)
+            .start_file(STATE_NAME, text_options)
             .context("Couldn't write library state")?;
         writer
             .write_all(&state_bytes)
             .context("Couldn't write library state")?;
         for (name, path, _) in &files {
+            let options = if prefers_stored_zip(path) {
+                SimpleFileOptions::default()
+                    .compression_method(CompressionMethod::Stored)
+                    .unix_permissions(0o600)
+            } else {
+                text_options
+            };
             writer
                 .start_file(name, options)
                 .with_context(|| format!("Couldn't add {name} to the library archive"))?;
@@ -761,6 +769,11 @@ mod tests {
                 .collect();
             assert!(names.iter().all(|name| !name.contains("sandbox-home")));
             assert!(names.iter().any(|name| name.ends_with("uzdoom.ini")));
+            let mut stored =
+                |name: &str| zip.by_name(name).unwrap().compression() == CompressionMethod::Stored;
+            assert!(stored("profiles/abc123/saves/save0.zds"));
+            assert!(stored("artwork/profile-abc123-banner.png"));
+            assert!(!stored("profiles/abc123/uzdoom.ini"));
         }
         assert!(is_profile_runtime_cache(Path::new(
             "profiles/abc123/sandbox-home/.cache/shader-cache.bin"

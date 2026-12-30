@@ -484,8 +484,10 @@ pub fn scan_profile_with_mod_options_cached(
         } else {
             None
         };
+        let known_map_only = !changed
+            && (entry.map_only || reused_info.as_deref().is_some_and(ModInfo::is_map_only));
         let need_info = changed || reused_info.is_none();
-        let need_texts = entry.enabled;
+        let need_texts = entry.enabled && !known_map_only;
         let cached_config = if need_texts {
             cache_dir.and_then(|dir| {
                 let stamp = stamps[index]?;

@@ -13,8 +13,8 @@ use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,56 @@ const CAMPAIGN_DEFLATE_LEVEL: i64 = 1;
 /// prewarming and a Launch click for the same playlist never race to replace
 /// the cached archive and manifest.
 static CAMPAIGN_PREPARE_LOCK: Mutex<()> = Mutex::new(());
+const MAX_SOURCE_META_CACHE_ENTRIES: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SourceMetaCacheKey {
+    path: PathBuf,
+    len: u64,
+    modified: Option<u64>,
+    changed: Option<u64>,
+}
+
+type SourceMetaCache = HashMap<SourceMetaCacheKey, Arc<HashMap<String, SourceMapMeta>>>;
+
+fn source_meta_cache() -> &'static Mutex<SourceMetaCache> {
+    static CACHE: OnceLock<Mutex<SourceMetaCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn source_meta_cache_key(path: &Path) -> Option<SourceMetaCacheKey> {
+    let stamp = file_stamp(path)?;
+    Some(SourceMetaCacheKey {
+        path: path.to_path_buf(),
+        len: stamp.len,
+        modified: stamp.modified,
+        changed: stamp.changed,
+    })
+}
+
+fn load_source_meta(
+    key: &Option<SourceMetaCacheKey>,
+) -> Option<Arc<HashMap<String, SourceMapMeta>>> {
+    let key = key.as_ref()?;
+    source_meta_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(key)
+        .cloned()
+}
+
+fn save_source_meta(key: Option<SourceMetaCacheKey>, parsed: &Arc<HashMap<String, SourceMapMeta>>) {
+    let Some(key) = key else {
+        return;
+    };
+    let mut cache = source_meta_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if cache.len() >= MAX_SOURCE_META_CACHE_ENTRIES {
+        cache.clear();
+    }
+    cache.insert(key, Arc::clone(parsed));
+}
 const GAME_TAGS: [&str; 7] = [
     "doom1", "doom2", "heretic", "hexen", "strife", "chex", "unknown",
 ];
@@ -254,6 +304,7 @@ pub fn prepare_playlist_campaign(
         target.stem,
         std::process::id()
     ));
+    let build_started = Instant::now();
     let result = (|| -> Result<()> {
         let virtual_names: Vec<String> = (0..target.playlist.entries.len())
             .map(virtual_map_name)
@@ -311,6 +362,14 @@ pub fn prepare_playlist_campaign(
         let _ = fs::remove_file(&temp_path);
     }
     result?;
+    util::log_timing(
+        &format!(
+            "playlist campaign build ({}, {} maps)",
+            target.playlist.name,
+            target.playlist.entries.len()
+        ),
+        build_started,
+    );
     Ok(Some(PlaylistCampaign {
         archive_path: target.archive_path,
         start_map: virtual_map_name(0),
@@ -819,14 +878,23 @@ fn process_wad_group(
     let mut file = File::open(source)
         .with_context(|| format!("Couldn't open map WAD {}", source.display()))?;
     let dir = read_wad_file_lumps(&mut file, source)?;
-    let mut parsed = HashMap::new();
-    for lump in ["MAPINFO", "ZMAPINFO", "UMAPINFO"] {
-        if let Some(bytes) = read_wad_file_lump_limited(&mut file, &dir, lump, MAX_META_TEXT_BYTES)?
-        {
-            parse_mapinfo_all(&String::from_utf8_lossy(&bytes), &mut parsed);
+    let meta_key = source_meta_cache_key(source);
+    let parsed = if let Some(cached) = load_source_meta(&meta_key) {
+        cached
+    } else {
+        let mut parsed = HashMap::new();
+        for lump in ["MAPINFO", "ZMAPINFO", "UMAPINFO"] {
+            if let Some(bytes) =
+                read_wad_file_lump_limited(&mut file, &dir, lump, MAX_META_TEXT_BYTES)?
+            {
+                parse_mapinfo_all(&String::from_utf8_lossy(&bytes), &mut parsed);
+            }
         }
-    }
-    fill_group_metas(group, &parsed, metas);
+        let parsed = Arc::new(parsed);
+        save_source_meta(meta_key, &parsed);
+        parsed
+    };
+    fill_group_metas(group, parsed.as_ref(), metas);
     for (index, map) in &group.entries {
         let virtual_name = &virtual_names[*index];
         let (start, end) = map_lump_range(&dir, map, source).with_context(|| {
@@ -918,6 +986,8 @@ fn process_zip_group(
         .iter()
         .map(|(_, map)| map.to_ascii_lowercase())
         .collect();
+    let meta_key = source_meta_cache_key(source);
+    let cached_meta = load_source_meta(&meta_key);
     let mut meta_indices = Vec::new();
     let mut candidate_wads = Vec::new();
     for index in 0..archive.len() {
@@ -927,7 +997,10 @@ fn process_zip_group(
         }
         let name = entry.name()?.replace('\\', "/");
         let lower = name.to_ascii_lowercase();
-        if is_mapinfo_entry(&lower) && entry.size() <= MAX_META_TEXT_BYTES as u64 {
+        if cached_meta.is_none()
+            && is_mapinfo_entry(&lower)
+            && entry.size() <= MAX_META_TEXT_BYTES as u64
+        {
             meta_indices.push((index, entry.size()));
         } else if lower.ends_with(".wad")
             && entry.size() >= 12
@@ -939,22 +1012,29 @@ fn process_zip_group(
     }
     candidate_wads.sort_by_key(|(score, index, ..)| (*score, *index));
 
-    let mut parsed = HashMap::new();
-    let mut meta_total = 0usize;
-    for (index, size) in meta_indices {
-        if meta_total >= MAX_META_TOTAL_BYTES {
-            break;
+    let parsed = if let Some(cached) = cached_meta {
+        cached
+    } else {
+        let mut parsed = HashMap::new();
+        let mut meta_total = 0usize;
+        for (index, size) in meta_indices {
+            if meta_total >= MAX_META_TOTAL_BYTES {
+                break;
+            }
+            let mut entry = archive.by_index(index)?;
+            let mut bytes = Vec::with_capacity(size.min(MAX_META_TEXT_BYTES as u64) as usize);
+            entry
+                .by_ref()
+                .take(MAX_META_TEXT_BYTES as u64)
+                .read_to_end(&mut bytes)?;
+            meta_total += bytes.len();
+            parse_mapinfo_all(&String::from_utf8_lossy(&bytes), &mut parsed);
         }
-        let mut entry = archive.by_index(index)?;
-        let mut bytes = Vec::with_capacity(size.min(MAX_META_TEXT_BYTES as u64) as usize);
-        entry
-            .by_ref()
-            .take(MAX_META_TEXT_BYTES as u64)
-            .read_to_end(&mut bytes)?;
-        meta_total += bytes.len();
-        parse_mapinfo_all(&String::from_utf8_lossy(&bytes), &mut parsed);
-    }
-    fill_group_metas(group, &parsed, metas);
+        let parsed = Arc::new(parsed);
+        save_source_meta(meta_key, &parsed);
+        parsed
+    };
+    fill_group_metas(group, parsed.as_ref(), metas);
 
     let mut remaining: HashMap<String, Vec<usize>> = HashMap::new();
     for (index, map) in &group.entries {
@@ -1039,7 +1119,10 @@ fn process_pk7_group(
     use sevenz_rust2::EntryDecision;
 
     let source = &group.path;
-    let mut parsed = HashMap::new();
+    let meta_key = source_meta_cache_key(source);
+    let cached_meta = load_source_meta(&meta_key);
+    let need_meta = cached_meta.is_none();
+    let mut meta_texts: Vec<Vec<u8>> = Vec::new();
     let mut meta_total = 0usize;
     let mut remaining: HashMap<String, Vec<usize>> = HashMap::new();
     for (index, map) in &group.entries {
@@ -1076,7 +1159,8 @@ fn process_pk7_group(
         }
         let raw = entry.name().replace('\\', "/");
         let lower = raw.to_ascii_lowercase();
-        if is_mapinfo_entry(&lower)
+        if need_meta
+            && is_mapinfo_entry(&lower)
             && entry.size <= MAX_META_TEXT_BYTES as u64
             && meta_total < MAX_META_TOTAL_BYTES
         {
@@ -1090,7 +1174,7 @@ fn process_pk7_group(
                 return Ok(EntryDecision::Stop);
             }
             meta_total += bytes.len();
-            parse_mapinfo_all(&String::from_utf8_lossy(&bytes), &mut parsed);
+            meta_texts.push(bytes);
             return Ok(skip);
         }
         if !extractor.remaining.is_empty()
@@ -1129,7 +1213,18 @@ fn process_pk7_group(
         )
     })?;
 
-    fill_group_metas(group, &parsed, metas);
+    let parsed = if let Some(cached) = cached_meta {
+        cached
+    } else {
+        let mut parsed = HashMap::new();
+        for bytes in meta_texts {
+            parse_mapinfo_all(&String::from_utf8_lossy(&bytes), &mut parsed);
+        }
+        let parsed = Arc::new(parsed);
+        save_source_meta(meta_key, &parsed);
+        parsed
+    };
+    fill_group_metas(group, parsed.as_ref(), metas);
     if !remaining.is_empty() {
         let mut missing: Vec<&str> = remaining.keys().map(String::as_str).collect();
         missing.sort_unstable();
@@ -1737,6 +1832,9 @@ mod tests {
             .unwrap();
         assert_eq!(campaign.start_map, "WLP00001");
         assert_eq!(campaign.map_count, 2);
+        let cached_meta = load_source_meta(&source_meta_cache_key(&first))
+            .expect("source metadata should be cached by file stamp");
+        assert!(cached_meta.contains_key("MAP01"));
         assert!(campaign.archive_path.is_file());
         let first_wad = read_zip_entry(&campaign.archive_path, "maps/WLP00001.wad");
         let first_lumps = parse_wad_directory_bytes(&first_wad, Path::new("wrapper")).unwrap();
@@ -1931,6 +2029,9 @@ mod tests {
         assert!(zmapinfo.contains("map WLP00001 \"PK7 First\""));
         assert!(zmapinfo.contains("music = \"D_STALKS\""));
         assert!(zmapinfo.contains("map WLP00002 \"PK7 Second\""));
+        let cached = load_source_meta(&source_meta_cache_key(&pk7))
+            .expect("PK7 metadata should be cached by stamp");
+        assert!(cached.contains_key("MAP01"));
     }
 
     #[test]
@@ -1970,6 +2071,9 @@ mod tests {
             String::from_utf8(read_zip_entry(&campaign.archive_path, "ZMAPINFO")).unwrap();
         assert!(zmapinfo.contains("map WLP00001 \"Archive Map\""));
         assert!(zmapinfo.contains("music = \"D_STALKS\""));
+        let cached = load_source_meta(&source_meta_cache_key(&pk3))
+            .expect("PK3 metadata should be cached by stamp");
+        assert!(cached.contains_key("MAP01"));
     }
 
     #[test]

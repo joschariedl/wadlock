@@ -18,7 +18,7 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::model::Profile;
 use crate::paths::AppPaths;
-use crate::util::{ensure_dir, file_stamp, now_unix, slugify, valid_id};
+use crate::util::{ensure_dir, file_stamp, now_unix, prefers_stored_zip, slugify, valid_id};
 
 pub const MAX_SAVE_ARCHIVE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub const MAX_SAVE_ENTRIES: usize = 10_000;
@@ -277,10 +277,18 @@ fn write_saves_zip(paths: &AppPaths, profile_id: &str, dest: &Path) -> Result<us
         let file = File::create(&temp)
             .with_context(|| format!("Couldn't create save archive {}", temp.display()))?;
         let mut writer = ZipWriter::new(file);
-        let options = SimpleFileOptions::default()
+        let text_options = SimpleFileOptions::default()
             .compression_method(CompressionMethod::Deflated)
+            .compression_level(Some(1))
             .unix_permissions(0o600);
         for (relative, path) in &files {
+            let options = if prefers_stored_zip(path) {
+                SimpleFileOptions::default()
+                    .compression_method(CompressionMethod::Stored)
+                    .unix_permissions(0o600)
+            } else {
+                text_options
+            };
             writer
                 .start_file(relative, options)
                 .with_context(|| format!("Couldn't add {relative} to the archive"))?;
@@ -757,6 +765,13 @@ mod tests {
 
         let backup = dir.path().join("manual.zip");
         assert_eq!(backup_saves_to_zip(&paths, profile_id, &backup).unwrap(), 2);
+        {
+            let mut archive = ZipArchive::new(File::open(&backup).unwrap()).unwrap();
+            assert_eq!(
+                archive.by_name("save0.zds").unwrap().compression(),
+                CompressionMethod::Stored
+            );
+        }
         let inspected = inspect_saves_zip(&backup).unwrap();
         assert_eq!(inspected.file_count, 2);
 

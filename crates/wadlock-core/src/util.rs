@@ -364,6 +364,39 @@ pub fn is_executable(path: &Path) -> bool {
     }
 }
 
+/// True for file types that are already compressed and gain nothing from
+/// deflating again in backup/snapshot ZIPs.
+pub fn prefers_stored_zip(path: &Path) -> bool {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        extension.as_str(),
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "gif"
+            | "zip"
+            | "pk3"
+            | "ipk3"
+            | "pke"
+            | "7z"
+            | "pk7"
+            | "gz"
+            | "tgz"
+            | "xz"
+            | "zst"
+            | "zds"
+            | "mp3"
+            | "ogg"
+            | "flac"
+            | "rar"
+    )
+}
+
 pub fn human_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut value = bytes as f64;

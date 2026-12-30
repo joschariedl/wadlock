@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use eframe::egui::{
     self, Align, Align2, CornerRadius, Label, Layout, Margin, RichText, ScrollArea, Sense, Stroke,
@@ -39,6 +40,7 @@ pub(crate) struct MapLibrarySnapshot {
     folder_paths: Arc<HashMap<PathBuf, Arc<[PathBuf]>>>,
     /// Custom Map Pack names keyed by parent folder (empty → folder name).
     pack_names: Arc<HashMap<PathBuf, String>>,
+    pack_display_names: Arc<HashMap<PathBuf, String>>,
     pack_names_fingerprint: u64,
     entries_fingerprint: u64,
     playlists_fingerprint: u64,
@@ -65,11 +67,11 @@ struct MapPackGroup {
 }
 
 impl MapLibrarySnapshot {
-    fn pack_name(&self, dir: &Path) -> String {
-        self.pack_names
+    fn pack_name(&self, dir: &Path) -> &str {
+        self.pack_display_names
             .get(dir)
-            .cloned()
-            .unwrap_or_else(|| map_pack_display_name(dir))
+            .map(String::as_str)
+            .unwrap_or("Map files")
     }
 
     fn grouped(&self, query: &str) -> (Arc<Vec<usize>>, Arc<MapGroupedLayout>) {
@@ -82,6 +84,7 @@ impl MapLibrarySnapshot {
         {
             return (Arc::clone(&cache.indices), Arc::clone(&cache.layout));
         }
+        let started = Instant::now();
         let indices: Vec<usize> = self
             .entries
             .iter()
@@ -109,6 +112,10 @@ impl MapLibrarySnapshot {
             indices: Arc::clone(&indices),
             layout: Arc::clone(&layout),
         });
+        util::log_timing(
+            &format!("map grouped layout ({} entries)", indices.len()),
+            started,
+        );
         (indices, layout)
     }
 }
@@ -952,6 +959,7 @@ impl WadlockApp {
         let playlists_fingerprint = map_playlists_fingerprint(&self.state);
         let usage_fingerprint = map_usage_fingerprint(&self.state);
         let pack_names_fingerprint = map_pack_names_fingerprint(&self.state);
+        let started = Instant::now();
         let previous = self
             .map_library_snapshot_cache
             .as_ref()
@@ -1011,12 +1019,24 @@ impl WadlockApp {
         let folder_paths = reuse_entries
             .map(|previous| std::sync::Arc::clone(&previous.folder_paths))
             .unwrap_or_else(|| std::sync::Arc::new(map_folder_paths(&entries)));
-        let pack_names = std::sync::Arc::new(
+        let pack_names: std::sync::Arc<HashMap<PathBuf, String>> = std::sync::Arc::new(
             self.state
                 .map_pack_names
                 .iter()
                 .map(|pack| (pack.path.clone(), pack.name.clone()))
                 .collect(),
+        );
+        let pack_display_names = std::sync::Arc::new(
+            folder_counts
+                .keys()
+                .map(|dir| {
+                    let name = pack_names
+                        .get(dir)
+                        .cloned()
+                        .unwrap_or_else(|| map_pack_display_name(dir));
+                    (dir.clone(), name)
+                })
+                .collect::<HashMap<_, _>>(),
         );
         self.map_view_heights.prepare_layout(layout_fingerprint);
         let snapshot = std::sync::Arc::new(MapLibrarySnapshot {
@@ -1027,6 +1047,7 @@ impl WadlockApp {
             folder_counts,
             folder_paths,
             pack_names,
+            pack_display_names,
             pack_names_fingerprint,
             entries_fingerprint,
             playlists_fingerprint,
@@ -1036,6 +1057,7 @@ impl WadlockApp {
         });
         self.map_library_snapshot_cache =
             Some((self.state_revision, std::sync::Arc::clone(&snapshot)));
+        util::log_timing("map library snapshot rebuild", started);
         snapshot
     }
 
@@ -1428,7 +1450,7 @@ impl WadlockApp {
                         match map_pack_header(
                             ui,
                             dir,
-                            &pack_name,
+                            pack_name,
                             indices,
                             entries,
                             expanded,
@@ -1445,7 +1467,7 @@ impl WadlockApp {
                             MapPackHeaderAction::Edit => {
                                 self.ui.map_pack_edit = Some(MapPackEditDraft {
                                     dir: dir.clone(),
-                                    name: pack_name,
+                                    name: pack_name.to_owned(),
                                     focus: true,
                                 });
                             }
@@ -1456,12 +1478,16 @@ impl WadlockApp {
                                     .cloned()
                                     .map(|path| (path, Vec::new()))
                                     .collect();
-                                self.start_bulk_relink(BulkRelinkKind::MapPack, pack_name, missing);
+                                self.start_bulk_relink(
+                                    BulkRelinkKind::MapPack,
+                                    pack_name.to_owned(),
+                                    missing,
+                                );
                             }
                             MapPackHeaderAction::Forget => {
                                 self.open_forget_dialog(
                                     LibraryItemKind::MapPack,
-                                    pack_name,
+                                    pack_name.to_owned(),
                                     pack_paths.to_vec(),
                                 );
                             }
@@ -3820,7 +3846,7 @@ impl WadlockApp {
                                     let action = map_pack_header(
                                         ui,
                                         dir,
-                                        &snapshot.pack_name(dir),
+                                        snapshot.pack_name(dir),
                                         indices,
                                         map_entries,
                                         expanded,
@@ -4000,6 +4026,10 @@ mod tests {
         ];
         let counts = map_folder_counts(&entries);
         let folder_paths = map_folder_paths(&entries);
+        let pack_display_names = counts
+            .keys()
+            .map(|dir| (dir.clone(), map_pack_display_name(dir)))
+            .collect::<HashMap<_, _>>();
         assert_eq!(
             folder_paths[Path::new("/maps/pack")].as_ref(),
             &[
@@ -4015,6 +4045,7 @@ mod tests {
             folder_counts: Arc::new(counts),
             folder_paths: Arc::new(folder_paths),
             pack_names: Arc::new(HashMap::new()),
+            pack_display_names: Arc::new(pack_display_names),
             pack_names_fingerprint: 0,
             entries_fingerprint: 0,
             playlists_fingerprint: 0,

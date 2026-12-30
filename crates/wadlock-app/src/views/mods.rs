@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Label, Layout, Margin, RichText, Sense, Stroke,
@@ -45,6 +46,7 @@ pub(crate) struct ModsViewSnapshot {
     entries_fingerprint: u64,
     usage_fingerprint: u64,
     pack_names: Arc<HashMap<PathBuf, String>>,
+    pack_display_names: Arc<HashMap<PathBuf, String>>,
     pack_names_fingerprint: u64,
     /// Cached filtered indices and pack grouping for the active search query.
     query_cache: Mutex<Option<ModsQueryCache>>,
@@ -69,11 +71,11 @@ struct ModPackGroup {
 }
 
 impl ModsViewSnapshot {
-    fn pack_name(&self, dir: &Path) -> String {
-        self.pack_names
+    fn pack_name(&self, dir: &Path) -> &str {
+        self.pack_display_names
             .get(dir)
-            .cloned()
-            .unwrap_or_else(|| mod_pack_display_name(dir))
+            .map(String::as_str)
+            .unwrap_or("Mod files")
     }
 
     fn row_sizing(
@@ -110,6 +112,7 @@ impl ModsViewSnapshot {
         {
             return (Arc::clone(&cache.indices), Arc::clone(&cache.layout));
         }
+        let started = Instant::now();
         let indices: Vec<usize> = self
             .entries
             .iter()
@@ -137,6 +140,10 @@ impl ModsViewSnapshot {
             indices: Arc::clone(&indices),
             layout: Arc::clone(&layout),
         });
+        util::log_timing(
+            &format!("mods grouped layout ({} entries)", indices.len()),
+            started,
+        );
         (indices, layout)
     }
 }
@@ -646,6 +653,7 @@ impl WadlockApp {
                 Some((self.state_revision, std::sync::Arc::clone(&snapshot)));
             return snapshot;
         }
+        let started = Instant::now();
         let previous = self
             .mods_snapshot_cache
             .as_ref()
@@ -699,12 +707,24 @@ impl WadlockApp {
         let folder_paths = reuse_entries
             .map(|previous| std::sync::Arc::clone(&previous.folder_paths))
             .unwrap_or_else(|| std::sync::Arc::new(mod_folder_paths(&entries)));
-        let pack_names = std::sync::Arc::new(
+        let pack_names: std::sync::Arc<HashMap<PathBuf, String>> = std::sync::Arc::new(
             self.state
                 .mod_pack_names
                 .iter()
                 .map(|pack| (pack.path.clone(), pack.name.clone()))
                 .collect(),
+        );
+        let pack_display_names = std::sync::Arc::new(
+            folder_counts
+                .keys()
+                .map(|dir| {
+                    let name = pack_names
+                        .get(dir)
+                        .cloned()
+                        .unwrap_or_else(|| mod_pack_display_name(dir));
+                    (dir.clone(), name)
+                })
+                .collect::<HashMap<_, _>>(),
         );
         let snapshot = std::sync::Arc::new(ModsViewSnapshot {
             entries,
@@ -716,11 +736,13 @@ impl WadlockApp {
             entries_fingerprint,
             usage_fingerprint,
             pack_names,
+            pack_display_names,
             pack_names_fingerprint,
             query_cache: Mutex::new(None),
             sizing_cache: Mutex::new(HashMap::new()),
         });
         self.mods_snapshot_cache = Some((self.state_revision, std::sync::Arc::clone(&snapshot)));
+        util::log_timing("mods snapshot rebuild", started);
         snapshot
     }
 
@@ -998,7 +1020,7 @@ impl WadlockApp {
                     match mod_pack_header(
                         ui,
                         dir,
-                        &pack_name,
+                        pack_name,
                         indices,
                         entries,
                         expanded,
@@ -1015,7 +1037,7 @@ impl WadlockApp {
                         ModPackHeaderAction::Edit => {
                             self.ui.mod_pack_edit = Some(ModPackEditDraft {
                                 dir: dir.clone(),
-                                name: pack_name,
+                                name: pack_name.to_owned(),
                                 focus: true,
                             });
                         }
@@ -1026,12 +1048,16 @@ impl WadlockApp {
                                 .cloned()
                                 .map(|path| (path, Vec::new()))
                                 .collect();
-                            self.start_bulk_relink(BulkRelinkKind::ModPack, pack_name, missing);
+                            self.start_bulk_relink(
+                                BulkRelinkKind::ModPack,
+                                pack_name.to_owned(),
+                                missing,
+                            );
                         }
                         ModPackHeaderAction::Forget => {
                             self.open_forget_dialog(
                                 LibraryItemKind::ModPack,
-                                pack_name,
+                                pack_name.to_owned(),
                                 pack_paths.to_vec(),
                             );
                         }
@@ -1882,6 +1908,10 @@ mod tests {
         ];
         let counts = mod_folder_counts(&entries);
         let folder_paths = mod_folder_paths(&entries);
+        let pack_display_names = counts
+            .keys()
+            .map(|dir| (dir.clone(), mod_pack_display_name(dir)))
+            .collect::<HashMap<_, _>>();
         assert_eq!(
             folder_paths[Path::new("/mods/pack")].as_ref(),
             &[
@@ -1899,6 +1929,7 @@ mod tests {
             entries_fingerprint: 0,
             usage_fingerprint: 0,
             pack_names: Arc::new(HashMap::new()),
+            pack_display_names: Arc::new(pack_display_names),
             pack_names_fingerprint: 0,
             query_cache: Mutex::new(None),
             sizing_cache: Mutex::new(HashMap::new()),

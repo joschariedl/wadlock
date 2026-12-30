@@ -1469,6 +1469,9 @@ pub struct WadlockApp {
     dirty: bool,
     dirty_at: Instant,
     modal_last_frame: Option<u64>,
+    /// Frames to wait before running deferred UI-thread startup housekeeping
+    /// (watcher sync and sidebar text prewarm) after the first paint.
+    startup_ui_housekeeping_delay: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1636,6 +1639,7 @@ impl WadlockApp {
             dirty: false,
             dirty_at: Instant::now(),
             modal_last_frame: None,
+            startup_ui_housekeeping_delay: 0,
         };
 
         for warning in loaded.warnings {
@@ -1657,15 +1661,18 @@ impl WadlockApp {
             // legacy synchronous path so the captured frame is complete.
             app.ensure_current_artwork_sync();
             app.sync_runtime_changes();
+            wadlock_core::playlist::prune_cached_playlist_campaigns(&app.state, &app.paths);
         } else {
-            app.start_runtime_sync_background();
+            app.start_startup_background_tasks();
             app.start_startup_artwork_refresh();
+            app.startup_ui_housekeeping_delay = 2;
         }
-        wadlock_core::playlist::prune_cached_playlist_campaigns(&app.state, &app.paths);
         app.start_engine_probe();
-        app.sync_file_watches();
-        app.cleanup_flatpak_overrides();
-        app.prewarm_sidebar_text_cache();
+        if screenshot_scene.is_some() {
+            app.sync_file_watches();
+            app.cleanup_flatpak_overrides();
+            app.prewarm_sidebar_text_cache();
+        }
         wadlock_core::util::log_timing("startup app init", startup_started);
         app
     }
@@ -1830,19 +1837,47 @@ impl WadlockApp {
     /// Reconcile runtime-config changes written by UZDoom in a background job
     /// at startup so opening a library with many profiles never blocks on
     /// parsing snapshots/config files.
-    fn start_runtime_sync_background(&mut self) {
-        if self.state.profiles.is_empty() || self.jobs.lane_active(JobLane::Background) {
+    fn start_startup_background_tasks(&mut self) {
+        if self.jobs.lane_active(JobLane::Background) {
+            return;
+        }
+        let has_cache = self.paths.cache_dir.join("playlists").is_dir();
+        let has_flatpak = self.paths.flatpak_overrides_file().is_file();
+        if self.state.profiles.is_empty() && !has_cache && !has_flatpak {
             return;
         }
         let profiles = self.state.profiles.clone();
         let paths = self.paths.clone();
         let seen = self.runtime_seen.clone();
+        let state_snapshot = self.state.snapshot();
+        let prewarm_state = AppState {
+            map_playlists: self.state.map_playlists.clone(),
+            ..Default::default()
+        };
+        let prewarm_targets: Vec<(Profile, Iwad)> = self
+            .state
+            .profiles
+            .iter()
+            .filter(|profile| profile.launch.map_playlist_id.is_some())
+            .filter_map(|profile| {
+                let iwad = self.state.iwad(profile.iwad_id.as_deref()?).cloned()?;
+                Some((profile.clone(), iwad))
+            })
+            .collect();
         let ctx = self.ctx.clone();
         let handle = jobs::spawn_job(
             &ctx,
-            "Syncing in-game changes",
+            "Preparing startup",
             false,
             move |progress, _cancel| {
+                progress.set_stage("Cleaning old playlist caches");
+                wadlock_core::playlist::prune_cached_playlist_campaigns(&state_snapshot, &paths);
+                if paths.flatpak_overrides_file().is_file() {
+                    progress.set_stage("Reconciling Flatpak sandbox access");
+                    if let Err(err) = launch::reconcile_flatpak_overrides(&state_snapshot, &paths) {
+                        eprintln!("Couldn't reconcile Flatpak sandbox access: {err:#}");
+                    }
+                }
                 let mut seen_updates = Vec::new();
                 let mut changed = Vec::new();
                 for mut profile in profiles {
@@ -1869,6 +1904,20 @@ impl WadlockApp {
                         }
                     }
                     seen_updates.push((profile.id.clone(), mtime));
+                }
+                for (profile, iwad) in prewarm_targets {
+                    progress.set_stage(format!("Checking playlist campaign for {}", profile.title));
+                    if let Err(err) = wadlock_core::playlist::prepare_playlist_campaign(
+                        &prewarm_state,
+                        &profile,
+                        &paths,
+                        &iwad,
+                    ) {
+                        eprintln!(
+                            "WADlock: couldn't prewarm playlist campaign for {}: {err:#}",
+                            profile.title
+                        );
+                    }
                 }
                 move |app: &mut WadlockApp| {
                     app.finish_runtime_sync_background(changed, seen_updates)
@@ -2194,6 +2243,10 @@ impl WadlockApp {
                 Some((profile.clone(), iwad))
             })
             .collect();
+        self.start_playlist_prewarm_job(targets);
+    }
+
+    fn start_playlist_prewarm_job(&mut self, targets: Vec<(Profile, Iwad)>) {
         if targets.is_empty() {
             return;
         }
@@ -10553,6 +10606,14 @@ impl WadlockApp {
 
 impl eframe::App for WadlockApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.startup_ui_housekeeping_delay > 0 {
+            self.startup_ui_housekeeping_delay -= 1;
+            if self.startup_ui_housekeeping_delay == 0 {
+                self.sync_file_watches();
+                self.prewarm_sidebar_text_cache();
+                ctx.request_repaint();
+            }
+        }
         if self.ui.options.keymap_capture.is_some() {
             if self.ui.options.keymap_capture_gamepad.is_none()
                 && let Some(id) = self.gamepad.pop_press()

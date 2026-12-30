@@ -137,7 +137,10 @@ fn discover_mod_configuration_inner(
     mods: &[ModEntry],
     context: &ModMenuContext,
 ) -> (Vec<ModOptionSource>, Vec<ModKeybindSource>) {
-    let enabled: Vec<&ModEntry> = mods.iter().filter(|entry| entry.enabled).collect();
+    let enabled: Vec<&ModEntry> = mods
+        .iter()
+        .filter(|entry| entry.enabled && !entry.map_only)
+        .collect();
     let scanned = crate::util::parallel_map(&enabled, |entry| {
         let config = scan_mod_configuration(entry, context, false, true);
         if config.options.is_empty() && config.actions.is_empty() && config.keybinds.is_empty() {
