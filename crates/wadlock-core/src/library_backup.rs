@@ -677,6 +677,7 @@ mod tests {
             description: "Imported profile".to_string(),
             iwad_id: None,
             mods: Vec::new(),
+            map_files: Vec::new(),
             banner: None,
             icon: None,
             background: None,

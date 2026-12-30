@@ -602,6 +602,7 @@ mod windows_tests {
             description: "A test profile.\nSecond line.".into(),
             iwad_id: None,
             mods: vec![],
+            map_files: Vec::new(),
             banner: None,
             icon: None,
             background: None,

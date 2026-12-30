@@ -464,6 +464,182 @@ fn map_playlist_add_all_maps_skips_existing_and_preserves_order() {
 }
 
 #[test]
+fn profile_map_files_are_scanned_but_stay_out_of_visible_loadout() {
+    use crate::compat;
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let iwad_path = dir.path().join("doom2.wad");
+    write_minimal_wad(&iwad_path, b"IWAD");
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &iwad_path,
+        IwadSource::Imported,
+        Some("Doom II"),
+        None,
+    )
+    .unwrap();
+    let normal_path = dir.path().join("normal_mod.wad");
+    write_minimal_wad(&normal_path, b"PWAD");
+    let map_path = dir.path().join("hybrid_maps.pk3");
+    write_map_wad(&map_path, &["MAP01"]);
+    let mut map_entry = prepare_mod_entry(&map_path).unwrap();
+    map_entry.map_only = false;
+    add_prepared_library_mod(&mut state, map_entry).unwrap();
+    let canonical_map = state
+        .mod_library
+        .iter()
+        .find(|entry| entry.path.ends_with("hybrid_maps.pk3"))
+        .unwrap()
+        .path
+        .clone();
+    let profile = create_profile(
+        &mut state,
+        &paths,
+        Some("Maps only"),
+        None,
+        &iwad.id,
+        std::slice::from_ref(&normal_path),
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    let profile_id = profile.id.clone();
+
+    add_profile_map_file(&mut state, &profile_id, &canonical_map).unwrap();
+    let profile = state.profile(&profile_id).unwrap();
+    assert!(
+        !library_candidates_for_profile(&state, profile)
+            .iter()
+            .any(|entry| entry.path == canonical_map)
+    );
+    assert_eq!(profile.mods.len(), 1);
+    assert_eq!(profile.map_files.len(), 1);
+    assert_eq!(profile.map_files[0].path, canonical_map);
+    assert!(!profile.map_files[0].playlist_managed);
+    assert_eq!(
+        profile
+            .all_mods()
+            .map(|entry| entry.path.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            fs::canonicalize(&normal_path).unwrap(),
+            canonical_map.clone()
+        ]
+    );
+    let checked = compat::inspect_profile_reusing(profile, None, &HashSet::new());
+    assert_eq!(checked.len(), 2);
+    assert_eq!(checked[1].path, canonical_map);
+
+    set_profile_map_file_enabled(&mut state, &profile_id, 0, false).unwrap();
+    assert!(!state.profile(&profile_id).unwrap().map_files[0].enabled);
+    // Re-adding enables it again without touching the visible loadout.
+    add_profile_map_file(&mut state, &profile_id, &canonical_map).unwrap();
+    let profile = state.profile(&profile_id).unwrap();
+    assert!(profile.map_files[0].enabled);
+    assert_eq!(profile.mods.len(), 1);
+    assert_eq!(library_mod_usage(&state, &canonical_map), 1);
+    let err = remove_library_mod(&mut state, &canonical_map).unwrap_err();
+    assert!(err.to_string().contains("still used by 1 profile"), "{err}");
+}
+
+#[test]
+fn playlist_map_files_replace_playlist_entries_and_keep_manual_map_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let iwad_path = dir.path().join("doom.wad");
+    write_minimal_wad(&iwad_path, b"IWAD");
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &iwad_path,
+        IwadSource::Imported,
+        Some("Doom"),
+        None,
+    )
+    .unwrap();
+    let manual_path = dir.path().join("manual_map.wad");
+    write_map_wad(&manual_path, &["E1M1"]);
+    let first_path = dir.path().join("first.wad");
+    write_map_wad(&first_path, &["E1M2"]);
+    let second_path = dir.path().join("second.wad");
+    write_map_wad(&second_path, &["E1M3"]);
+    for path in [&manual_path, &first_path, &second_path] {
+        add_prepared_library_mod(&mut state, prepare_mod_entry(path).unwrap()).unwrap();
+    }
+    let lib_path = |state: &AppState, name: &str| {
+        state
+            .mod_library
+            .iter()
+            .find(|entry| entry.path.ends_with(name))
+            .unwrap()
+            .path
+            .clone()
+    };
+    let manual = lib_path(&state, "manual_map.wad");
+    let first = lib_path(&state, "first.wad");
+    let second = lib_path(&state, "second.wad");
+    let profile = create_profile(
+        &mut state,
+        &paths,
+        Some("Playlist separation"),
+        None,
+        &iwad.id,
+        &[],
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    let profile_id = profile.id.clone();
+    add_profile_map_file(&mut state, &profile_id, &manual).unwrap();
+    let playlist_id = create_map_playlist(&mut state, "Run", "").unwrap();
+    map_playlist_add_entry(&mut state, &playlist_id, &first, "E1M2").unwrap();
+    map_playlist_add_entry(&mut state, &playlist_id, &second, "E1M3").unwrap();
+
+    apply_map_playlist_to_profile(&mut state, &profile_id, Some(&playlist_id)).unwrap();
+    let profile = state.profile(&profile_id).unwrap();
+    assert!(profile.mods.is_empty());
+    assert_eq!(
+        profile
+            .map_files
+            .iter()
+            .map(|entry| (entry.path.clone(), entry.playlist_managed))
+            .collect::<Vec<_>>(),
+        vec![
+            (manual.clone(), false),
+            (first.clone(), true),
+            (second.clone(), true)
+        ]
+    );
+    assert!(profile.map_files.iter().all(|entry| entry.enabled));
+
+    // Re-applying after reordering replaces only playlist-managed files.
+    map_playlist_move_entry(&mut state, &playlist_id, 1, -1).unwrap();
+    apply_map_playlist_to_profile(&mut state, &profile_id, Some(&playlist_id)).unwrap();
+    let profile = state.profile(&profile_id).unwrap();
+    assert_eq!(
+        profile
+            .map_files
+            .iter()
+            .map(|entry| (entry.path.clone(), entry.playlist_managed))
+            .collect::<Vec<_>>(),
+        vec![
+            (manual.clone(), false),
+            (second.clone(), true),
+            (first.clone(), true)
+        ]
+    );
+    assert_eq!(profile.launch.map, "E1M3");
+
+    apply_map_playlist_to_profile(&mut state, &profile_id, None).unwrap();
+    let profile = state.profile(&profile_id).unwrap();
+    assert_eq!(profile.map_files.len(), 1);
+    assert_eq!(profile.map_files[0].path, manual);
+    assert!(!profile.map_files[0].playlist_managed);
+}
+
+#[test]
 fn map_pack_names_trim_persist_and_prune_with_last_map_file() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = AppState::default();
@@ -1056,26 +1232,22 @@ fn map_library_and_playlists_apply_maps_to_profile() {
             profile.launch.map_playlist_id.as_deref(),
             Some(playlist_id.as_str())
         );
-        assert_eq!(profile.mods.len(), 1);
-        assert_eq!(profile.mods[0].path, canonical);
-        assert!(profile.mods[0].enabled);
+        assert!(profile.mods.is_empty());
+        assert_eq!(profile.map_files.len(), 1);
+        assert_eq!(profile.map_files[0].path, canonical);
+        assert!(profile.map_files[0].enabled);
+        assert!(profile.map_files[0].playlist_managed);
     }
     assert_eq!(map_playlist_usage(&state, &canonical), 1);
 
-    // Forgetting the map file is refused while used by profile or playlist.
+    // Forgetting the map file is refused while used by the profile or playlist.
     assert!(remove_library_mod(&mut state, &canonical).is_err());
-    remove_mod_without_art(&mut state, &paths, &profile_id, 0).unwrap();
+    apply_map_playlist_to_profile(&mut state, &profile_id, None).unwrap();
+    let profile = state.profile(&profile_id).unwrap();
+    assert!(profile.launch.map_playlist_id.is_none());
+    assert!(profile.map_files.is_empty(), "playlist maps are removed");
     let err = remove_library_mod(&mut state, &canonical).unwrap_err();
     assert!(err.to_string().contains("map playlist"), "{err}");
-    apply_map_playlist_to_profile(&mut state, &profile_id, None).unwrap();
-    assert!(
-        state
-            .profile(&profile_id)
-            .unwrap()
-            .launch
-            .map_playlist_id
-            .is_none()
-    );
     remove_map_playlist(&mut state, &playlist_id).unwrap();
     remove_library_mod(&mut state, &canonical).unwrap();
     assert!(map_library_entries(&state).is_empty());
@@ -1184,15 +1356,20 @@ fn map_playlist_edit_apply_and_delete_clears_profile_link() {
             profile.launch.map_playlist_id.as_deref(),
             Some(playlist_id.as_str())
         );
-        let order: Vec<PathBuf> = profile
+        let mod_order: Vec<PathBuf> = profile
             .mods
             .iter()
             .map(|entry| entry.path.clone())
             .collect();
-        assert_eq!(order[0], fs::canonicalize(&existing_path).unwrap());
-        assert_eq!(order[1], second);
-        assert_eq!(order[2], first);
-        assert!(profile.mods.iter().all(|entry| entry.enabled));
+        assert_eq!(mod_order, vec![fs::canonicalize(&existing_path).unwrap()]);
+        let map_order: Vec<PathBuf> = profile
+            .map_files
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
+        assert_eq!(map_order, vec![second.clone(), first.clone()]);
+        assert!(profile.map_files.iter().all(|entry| entry.enabled));
+        assert!(profile.map_files.iter().all(|entry| entry.playlist_managed));
     }
 
     // Reordering and removing entries affects the next application and start map.
@@ -1202,12 +1379,13 @@ fn map_playlist_edit_apply_and_delete_clears_profile_link() {
     {
         let profile = state.profile(&profile_id).unwrap();
         assert_eq!(profile.launch.map, "E1M3");
-        let order: Vec<PathBuf> = profile
-            .mods
+        let map_order: Vec<PathBuf> = profile
+            .map_files
             .iter()
             .map(|entry| entry.path.clone())
             .collect();
-        assert_eq!(order.last(), Some(&second));
+        assert_eq!(map_order, vec![second.clone()]);
+        assert_eq!(profile.mods.len(), 1);
     }
 
     remove_map_playlist(&mut state, &playlist_id).unwrap();
@@ -1220,10 +1398,17 @@ fn map_playlist_edit_apply_and_delete_clears_profile_link() {
             .map_playlist_id
             .is_none()
     );
-    // Map files stay in the profile, while the start map returns to Default (menu).
+    // Playlist-owned map files are removed, ordinary loadout mods stay, and the
+    // start map returns to Default (menu).
     let profile = state.profile(&profile_id).unwrap();
     assert!(profile.launch.map.is_empty());
-    assert!(profile.mods.iter().any(|entry| entry.path == second));
+    assert!(profile.map_files.is_empty());
+    assert!(
+        profile
+            .mods
+            .iter()
+            .any(|entry| entry.path == fs::canonicalize(&existing_path).unwrap())
+    );
     assert!(remove_map_playlist(&mut state, &playlist_id).is_err());
     assert!(apply_map_playlist_to_profile(&mut state, &profile_id, Some("missing")).is_err());
 }

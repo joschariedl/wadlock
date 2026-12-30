@@ -156,7 +156,19 @@ pub(crate) struct ProfileMapsDerived {
     all_slots: BTreeSet<String>,
     conflicts: Vec<String>,
     playlist_missing_counts: HashMap<String, usize>,
-    profile_mod_state: HashMap<PathBuf, (usize, bool)>,
+    profile_mod_state: HashMap<PathBuf, ProfileMapState>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ProfileMapState {
+    Loadout { index: usize, enabled: bool },
+    MapFile { index: usize, enabled: bool },
+}
+
+enum ProfileMapAction {
+    ToggleLoadout { index: usize, enabled: bool },
+    ToggleMapFile { index: usize, enabled: bool },
+    AddMapFile(PathBuf),
 }
 
 fn family_color(family: GameFamily) -> egui::Color32 {
@@ -276,7 +288,7 @@ fn map_playlists_fingerprint(state: &AppState) -> u64 {
 fn map_usage_fingerprint(state: &AppState) -> u64 {
     let mut hasher = DefaultHasher::new();
     for profile in &state.profiles {
-        for entry in &profile.mods {
+        for entry in profile.all_mods() {
             entry.path.hash(&mut hasher);
         }
     }
@@ -287,7 +299,7 @@ fn map_usage_by_path(state: &AppState, entries: &[ModEntry]) -> HashMap<PathBuf,
     let mut profile_usage: HashMap<PathBuf, usize> = HashMap::new();
     for profile in &state.profiles {
         let mut seen = HashSet::new();
-        for entry in &profile.mods {
+        for entry in profile.all_mods() {
             if seen.insert(entry.path.as_path()) {
                 *profile_usage.entry(entry.path.clone()).or_default() += 1;
             }
@@ -677,10 +689,10 @@ fn pack_duplicate_slots(entries: &[ModEntry], indices: &[usize]) -> usize {
 fn profile_map_picker_row(
     ui: &mut Ui,
     entry: &ModEntry,
-    in_profile: Option<(usize, bool)>,
+    in_profile: Option<ProfileMapState>,
     heights: &mut HashMap<(PathBuf, u32), f32>,
     clip: egui::Rect,
-    loadout_action: &mut Option<LoadoutAction>,
+    map_action: &mut Option<ProfileMapAction>,
 ) {
     let width_bucket = ui.available_width().max(1.0).round() as u32;
     let key = (entry.path.clone(), width_bucket);
@@ -710,46 +722,75 @@ fn profile_map_picker_row(
                 .color(TEXT_FAINT),
             );
         });
-        ui.with_layout(
-            Layout::right_to_left(Align::Center),
-            |ui| match in_profile {
-                Some((index, enabled)) => {
-                    pill(
-                        ui,
-                        if enabled { "Enabled" } else { "Disabled" },
-                        if enabled { SUCCESS } else { TEXT_FAINT },
-                        if enabled {
-                            alpha(SUCCESS, 24)
-                        } else {
-                            alpha(TEXT, 16)
-                        },
-                    );
-                    if ui
-                        .add(
-                            Btn::ghost(if enabled { "Disable" } else { "Enable" })
-                                .small()
-                                .height(28.0),
-                        )
-                        .clicked()
-                    {
-                        *loadout_action = Some(LoadoutAction::Toggle(index, !enabled));
-                    }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| match in_profile {
+            Some(ProfileMapState::Loadout { index, enabled }) => {
+                pill(
+                    ui,
+                    if enabled { "Enabled" } else { "Disabled" },
+                    if enabled { SUCCESS } else { TEXT_FAINT },
+                    if enabled {
+                        alpha(SUCCESS, 24)
+                    } else {
+                        alpha(TEXT, 16)
+                    },
+                )
+                .on_hover_text("Enabled in the visible profile Loadout");
+                if ui
+                    .add(
+                        Btn::ghost(if enabled { "Disable" } else { "Enable" })
+                            .small()
+                            .height(28.0),
+                    )
+                    .clicked()
+                {
+                    *map_action = Some(ProfileMapAction::ToggleLoadout {
+                        index,
+                        enabled: !enabled,
+                    });
                 }
-                None => {
-                    if ui
-                        .add(
-                            Btn::new("Add to profile")
-                                .icon(Icon::Plus)
-                                .small()
-                                .height(28.0),
-                        )
-                        .clicked()
-                    {
-                        *loadout_action = Some(LoadoutAction::AddFromLibrary(entry.path.clone()));
-                    }
+            }
+            Some(ProfileMapState::MapFile { index, enabled }) => {
+                pill(
+                    ui,
+                    if enabled { "Enabled" } else { "Disabled" },
+                    if enabled { SUCCESS } else { TEXT_FAINT },
+                    if enabled {
+                        alpha(SUCCESS, 24)
+                    } else {
+                        alpha(TEXT, 16)
+                    },
+                )
+                .on_hover_text(
+                    "Selected on the profile Maps tab; loads with the profile but stays out of Loadout",
+                );
+                if ui
+                    .add(
+                        Btn::ghost(if enabled { "Disable" } else { "Enable" })
+                            .small()
+                            .height(28.0),
+                    )
+                    .clicked()
+                {
+                    *map_action = Some(ProfileMapAction::ToggleMapFile {
+                        index,
+                        enabled: !enabled,
+                    });
                 }
-            },
-        );
+            }
+            None => {
+                if ui
+                    .add(
+                        Btn::new("Add to profile")
+                            .icon(Icon::Plus)
+                            .small()
+                            .height(28.0),
+                    )
+                    .clicked()
+                {
+                    *map_action = Some(ProfileMapAction::AddMapFile(entry.path.clone()));
+                }
+            }
+        });
     });
     ui.add_space(3.0);
     heights.insert(key, ui.cursor().min.y - row_before);
@@ -1509,167 +1550,172 @@ impl WadlockApp {
         let missing = !check.present();
         let changed = !missing && check.needs_refresh(entry);
         let mut action = MapEntryAction::None;
-        let card = card_frame().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
+        let card = card_frame()
+            .inner_margin(Margin::symmetric(18, 12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(
+                                RichText::new(entry.display_name())
+                                    .font(theme::semibold(17.0))
+                                    .color(if missing { DANGER } else { TEXT }),
+                            );
+                            pill(ui, entry.kind.label(), ACCENT_HOVER, alpha(ACCENT, 30));
+                            pill(
+                                ui,
+                                entry.map_family.label(),
+                                family_color(entry.map_family),
+                                alpha(family_color(entry.map_family), 24),
+                            );
+                            if missing {
+                                pill(ui, "Missing", DANGER, alpha(DANGER, 26));
+                            } else if changed {
+                                pill(ui, "Changed on disk", WARNING, alpha(WARNING, 26));
+                            }
+                        });
+                        ui.add_space(1.0);
+                        let mut meta = vec![
+                            format!(
+                                "{} map{}",
+                                entry.maps.len(),
+                                if entry.maps.len() == 1 { "" } else { "s" }
+                            ),
+                            util::human_size(entry.size),
+                            if usage == 0 {
+                                "Not in any profile".to_string()
+                            } else {
+                                format!("In {} profile{}", usage, if usage == 1 { "" } else { "s" })
+                            },
+                        ];
+                        if playlist_uses > 0 {
+                            meta.push(format!(
+                                "In {} playlist{}",
+                                playlist_uses,
+                                if playlist_uses == 1 { "" } else { "s" }
+                            ));
+                        }
                         ui.label(
-                            RichText::new(entry.display_name())
-                                .font(theme::semibold(17.0))
-                                .color(if missing { DANGER } else { TEXT }),
+                            RichText::new(meta.join("  ·  "))
+                                .font(theme::body(12.5))
+                                .color(TEXT_FAINT),
                         );
-                        pill(ui, entry.kind.label(), ACCENT_HOVER, alpha(ACCENT, 30));
-                        pill(
-                            ui,
-                            entry.map_family.label(),
-                            family_color(entry.map_family),
-                            alpha(family_color(entry.map_family), 24),
+                    });
+                });
+                if !entry.note.trim().is_empty() {
+                    ui.add_space(2.0);
+                    ui.add(
+                        Label::new(
+                            RichText::new(entry.note.trim())
+                                .font(theme::body(12.5))
+                                .color(TEXT_MUTED),
+                        )
+                        .wrap(),
+                    );
+                }
+                ui.add_space(3.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
+                    for map in entry.maps.iter().take(24) {
+                        pill(ui, map, TEXT, alpha(TEXT, 16));
+                    }
+                    if entry.maps.len() > 24 {
+                        ui.label(
+                            RichText::new(format!("+{} more", entry.maps.len() - 24))
+                                .font(theme::body(12.0))
+                                .color(TEXT_FAINT),
                         );
-                        if missing {
-                            pill(ui, "Missing", DANGER, alpha(DANGER, 26));
-                        } else if changed {
-                            pill(ui, "Changed on disk", WARNING, alpha(WARNING, 26));
+                    }
+                });
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    ui.add(
+                        Label::new(
+                            RichText::new(pretty_path(&entry.path))
+                                .font(theme::mono(11.5))
+                                .color(TEXT_FAINT),
+                        )
+                        .truncate(),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        let parent_ok = check.parent_exists();
+                        if missing
+                            && ui
+                                .add(
+                                    IconBtn::ghost(Icon::Link)
+                                        .size(30.0)
+                                        .label("Relink missing map file"),
+                                )
+                                .on_hover_text("Locate the moved or renamed map file…")
+                                .clicked()
+                        {
+                            action = MapEntryAction::Relink;
+                        }
+                        if ui
+                            .add_enabled(
+                                parent_ok,
+                                IconBtn::ghost(Icon::Folder)
+                                    .size(30.0)
+                                    .label("Open containing folder"),
+                            )
+                            .on_hover_text("Open containing folder")
+                            .clicked()
+                        {
+                            action = MapEntryAction::Open;
+                        }
+                        let can_refresh = changed;
+                        if ui
+                            .add_enabled(
+                                can_refresh,
+                                IconBtn::ghost(Icon::Refresh)
+                                    .size(30.0)
+                                    .label("Refresh map metadata"),
+                            )
+                            .on_hover_text("Recheck this file and refresh its map list")
+                            .clicked()
+                        {
+                            action = MapEntryAction::Refresh;
+                        }
+                        if ui
+                            .add(
+                                IconBtn::ghost(Icon::Edit)
+                                    .size(30.0)
+                                    .label("Edit title and note"),
+                            )
+                            .on_hover_text(
+                                "Change the display title or note; the file is untouched",
+                            )
+                            .clicked()
+                        {
+                            action = MapEntryAction::Edit;
+                        }
+                        let can_forget = usage == 0 && playlist_uses == 0;
+                        if ui
+                            .add_enabled(
+                                can_forget,
+                                IconBtn::ghost(Icon::Trash)
+                                    .size(30.0)
+                                    .label("Forget map from library"),
+                            )
+                            .on_hover_text(if can_forget {
+                                "Forget this file from the Map Library (the file stays on disk)"
+                            } else {
+                                "Still used by a profile or playlist; remove it there first"
+                            })
+                            .on_disabled_hover_text(
+                                "Still used by a profile or playlist; remove it there first",
+                            )
+                            .clicked()
+                        {
+                            action = MapEntryAction::Forget;
                         }
                     });
-                    ui.add_space(1.0);
-                    let mut meta = vec![
-                        format!(
-                            "{} map{}",
-                            entry.maps.len(),
-                            if entry.maps.len() == 1 { "" } else { "s" }
-                        ),
-                        util::human_size(entry.size),
-                        if usage == 0 {
-                            "Not in any profile".to_string()
-                        } else {
-                            format!("In {} profile{}", usage, if usage == 1 { "" } else { "s" })
-                        },
-                    ];
-                    if playlist_uses > 0 {
-                        meta.push(format!(
-                            "In {} playlist{}",
-                            playlist_uses,
-                            if playlist_uses == 1 { "" } else { "s" }
-                        ));
-                    }
-                    ui.label(
-                        RichText::new(meta.join("  ·  "))
-                            .font(theme::body(12.5))
-                            .color(TEXT_FAINT),
-                    );
                 });
             });
-            if !entry.note.trim().is_empty() {
-                ui.add_space(4.0);
-                ui.add(
-                    Label::new(
-                        RichText::new(entry.note.trim())
-                            .font(theme::body(12.5))
-                            .color(TEXT_MUTED),
-                    )
-                    .wrap(),
-                );
-            }
-            ui.add_space(7.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-                for map in entry.maps.iter().take(24) {
-                    pill(ui, map, TEXT, alpha(TEXT, 16));
-                }
-                if entry.maps.len() > 24 {
-                    ui.label(
-                        RichText::new(format!("+{} more", entry.maps.len() - 24))
-                            .font(theme::body(12.0))
-                            .color(TEXT_FAINT),
-                    );
-                }
-            });
-            ui.add_space(7.0);
-            ui.horizontal(|ui| {
-                ui.add(
-                    Label::new(
-                        RichText::new(pretty_path(&entry.path))
-                            .font(theme::mono(11.5))
-                            .color(TEXT_FAINT),
-                    )
-                    .truncate(),
-                );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    let parent_ok = check.parent_exists();
-                    if missing
-                        && ui
-                            .add(
-                                IconBtn::ghost(Icon::Link)
-                                    .size(30.0)
-                                    .label("Relink missing map file"),
-                            )
-                            .on_hover_text("Locate the moved or renamed map file…")
-                            .clicked()
-                    {
-                        action = MapEntryAction::Relink;
-                    }
-                    if ui
-                        .add_enabled(
-                            parent_ok,
-                            IconBtn::ghost(Icon::Folder)
-                                .size(30.0)
-                                .label("Open containing folder"),
-                        )
-                        .on_hover_text("Open containing folder")
-                        .clicked()
-                    {
-                        action = MapEntryAction::Open;
-                    }
-                    let can_refresh = changed;
-                    if ui
-                        .add_enabled(
-                            can_refresh,
-                            IconBtn::ghost(Icon::Refresh)
-                                .size(30.0)
-                                .label("Refresh map metadata"),
-                        )
-                        .on_hover_text("Recheck this file and refresh its map list")
-                        .clicked()
-                    {
-                        action = MapEntryAction::Refresh;
-                    }
-                    if ui
-                        .add(
-                            IconBtn::ghost(Icon::Edit)
-                                .size(30.0)
-                                .label("Edit title and note"),
-                        )
-                        .on_hover_text("Change the display title or note; the file is untouched")
-                        .clicked()
-                    {
-                        action = MapEntryAction::Edit;
-                    }
-                    let can_forget = usage == 0 && playlist_uses == 0;
-                    if ui
-                        .add_enabled(
-                            can_forget,
-                            IconBtn::ghost(Icon::Trash)
-                                .size(30.0)
-                                .label("Forget map from library"),
-                        )
-                        .on_hover_text(if can_forget {
-                            "Forget this file from the Map Library (the file stays on disk)"
-                        } else {
-                            "Still used by a profile or playlist; remove it there first"
-                        })
-                        .on_disabled_hover_text(
-                            "Still used by a profile or playlist; remove it there first",
-                        )
-                        .clicked()
-                    {
-                        action = MapEntryAction::Forget;
-                    }
-                });
-            });
-        });
         if missing {
             self.mark_relink_drop_target(
                 ui,
@@ -1707,7 +1753,7 @@ impl WadlockApp {
                     ui.add_space(1.0);
                     ui.label(
                         RichText::new(
-                            "Map playlists give a profile a fixed order of maps to play. Selecting a playlist enables its map files in Loadout and starts on its first map. Create, reorder or remove playlists here.",
+                            "Map playlists give a profile a fixed order of maps to play. Selecting a playlist enables its map files for the profile and starts on its first map. Create, reorder or remove playlists here.",
                         )
                         .font(theme::body(12.5))
                         .color(TEXT_FAINT),
@@ -2924,7 +2970,7 @@ impl WadlockApp {
             }
         }
         if pending && !seen_mod_sources {
-            for entry in &profile.mods {
+            for entry in profile.all_mods() {
                 if entry.enabled && !entry.maps.is_empty() {
                     sources.push((entry.display_name(), entry.maps.clone()));
                 }
@@ -2966,12 +3012,28 @@ impl WadlockApp {
             }
             playlist_missing_counts.insert(playlist.id.clone(), missing);
         }
-        let profile_mod_state = profile
+        let mut profile_mod_state: HashMap<PathBuf, ProfileMapState> = profile
             .mods
             .iter()
             .enumerate()
-            .map(|(index, entry)| (entry.path.clone(), (index, entry.enabled)))
+            .map(|(index, entry)| {
+                (
+                    entry.path.clone(),
+                    ProfileMapState::Loadout {
+                        index,
+                        enabled: entry.enabled,
+                    },
+                )
+            })
             .collect();
+        for (index, entry) in profile.map_files.iter().enumerate() {
+            profile_mod_state
+                .entry(entry.path.clone())
+                .or_insert(ProfileMapState::MapFile {
+                    index,
+                    enabled: entry.enabled,
+                });
+        }
         Arc::new(ProfileMapsDerived {
             sources,
             slot_owners,
@@ -3025,7 +3087,7 @@ impl WadlockApp {
                 .unwrap_or(0)
         };
         let mut apply_playlist: Option<Option<String>> = None;
-        let mut loadout_action: Option<LoadoutAction> = None;
+        let mut map_action: Option<ProfileMapAction> = None;
         let mut set_start: Option<String> = None;
         let mut play_map: Option<String> = None;
         let mut open_library = false;
@@ -3055,13 +3117,13 @@ impl WadlockApp {
         panel_card(
             ui,
             "Start map & playlist",
-            "Pick a Map Library playlist or a single start map for this profile. Applying a playlist enables its map files in Loadout and sets the start map.",
+            "Pick a Map Library playlist or a single start map for this profile. Applying a playlist loads its map files with the profile and sets the start map.",
             |ui| {
                 let mut chosen_playlist: Option<Option<String>> = None;
                 setting_row(
                     ui,
                     "Map playlist",
-                    "Applying a playlist enables its map files in order and starts on its first map. Choosing a map manually keeps your current map files.",
+                    "Applying a playlist enables its map files in order and starts on its first map. Choosing a map manually removes playlist map files but keeps manually selected map files.",
                     |ui| {
                         widgets::Select::new(
                             egui::Id::unique("profile-map-playlist"),
@@ -3522,7 +3584,7 @@ impl WadlockApp {
                                                 in_profile,
                                                 &mut heights,
                                                 clip,
-                                                &mut loadout_action,
+                                                &mut map_action,
                                             );
                                         }
                                         MapLibraryListItem::Pack { dir, indices } => {
@@ -3562,7 +3624,7 @@ impl WadlockApp {
                                                             in_profile,
                                                             &mut heights,
                                                             clip,
-                                                            &mut loadout_action,
+                                                            &mut map_action,
                                                         );
                                                     }
                                                 });
@@ -3584,9 +3646,18 @@ impl WadlockApp {
         if let Some(choice) = apply_playlist {
             self.apply_map_playlist_to_profile(&profile.id, choice.as_deref());
         } else if launch_changed {
+            let mut removed_playlist_maps = false;
             if let Some(profile_state) = self.state.profile_mut(&profile.id) {
+                removed_playlist_maps = profile_state
+                    .map_files
+                    .iter()
+                    .any(|entry| entry.playlist_managed);
                 profile_state.launch = launch;
+                profile_state.clear_playlist_map_files();
                 profile_state.touch();
+            }
+            if removed_playlist_maps {
+                self.invalidate_profile_map_files(&profile.id);
             }
             self.ui.launch_preview = None;
             self.dirty();
@@ -3598,8 +3669,16 @@ impl WadlockApp {
         if let Some(map) = play_map {
             self.play_profile_at_map(&profile.id, &map);
         }
-        if let Some(action) = loadout_action {
-            self.apply_loadout_action(&profile.id, action);
+        if let Some(action) = map_action {
+            match action {
+                ProfileMapAction::ToggleLoadout { index, enabled } => {
+                    self.apply_loadout_action(&profile.id, LoadoutAction::Toggle(index, enabled))
+                }
+                ProfileMapAction::ToggleMapFile { index, enabled } => {
+                    self.toggle_profile_map_file(&profile.id, index, enabled)
+                }
+                ProfileMapAction::AddMapFile(path) => self.add_profile_map_file(&profile.id, &path),
+            }
         }
     }
 }

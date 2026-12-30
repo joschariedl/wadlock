@@ -3732,6 +3732,7 @@ defaultbind P +pk7special
 
             map_only: false,
             map_scan_version: 1,
+            playlist_managed: false,
         }];
         let (options, keybinds) = discover_mod_configuration(&mods);
         assert_eq!(options.len(), 1);
@@ -3786,6 +3787,7 @@ defaultbind P +pk7special
 
             map_only: false,
             map_scan_version: 1,
+            playlist_managed: false,
         }];
         let discovered = discover_mod_options(&mods);
         assert_eq!(discovered.len(), 1);
@@ -3843,6 +3845,7 @@ defaultbind P +pk7special
 
             map_only: false,
             map_scan_version: 1,
+            playlist_managed: false,
         }];
         let (_options, keybinds) = discover_mod_configuration(&mods);
         assert_eq!(keybinds.len(), 1);
@@ -3945,6 +3948,7 @@ OptionValue "MyChoices" {
             map_family: Default::default(),
             map_only: false,
             map_scan_version: 1,
+            playlist_managed: false,
         }];
         let discovered = discover_mod_options(&mods);
         assert_eq!(discovered.len(), 1);
@@ -4173,6 +4177,7 @@ class PB_DynamicMenu : OptionMenu {
             map_family: Default::default(),
             map_only: false,
             map_scan_version: 1,
+            playlist_managed: false,
         }];
         let (sources, keybinds) = discover_mod_configuration(&mods);
         assert_eq!(sources.len(), 1);
@@ -4301,6 +4306,7 @@ OptionMenu \"ComboMenu\" { Title \"Combo\"; Option \"Combo Toggle\", \"combo_tog
                 map_family: Default::default(),
                 map_only: false,
                 map_scan_version: 1,
+                playlist_managed: false,
             };
             let context = ModMenuContext::default();
             let combined = scan_mod_configuration(&entry, &context, true, true);

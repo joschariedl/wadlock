@@ -149,6 +149,7 @@ mod tests {
             description: "A test profile.\nSecond line.\n".into(),
             iwad_id: None,
             mods: vec![],
+            map_files: Vec::new(),
             banner: None,
             icon: None,
             background: None,

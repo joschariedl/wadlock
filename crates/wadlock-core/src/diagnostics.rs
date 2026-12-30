@@ -192,16 +192,17 @@ pub fn build(paths: &AppPaths, state: &AppState) -> String {
             .as_deref()
             .is_none_or(|id| state.iwad(id).is_none_or(|iwad| !iwad.path.is_file()));
         let enabled = profile.mods.iter().filter(|m| m.enabled).count();
-        let missing = profile.mods.iter().filter(|m| !m.path.is_file()).count();
+        let missing = profile.all_mods().filter(|m| !m.path.is_file()).count();
         let save_summary = saves::saves_summary(paths, &profile.id);
         out.push_str(&format!(
-            "- {} ({}) · iwad: {} · mods: {}/{} enabled, {} missing · saves: {} files ({}) · last_played: {} · playtime: {} · active_play: {}\n",
+            "- {} ({}) · iwad: {} · mods: {}/{} enabled, {} missing · map files: {} · saves: {} files ({}) · last_played: {} · playtime: {} · active_play: {}\n",
             profile.title,
             profile.id,
             if iwad_missing { "missing" } else { "present" },
             enabled,
             profile.mods.len(),
             missing,
+            profile.map_files.len(),
             save_summary.file_count,
             crate::util::human_size(save_summary.total_bytes),
             profile
@@ -268,6 +269,7 @@ mod tests {
             description: String::new(),
             iwad_id: None,
             mods: Vec::new(),
+            map_files: Vec::new(),
             banner: None,
             icon: None,
             background: None,

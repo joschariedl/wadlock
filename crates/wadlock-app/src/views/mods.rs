@@ -202,7 +202,7 @@ fn mods_usage_fingerprint(state: &AppState) -> u64 {
     for profile in &state.profiles {
         profile.id.hash(&mut hasher);
         profile.title.hash(&mut hasher);
-        for entry in &profile.mods {
+        for entry in profile.all_mods() {
             entry.path.hash(&mut hasher);
             entry.enabled.hash(&mut hasher);
         }
@@ -257,7 +257,7 @@ impl WadlockApp {
             let mut usage_by_path: HashMap<PathBuf, Vec<(String, bool)>> = HashMap::new();
             for profile in &self.state.profiles {
                 let mut seen = HashSet::new();
-                for used in &profile.mods {
+                for used in profile.all_mods() {
                     if seen.insert(used.path.clone()) {
                         usage_by_path
                             .entry(used.path.clone())
@@ -1123,6 +1123,7 @@ mod tests {
 
             map_only: false,
             map_scan_version: 1,
+            playlist_managed: false,
         };
         assert!(mod_matches_search(&entry, ""));
         assert!(mod_matches_search(&entry, "cool pack"));

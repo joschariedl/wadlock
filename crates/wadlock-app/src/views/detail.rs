@@ -33,8 +33,7 @@ use crate::widgets::{
 /// render and stay interactive immediately.
 fn instant_report(profile: &Profile) -> CompatibilityReport {
     let checked = profile
-        .mods
-        .iter()
+        .all_mods()
         .enumerate()
         .map(|(index, entry)| {
             let missing = !entry.path.is_file();
@@ -51,7 +50,7 @@ fn instant_report(profile: &Profile) -> CompatibilityReport {
         .collect();
     CompatibilityReport {
         checked,
-        enabled_count: profile.mods.iter().filter(|m| m.enabled).count(),
+        enabled_count: profile.all_mods().filter(|m| m.enabled).count(),
         ..Default::default()
     }
 }
@@ -893,7 +892,7 @@ impl WadlockApp {
                     }
                     if ui
                         .add_enabled(
-                            !report.checked.is_empty() && !pending,
+                            !profile.mods.is_empty() && !pending,
                             Btn::new("Suggest order")
                                 .icon(Icon::Refresh)
                                 .small()
@@ -961,7 +960,7 @@ impl WadlockApp {
             }
             ui.add_space(10.0);
 
-            if report.checked.is_empty() {
+            if profile.mods.is_empty() {
                 widgets::inset_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.vertical_centered(|ui| {
@@ -1002,7 +1001,7 @@ impl WadlockApp {
                 });
             }
 
-            let total = report.checked.len();
+            let total = profile.mods.len();
             let mut row_rects: Vec<egui::Rect> = Vec::with_capacity(total);
             let clip = ui.clip_rect();
             let width_bucket = ui.available_width().max(1.0).round() as u32;
@@ -1010,7 +1009,7 @@ impl WadlockApp {
             let cached_row_advance = self.ui.loadout_row_heights.get(&row_height_key).copied();
             let mut measured_row_advance = cached_row_advance;
             let drag_active = egui::DragAndDrop::payload::<usize>(ui.ctx()).is_some();
-            for m in &report.checked {
+            for m in report.checked.iter().take(profile.mods.len()) {
                 let Some(entry) = profile.mods.get(m.index) else {
                     continue;
                 };
@@ -1346,7 +1345,7 @@ impl WadlockApp {
                 }
             }
 
-            if !report.checked.is_empty() {
+            if !profile.mods.is_empty() {
                 callout(
                     ui,
                     INFO,

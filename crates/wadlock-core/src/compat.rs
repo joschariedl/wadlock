@@ -359,9 +359,11 @@ pub fn inspect_profile_reusing_with_info(
         .filter(|checked| !checked.missing && checked.info.is_some())
         .map(|checked| (&checked.path, checked))
         .collect();
-    let indices: Vec<usize> = (0..profile.mods.len()).collect();
+    let indices: Vec<usize> = (0..profile.all_mods_len()).collect();
     parallel_map(&indices, |&index| {
-        let entry = &profile.mods[index];
+        let entry = profile
+            .all_mod_at(index)
+            .expect("index came from the profile length");
         let missing = !entry.path.is_file();
         let info = if missing {
             None
@@ -438,18 +440,15 @@ pub fn scan_profile_with_mod_options_cached(
         .map(|checked| (&checked.path, checked))
         .collect();
     let stamps: Vec<Option<FileStamp>> = profile
-        .mods
-        .iter()
+        .all_mods()
         .map(|entry| file_stamp(&entry.path))
         .collect();
     let missing: Vec<bool> = profile
-        .mods
-        .iter()
+        .all_mods()
         .map(|entry| !entry.path.is_file())
         .collect();
     let pending: Vec<Option<PendingMetadata>> = profile
-        .mods
-        .iter()
+        .all_mods()
         .zip(stamps.iter())
         .map(|(entry, stamp)| {
             let stamp = (*stamp)?;
@@ -464,9 +463,11 @@ pub fn scan_profile_with_mod_options_cached(
             (hash_needed || metadata_changed).then_some(PendingMetadata { stamp, hash_needed })
         })
         .collect();
-    let indices: Vec<usize> = (0..profile.mods.len()).collect();
+    let indices: Vec<usize> = (0..profile.all_mods_len()).collect();
     let outcomes: Vec<ModScanOutcome> = parallel_map(&indices, |&index| {
-        let entry = &profile.mods[index];
+        let entry = profile
+            .all_mod_at(index)
+            .expect("index came from the profile length");
         if missing[index] {
             return ModScanOutcome {
                 info: None,
@@ -575,11 +576,13 @@ pub fn scan_profile_with_mod_options_cached(
     });
 
     let mut metadata_updates = Vec::new();
-    let mut checked = Vec::with_capacity(profile.mods.len());
-    let mut configs: Vec<Option<ScannedModConfig>> = Vec::with_capacity(profile.mods.len());
+    let mut checked = Vec::with_capacity(profile.all_mods_len());
+    let mut configs: Vec<Option<ScannedModConfig>> = Vec::with_capacity(profile.all_mods_len());
     for (index, outcome) in outcomes.into_iter().enumerate() {
         if let Some(update) = &outcome.update {
-            let entry = &mut profile.mods[index];
+            let entry = profile
+                .all_mod_at_mut(index)
+                .expect("index came from the profile length");
             entry.size = update.size;
             entry.sha256 = update.sha256.clone();
             entry.file_mtime = update.file_mtime;
@@ -590,7 +593,9 @@ pub fn scan_profile_with_mod_options_cached(
             entry.map_scan_version = update.map_scan_version;
             metadata_updates.push(update.clone());
         }
-        let entry = &profile.mods[index];
+        let entry = profile
+            .all_mod_at(index)
+            .expect("index came from the profile length");
         checked.push(CheckedMod {
             index,
             path: entry.path.clone(),
@@ -611,7 +616,7 @@ pub fn scan_profile_with_mod_options_cached(
         &format!(
             "profile scan+mod options {} ({} mods, {} option groups)",
             profile.id,
-            profile.mods.len(),
+            profile.all_mods_len(),
             mod_options.len()
         ),
         timing_started,
@@ -1019,6 +1024,7 @@ mod tests {
             description: String::new(),
             iwad_id: Some("iwad".into()),
             mods,
+            map_files: Vec::new(),
             banner: None,
             icon: None,
             background: None,
@@ -1072,6 +1078,7 @@ mod tests {
 
             map_only: false,
             map_scan_version: 1,
+            playlist_managed: false,
         }]);
         let checked = vec![CheckedMod {
             index: 0,
@@ -1151,6 +1158,7 @@ mod tests {
             map_family: Default::default(),
             map_only: false,
             map_scan_version: 1,
+            playlist_managed: false,
         }]);
         let previous = vec![CheckedMod {
             index: 0,
@@ -1199,6 +1207,7 @@ mod tests {
             map_family: Default::default(),
             map_only: false,
             map_scan_version: 1,
+            playlist_managed: false,
         }]);
         let mut preinspected = HashMap::new();
         preinspected.insert(
@@ -1433,6 +1442,7 @@ mod tests {
             map_family: Default::default(),
             map_only: false,
             map_scan_version: 0,
+            playlist_managed: false,
         }]);
         let context = ModMenuContext::default();
         let first = scan_profile_with_mod_options(&mut p, None, &context);
@@ -1553,6 +1563,7 @@ mod tests {
             map_family: Default::default(),
             map_only: false,
             map_scan_version: 1,
+            playlist_managed: false,
         }]);
         let previous = vec![CheckedMod {
             index: 0,

@@ -295,6 +295,7 @@ fn profile_bundle_and_settings_backup_reject_garbage_without_panicking() {
         description: String::new(),
         iwad_id: None,
         mods: Vec::new(),
+        map_files: Vec::new(),
         banner: None,
         icon: None,
         background: None,

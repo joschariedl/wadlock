@@ -725,12 +725,10 @@ fn resolve_bundle_iwad(state: &AppState, iwad: &BundleIwad) -> Option<String> {
 }
 
 fn mod_candidates(state: &AppState) -> impl Iterator<Item = &ModEntry> {
-    state.mod_library.iter().chain(
-        state
-            .profiles
-            .iter()
-            .flat_map(|profile| profile.mods.iter()),
-    )
+    state
+        .mod_library
+        .iter()
+        .chain(state.profiles.iter().flat_map(|profile| profile.all_mods()))
 }
 
 fn resolve_bundle_mod(state: &AppState, entry: &BundleMod) -> (ModEntry, bool) {
@@ -774,6 +772,7 @@ fn resolve_bundle_mod(state: &AppState, entry: &BundleMod) -> (ModEntry, bool) {
                 map_family: GameFamily::Unknown,
                 map_only: false,
                 map_scan_version: 0,
+                playlist_managed: false,
             },
             true,
         )
@@ -797,6 +796,7 @@ fn resolve_bundle_mod(state: &AppState, entry: &BundleMod) -> (ModEntry, bool) {
                 map_family: GameFamily::Unknown,
                 map_only: false,
                 map_scan_version: 0,
+                playlist_managed: false,
             },
             false,
         )
@@ -857,6 +857,7 @@ fn apply_profile_bundle_inner(
             profile.iwad_id = Some(iwad_id);
         }
         profile.mods = resolved.mods;
+        profile.map_files.clear();
     }
     let profile = state
         .profile_mut(profile_id)
@@ -864,6 +865,7 @@ fn apply_profile_bundle_inner(
     profile.launch = bundle.launch;
     if !playlist_known {
         profile.launch.map_playlist_id = None;
+        profile.clear_playlist_map_files();
     }
     profile.tags = bundle.tags;
     profile.desktop.enabled = bundle.desktop_enabled;

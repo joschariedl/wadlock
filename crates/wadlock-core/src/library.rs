@@ -209,6 +209,7 @@ pub fn prepare_mod_entry(path: &Path) -> Result<ModEntry> {
         map_family: info.map_family(),
         map_only: info.is_map_only(),
         map_scan_version: MAP_SCAN_VERSION,
+        playlist_managed: false,
     })
 }
 
@@ -257,6 +258,37 @@ fn apply_prepared_mod_fields(target: &mut ModEntry, prepared: &ModEntry) {
 /// file. Profiles, the shared Mod/Map Library and map playlists are all
 /// updated together so relinking a single missing row repairs every place it
 /// is used. Custom titles, notes and profile enable toggles are preserved.
+fn relink_profile_entries(
+    entries: &mut Vec<ModEntry>,
+    old_path: &Path,
+    new_path: &Path,
+    relinked: &ModEntry,
+    existing_new: bool,
+    converted: &mut bool,
+    old_enabled: &mut bool,
+) -> bool {
+    let mut changed = false;
+    let mut kept = Vec::with_capacity(entries.len());
+    for mut entry in entries.drain(..) {
+        if entry.path == old_path {
+            changed = true;
+            *old_enabled |= entry.enabled;
+            if old_path == new_path {
+                apply_prepared_mod_fields(&mut entry, relinked);
+                kept.push(entry);
+            } else if !existing_new && !*converted {
+                apply_prepared_mod_fields(&mut entry, relinked);
+                kept.push(entry);
+                *converted = true;
+            }
+        } else {
+            kept.push(entry);
+        }
+    }
+    *entries = kept;
+    changed
+}
+
 pub fn apply_relink_mod(
     state: &mut AppState,
     old_path: &Path,
@@ -291,7 +323,7 @@ pub fn apply_relink_mod(
     let old_profile_entry = state
         .profiles
         .iter()
-        .flat_map(|profile| profile.mods.iter())
+        .flat_map(|profile| profile.all_mods())
         .find(|entry| entry.path == old_path)
         .cloned();
     let old_playlist_entry = state
@@ -313,32 +345,30 @@ pub fn apply_relink_mod(
 
     let mut touched_profiles = Vec::new();
     for profile in &mut state.profiles {
-        let mut changed = false;
-        let existing_new =
-            old_path != new_path && profile.mods.iter().any(|entry| entry.path == new_path);
+        let existing_new = old_path != new_path && profile.contains_mod_path(&new_path);
         let mut converted = false;
         let mut old_enabled = false;
-        let mut kept = Vec::with_capacity(profile.mods.len());
-        for mut entry in profile.mods.drain(..) {
-            if entry.path == old_path {
-                changed = true;
-                old_enabled |= entry.enabled;
-                if old_path == new_path {
-                    apply_prepared_mod_fields(&mut entry, &relinked);
-                    kept.push(entry);
-                } else if !existing_new && !converted {
-                    apply_prepared_mod_fields(&mut entry, &relinked);
-                    kept.push(entry);
-                    converted = true;
-                }
-            } else {
-                kept.push(entry);
-            }
-        }
-        profile.mods = kept;
-        if changed {
+        let changed_mods = relink_profile_entries(
+            &mut profile.mods,
+            old_path,
+            &new_path,
+            &relinked,
+            existing_new,
+            &mut converted,
+            &mut old_enabled,
+        );
+        let changed_maps = relink_profile_entries(
+            &mut profile.map_files,
+            old_path,
+            &new_path,
+            &relinked,
+            existing_new,
+            &mut converted,
+            &mut old_enabled,
+        );
+        if changed_mods || changed_maps {
             if existing_new {
-                for entry in &mut profile.mods {
+                for entry in profile.all_mods_mut() {
                     if entry.path == new_path {
                         entry.enabled |= old_enabled;
                         apply_prepared_mod_fields(entry, &relinked);
@@ -486,11 +516,9 @@ pub fn refresh_changed_mod_metadata_with_info(profile: &mut Profile) -> Vec<Refr
         stamp: FileStamp,
         hash_needed: bool,
     }
-    let pending: Vec<Pending> = profile
-        .mods
-        .iter()
-        .enumerate()
-        .filter_map(|(index, entry)| {
+    let pending: Vec<Pending> = (0..profile.all_mods_len())
+        .filter_map(|index| {
+            let entry = profile.all_mod_at(index)?;
             let stamp = file_stamp(&entry.path)?;
             let legacy_unknown_mtime = entry.file_mtime.is_none() && entry.file_ctime.is_none();
             let hash_needed = entry.sha256.is_none()
@@ -511,7 +539,9 @@ pub fn refresh_changed_mod_metadata_with_info(profile: &mut Profile) -> Vec<Refr
         return Vec::new();
     }
     let refreshed: Vec<RefreshedModMetadata> = parallel_map(&pending, |pending| {
-        let entry = &profile.mods[pending.index];
+        let entry = profile
+            .all_mod_at(pending.index)
+            .expect("pending index came from the profile");
         let previous_hash = entry.sha256.clone();
         let info = inspect_mod(&entry.path);
         let sha256 = if pending.hash_needed {
@@ -544,7 +574,9 @@ pub fn refresh_changed_mod_metadata_with_info(profile: &mut Profile) -> Vec<Refr
         RefreshedModMetadata { update, info }
     });
     for (pending, refreshed) in pending.iter().zip(refreshed.iter()) {
-        let entry = &mut profile.mods[pending.index];
+        let entry = profile
+            .all_mod_at_mut(pending.index)
+            .expect("pending index came from the profile");
         entry.size = refreshed.update.size;
         entry.sha256 = refreshed.update.sha256.clone();
         entry.file_mtime = refreshed.update.file_mtime;
@@ -575,7 +607,7 @@ pub fn populate_mod_library(state: &mut AppState) {
         entry.enabled = true;
     }
     for profile in &state.profiles {
-        for entry in &profile.mods {
+        for entry in profile.all_mods() {
             if let Some(existing) = library.iter_mut().find(|m| m.path == entry.path) {
                 if existing.sha256.is_none() && entry.sha256.is_some() {
                     existing.sha256 = entry.sha256.clone();
@@ -606,6 +638,7 @@ pub fn populate_mod_library(state: &mut AppState) {
             } else {
                 let mut copy = entry.clone();
                 copy.enabled = true;
+                copy.playlist_managed = false;
                 library.push(copy);
             }
         }
@@ -616,6 +649,7 @@ pub fn populate_mod_library(state: &mut AppState) {
 fn upsert_library_entry(state: &mut AppState, entry: &ModEntry) {
     let mut lib = entry.clone();
     lib.enabled = true;
+    lib.playlist_managed = false;
     if let Some(existing) = state
         .mod_library
         .iter_mut()
@@ -633,12 +667,7 @@ pub fn library_candidates_for_profile(state: &AppState, profile: &Profile) -> Ve
         .mod_library
         .iter()
         .filter(|entry| {
-            entry.path.is_file()
-                && !entry.map_only
-                && !profile
-                    .mods
-                    .iter()
-                    .any(|existing| existing.path == entry.path)
+            entry.path.is_file() && !entry.map_only && !profile.contains_mod_path(&entry.path)
         })
         .cloned()
         .map(|mut entry| {
@@ -698,10 +727,66 @@ pub fn add_library_mod_without_art(
     }
     entry.enabled = true;
     let profile = state.profile_mut(profile_id).context("Profile not found")?;
-    if profile.mods.iter().any(|m| m.path == entry.path) {
+    if profile.contains_mod_path(&entry.path) {
         bail!("That file is already in this profile.");
     }
     profile.mods.push(entry);
+    profile.touch();
+    Ok(())
+}
+
+/// Add a Map Library file to a profile's hidden map-file list (selected from
+/// the profile Maps tab). It loads with the profile but stays out of Loadout.
+pub fn add_profile_map_file(state: &mut AppState, profile_id: &str, path: &Path) -> Result<()> {
+    let mut entry = state
+        .mod_library
+        .iter()
+        .find(|entry| entry.path == path)
+        .cloned()
+        .context("That map file is no longer in the Map Library.")?;
+    if !entry.path.is_file() {
+        bail!("The map file is missing: {}", entry.path.display());
+    }
+    entry.enabled = true;
+    entry.playlist_managed = false;
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
+    if profile
+        .mods
+        .iter()
+        .any(|existing| existing.path == entry.path)
+    {
+        bail!("That file is already in this profile's loadout.");
+    }
+    if let Some(existing) = profile
+        .map_files
+        .iter_mut()
+        .find(|existing| existing.path == entry.path)
+    {
+        existing.enabled = true;
+        existing.maps = entry.maps.clone();
+        existing.map_family = entry.map_family;
+        existing.map_only = entry.map_only;
+        existing.map_scan_version = entry.map_scan_version;
+    } else {
+        profile.map_files.push(entry);
+    }
+    profile.touch();
+    Ok(())
+}
+
+/// Enable or disable one profile map file selected in the Maps tab.
+pub fn set_profile_map_file_enabled(
+    state: &mut AppState,
+    profile_id: &str,
+    index: usize,
+    enabled: bool,
+) -> Result<()> {
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
+    let entry = profile
+        .map_files
+        .get_mut(index)
+        .context("That map file is no longer selected for this profile.")?;
+    entry.enabled = enabled;
     profile.touch();
     Ok(())
 }
@@ -738,7 +823,7 @@ pub fn apply_mod_metadata_updates(
         }
         for profile in &mut state.profiles {
             let mut changed = false;
-            for entry in &mut profile.mods {
+            for entry in profile.all_mods_mut() {
                 if entry.path == update.path
                     && (entry.sha256 != update.sha256
                         || entry.size != update.size
@@ -801,7 +886,7 @@ pub fn library_mod_usage(state: &AppState, path: &Path) -> usize {
     state
         .profiles
         .iter()
-        .filter(|profile| profile.mods.iter().any(|entry| entry.path == path))
+        .filter(|profile| profile.contains_mod_path(path))
         .count()
 }
 
@@ -813,11 +898,14 @@ pub fn remove_library_mod(state: &mut AppState, path: &Path) -> Result<()> {
     let users = library_mod_usage(state, &canonical);
     if users > 0 {
         bail!(
-            "This mod is still used by {} profile{}. Remove it from {} loadout{} first; the file itself is never deleted.",
+            "This mod is still used by {} profile{}. Remove it from {} Loadout or Maps tab first; the file itself is never deleted.",
             users,
             if users == 1 { "" } else { "s" },
-            if users == 1 { "that" } else { "those" },
-            if users == 1 { "" } else { "s" }
+            if users == 1 {
+                "that profile's"
+            } else {
+                "those profiles'"
+            }
         );
     }
     let playlist_uses = map_playlist_usage(state, &canonical);
@@ -924,7 +1012,7 @@ pub fn update_mod_text(
     let mut touched = 0usize;
     for profile in &mut state.profiles {
         let mut changed = false;
-        for entry in &mut profile.mods {
+        for entry in profile.all_mods_mut() {
             if entry.path == canonical {
                 entry.title = clean_title.clone();
                 entry.note = note.clone();
@@ -1137,6 +1225,7 @@ pub fn create_profile(
         description,
         iwad_id: Some(iwad.id.clone()),
         mods,
+        map_files: Vec::new(),
         banner: None,
         icon: None,
         background: None,
@@ -1181,8 +1270,7 @@ pub fn create_profile(
 
 fn enabled_art_sources(profile: &Profile) -> Vec<ArtSource> {
     profile
-        .mods
-        .iter()
+        .all_mods()
         .filter(|m| m.enabled)
         .map(|m| ArtSource {
             name: m.display_name(),
@@ -1675,9 +1763,7 @@ pub fn add_prepared_mod_without_art(
     if state
         .profile(profile_id)
         .context("Profile not found")?
-        .mods
-        .iter()
-        .any(|m| m.path == entry.path)
+        .contains_mod_path(&entry.path)
     {
         bail!("That file is already in this profile.");
     }
@@ -1706,9 +1792,7 @@ fn add_mod_inner(
     if state
         .profile(profile_id)
         .context("Profile not found")?
-        .mods
-        .iter()
-        .any(|m| m.path == entry.path)
+        .contains_mod_path(&entry.path)
     {
         bail!("That file is already in this profile.");
     }
@@ -2544,6 +2628,7 @@ pub fn remove_map_playlist(state: &mut AppState, playlist_id: &str) -> Result<()
         if profile.launch.map_playlist_id.as_deref() == Some(playlist_id) {
             profile.launch.map_playlist_id = None;
             profile.launch.map.clear();
+            profile.clear_playlist_map_files();
             profile.touch();
         }
     }
@@ -2725,6 +2810,7 @@ pub fn apply_map_playlist_to_profile(
             .profile_mut(profile_id)
             .context("Profile not found.")?;
         profile.launch.map_playlist_id = None;
+        profile.clear_playlist_map_files();
         profile.touch();
         return Ok(());
     };
@@ -2766,25 +2852,39 @@ pub fn apply_map_playlist_to_profile(
     let profile = state
         .profile_mut(profile_id)
         .context("Profile not found.")?;
-    let mut appended = Vec::with_capacity(ordered_library_entries.len());
+    // Replace only the previous playlist's implicit map files; manually
+    // selected profile map files and visible loadout entries stay in place.
+    profile.clear_playlist_map_files();
     for lib_entry in &ordered_library_entries {
-        let mut entry = profile
+        if let Some(existing) = profile
             .mods
-            .iter()
+            .iter_mut()
             .find(|existing| existing.path == lib_entry.path)
-            .cloned()
-            .unwrap_or_else(|| lib_entry.clone());
+        {
+            existing.enabled = true;
+            existing.maps = lib_entry.maps.clone();
+            existing.map_family = lib_entry.map_family;
+            existing.map_only = lib_entry.map_only;
+            existing.map_scan_version = lib_entry.map_scan_version;
+            continue;
+        }
+        if let Some(existing) = profile
+            .map_files
+            .iter_mut()
+            .find(|existing| existing.path == lib_entry.path)
+        {
+            existing.enabled = true;
+            existing.maps = lib_entry.maps.clone();
+            existing.map_family = lib_entry.map_family;
+            existing.map_only = lib_entry.map_only;
+            existing.map_scan_version = lib_entry.map_scan_version;
+            continue;
+        }
+        let mut entry = lib_entry.clone();
         entry.enabled = true;
-        entry.maps = lib_entry.maps.clone();
-        entry.map_family = lib_entry.map_family;
-        entry.map_only = lib_entry.map_only;
-        entry.map_scan_version = lib_entry.map_scan_version;
-        appended.push(entry);
+        entry.playlist_managed = true;
+        profile.map_files.push(entry);
     }
-    profile
-        .mods
-        .retain(|existing| !ordered_paths.contains(&existing.path));
-    profile.mods.extend(appended);
     profile.launch.map = start_map;
     profile.launch.map_playlist_id = Some(playlist.id);
     profile.touch();

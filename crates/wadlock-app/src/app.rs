@@ -1389,7 +1389,7 @@ fn report_key_fingerprint(
             None => pending = true,
         }
     }
-    for m in &profile.mods {
+    for m in profile.all_mods() {
         m.path.hash(&mut hasher);
         m.enabled.hash(&mut hasher);
         m.title.hash(&mut hasher);
@@ -2046,8 +2046,19 @@ impl WadlockApp {
     }
 
     pub(crate) fn remove_map_playlist(&mut self, id: &str) -> bool {
+        let linked_profiles: Vec<String> = self
+            .state
+            .profiles
+            .iter()
+            .filter(|profile| profile.launch.map_playlist_id.as_deref() == Some(id))
+            .map(|profile| profile.id.clone())
+            .collect();
         match library::remove_map_playlist(&mut self.state, id) {
             Ok(()) => {
+                for profile_id in linked_profiles {
+                    self.report_key_cache.remove(&profile_id);
+                    self.schedule_artwork_refresh(&profile_id, false);
+                }
                 self.dirty();
                 self.save_now();
                 self.toast_info("Map playlist removed.");
@@ -2070,6 +2081,10 @@ impl WadlockApp {
         }
         self.ui.launch_preview = None;
         self.ui.launch_custom_map = false;
+        let had_playlist_maps = self
+            .state
+            .profile(profile_id)
+            .is_some_and(|profile| profile.map_files.iter().any(|entry| entry.playlist_managed));
         let selected_name = playlist_id.and_then(|id| {
             self.state
                 .map_playlists
@@ -2079,31 +2094,69 @@ impl WadlockApp {
         });
         match library::apply_map_playlist_to_profile(&mut self.state, profile_id, playlist_id) {
             Ok(()) => {
-                if playlist_id.is_some() {
+                if playlist_id.is_some() || had_playlist_maps {
                     self.report_key_cache.remove(profile_id);
                     self.schedule_artwork_refresh(profile_id, false);
-                    self.dirty();
-                    self.save_now();
-                    if let Some(name) = selected_name {
-                        self.toast_success(format!(
-                            "Applied playlist \u{201c}{name}\u{201d}: map files enabled and start map set."
-                        ));
-                    }
-                } else {
-                    self.dirty();
-                    self.save_now();
+                }
+                self.dirty();
+                self.save_now();
+                if playlist_id.is_some()
+                    && let Some(name) = selected_name
+                {
+                    self.toast_success(format!(
+                        "Applied playlist \u{201c}{name}\u{201d}: map files enabled and start map set."
+                    ));
                 }
             }
             Err(err) => self.toast_error(format!("Couldn't apply map playlist: {err:#}")),
         }
     }
 
+    pub(crate) fn invalidate_profile_map_files(&mut self, profile_id: &str) {
+        self.report_key_cache.remove(profile_id);
+        self.schedule_artwork_refresh(profile_id, false);
+    }
+
+    pub(crate) fn toggle_profile_map_file(
+        &mut self,
+        profile_id: &str,
+        index: usize,
+        enabled: bool,
+    ) {
+        match library::set_profile_map_file_enabled(&mut self.state, profile_id, index, enabled) {
+            Ok(()) => {
+                self.report_key_cache.remove(profile_id);
+                self.schedule_artwork_refresh(profile_id, false);
+                self.dirty();
+            }
+            Err(err) => self.toast_error(format!("Couldn't update map file: {err:#}")),
+        }
+    }
+
+    pub(crate) fn add_profile_map_file(&mut self, profile_id: &str, path: &Path) {
+        match library::add_profile_map_file(&mut self.state, profile_id, path) {
+            Ok(()) => {
+                self.report_key_cache.remove(profile_id);
+                self.schedule_artwork_refresh(profile_id, false);
+                self.dirty();
+            }
+            Err(err) => self.toast_error(format!("Couldn't add map file: {err:#}")),
+        }
+    }
+
     pub(crate) fn set_profile_start_map(&mut self, profile_id: &str, map: &str) {
         let map = map.trim().to_ascii_uppercase();
+        let mut removed_playlist_maps = false;
         if let Some(profile) = self.state.profile_mut(profile_id) {
+            removed_playlist_maps = profile.map_files.iter().any(|entry| entry.playlist_managed);
             profile.launch.map = map;
             profile.launch.map_playlist_id = None;
+            profile.clear_playlist_map_files();
             profile.touch();
+        }
+        if removed_playlist_maps {
+            self.report_key_cache.remove(profile_id);
+            self.schedule_artwork_refresh(profile_id, false);
         }
         self.ui.launch_preview = None;
         self.ui.launch_custom_map = false;
@@ -2619,8 +2672,7 @@ impl WadlockApp {
                     .and_then(|id| self.state.iwad(id))
                     .is_some_and(|iwad| changed_paths.contains(&iwad.path))
                     || profile
-                        .mods
-                        .iter()
+                        .all_mods()
                         .any(|entry| changed_paths.contains(&entry.path))
             })
             .map(|profile| profile.id.clone())
@@ -2688,7 +2740,7 @@ impl WadlockApp {
             }
         }
         for profile in &self.state.profiles {
-            for entry in &profile.mods {
+            for entry in profile.all_mods() {
                 paths.insert(entry.path.clone());
             }
         }
@@ -2743,8 +2795,7 @@ impl WadlockApp {
         }
         for profile in &self.state.profiles {
             if profile
-                .mods
-                .iter()
+                .all_mods()
                 .any(|entry| changed.contains(&entry.path))
             {
                 self.report_key_cache.remove(&profile.id);
@@ -3438,7 +3489,7 @@ impl WadlockApp {
             iwad.path.hash(&mut hasher);
             iwad.name.hash(&mut hasher);
         }
-        for entry in profile.mods.iter().filter(|entry| entry.enabled) {
+        for entry in profile.all_mods().filter(|entry| entry.enabled) {
             entry.path.hash(&mut hasher);
             entry.display_name().hash(&mut hasher);
         }
@@ -4410,8 +4461,7 @@ impl WadlockApp {
             self.report_key_cache.remove(id);
             let content_changed = self.state.profile(id).is_some_and(|profile| {
                 profile
-                    .mods
-                    .iter()
+                    .all_mods()
                     .any(|entry| changed_paths.contains(&entry.path))
             });
             if content_changed {

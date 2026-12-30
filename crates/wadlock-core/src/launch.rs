@@ -75,7 +75,7 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
     let mut dehacked: Vec<PathBuf> = Vec::new();
     let mut all_mods: Vec<PathBuf> = Vec::new();
 
-    for entry in &profile.mods {
+    for entry in profile.all_mods() {
         if !entry.enabled {
             continue;
         }
@@ -350,7 +350,7 @@ pub fn reconcile_flatpak_overrides(state: &AppState, paths: &AppPaths) -> Result
             read_only.push(iwad.path.clone());
         }
         for profile in &state.profiles {
-            for entry in &profile.mods {
+            for entry in profile.all_mods() {
                 if entry.enabled {
                     read_only.push(entry.path.clone());
                 }
@@ -883,6 +883,7 @@ mod tests {
             title: "Test".into(),
             description: String::new(),
             iwad_id: Some("iwad1".into()),
+            map_files: Vec::new(),
             mods: vec![
                 ModEntry {
                     path: mod_path,
@@ -901,6 +902,7 @@ mod tests {
 
                     map_only: false,
                     map_scan_version: 1,
+                    playlist_managed: false,
                 },
                 ModEntry {
                     path: deh_path,
@@ -919,6 +921,7 @@ mod tests {
 
                     map_only: false,
                     map_scan_version: 1,
+                    playlist_managed: false,
                 },
             ],
             banner: None,
@@ -1172,6 +1175,35 @@ mod tests {
         assert_eq!(x11_env.as_deref(), Some("x11"));
         #[cfg(not(target_os = "linux"))]
         assert_eq!(x11_env, None);
+    }
+
+    #[test]
+    fn plan_loads_profile_map_files_after_visible_mods() {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, state, mut profile) = state_with_profile(dir.path());
+        let map_a = dir.path().join("map_a.wad");
+        let map_b = dir.path().join("map_b.wad");
+        write_minimal_wad(&map_a, b"PWAD");
+        write_minimal_wad(&map_b, b"PWAD");
+        profile.map_files.push(ModEntry {
+            path: map_a.clone(),
+            enabled: true,
+            kind: ModKind::Wad,
+            ..Default::default()
+        });
+        profile.map_files.push(ModEntry {
+            path: map_b.clone(),
+            enabled: false,
+            kind: ModKind::Wad,
+            ..Default::default()
+        });
+        let plan = build_plan(&state, &profile, &paths).unwrap();
+        let args = args_strings(&plan);
+        let mod_pos = args.iter().position(|a| a.ends_with("mod.wad")).unwrap();
+        let map_a_pos = args.iter().position(|a| a.ends_with("map_a.wad")).unwrap();
+        let map_b_pos = args.iter().position(|a| a.ends_with("map_b.wad"));
+        assert!(mod_pos < map_a_pos);
+        assert!(map_b_pos.is_none(), "disabled map files are not loaded");
     }
 
     #[cfg(target_os = "linux")]

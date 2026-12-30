@@ -1480,6 +1480,7 @@ mod tests {
             description: String::new(),
             iwad_id: Some("iwad".into()),
             mods: Vec::new(),
+            map_files: Vec::new(),
             banner: None,
             icon: None,
             background: None,

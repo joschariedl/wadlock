@@ -2,7 +2,7 @@
 //! inspected, exported, tested and later shared with the Windows front end.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -90,6 +90,10 @@ pub struct AppState {
     /// Custom display names for folder-based Map Packs (keyed by parent path).
     #[serde(default)]
     pub map_pack_names: Vec<MapPackName>,
+    /// One-time migration marker moving legacy playlist map files out of the
+    /// visible profile loadout into `Profile::map_files`.
+    #[serde(default)]
+    pub map_files_migrated: bool,
     /// One-time migration marker from the legacy shared global.ini model to
     /// per-profile layered runtime configs.
     #[serde(default)]
@@ -140,6 +144,7 @@ impl Default for AppState {
             first_run_complete: false,
             map_playlists: Vec::new(),
             map_pack_names: Vec::new(),
+            map_files_migrated: false,
             layered_configs_migrated: false,
             wayland_window_fix: true,
             sdl_video_driver: SdlVideoDriver::Auto,
@@ -398,6 +403,11 @@ pub struct Profile {
     pub iwad_id: Option<String>,
     #[serde(default)]
     pub mods: Vec<ModEntry>,
+    /// Map files selected through the profile Maps tab or applied by a map
+    /// playlist. They load after the visible loadout mods but are not shown in
+    /// the Loadout listing.
+    #[serde(default)]
+    pub map_files: Vec<ModEntry>,
     /// Active banner PNG (8:5) shown on cards and in the spotlight artwork card.
     /// Kept up to date with auto-art or custom art.
     #[serde(default)]
@@ -481,6 +491,48 @@ fn default_true() -> bool {
 }
 
 impl Profile {
+    /// Visible loadout mods followed by profile map files in effective load order.
+    pub fn all_mods(&self) -> impl Iterator<Item = &ModEntry> {
+        self.mods.iter().chain(self.map_files.iter())
+    }
+
+    pub fn all_mods_mut(&mut self) -> impl Iterator<Item = &mut ModEntry> {
+        self.mods.iter_mut().chain(self.map_files.iter_mut())
+    }
+
+    pub fn all_mods_len(&self) -> usize {
+        self.mods.len() + self.map_files.len()
+    }
+
+    pub fn all_mod_at(&self, index: usize) -> Option<&ModEntry> {
+        if index < self.mods.len() {
+            self.mods.get(index)
+        } else {
+            self.map_files.get(index - self.mods.len())
+        }
+    }
+
+    pub fn all_mod_at_mut(&mut self, index: usize) -> Option<&mut ModEntry> {
+        if index < self.mods.len() {
+            self.mods.get_mut(index)
+        } else {
+            self.map_files.get_mut(index - self.mods.len())
+        }
+    }
+
+    pub fn contains_mod_path(&self, path: &Path) -> bool {
+        self.mods
+            .iter()
+            .chain(self.map_files.iter())
+            .any(|entry| entry.path == path)
+    }
+
+    /// Drop map files that were applied implicitly by a playlist, keeping
+    /// manually selected profile map files intact.
+    pub fn clear_playlist_map_files(&mut self) {
+        self.map_files.retain(|entry| !entry.playlist_managed);
+    }
+
     pub fn touch(&mut self) {
         self.updated_at = now_unix();
     }
@@ -528,8 +580,8 @@ pub struct MapPackName {
 }
 
 /// A named ordered map playlist stored in the Map Library and selectable on
-/// profiles. Applying one enables its map files in order and sets the start map
-/// to the first entry's map slot.
+/// profiles. Applying one loads its map files with the profile in order (outside
+/// the visible Loadout) and sets the start map to the first entry's map slot.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct MapPlaylist {
     pub id: String,
@@ -579,6 +631,11 @@ pub struct ModEntry {
     /// are lazily rescanned.
     #[serde(default)]
     pub map_scan_version: u8,
+    /// True when this profile map entry was added implicitly by the currently
+    /// applied map playlist. Playlist-managed entries are removed when the
+    /// playlist changes or is cleared.
+    #[serde(default)]
+    pub playlist_managed: bool,
 }
 
 /// Current map-slot inspection version stored on [`ModEntry`].
