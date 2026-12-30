@@ -1806,6 +1806,16 @@ impl WadlockApp {
     /// normal launches leave it untouched.
     fn apply_screenshot_scene(&mut self, scene: &'static ScreenshotScene) {
         crate::screenshots::activate(Some(scene));
+        if scene.expand_map_packs {
+            self.ui.expanded_map_packs.clear();
+            for entry in &self.state.mod_library {
+                if !entry.maps.is_empty()
+                    && let Some(parent) = entry.path.parent()
+                {
+                    self.ui.expanded_map_packs.insert(parent.to_path_buf());
+                }
+            }
+        }
         let profile_id_for = |profiles: &[Profile], value: &str| -> Option<String> {
             profiles
                 .iter()

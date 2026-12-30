@@ -25,7 +25,7 @@ Example data is a real library with Doom IWADs, Freedoom, Project Brutality and 
 | 05 | `screenshots/05-profile-keymap.png` | Profile → Keymap | Keyboard, mouse and controller bindings |
 | 06 | `screenshots/06-mod-library.png` | Mod Library | Shared mod registry, hashes, usage |
 | 07 | `screenshots/07-map-library.png` | Map Library | Map playlists and drag-ordering |
-| 08 | `screenshots/08-map-library-files.png` | Map Library (scrolled) | Map files, detected slots and families |
+| 08 | `screenshots/08-map-library-files.png` | Map Library (Map Pack expanded) | Map files, detected slots and families |
 | 09 | `screenshots/09-options-video.png` | UZDoom Options → Video mode | Full options browser, overrides and baselines |
 | 10 | `screenshots/10-mod-options.png` | UZDoom Options → Mod options | Mod-declared options discovered automatically |
 | 11 | `screenshots/11-settings.png` | WADlock Settings | Display monitor picker, compatibility, storage, backups, about |
@@ -216,7 +216,7 @@ Example data is a real library with Doom IWADs, Freedoom, Project Brutality and 
 ## 07-map-library.png — Map Library (playlists)
 
 **Suggested caption:** Build ordered map playlists and apply them to any profile.
-**Suggested alt text:** WADlock Map Library showing two named playlists with drag-handle map rows, move up/down and remove controls, map slot pills and pickers to add a map file and slot to a playlist.
+**Suggested alt text:** WADlock Map Library showing two compact playlist cards (Afterglow Sampler and Ashes 2063 Tour) with map-count pills, descriptions, edit pencils and overflow menus, plus the Map packs heading card and collapsed Map Pack header.
 
 **Functions represented**
 
@@ -224,39 +224,39 @@ Example data is a real library with Doom IWADs, Freedoom, Project Brutality and 
   - **Map Library** title and stats (“3 map files · 49 map slots · 2 playlists”).
   - **Search maps** field and **+ Add maps…**.
 - **Map playlists card**
-  - Explanation: ordered map queues for a profile; applying a playlist enables its map files in order and starts on the first map; edit the order or remove maps here.
-  - **New playlist** button.
-  - Each **playlist** shows its name, map-count badge (e.g. `6 MAPS`), description, **Edit** and **Delete** actions (Delete asks for confirmation and resets linked profiles' start map).
-  - **Playlist rows**:
-    - grip handle for drag-reordering,
-    - index number, map slot pill (`MAP01`, `MAP02`, …), map file name,
-    - per-row move up/down arrows and remove button.
-  - **Add-map row** at the bottom of each playlist: choose a map file, choose a detected slot, then **+ Add map**.
+  - Explanation: ordered map campaigns for a profile; applying a playlist loads its map files in order and starts on the first map; use the overflow menu to relink missing files or remove a playlist.
+  - **+ New playlist** button; creating a playlist expands the inline editor below it.
+  - Each compact **playlist card** shows its name, map-count pill (e.g. `6 MAPS`), description, pencil **Edit** action and `…` overflow menu with **Relink missing…** and **Remove playlist…**.
+  - **Edit** expands the card in place with the name/description fields, ordered map rows (drag handle, slot pill, file name, move/remove controls) and source/slot add controls, committed with **Apply**.
+- **Map packs heading and collapsed Map Pack**
+  - **Map packs** heading card explains folder grouping; the header shows the pack name (`mods`), **Map pack** / file / map pills, folder path and size, rename pencil, overflow menu and chevron.
 
-**Suggested callouts:** ① New playlist · ② Playlist name + count · ③ Drag to reorder · ④ Map slot + source file · ⑤ Move up/down & remove · ⑥ Add file + slot to playlist.
+**Suggested callouts:** ① New playlist · ② Compact playlist card + map count · ③ Edit / overflow actions · ④ Map packs heading · ⑤ Collapsed Map Pack header.
 
 ---
 
-## 08-map-library-files.png — Map Library (map files & slots)
+## 08-map-library-files.png — Map Library (Map Pack expanded)
 
 **Suggested caption:** Every map pack's slots and game family, detected automatically.
-**Suggested alt text:** WADlock Map Library scrolled to the map file cards, showing PK3 and game-family pills, map counts, usage, map slot lists, paths and per-file refresh, edit, forget and open actions.
+**Suggested alt text:** WADlock Map Library with the Map Pack expanded beneath compact playlist cards, showing three map file cards with PK3 and DOOM 2 / FINAL DOOM pills, map counts, usage, map slot lists, paths and per-file edit, refresh, forget and open actions.
 
 **Functions represented**
 
-- **Continuation of a playlist** at the top (tail of the Afterglow Sampler rows and its add-map pickers).
-- **Map file cards**
-  - File name plus **PK3** and game-family pills (e.g. **DOOM 2 / FINAL DOOM**).
-  - Summary line: number of maps, file size, profile usage and playlist usage (“15 maps · 118 MB · In 1 profile · In 1 playlist”).
+- **Top of Map Library**
+  - Compact playlist cards and the **Map packs** heading card remain visible above the pack.
+  - Expanded **Map Pack** header with pack name, **Map pack** / file / map pills, folder path and size, rename pencil, `…` overflow menu and downward chevron.
+- **Map file cards** inside the expanded pack
+  - File name plus **PK3** (or WAD/PK7) and game-family pills (e.g. **DOOM 2 / FINAL DOOM**).
+  - Summary line: number of maps, file size, profile usage and playlist usage (“15 maps · 1.68 KB · In 1 profile · In 1 playlist”).
   - **Map slot pills** for every detected slot (MAP00–MAP09, MAP50–MAP54, etc.; long lists show “+N more”).
   - Path and per-file actions:
-    - **Refresh map metadata** (rehash + rescan slots),
-    - **Edit title and note**,
     - **Forget** map from library (removes profile and playlist references after confirmation; never deletes the file),
+    - **Edit title and note**,
+    - **Refresh map metadata** (rehash + rescan slots when changed),
     - **Open containing folder**.
-  - Missing files show a **Missing** pill; externally changed files show **Changed on disk**; Playlist rows also surface missing entries.
+  - Missing files show a **Missing** pill; externally changed files show **Changed on disk**; playlist cards surface missing entries too.
 
-**Suggested callouts:** ① File + format + family pills · ② Maps/size/profile/playlist usage · ③ Detected map slots · ④ Refresh / edit / forget / open · ⑤ Missing & changed-on-disk badges.
+**Suggested callouts:** ① Expanded Map Pack header · ② File + format + family pills · ③ Maps/size/profile/playlist usage · ④ Detected map slots · ⑤ Edit / refresh / forget / open.
 
 ---
 

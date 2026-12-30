@@ -23,6 +23,8 @@ pub(crate) struct ScreenshotScene {
     pub scroll_y: Option<f32>,
     /// Independent options-content scroll offset in logical pixels.
     pub options_scroll_y: Option<f32>,
+    /// Expand every Map Pack in the Map Library so file cards are visible.
+    pub expand_map_packs: bool,
 }
 
 /// The twelve website screenshot scenes, in filename order.
@@ -36,6 +38,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scope: None,
         scroll_y: None,
         options_scroll_y: None,
+        expand_map_packs: false,
     },
     ScreenshotScene {
         name: "02-profile-overview",
@@ -46,6 +49,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scope: None,
         scroll_y: Some(0.0),
         options_scroll_y: None,
+        expand_map_packs: false,
     },
     ScreenshotScene {
         name: "03-profile-load-order",
@@ -56,6 +60,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scope: None,
         scroll_y: Some(800.0),
         options_scroll_y: None,
+        expand_map_packs: false,
     },
     ScreenshotScene {
         name: "04-profile-artwork",
@@ -66,6 +71,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scope: None,
         scroll_y: Some(0.0),
         options_scroll_y: None,
+        expand_map_packs: false,
     },
     ScreenshotScene {
         name: "05-profile-keymap",
@@ -76,6 +82,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scope: None,
         scroll_y: Some(0.0),
         options_scroll_y: None,
+        expand_map_packs: false,
     },
     ScreenshotScene {
         name: "06-mod-library",
@@ -86,6 +93,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scope: None,
         scroll_y: None,
         options_scroll_y: None,
+        expand_map_packs: false,
     },
     ScreenshotScene {
         name: "07-map-library",
@@ -96,6 +104,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scope: None,
         scroll_y: None,
         options_scroll_y: None,
+        expand_map_packs: false,
     },
     ScreenshotScene {
         name: "08-map-library-files",
@@ -104,8 +113,9 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         tab: None,
         category: None,
         scope: None,
-        scroll_y: Some(620.0),
+        scroll_y: None,
         options_scroll_y: None,
+        expand_map_packs: true,
     },
     ScreenshotScene {
         name: "09-options-video",
@@ -116,6 +126,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scope: Some("global"),
         scroll_y: None,
         options_scroll_y: Some(0.0),
+        expand_map_packs: false,
     },
     ScreenshotScene {
         name: "10-mod-options",
@@ -126,6 +137,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scope: Some("Project Brutality"),
         scroll_y: None,
         options_scroll_y: Some(0.0),
+        expand_map_packs: false,
     },
     ScreenshotScene {
         name: "11-settings",
@@ -136,6 +148,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scope: None,
         scroll_y: None,
         options_scroll_y: None,
+        expand_map_packs: false,
     },
     ScreenshotScene {
         name: "12-engine-iwads",
@@ -146,6 +159,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scope: None,
         scroll_y: None,
         options_scroll_y: None,
+        expand_map_packs: false,
     },
 ];
 
