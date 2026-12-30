@@ -73,6 +73,15 @@ pub fn profile_logo_path(paths: &AppPaths, id: &str) -> PathBuf {
         .join(format!("profile-{id}-logo-auto.png"))
 }
 
+/// Deterministic path of an uploaded custom icon's transparent logo artifact
+/// used by the profile header/hero. The regular custom icon keeps its square
+/// generated background for quick-launch and desktop shortcuts.
+pub fn profile_custom_logo_path(paths: &AppPaths, id: &str) -> PathBuf {
+    paths
+        .artwork_dir
+        .join(format!("profile-{id}-logo-custom.png"))
+}
+
 fn profile_hero_palette_path(paths: &AppPaths, id: &str) -> PathBuf {
     paths.artwork_dir.join(format!("profile-{id}-hero.json"))
 }
@@ -808,7 +817,17 @@ pub fn auto_art_for_profile(
     mods: &[ArtSource],
     preferred_banner: Option<&str>,
 ) -> Result<ProfileArtwork> {
-    auto_art_for_profile_with_background(paths, id, iwad, mods, preferred_banner, None, None, None)
+    auto_art_for_profile_with_background(
+        paths,
+        id,
+        iwad,
+        mods,
+        preferred_banner,
+        None,
+        None,
+        None,
+        false,
+    )
 }
 
 /// Like [`auto_art_for_profile`] with a separate preferred background option,
@@ -825,6 +844,7 @@ pub fn auto_art_for_profile_with_background(
     preferred_background: Option<&str>,
     background_override: Option<&Path>,
     icon_override: Option<&Path>,
+    header_uses_icon_background: bool,
 ) -> Result<ProfileArtwork> {
     let timing_start = std::time::Instant::now();
     let result = auto_art_for_profile_inner(
@@ -836,6 +856,7 @@ pub fn auto_art_for_profile_with_background(
         preferred_background,
         background_override,
         icon_override,
+        header_uses_icon_background,
     );
     if result.is_ok() {
         log_timing(&format!("artwork profile {id}"), timing_start);
@@ -853,6 +874,7 @@ fn auto_art_for_profile_inner(
     preferred_background: Option<&str>,
     background_override: Option<&Path>,
     icon_override: Option<&Path>,
+    header_uses_icon_background: bool,
 ) -> Result<ProfileArtwork> {
     let mut seen = HashSet::new();
     let mut mod_candidates: Vec<CandidateImage> = Vec::new();
@@ -1025,17 +1047,29 @@ fn auto_art_for_profile_inner(
             hero_background_path.display()
         )
     })?;
-    // A custom profile icon is treated like an extracted WAD logo on the
-    // hero: fitted cleanly with its own transparency, without an added tile
-    // background, rings or rounded mask.
-    let custom_icon_image = icon_override
-        .and_then(|path| load_image(path).ok())
-        .map(|image| trim_transparent(&image));
-    let hero_logo = custom_icon_image
-        .as_ref()
-        .or_else(|| logo_candidate.map(|c| c.image.as_ref()));
+    // By default a custom profile icon is treated like an extracted WAD logo
+    // on the hero: fitted cleanly with its own transparency, without an added
+    // tile background, rings or rounded mask. If the profile opts into a
+    // header icon background, the generated-background icon is used as the
+    // rounded icon fallback instead.
+    let overridden_icon = icon_override.and_then(|path| load_image(path).ok());
+    let custom_logo_image = if header_uses_icon_background {
+        None
+    } else {
+        overridden_icon.as_ref().map(trim_transparent)
+    };
+    let (hero_logo, hero_icon): (Option<&RgbaImage>, &RgbaImage) = if header_uses_icon_background {
+        (None, overridden_icon.as_ref().unwrap_or(&icon_image))
+    } else {
+        (
+            custom_logo_image
+                .as_ref()
+                .or_else(|| logo_candidate.map(|c| c.image.as_ref())),
+            &icon_image,
+        )
+    };
     let (hero, hero_strip) =
-        render_hero_composite(&hero_background, hero_logo, &icon_image, &hero_background);
+        render_hero_composite(&hero_background, hero_logo, hero_icon, &hero_background);
     write_png(&profile_hero_path(paths, id), &hero)?;
     write_profile_hero_palette(paths, id, &hero_strip)?;
 
@@ -1062,11 +1096,13 @@ pub fn save_custom_banner(paths: &AppPaths, id: &str, source: &Path) -> Result<P
 
 pub fn save_custom_icon(paths: &AppPaths, id: &str, source: &Path) -> Result<PathBuf> {
     let image = load_image(source)?;
-    let rendered = render_custom_icon(&image);
+    let rendered = render_icon(&image);
     let path = paths
         .artwork_dir
         .join(format!("profile-{id}-icon-custom.png"));
     write_png(&path, &rendered)?;
+    let logo = render_custom_logo(&image);
+    write_png(&profile_custom_logo_path(paths, id), &logo)?;
     Ok(path)
 }
 
@@ -1769,11 +1805,11 @@ fn render_icon(source: &RgbaImage) -> RgbaImage {
     canvas
 }
 
-/// Custom uploaded icons keep their own transparency: alpha artwork is fitted
-/// onto a transparent square exactly like an extracted WAD logo, with no
-/// generated background, glow, rings or vignette. Opaque artwork is centre-
-/// cropped to fill the square without adding a vignette.
-fn render_custom_icon(source: &RgbaImage) -> RgbaImage {
+/// Transparent logo artifact for an uploaded custom icon, used only by the
+/// profile header/hero. Alpha artwork is fitted onto a transparent square
+/// exactly like an extracted WAD logo, with no generated background, glow,
+/// rings or vignette. Opaque artwork is centre-cropped without a vignette.
+fn render_custom_logo(source: &RgbaImage) -> RgbaImage {
     if has_alpha(source) {
         let mut canvas = RgbaImage::new(ICON_SIZE, ICON_SIZE);
         let fg = fit_into(source, ICON_SIZE, ICON_SIZE, 8.0);

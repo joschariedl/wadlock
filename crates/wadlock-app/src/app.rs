@@ -3790,6 +3790,7 @@ impl WadlockApp {
         profile.selected_background.hash(&mut hasher);
         profile.artwork_auto.hash(&mut hasher);
         profile.icon_auto.hash(&mut hasher);
+        profile.icon_bg_header.hash(&mut hasher);
         profile.icon.hash(&mut hasher);
         profile.background_auto.hash(&mut hasher);
         profile.background.hash(&mut hasher);
@@ -5946,6 +5947,77 @@ impl WadlockApp {
                 self.toast_success("Profile background updated from mod and game artwork.");
             }
             Err(err) => self.toast_error(format!("Couldn't switch background: {err:#}")),
+        }
+    }
+
+    pub(crate) fn update_profile_icon_background(
+        &mut self,
+        profile_id: &str,
+        shortcut: Option<bool>,
+        header: Option<bool>,
+        quick_launch: Option<bool>,
+        profile_card: Option<bool>,
+    ) {
+        let Some(profile) = self.state.profile_mut(profile_id) else {
+            return;
+        };
+        let mut changed = false;
+        let mut header_changed = false;
+        let mut shortcut_changed = false;
+        if let Some(value) = shortcut
+            && profile.icon_bg_shortcut != value
+        {
+            profile.icon_bg_shortcut = value;
+            changed = true;
+            shortcut_changed = true;
+        }
+        if let Some(value) = header
+            && profile.icon_bg_header != value
+        {
+            profile.icon_bg_header = value;
+            changed = true;
+            header_changed = true;
+        }
+        if let Some(value) = quick_launch
+            && profile.icon_bg_quick_launch != value
+        {
+            profile.icon_bg_quick_launch = value;
+            changed = true;
+        }
+        if let Some(value) = profile_card
+            && profile.icon_bg_profile_card != value
+        {
+            profile.icon_bg_profile_card = value;
+            changed = true;
+        }
+        if !changed {
+            return;
+        }
+        profile.touch();
+        let shortcut_exists = self.state.profile(profile_id).is_some_and(|profile| {
+            profile
+                .desktop
+                .desktop_file
+                .as_ref()
+                .is_some_and(|path| path.is_file())
+                || profile
+                    .desktop
+                    .desktop_folder_file
+                    .as_ref()
+                    .is_some_and(|path| path.is_file())
+        });
+        if header_changed
+            && let Err(err) =
+                library::refresh_profile_hero_for_profile(&self.state, &self.paths, profile_id)
+        {
+            self.toast_error(format!("Couldn't refresh the profile header icon: {err:#}"));
+        }
+        self.images.refresh_profile(profile_id);
+        self.dirty();
+        self.save_now();
+        self.toast_success("Icon background preferences updated.");
+        if shortcut_changed && shortcut_exists {
+            self.create_or_update_desktop(profile_id);
         }
     }
 
@@ -8728,7 +8800,11 @@ impl WadlockApp {
                         QuickLaunchEntry {
                             id: profile.id.clone(),
                             title: profile.title.clone(),
-                            icon: profile.icon.clone(),
+                            icon: library::profile_icon_path(
+                                &self.paths,
+                                profile,
+                                profile.icon_bg_quick_launch,
+                            ),
                         }
                     })
                     .collect();

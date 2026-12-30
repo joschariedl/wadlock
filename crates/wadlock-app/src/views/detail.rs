@@ -61,6 +61,10 @@ struct ArtworkIconActions {
     choose_banner: bool,
     choose_icon: bool,
     choose_background: bool,
+    icon_bg_shortcut: Option<bool>,
+    icon_bg_header: Option<bool>,
+    icon_bg_quick_launch: Option<bool>,
+    icon_bg_profile_card: Option<bool>,
 }
 
 impl WadlockApp {
@@ -379,9 +383,11 @@ impl WadlockApp {
         } else {
             // Legacy fallback for profiles whose auto hero PNG is not ready
             // yet: the original 8:5 banner crop with icon tile + bottom strip.
+            let header_icon =
+                library::profile_icon_path(&self.paths, profile, profile.icon_bg_header);
             let icon_tex = self
                 .images
-                .icon_sized(&ctx, profile.icon.as_deref(), &profile.id, 68.0);
+                .icon_sized(&ctx, header_icon.as_deref(), &profile.id, 68.0);
             let icon_rect = egui::Rect::from_min_size(
                 pos2(banner_rect.min.x + 20.0, banner_rect.max.y - 88.0),
                 Vec2::splat(68.0),
@@ -2605,9 +2611,11 @@ impl WadlockApp {
 
     fn desktop_card(&mut self, ui: &mut Ui, profile: &Profile) {
         let ctx = ui.ctx().clone();
+        let shortcut_icon =
+            library::profile_icon_path(&self.paths, profile, profile.icon_bg_shortcut);
         let icon_tex = self
             .images
-            .icon_sized(&ctx, profile.icon.as_deref(), &profile.id, 44.0);
+            .icon_sized(&ctx, shortcut_icon.as_deref(), &profile.id, 44.0);
         let desktop_file = profile.desktop.desktop_file.clone();
         let desktop_exists = desktop_file.as_ref().map(|p| p.is_file()).unwrap_or(false);
         let desktop_enabled = profile.desktop.enabled;
@@ -3158,74 +3166,55 @@ impl WadlockApp {
         let gap = 16.0;
         let card_gap = 14.0;
         let avail = ui.available_width();
-        if avail < 700.0 {
-            let banner_h =
-                self.artwork_banner_card(ui, profile, &banner_tex, banner_auto, &mut actions);
+        if avail < 980.0 {
+            self.artwork_banner_card(ui, profile, &banner_tex, banner_auto, &mut actions);
             ui.add_space(card_gap);
-            choose_extracted_banner = self.banner_choices_card(ui, profile, Some(banner_h));
+            self.artwork_background_card(ui, profile, &background_tex, &mut actions);
             ui.add_space(card_gap);
-            let background_h =
-                self.artwork_background_card(ui, profile, &background_tex, &mut actions);
+            self.artwork_icon_card(ui, profile, &icon_tex, icon_auto, &mut actions);
             ui.add_space(card_gap);
-            choose_extracted_background =
-                self.background_choices_card(ui, profile, Some(background_h));
+            choose_extracted_banner = self.banner_choices_card(ui, profile);
             ui.add_space(card_gap);
-            let icon_h = self.artwork_icon_card(ui, profile, &icon_tex, icon_auto, &mut actions);
+            choose_extracted_background = self.background_choices_card(ui, profile);
             ui.add_space(card_gap);
-            self.artwork_regenerate_card(ui, Some(icon_h), &mut actions);
+            self.artwork_regenerate_card(ui, &mut actions);
         } else {
-            // Two equal columns of matching preview/options pairs:
-            // Banner + Banner options, Background + Background options,
-            // Icon + Regenerate artwork.
-            let col_w = ((avail - gap) / 2.0).floor();
-            let mut banner_h = 0.0;
+            // 1/3 previews (Banner, Background, Icon) | 2/3 option grids
+            // (Banner options, Background options) + Regenerate artwork card.
+            let preview_w = ((avail - gap) / 3.0).floor();
+            let options_w = (avail - gap - preview_w).max(0.0);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(col_w);
-                    banner_h = self.artwork_banner_card(
-                        ui,
-                        profile,
-                        &banner_tex,
-                        banner_auto,
-                        &mut actions,
-                    );
-                });
-                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(col_w);
-                    choose_extracted_banner = self.banner_choices_card(ui, profile, Some(banner_h));
-                });
-            });
-            ui.add_space(card_gap);
-
-            let mut background_h = 0.0;
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(col_w);
-                    background_h =
+                ui.allocate_ui_with_layout(
+                    vec2(preview_w, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(preview_w);
+                        self.artwork_banner_card(
+                            ui,
+                            profile,
+                            &banner_tex,
+                            banner_auto,
+                            &mut actions,
+                        );
+                        ui.add_space(card_gap);
                         self.artwork_background_card(ui, profile, &background_tex, &mut actions);
-                });
-                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(col_w);
-                    choose_extracted_background =
-                        self.background_choices_card(ui, profile, Some(background_h));
-                });
-            });
-            ui.add_space(card_gap);
-
-            let mut icon_h = 0.0;
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(col_w);
-                    icon_h =
+                        ui.add_space(card_gap);
                         self.artwork_icon_card(ui, profile, &icon_tex, icon_auto, &mut actions);
-                });
-                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(col_w);
-                    self.artwork_regenerate_card(ui, Some(icon_h), &mut actions);
-                });
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    vec2(options_w, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(options_w);
+                        choose_extracted_banner = self.banner_choices_card(ui, profile);
+                        ui.add_space(card_gap);
+                        choose_extracted_background = self.background_choices_card(ui, profile);
+                        ui.add_space(card_gap);
+                        self.artwork_regenerate_card(ui, &mut actions);
+                    },
+                );
             });
         }
 
@@ -3247,6 +3236,19 @@ impl WadlockApp {
         if let Some(choice_id) = choose_extracted_background {
             self.select_profile_background(&profile.id, &choice_id);
         }
+        if actions.icon_bg_shortcut.is_some()
+            || actions.icon_bg_header.is_some()
+            || actions.icon_bg_quick_launch.is_some()
+            || actions.icon_bg_profile_card.is_some()
+        {
+            self.update_profile_icon_background(
+                &profile.id,
+                actions.icon_bg_shortcut,
+                actions.icon_bg_header,
+                actions.icon_bg_quick_launch,
+                actions.icon_bg_profile_card,
+            );
+        }
     }
 
     fn artwork_banner_card(
@@ -3256,8 +3258,8 @@ impl WadlockApp {
         banner_tex: &egui::TextureHandle,
         auto: bool,
         actions: &mut ArtworkIconActions,
-    ) -> f32 {
-        let card = card_frame().show(ui, |ui| {
+    ) {
+        card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
@@ -3339,7 +3341,6 @@ impl WadlockApp {
                 .wrap(),
             );
         });
-        card.response.rect.height()
     }
 
     fn artwork_background_card(
@@ -3348,9 +3349,9 @@ impl WadlockApp {
         profile: &Profile,
         background_tex: &egui::TextureHandle,
         actions: &mut ArtworkIconActions,
-    ) -> f32 {
+    ) {
         let auto = profile.background_auto;
-        let card = card_frame().show(ui, |ui| {
+        card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
@@ -3432,7 +3433,6 @@ impl WadlockApp {
                 .wrap(),
             );
         });
-        card.response.rect.height()
     }
 
     fn artwork_icon_card(
@@ -3442,8 +3442,8 @@ impl WadlockApp {
         icon_tex: &egui::TextureHandle,
         auto: bool,
         actions: &mut ArtworkIconActions,
-    ) -> f32 {
-        let card = card_frame().show(ui, |ui| {
+    ) {
+        card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
@@ -3512,28 +3512,65 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Custom icon images: PNG, JPG or WebP up to 64 MB, fitted to 512 × 512 and stored as PNG in WADlock's artwork folder. Transparent images keep their transparency and are shown like WAD logos without an added background.",
+                        "Custom icon images: PNG, JPG or WebP up to 64 MB. WADlock keeps both a square icon with its generated background and, for the profile header, a clean transparent logo copy when the source has transparency.",
                     )
                     .font(theme::body(11.5))
                     .color(TEXT_FAINT),
                 )
                 .wrap(),
             );
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new("ICON BACKGROUND")
+                    .font(theme::semibold(10.5))
+                    .color(TEXT_FAINT),
+            );
+            ui.add_space(2.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Choose where the icon keeps its generated background behind the logo. Unchecked places use the transparent logo where available.",
+                    )
+                    .font(theme::body(11.5))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+            ui.add_space(6.0);
+            if artwork_check_row(
+                ui,
+                profile.icon_bg_shortcut,
+                "Render .desktop / .lnk icon with background",
+            ) {
+                actions.icon_bg_shortcut = Some(!profile.icon_bg_shortcut);
+            }
+            if artwork_check_row(
+                ui,
+                profile.icon_bg_header,
+                "Render profile header icon with background",
+            ) {
+                actions.icon_bg_header = Some(!profile.icon_bg_header);
+            }
+            if artwork_check_row(
+                ui,
+                profile.icon_bg_quick_launch,
+                "Render Quick Launch bar icon with background",
+            ) {
+                actions.icon_bg_quick_launch = Some(!profile.icon_bg_quick_launch);
+            }
+            if artwork_check_row(
+                ui,
+                profile.icon_bg_profile_card,
+                "Render Library profile card icon with background",
+            ) {
+                actions.icon_bg_profile_card = Some(!profile.icon_bg_profile_card);
+            }
         });
-        card.response.rect.height()
     }
 
-    fn artwork_regenerate_card(
-        &mut self,
-        ui: &mut Ui,
-        match_height: Option<f32>,
-        actions: &mut ArtworkIconActions,
-    ) -> f32 {
-        const CARD_MARGIN: f32 = 36.0;
-        let card = card_frame().show(ui, |ui| {
+    fn artwork_regenerate_card(&mut self, ui: &mut Ui, actions: &mut ArtworkIconActions) {
+        card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let start_y = ui.cursor().min.y;
-            let target_inner = match_height.map(|height| (height - CARD_MARGIN).max(0.0));
             ui.label(
                 RichText::new("Regenerate artwork")
                     .font(theme::display(21.0))
@@ -3598,23 +3635,11 @@ impl WadlockApp {
                 )
                 .wrap(),
             );
-            if let Some(target) = target_inner {
-                let used = ui.cursor().min.y - start_y;
-                if used < target {
-                    ui.add_space(target - used);
-                }
-            }
         });
-        card.response.rect.height()
     }
 
     /// Grid of banner options extracted from enabled mods and the game IWAD.
-    fn banner_choices_card(
-        &mut self,
-        ui: &mut Ui,
-        profile: &Profile,
-        match_height: Option<f32>,
-    ) -> Option<String> {
+    fn banner_choices_card(&mut self, ui: &mut Ui, profile: &Profile) -> Option<String> {
         let scanning = self.artwork_choices_scanning(&profile.id);
         let choices = profile.banner_choices.clone();
         let banner_is_custom = !profile.artwork_auto;
@@ -3650,17 +3675,11 @@ impl WadlockApp {
             8.0 / 5.0,
             "banner-choice",
             "banner artwork",
-            match_height,
         )
     }
 
     /// Grid of background options extracted from enabled mods and the game IWAD.
-    fn background_choices_card(
-        &mut self,
-        ui: &mut Ui,
-        profile: &Profile,
-        match_height: Option<f32>,
-    ) -> Option<String> {
+    fn background_choices_card(&mut self, ui: &mut Ui, profile: &Profile) -> Option<String> {
         let scanning = self.artwork_choices_scanning(&profile.id);
         let choices = profile.background_choices.clone();
         let custom_active = !profile.background_auto;
@@ -3679,7 +3698,6 @@ impl WadlockApp {
             16.0 / 9.0,
             "background-choice",
             "background artwork",
-            match_height,
         )
     }
 
@@ -3697,16 +3715,12 @@ impl WadlockApp {
         aspect: f32,
         id_namespace: &str,
         empty_kind: &str,
-        match_height: Option<f32>,
     ) -> Option<String> {
-        const CARD_MARGIN: f32 = 36.0;
         let ctx = ui.ctx().clone();
         let images = &mut self.images;
         let mut chosen = None;
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let start_y = ui.cursor().min.y;
-            let target_inner = match_height.map(|height| (height - CARD_MARGIN).max(0.0));
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(title)
@@ -3757,176 +3771,208 @@ impl WadlockApp {
                         .font(theme::body(12.0))
                         .color(if scanning { TEXT_MUTED } else { TEXT_FAINT }),
                 );
-            } else {
-                let grid_start = ui.cursor().min.y - start_y;
-                let scroll_height = target_inner.map(|target| (target - grid_start).max(80.0));
-                let mut draw_grid = |ui: &mut Ui, chosen: &mut Option<String>| {
-                    let gap = 8.0;
-                    let avail = ui.available_width();
-                    let cols = (((avail + gap) / (128.0 + gap)).floor() as usize).clamp(2, 5);
-                    let tile_w = ((avail - gap * (cols - 1) as f32) / cols as f32)
-                        .floor()
-                        .max(96.0);
-                    let thumb_h = (tile_w / aspect).round();
-                    for (row_index, row) in choices.chunks(cols).enumerate() {
-                        if row_index > 0 {
-                            ui.add_space(8.0);
-                        }
-                        ui.horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing.x = gap;
-                            for choice in row {
-                                let active = active_path == Some(choice.path.as_path());
-                                let texture = images.banner_thumb(
-                                    &ctx,
-                                    Some(choice.path.as_path()),
-                                    &choice.id,
-                                );
-                                ui.push_id((id_namespace, choice.id.as_str()), |ui| {
-                                    ui.allocate_ui_with_layout(
-                                        vec2(tile_w, 0.0),
-                                        Layout::top_down(Align::Min),
-                                        |ui| {
-                                            ui.set_width(tile_w);
-                                            let (rect, response) = ui.allocate_exact_size(
-                                                vec2(tile_w, thumb_h),
-                                                Sense::click(),
-                                            );
-                                            response.widget_info(|| {
-                                                egui::WidgetInfo::selected(
-                                                    egui::Role::Button,
-                                                    true,
-                                                    active,
-                                                    format!(
-                                                        "Use {} from {} ({})",
-                                                        choice.label, choice.source, choice.asset
-                                                    ),
-                                                )
-                                            });
-                                            if response.hovered() {
-                                                ui.ctx()
-                                                    .set_cursor_icon(CursorIcon::PointingHand);
-                                            }
-                                            let focused = response.has_focus();
-                                            let hovered = response.hovered() || focused;
-                                            ui.painter().rect_filled(
-                                                rect.expand(2.5),
-                                                CornerRadius::same(R_MD + 2),
-                                                INPUT,
-                                            );
-                                            paint_cover(ui, rect, &texture, R_MD);
-                                            let border = if active {
-                                                Stroke::new(2.2, ACCENT_HOVER)
-                                            } else if hovered {
-                                                Stroke::new(1.5, alpha(ACCENT_HOVER, 175))
-                                            } else {
-                                                Stroke::new(1.0, BORDER)
-                                            };
-                                            ui.painter().rect_stroke(
-                                                rect,
-                                                CornerRadius::same(R_MD),
-                                                border,
-                                                StrokeKind::Inside,
-                                            );
-                                            if focused {
-                                                paint_focus_ring(ui.painter(), rect, R_MD);
-                                            }
-                                            if active {
-                                                let font = theme::semibold(9.0);
-                                                let galley = ui.painter().layout_no_wrap(
-                                                    "ACTIVE".to_string(),
-                                                    font,
-                                                    HIGHLIGHT,
-                                                );
-                                                let badge = egui::Rect::from_min_size(
-                                                    pos2(rect.min.x + 5.0, rect.min.y + 5.0),
-                                                    vec2(
-                                                        galley.size().x + 10.0,
-                                                        galley.size().y + 6.0,
-                                                    ),
-                                                );
-                                                ui.painter().rect_filled(
-                                                    badge,
-                                                    CornerRadius::same(5),
-                                                    scrim(210),
-                                                );
-                                                ui.painter().rect_stroke(
-                                                    badge,
-                                                    CornerRadius::same(5),
-                                                    Stroke::new(1.0, alpha(ACCENT, 150)),
-                                                    StrokeKind::Inside,
-                                                );
-                                                ui.painter().galley(
-                                                    pos2(
-                                                        badge.center().x - galley.size().x / 2.0,
-                                                        badge.center().y - galley.size().y / 2.0
-                                                            + 0.5,
-                                                    ),
-                                                    galley,
-                                                    HIGHLIGHT,
-                                                );
-                                            }
-                                            let response = response.on_hover_text(format!(
-                                                "Use \u{201c}{}\u{201d} from {} ({})",
+                return;
+            }
+            let gap = 10.0;
+            let avail = ui.available_width();
+            let cols = (((avail + gap) / (128.0 + gap)).floor() as usize).clamp(2, 5);
+            let tile_w = ((avail - gap * (cols - 1) as f32) / cols as f32)
+                .floor()
+                .max(96.0);
+            let thumb_h = (tile_w / aspect).round();
+            for (row_index, row) in choices.chunks(cols).enumerate() {
+                if row_index > 0 {
+                    ui.add_space(10.0);
+                }
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for choice in row {
+                        let active = active_path == Some(choice.path.as_path());
+                        let texture = images.banner_thumb(
+                            &ctx,
+                            Some(choice.path.as_path()),
+                            &choice.id,
+                        );
+                        ui.push_id((id_namespace, choice.id.as_str()), |ui| {
+                            ui.allocate_ui_with_layout(
+                                vec2(tile_w, 0.0),
+                                Layout::top_down(Align::Min),
+                                |ui| {
+                                    ui.set_width(tile_w);
+                                    let (rect, response) = ui
+                                        .allocate_exact_size(vec2(tile_w, thumb_h), Sense::click());
+                                    response.widget_info(|| {
+                                        egui::WidgetInfo::selected(
+                                            egui::Role::Button,
+                                            true,
+                                            active,
+                                            format!(
+                                                "Use {} from {} ({})",
                                                 choice.label, choice.source, choice.asset
-                                            ));
-                                            if response.clicked() && (!active || custom_active) {
-                                                *chosen = Some(choice.id.clone());
-                                            }
-                                            ui.add_space(2.0);
-                                            ui.add(
-                                                Label::new(
-                                                    RichText::new(&choice.label)
-                                                        .font(theme::semibold(12.2))
-                                                        .color(if active {
-                                                            HIGHLIGHT
-                                                        } else {
-                                                            TEXT
-                                                        }),
-                                                )
-                                                .truncate(),
-                                            );
-                                            ui.add_space(1.0);
-                                            ui.add(
-                                                Label::new(
-                                                    RichText::new(format!(
-                                                        "{}  ·  {}",
-                                                        choice.asset, choice.source
-                                                    ))
-                                                    .font(theme::body(10.8))
-                                                    .color(TEXT_FAINT),
-                                                )
-                                                .truncate(),
-                                            );
-                                        },
+                                            ),
+                                        )
+                                    });
+                                    if response.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    let focused = response.has_focus();
+                                    let hovered = response.hovered() || focused;
+                                    ui.painter().rect_filled(
+                                        rect.expand(2.5),
+                                        CornerRadius::same(R_MD + 2),
+                                        INPUT,
                                     );
-                                });
-                            }
+                                    paint_cover(ui, rect, &texture, R_MD);
+                                    let border = if active {
+                                        Stroke::new(2.2, ACCENT_HOVER)
+                                    } else if hovered {
+                                        Stroke::new(1.5, alpha(ACCENT_HOVER, 175))
+                                    } else {
+                                        Stroke::new(1.0, BORDER)
+                                    };
+                                    ui.painter().rect_stroke(
+                                        rect,
+                                        CornerRadius::same(R_MD),
+                                        border,
+                                        StrokeKind::Inside,
+                                    );
+                                    if focused {
+                                        paint_focus_ring(ui.painter(), rect, R_MD);
+                                    }
+                                    if active {
+                                        let font = theme::semibold(9.0);
+                                        let galley = ui.painter().layout_no_wrap(
+                                            "ACTIVE".to_string(),
+                                            font,
+                                            HIGHLIGHT,
+                                        );
+                                        let badge = egui::Rect::from_min_size(
+                                            pos2(rect.min.x + 5.0, rect.min.y + 5.0),
+                                            vec2(galley.size().x + 10.0, galley.size().y + 6.0),
+                                        );
+                                        ui.painter().rect_filled(
+                                            badge,
+                                            CornerRadius::same(5),
+                                            scrim(210),
+                                        );
+                                        ui.painter().rect_stroke(
+                                            badge,
+                                            CornerRadius::same(5),
+                                            Stroke::new(1.0, alpha(ACCENT, 150)),
+                                            StrokeKind::Inside,
+                                        );
+                                        ui.painter().galley(
+                                            pos2(
+                                                badge.center().x - galley.size().x / 2.0,
+                                                badge.center().y - galley.size().y / 2.0 + 0.5,
+                                            ),
+                                            galley,
+                                            HIGHLIGHT,
+                                        );
+                                    }
+                                    let response = response.on_hover_text(format!(
+                                        "Use \u{201c}{}\u{201d} from {} ({})",
+                                        choice.label, choice.source, choice.asset
+                                    ));
+                                    if response.clicked() && (!active || custom_active) {
+                                        chosen = Some(choice.id.clone());
+                                    }
+                                    ui.add_space(2.0);
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(&choice.label)
+                                                .font(theme::semibold(12.2))
+                                                .color(if active { HIGHLIGHT } else { TEXT }),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add_space(1.0);
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(format!(
+                                                "{}  ·  {}",
+                                                choice.asset, choice.source
+                                            ))
+                                            .font(theme::body(10.8))
+                                            .color(TEXT_FAINT),
+                                        )
+                                        .truncate(),
+                                    );
+                                },
+                            );
                         });
                     }
-                };
-                if let Some(max_height) = scroll_height {
-                    egui::ScrollArea::vertical()
-                        .id_salt((id_namespace, "scroll"))
-                        .min_scrolled_height(max_height)
-                        .max_height(max_height)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            draw_grid(ui, &mut chosen);
-                        });
-                } else {
-                    draw_grid(ui, &mut chosen);
-                }
-            }
-            if let Some(target) = target_inner {
-                let used = ui.cursor().min.y - start_y;
-                if used < target {
-                    ui.add_space(target - used);
-                }
+                });
             }
         });
         chosen
     }
+}
+
+/// App-styled checklist row used for the per-context icon-background options.
+fn artwork_check_row(ui: &mut Ui, checked: bool, label: &str) -> bool {
+    let mut toggled = false;
+    ui.horizontal_top(|ui| {
+        let (rect, box_resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+        let enabled = ui.is_enabled();
+        box_resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, checked, label)
+        });
+        let hovered = box_resp.hovered();
+        if hovered {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let fill = if checked {
+            ACCENT
+        } else if hovered {
+            ELEVATED
+        } else {
+            INPUT
+        };
+        let stroke_color = if checked {
+            ACCENT_HOVER
+        } else if hovered {
+            BORDER_STRONG
+        } else {
+            BORDER
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(5),
+            Stroke::new(1.0, stroke_color),
+            StrokeKind::Inside,
+        );
+        if box_resp.has_focus() {
+            paint_focus_ring(ui.painter(), rect, 5);
+        }
+        if checked {
+            paint_icon(
+                ui.painter(),
+                rect.shrink(3.0),
+                Icon::Check,
+                Color32::from_rgb(4, 17, 23),
+            );
+        }
+        let width = (ui.available_width() - 2.0).max(120.0);
+        let mut text_clicked = false;
+        ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(width);
+            let response = ui
+                .add(
+                    Label::new(RichText::new(label).font(theme::body(12.2)).color(TEXT))
+                        .wrap()
+                        .sense(Sense::click()),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand);
+            text_clicked = response.clicked();
+        });
+        if box_resp.clicked() || text_clicked {
+            toggled = true;
+        }
+    });
+    ui.add_space(5.0);
+    toggled
 }
 
 // ── Small helpers shared by the detail cards ───────────────────────────────

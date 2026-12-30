@@ -186,7 +186,7 @@ fn selecting_extracted_banner_updates_profile_and_auto_mode() {
     .save(&icon_source)
     .unwrap();
     apply_custom_art(&mut state, &paths, &profile.id, None, Some(&icon_source)).unwrap();
-    let with_icon = state.profile(&profile.id).unwrap();
+    let with_icon = state.profile(&profile.id).unwrap().clone();
     let custom_icon = with_icon.icon.clone().unwrap();
     assert!(
         custom_icon
@@ -199,12 +199,54 @@ fn selecting_extracted_banner_updates_profile_and_auto_mode() {
     assert_eq!(saved_icon.dimensions(), (512, 512));
     assert_eq!(
         saved_icon.get_pixel(0, 0).0[3],
-        0,
-        "custom transparent icon must not gain a generated background"
+        255,
+        "quick-launch/desktop custom icon keeps its generated background"
     );
-    assert_eq!(saved_icon.get_pixel(256, 256).0, [240, 20, 200, 255]);
+    let custom_logo = paths
+        .artwork_dir
+        .join(format!("profile-{}-logo-custom.png", profile.id));
+    let saved_logo = image::open(&custom_logo).unwrap().to_rgba8();
+    assert_eq!(saved_logo.dimensions(), (512, 512));
+    assert_eq!(
+        saved_logo.get_pixel(0, 0).0[3],
+        0,
+        "transparent header logo must not gain a generated background"
+    );
+    assert_eq!(saved_logo.get_pixel(256, 256).0, [240, 20, 200, 255]);
     assert!(!with_icon.icon_auto);
     assert!(with_icon.artwork_auto);
+    assert!(with_icon.icon_bg_shortcut);
+    assert!(!with_icon.icon_bg_header);
+    assert!(with_icon.icon_bg_quick_launch);
+    assert!(with_icon.icon_bg_profile_card);
+    assert_eq!(
+        profile_icon_path(&paths, &with_icon, true).as_ref(),
+        Some(&custom_icon)
+    );
+    assert_eq!(
+        profile_icon_path(&paths, &with_icon, false),
+        Some(custom_logo.clone())
+    );
+    assert_eq!(
+        ensure_profile_icon(&mut state, &paths, &profile.id).unwrap(),
+        custom_icon
+    );
+    state.profile_mut(&profile.id).unwrap().icon_bg_shortcut = false;
+    assert_eq!(
+        ensure_profile_icon(&mut state, &paths, &profile.id).unwrap(),
+        custom_logo
+    );
+    state.profile_mut(&profile.id).unwrap().icon_bg_shortcut = true;
+
+    let hero_path = crate::artwork::profile_hero_path(&paths, &profile.id);
+    let hero_transparent = fs::read(&hero_path).unwrap();
+    state.profile_mut(&profile.id).unwrap().icon_bg_header = true;
+    refresh_profile_hero_for_profile(&state, &paths, &profile.id).unwrap();
+    let hero_with_bg = fs::read(&hero_path).unwrap();
+    assert_ne!(hero_with_bg, hero_transparent);
+    state.profile_mut(&profile.id).unwrap().icon_bg_header = false;
+    refresh_profile_hero_for_profile(&state, &paths, &profile.id).unwrap();
+    assert_eq!(fs::read(&hero_path).unwrap(), hero_transparent);
 
     let title_choice = with_icon.banner_choices[0].clone();
     select_profile_banner(&mut state, &paths, &profile.id, &title_choice.id).unwrap();

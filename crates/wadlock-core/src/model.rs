@@ -432,6 +432,20 @@ pub struct Profile {
     /// changes and automatic banner refreshes).
     #[serde(default = "default_true")]
     pub icon_auto: bool,
+    /// Draw the generated-background icon on Linux `.desktop` / Windows `.lnk`
+    /// shortcuts (default true).
+    #[serde(default = "default_true")]
+    pub icon_bg_shortcut: bool,
+    /// Draw the generated-background icon in the profile header/hero (default
+    /// false: use the transparent logo like extracted WAD logos).
+    #[serde(default)]
+    pub icon_bg_header: bool,
+    /// Draw the generated-background icon in the Quick Launch bar (default true).
+    #[serde(default = "default_true")]
+    pub icon_bg_quick_launch: bool,
+    /// Draw the generated-background icon on Library profile cards (default true).
+    #[serde(default = "default_true")]
+    pub icon_bg_profile_card: bool,
     /// If true, automatic background artwork is refreshed when the loadout
     /// changes (independent from `artwork_auto` and `icon_auto`).
     #[serde(default = "default_true")]
