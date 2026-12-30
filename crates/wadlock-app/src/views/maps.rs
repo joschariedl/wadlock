@@ -1753,7 +1753,7 @@ impl WadlockApp {
                     ui.add_space(1.0);
                     ui.label(
                         RichText::new(
-                            "Map playlists give a profile a fixed order of maps to play. Selecting a playlist enables its map files for the profile and starts on its first map. Create, reorder or remove playlists here.",
+                            "Map playlists give a profile a fixed campaign order. Selecting a playlist loads its map files, starts on its first map and follows the playlist order during play. Create, reorder or remove playlists here.",
                         )
                         .font(theme::body(12.5))
                         .color(TEXT_FAINT),
@@ -2797,7 +2797,7 @@ impl WadlockApp {
                         };
                         if duplicate_slots > 0 {
                             pack_warning = Some(format!(
-                                "{} map slot{} in this pack {} defined by multiple files — the later file in load order wins.",
+                                "{} map slot{} in this pack {} defined by multiple files — playlist campaigns wrap each entry so both can play in order.",
                                 duplicate_slots,
                                 if duplicate_slots == 1 { "" } else { "s" },
                                 if duplicate_slots == 1 { "is" } else { "are" }
@@ -2823,7 +2823,7 @@ impl WadlockApp {
                                 );
                                 if duplicate_slots > 0 {
                                     tip.push_str(&format!(
-                                        ". Warning: {} map slot{} {} defined by multiple files; the later file wins when UZDoom loads them.",
+                                        ". {} duplicate map slot{} {} wrapped per playlist entry so they stay playable in order.",
                                         duplicate_slots,
                                         if duplicate_slots == 1 { "" } else { "s" },
                                         if duplicate_slots == 1 { "is" } else { "are" }
@@ -3117,13 +3117,13 @@ impl WadlockApp {
         panel_card(
             ui,
             "Start map & playlist",
-            "Pick a Map Library playlist or a single start map for this profile. Applying a playlist loads its map files with the profile and sets the start map.",
+            "Pick a Map Library playlist or a single start map for this profile. Applying a playlist loads its map files, starts on its first map and follows the playlist order during play.",
             |ui| {
                 let mut chosen_playlist: Option<Option<String>> = None;
                 setting_row(
                     ui,
                     "Map playlist",
-                    "Applying a playlist enables its map files in order and starts on its first map. Choosing a map manually removes playlist map files but keeps manually selected map files.",
+                    "Applying a playlist loads its map files in campaign order, starts on its first map and wraps each map so UZDoom follows the sequence. Choosing a map manually removes playlist map files but keeps manually selected map files.",
                     |ui| {
                         widgets::Select::new(
                             egui::Id::unique("profile-map-playlist"),

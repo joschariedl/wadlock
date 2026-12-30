@@ -17,6 +17,8 @@ use crate::options::{row_divider, setting_row};
 use crate::theme::{self, *};
 use crate::widgets::{self, Btn, Icon, card_frame, h1, paint_icon, paint_logo, pretty_path};
 
+const WADSMOOSH_PROJECT_URL: &str = "https://jp.itch.io/wadsmoosh";
+
 impl WadlockApp {
     pub(crate) fn settings_view(&mut self, ui: &mut Ui) {
         page_scroll(ui, "settings-scroll", |ui| {
@@ -533,6 +535,7 @@ impl WadlockApp {
     fn about_card(&mut self, ui: &mut Ui) {
         let mut copy_clicked = false;
         let mut save_clicked = false;
+        let mut open_wadsmoosh = false;
         // ── About ─────────────────────────────────────────────────
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -554,6 +557,35 @@ impl WadlockApp {
                         .font(theme::body(12.5))
                         .color(TEXT_FAINT),
                     );
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
+                        ui.label(
+                            RichText::new(
+                                "Playlist campaigns are native Rust wrapping inspired by WadSmoosh by JP LeBreton (MIT) ·",
+                            )
+                            .font(theme::body(11.8))
+                            .color(TEXT_FAINT),
+                        );
+                        let link = ui.add(
+                            Label::new(
+                                RichText::new("WadSmoosh project ↗")
+                                    .font(theme::semibold(11.8))
+                                    .color(ACCENT_HOVER)
+                                    .underline(),
+                            )
+                            .sense(Sense::click()),
+                        );
+                        if link.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if link
+                            .on_hover_text("Open the WadSmoosh project page by JP LeBreton")
+                            .clicked()
+                        {
+                            open_wadsmoosh = true;
+                        }
+                    });
                 });
             });
             ui.add_space(10.0);
@@ -661,6 +693,9 @@ impl WadlockApp {
         }
         if save_clicked {
             self.start_export_diagnostics_dialog();
+        }
+        if open_wadsmoosh {
+            self.open_url_or_toast(WADSMOOSH_PROJECT_URL);
         }
     }
 

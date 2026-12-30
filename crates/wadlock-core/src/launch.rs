@@ -31,6 +31,8 @@ pub struct LaunchPlan {
     pub config_path: PathBuf,
     pub saves_dir: PathBuf,
     pub log_path: PathBuf,
+    /// Generated playlist campaign wrapper loaded for this launch, if any.
+    pub playlist_campaign: Option<PathBuf>,
 }
 
 impl LaunchPlan {
@@ -122,6 +124,21 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
             }
         }
         all_mods.push(entry.path.clone());
+    }
+
+    let playlist_campaign =
+        crate::playlist::prepare_playlist_campaign(state, profile, paths, iwad)?;
+    let campaign_start_map = playlist_campaign
+        .as_ref()
+        .map(|campaign| campaign.start_map.clone());
+    let campaign_archive = playlist_campaign
+        .as_ref()
+        .map(|campaign| campaign.archive_path.clone());
+    if let Some(archive) = &campaign_archive {
+        // Loaded last so its virtual map definitions and cloned map WADs win
+        // over the original files while keeping their resources available.
+        files.push(archive.clone());
+        all_mods.push(archive.clone());
     }
 
     let profile_dir = paths.profile_dir(&profile.id);
@@ -226,7 +243,9 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
         dynamic_cvars.insert("snd_sfxvolume".into(), "0".into());
     }
 
-    let map = profile.launch.map.trim();
+    let map = campaign_start_map
+        .as_deref()
+        .unwrap_or_else(|| profile.launch.map.trim());
     if !map.is_empty() {
         if !valid_map_name(map) {
             bail!("Map name '{map}' isn't valid. Use a name such as MAP01 or E1M1.");
@@ -335,6 +354,7 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
         config_path,
         saves_dir,
         log_path: paths.log_file.clone(),
+        playlist_campaign: campaign_archive,
     })
 }
 
@@ -1175,6 +1195,68 @@ mod tests {
         assert_eq!(x11_env.as_deref(), Some("x11"));
         #[cfg(not(target_os = "linux"))]
         assert_eq!(x11_env, None);
+    }
+
+    fn write_test_map_wad(path: &Path, map: &str) {
+        let mut data = Vec::new();
+        data.extend_from_slice(b"PWAD");
+        data.extend_from_slice(&2i32.to_le_bytes());
+        data.extend_from_slice(&12i32.to_le_bytes());
+        data.extend_from_slice(b"THINGS");
+        let dir_offset = data.len() as i32;
+        data[8..12].copy_from_slice(&dir_offset.to_le_bytes());
+        for (name, offset, size) in [(map, 12i32, 0i32), ("THINGS", 12, 4)] {
+            data.extend_from_slice(&offset.to_le_bytes());
+            data.extend_from_slice(&size.to_le_bytes());
+            let mut padded = [0u8; 8];
+            padded[..name.len()].copy_from_slice(name.as_bytes());
+            data.extend_from_slice(&padded);
+        }
+        fs::write(path, data).unwrap();
+    }
+
+    #[test]
+    fn plan_uses_generated_playlist_campaign_wrapper_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, mut state, mut profile) = state_with_profile(dir.path());
+        let map_path = dir.path().join("playlist_map.wad");
+        write_test_map_wad(&map_path, "MAP01");
+        state.map_playlists.push(crate::model::MapPlaylist {
+            id: "pl1".into(),
+            name: "Campaign".into(),
+            description: String::new(),
+            entries: vec![crate::model::MapPlaylistEntry {
+                path: map_path.clone(),
+                map: "MAP01".into(),
+            }],
+        });
+        profile.launch.map = "MAP01".into();
+        profile.launch.map_playlist_id = Some("pl1".into());
+        profile.map_files.push(ModEntry {
+            path: map_path.clone(),
+            enabled: true,
+            kind: ModKind::Wad,
+            maps: vec!["MAP01".into()],
+            map_only: true,
+            ..Default::default()
+        });
+        let plan = build_plan(&state, &profile, &paths).unwrap();
+        let campaign = plan.playlist_campaign.clone().unwrap();
+        assert!(campaign.is_file());
+        let args = args_strings(&plan);
+        let mod_pos = args.iter().position(|a| a.ends_with("mod.wad")).unwrap();
+        let map_pos = args
+            .iter()
+            .position(|a| a.ends_with("playlist_map.wad"))
+            .unwrap();
+        let wrapper_pos = args
+            .iter()
+            .position(|a| a == &campaign.to_string_lossy())
+            .unwrap();
+        assert!(mod_pos < map_pos && map_pos < wrapper_pos);
+        let map_arg = args.iter().position(|a| a == "+map").unwrap();
+        assert_eq!(args[map_arg + 1], "WLP00001");
+        assert_eq!(plan.playlist_campaign, Some(campaign));
     }
 
     #[test]

@@ -2087,6 +2087,7 @@ impl WadlockApp {
             .collect();
         match library::remove_map_playlist(&mut self.state, id) {
             Ok(()) => {
+                wadlock_core::playlist::remove_cached_playlist_campaign(&self.paths, id);
                 for profile_id in linked_profiles {
                     self.report_key_cache.remove(&profile_id);
                     self.schedule_artwork_refresh(&profile_id, false);
@@ -2136,7 +2137,7 @@ impl WadlockApp {
                     && let Some(name) = selected_name
                 {
                     self.toast_success(format!(
-                        "Applied playlist \u{201c}{name}\u{201d}: map files enabled and start map set."
+                        "Applied playlist \u{201c}{name}\u{201d}: campaign order and start map set."
                     ));
                 }
             }
@@ -3435,6 +3436,9 @@ impl WadlockApp {
         };
         if let Some(map) = map_override {
             profile.launch.map = map;
+            // A one-shot play-at-map click bypasses an active playlist
+            // campaign so the requested map starts immediately.
+            profile.launch.map_playlist_id = None;
         }
         if self.jobs.lane_active(JobLane::Launch) {
             self.toast_info("A launch is already being prepared.");
@@ -3447,6 +3451,7 @@ impl WadlockApp {
         let launch_state = AppState {
             engine: self.state.engine.clone(),
             iwads: self.state.iwads.clone(),
+            map_playlists: self.state.map_playlists.clone(),
             global_settings: self.state.global_settings.clone(),
             wayland_window_fix: self.state.wayland_window_fix,
             sdl_video_driver: self.state.sdl_video_driver,
@@ -5557,6 +5562,7 @@ impl WadlockApp {
         let launch_state = AppState {
             engine: self.state.engine.clone(),
             iwads: self.state.iwads.clone(),
+            map_playlists: self.state.map_playlists.clone(),
             global_settings: self.state.global_settings.clone(),
             wayland_window_fix: self.state.wayland_window_fix,
             sdl_video_driver: self.state.sdl_video_driver,
@@ -8668,7 +8674,7 @@ impl WadlockApp {
                             ui.add(
                                 Label::new(
                                     RichText::new(format!(
-                                        "{} profile{} currently use{} this playlist. Playlist selection switches back to Manual map selection and the start map returns to Default (menu). Map files stay in the profiles.",
+                                        "{} profile{} currently use{} this playlist. Playlist selection switches back to Manual map selection, its playlist map files are removed, and the start map returns to Default (menu). Manually added mods and map files stay.",
                                         linked_profiles,
                                         if *linked_profiles == 1 { "" } else { "s" },
                                         if *linked_profiles == 1 { "s" } else { "" },
