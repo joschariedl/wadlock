@@ -2096,12 +2096,12 @@ pub fn find_relink_folder_matches(
 }
 
 fn hero_logo_for_profile(paths: &AppPaths, profile: &Profile) -> Option<PathBuf> {
-    // A custom profile icon deliberately replaces the hero emblem. With the
-    // automatic (or custom-banner-only) icon, keep the extracted transparent
-    // WAD/mod logo so changing the background never swaps the header emblem
-    // for the square profile icon/banner crop.
+    // A custom profile icon is drawn as a clean hero logo just like the
+    // extracted transparent WAD/mod logo; with automatic artwork keep the WAD
+    // logo so changing the background never swaps the header emblem for the
+    // square profile icon/banner crop.
     if !profile.icon_auto {
-        return None;
+        return profile.icon.clone().filter(|path| path.is_file());
     }
     let path = crate::artwork::profile_logo_path(paths, &profile.id);
     path.is_file().then_some(path)
@@ -2534,7 +2534,7 @@ pub fn apply_prepared_custom_art(
             profile_id,
             &background,
             icon.as_deref(),
-            None,
+            icon.as_deref(),
         )
     {
         warn!("Couldn't render profile hero for '{profile_id}': {err:#}");

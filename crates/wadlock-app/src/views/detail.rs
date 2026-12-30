@@ -61,7 +61,6 @@ struct ArtworkIconActions {
     choose_banner: bool,
     choose_icon: bool,
     choose_background: bool,
-    reset_background: bool,
 }
 
 impl WadlockApp {
@@ -3159,51 +3158,74 @@ impl WadlockApp {
         let gap = 16.0;
         let card_gap = 14.0;
         let avail = ui.available_width();
-        if avail < 980.0 {
-            self.artwork_banner_card(ui, profile, &banner_tex, banner_auto, &mut actions);
+        if avail < 700.0 {
+            let banner_h =
+                self.artwork_banner_card(ui, profile, &banner_tex, banner_auto, &mut actions);
             ui.add_space(card_gap);
-            self.artwork_background_card(ui, profile, &background_tex, &mut actions);
+            choose_extracted_banner = self.banner_choices_card(ui, profile, Some(banner_h));
             ui.add_space(card_gap);
-            self.artwork_icon_card(ui, profile, &icon_tex, icon_auto, &mut actions);
+            let background_h =
+                self.artwork_background_card(ui, profile, &background_tex, &mut actions);
             ui.add_space(card_gap);
-            choose_extracted_banner = self.banner_choices_card(ui, profile);
+            choose_extracted_background =
+                self.background_choices_card(ui, profile, Some(background_h));
             ui.add_space(card_gap);
-            choose_extracted_background = self.background_choices_card(ui, profile);
+            let icon_h = self.artwork_icon_card(ui, profile, &icon_tex, icon_auto, &mut actions);
+            ui.add_space(card_gap);
+            self.artwork_regenerate_card(ui, Some(icon_h), &mut actions);
         } else {
-            // 1/3 previews (banner, background, icon) | 2/3 option grids,
-            // kept as independent vertical masonry columns.
-            let preview_w = ((avail - gap) / 3.0).floor();
-            let options_w = (avail - gap - preview_w).max(0.0);
+            // Two equal columns of matching preview/options pairs:
+            // Banner + Banner options, Background + Background options,
+            // Icon + Regenerate artwork.
+            let col_w = ((avail - gap) / 2.0).floor();
+            let mut banner_h = 0.0;
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
-                ui.allocate_ui_with_layout(
-                    vec2(preview_w, 0.0),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.set_width(preview_w);
-                        self.artwork_banner_card(
-                            ui,
-                            profile,
-                            &banner_tex,
-                            banner_auto,
-                            &mut actions,
-                        );
-                        ui.add_space(card_gap);
+                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(col_w);
+                    banner_h = self.artwork_banner_card(
+                        ui,
+                        profile,
+                        &banner_tex,
+                        banner_auto,
+                        &mut actions,
+                    );
+                });
+                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(col_w);
+                    choose_extracted_banner = self.banner_choices_card(ui, profile, Some(banner_h));
+                });
+            });
+            ui.add_space(card_gap);
+
+            let mut background_h = 0.0;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(col_w);
+                    background_h =
                         self.artwork_background_card(ui, profile, &background_tex, &mut actions);
-                        ui.add_space(card_gap);
+                });
+                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(col_w);
+                    choose_extracted_background =
+                        self.background_choices_card(ui, profile, Some(background_h));
+                });
+            });
+            ui.add_space(card_gap);
+
+            let mut icon_h = 0.0;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(col_w);
+                    icon_h =
                         self.artwork_icon_card(ui, profile, &icon_tex, icon_auto, &mut actions);
-                    },
-                );
-                ui.allocate_ui_with_layout(
-                    vec2(options_w, 0.0),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.set_width(options_w);
-                        choose_extracted_banner = self.banner_choices_card(ui, profile);
-                        ui.add_space(card_gap);
-                        choose_extracted_background = self.background_choices_card(ui, profile);
-                    },
-                );
+                });
+                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(col_w);
+                    self.artwork_regenerate_card(ui, Some(icon_h), &mut actions);
+                });
             });
         }
 
@@ -3218,9 +3240,6 @@ impl WadlockApp {
         }
         if actions.choose_background {
             self.choose_custom_background(&profile.id);
-        }
-        if actions.reset_background {
-            self.reset_profile_background(&profile.id);
         }
         if let Some(choice_id) = choose_extracted_banner {
             self.select_profile_banner(&profile.id, &choice_id);
@@ -3237,8 +3256,8 @@ impl WadlockApp {
         banner_tex: &egui::TextureHandle,
         auto: bool,
         actions: &mut ArtworkIconActions,
-    ) {
-        card_frame().show(ui, |ui| {
+    ) -> f32 {
+        let card = card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
@@ -3272,11 +3291,8 @@ impl WadlockApp {
             };
             let height = (width / aspect).round();
             let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-            ui.painter().rect_filled(
-                rect.expand(5.0),
-                CornerRadius::same(15),
-                INPUT,
-            );
+            ui.painter()
+                .rect_filled(rect.expand(5.0), CornerRadius::same(15), INPUT);
             ui.painter().rect_stroke(
                 rect.expand(5.0),
                 CornerRadius::same(15),
@@ -3311,21 +3327,6 @@ impl WadlockApp {
             {
                 actions.choose_banner = true;
             }
-            ui.add_space(6.0);
-            if ui
-                .add(
-                    Btn::primary("Regenerate artwork")
-                        .icon(Icon::Refresh)
-                        .height(34.0)
-                        .fill_width(),
-                )
-                .on_hover_text(
-                    "Rebuild the banner, background and icon from enabled mods and the game IWAD, then turn automatic artwork back on",
-                )
-                .clicked()
-            {
-                actions.regenerate = true;
-            }
             ui.add_space(8.0);
             ui.add(
                 Label::new(
@@ -3338,6 +3339,7 @@ impl WadlockApp {
                 .wrap(),
             );
         });
+        card.response.rect.height()
     }
 
     fn artwork_background_card(
@@ -3346,9 +3348,9 @@ impl WadlockApp {
         profile: &Profile,
         background_tex: &egui::TextureHandle,
         actions: &mut ArtworkIconActions,
-    ) {
+    ) -> f32 {
         let auto = profile.background_auto;
-        card_frame().show(ui, |ui| {
+        let card = card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
@@ -3382,11 +3384,8 @@ impl WadlockApp {
             };
             let height = (width / aspect).round();
             let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-            ui.painter().rect_filled(
-                rect.expand(5.0),
-                CornerRadius::same(15),
-                INPUT,
-            );
+            ui.painter()
+                .rect_filled(rect.expand(5.0), CornerRadius::same(15), INPUT);
             ui.painter().rect_stroke(
                 rect.expand(5.0),
                 CornerRadius::same(15),
@@ -3421,21 +3420,6 @@ impl WadlockApp {
             {
                 actions.choose_background = true;
             }
-            ui.add_space(6.0);
-            if ui
-                .add(
-                    Btn::new("Regenerate background artwork")
-                        .icon(Icon::Refresh)
-                        .height(34.0)
-                        .fill_width(),
-                )
-                .on_hover_text(
-                    "Rebuild only the background from enabled mods and the game IWAD (leaves banner and icon unchanged)",
-                )
-                .clicked()
-            {
-                actions.reset_background = true;
-            }
             ui.add_space(8.0);
             ui.add(
                 Label::new(
@@ -3448,6 +3432,7 @@ impl WadlockApp {
                 .wrap(),
             );
         });
+        card.response.rect.height()
     }
 
     fn artwork_icon_card(
@@ -3457,12 +3442,12 @@ impl WadlockApp {
         icon_tex: &egui::TextureHandle,
         auto: bool,
         actions: &mut ArtworkIconActions,
-    ) {
-        card_frame().show(ui, |ui| {
+    ) -> f32 {
+        let card = card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("Icon & sources")
+                    RichText::new("Icon")
                         .font(theme::display(21.0))
                         .color(TEXT),
                 );
@@ -3483,46 +3468,14 @@ impl WadlockApp {
                 .color(TEXT_FAINT),
             );
             ui.add_space(10.0);
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(132.0), Sense::hover());
-                paint_cover(ui, rect, icon_tex, 18);
-                ui.painter().rect_stroke(
-                    rect,
-                    CornerRadius::same(18),
-                    Stroke::new(1.0, BORDER_STRONG),
-                    StrokeKind::Inside,
-                );
-                let w = (ui.available_width() - 2.0).max(140.0);
-                ui.allocate_ui_with_layout(
-                    vec2(w, 0.0),
-                    Layout::top_down(Align::Min),
-                    |ui| {
-                        ui.set_width(w);
-                        ui.add(
-                            Label::new(
-                                RichText::new(
-                                    "Automatic artwork scans enabled mods in reverse load order, then the game IWAD, using the game palette. Banners and backgrounds come from title screens and other artwork; icons come from M_DOOM* (including variants such as Project Brutality's HIRES/M_DOOMPB.png), M_HTIC, M_HEXEN, M_STRIFE or M_CHEX.",
-                                )
-                                .font(theme::body(13.0))
-                                .color(TEXT_MUTED),
-                            )
-                            .wrap(),
-                        );
-                        ui.add_space(6.0);
-                        ui.add(
-                            Label::new(
-                                RichText::new(
-                                    "If no artwork is found, WADlock generates a cyan lock icon. Automatic banner, background and icon artwork refreshes when the loadout changes; custom images stay fixed.",
-                                )
-                                .font(theme::body(12.0))
-                                .color(TEXT_FAINT),
-                            )
-                            .wrap(),
-                        );
-                    },
-                );
-            });
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(132.0), Sense::hover());
+            paint_cover(ui, rect, icon_tex, 18);
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(18),
+                Stroke::new(1.0, BORDER_STRONG),
+                StrokeKind::Inside,
+            );
             ui.add_space(10.0);
             if let Some(path) = &profile.icon
                 && path.is_file()
@@ -3535,7 +3488,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "Custom icon artwork is active. Picking an extracted banner or background keeps this icon; Regenerate artwork under Banner replaces it with automatic artwork.",
+                            "Custom icon artwork is active. Picking an extracted banner or background keeps this icon; Regenerate artwork replaces it with automatic artwork.",
                         )
                         .font(theme::body(12.5))
                         .color(HIGHLIGHT),
@@ -3559,7 +3512,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Custom icon images: PNG, JPG or WebP up to 64 MB, centre-cropped to 1:1 and stored as PNG in WADlock's artwork folder.",
+                        "Custom icon images: PNG, JPG or WebP up to 64 MB, fitted to 512 × 512 and stored as PNG in WADlock's artwork folder. Transparent images keep their transparency and are shown like WAD logos without an added background.",
                     )
                     .font(theme::body(11.5))
                     .color(TEXT_FAINT),
@@ -3567,10 +3520,101 @@ impl WadlockApp {
                 .wrap(),
             );
         });
+        card.response.rect.height()
+    }
+
+    fn artwork_regenerate_card(
+        &mut self,
+        ui: &mut Ui,
+        match_height: Option<f32>,
+        actions: &mut ArtworkIconActions,
+    ) -> f32 {
+        const CARD_MARGIN: f32 = 36.0;
+        let card = card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let start_y = ui.cursor().min.y;
+            let target_inner = match_height.map(|height| (height - CARD_MARGIN).max(0.0));
+            ui.label(
+                RichText::new("Regenerate artwork")
+                    .font(theme::display(21.0))
+                    .color(TEXT),
+            );
+            ui.add_space(1.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Automatic artwork scans enabled mods in reverse load order, then the game IWAD, using the game palette. Banners and backgrounds come from title screens and other artwork; icons come from M_DOOM* (including variants such as Project Brutality's HIRES/M_DOOMPB.png), M_HTIC, M_HEXEN, M_STRIFE or M_CHEX.",
+                    )
+                    .font(theme::body(13.0))
+                    .color(TEXT_MUTED),
+                )
+                .wrap(),
+            );
+            ui.add_space(8.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "If no artwork is found, WADlock generates a cyan lock icon. Automatic banner, background and icon artwork refreshes when the loadout changes; custom images stay fixed.",
+                    )
+                    .font(theme::body(12.0))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+            ui.add_space(8.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Regenerating rebuilds the banner, background and icon from your enabled mods and the game IWAD, replaces custom images, clears selected gallery artwork and turns automatic artwork back on.",
+                    )
+                    .font(theme::body(12.0))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+            ui.add_space(12.0);
+            if ui
+                .add(
+                    Btn::primary("Regenerate artwork")
+                        .icon(Icon::Refresh)
+                        .height(34.0)
+                        .fill_width(),
+                )
+                .on_hover_text(
+                    "Rebuild the banner, background and icon from enabled mods and the game IWAD, then turn automatic artwork back on",
+                )
+                .clicked()
+            {
+                actions.regenerate = true;
+            }
+            ui.add_space(8.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Custom artwork stays fixed during normal loadout changes; only this button replaces it with freshly generated automatic artwork.",
+                    )
+                    .font(theme::body(11.5))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+            if let Some(target) = target_inner {
+                let used = ui.cursor().min.y - start_y;
+                if used < target {
+                    ui.add_space(target - used);
+                }
+            }
+        });
+        card.response.rect.height()
     }
 
     /// Grid of banner options extracted from enabled mods and the game IWAD.
-    fn banner_choices_card(&mut self, ui: &mut Ui, profile: &Profile) -> Option<String> {
+    fn banner_choices_card(
+        &mut self,
+        ui: &mut Ui,
+        profile: &Profile,
+        match_height: Option<f32>,
+    ) -> Option<String> {
         let scanning = self.artwork_choices_scanning(&profile.id);
         let choices = profile.banner_choices.clone();
         let banner_is_custom = !profile.artwork_auto;
@@ -3606,11 +3650,17 @@ impl WadlockApp {
             8.0 / 5.0,
             "banner-choice",
             "banner artwork",
+            match_height,
         )
     }
 
     /// Grid of background options extracted from enabled mods and the game IWAD.
-    fn background_choices_card(&mut self, ui: &mut Ui, profile: &Profile) -> Option<String> {
+    fn background_choices_card(
+        &mut self,
+        ui: &mut Ui,
+        profile: &Profile,
+        match_height: Option<f32>,
+    ) -> Option<String> {
         let scanning = self.artwork_choices_scanning(&profile.id);
         let choices = profile.background_choices.clone();
         let custom_active = !profile.background_auto;
@@ -3629,6 +3679,7 @@ impl WadlockApp {
             16.0 / 9.0,
             "background-choice",
             "background artwork",
+            match_height,
         )
     }
 
@@ -3646,11 +3697,16 @@ impl WadlockApp {
         aspect: f32,
         id_namespace: &str,
         empty_kind: &str,
+        match_height: Option<f32>,
     ) -> Option<String> {
+        const CARD_MARGIN: f32 = 36.0;
         let ctx = ui.ctx().clone();
+        let images = &mut self.images;
         let mut chosen = None;
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let start_y = ui.cursor().min.y;
+            let target_inner = match_height.map(|height| (height - CARD_MARGIN).max(0.0));
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new(title)
@@ -3660,12 +3716,9 @@ impl WadlockApp {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if !choices.is_empty() {
                         ui.label(
-                            RichText::new(format!(
-                                "{} extracted from your mods and game IWAD",
-                                choices.len()
-                            ))
-                            .font(theme::medium(12.5))
-                            .color(TEXT_FAINT),
+                            RichText::new(format!("{} options", choices.len()))
+                                .font(theme::medium(12.0))
+                                .color(TEXT_FAINT),
                         );
                     }
                 });
@@ -3674,7 +3727,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(intro)
-                        .font(theme::body(12.5))
+                        .font(theme::body(12.0))
                         .color(TEXT_FAINT),
                 )
                 .wrap(),
@@ -3684,13 +3737,13 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(note)
-                            .font(theme::body(12.0))
+                            .font(theme::body(11.5))
                             .color(HIGHLIGHT),
                     )
                     .wrap(),
                 );
             }
-            ui.add_space(12.0);
+            ui.add_space(10.0);
             if choices.is_empty() {
                 let message = if scanning {
                     format!("Scanning enabled mods and the game IWAD for {empty_kind}…")
@@ -3701,147 +3754,175 @@ impl WadlockApp {
                 };
                 ui.label(
                     RichText::new(message)
-                        .font(theme::body(12.5))
+                        .font(theme::body(12.0))
                         .color(if scanning { TEXT_MUTED } else { TEXT_FAINT }),
                 );
-                return;
-            }
-            let gap = 12.0;
-            let avail = ui.available_width();
-            let cols = if avail >= 860.0 {
-                4
-            } else if avail >= 620.0 {
-                3
             } else {
-                2
-            };
-            let tile_w = ((avail - gap * (cols - 1) as f32) / cols as f32)
-                .floor()
-                .max(140.0);
-            let thumb_h = (tile_w / aspect).round();
-            for (row_index, row) in choices.chunks(cols).enumerate() {
-                if row_index > 0 {
-                    ui.add_space(gap);
-                }
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    for choice in row {
-                        let active = active_path == Some(choice.path.as_path());
-                        let texture = self.images.banner_thumb(
-                            &ctx,
-                            Some(choice.path.as_path()),
-                            &choice.id,
-                        );
-                        ui.push_id((id_namespace, choice.id.as_str()), |ui| {
-                            ui.allocate_ui_with_layout(
-                                vec2(tile_w, 0.0),
-                                Layout::top_down(Align::Min),
-                                |ui| {
-                                    ui.set_width(tile_w);
-                                    let (rect, response) = ui
-                                        .allocate_exact_size(vec2(tile_w, thumb_h), Sense::click());
-                                    response.widget_info(|| {
-                                        egui::WidgetInfo::selected(
-                                            egui::Role::Button,
-                                            true,
-                                            active,
-                                            format!(
-                                                "Use {} from {} ({})",
+                let grid_start = ui.cursor().min.y - start_y;
+                let scroll_height = target_inner.map(|target| (target - grid_start).max(80.0));
+                let mut draw_grid = |ui: &mut Ui, chosen: &mut Option<String>| {
+                    let gap = 8.0;
+                    let avail = ui.available_width();
+                    let cols = (((avail + gap) / (128.0 + gap)).floor() as usize).clamp(2, 5);
+                    let tile_w = ((avail - gap * (cols - 1) as f32) / cols as f32)
+                        .floor()
+                        .max(96.0);
+                    let thumb_h = (tile_w / aspect).round();
+                    for (row_index, row) in choices.chunks(cols).enumerate() {
+                        if row_index > 0 {
+                            ui.add_space(8.0);
+                        }
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
+                            for choice in row {
+                                let active = active_path == Some(choice.path.as_path());
+                                let texture = images.banner_thumb(
+                                    &ctx,
+                                    Some(choice.path.as_path()),
+                                    &choice.id,
+                                );
+                                ui.push_id((id_namespace, choice.id.as_str()), |ui| {
+                                    ui.allocate_ui_with_layout(
+                                        vec2(tile_w, 0.0),
+                                        Layout::top_down(Align::Min),
+                                        |ui| {
+                                            ui.set_width(tile_w);
+                                            let (rect, response) = ui.allocate_exact_size(
+                                                vec2(tile_w, thumb_h),
+                                                Sense::click(),
+                                            );
+                                            response.widget_info(|| {
+                                                egui::WidgetInfo::selected(
+                                                    egui::Role::Button,
+                                                    true,
+                                                    active,
+                                                    format!(
+                                                        "Use {} from {} ({})",
+                                                        choice.label, choice.source, choice.asset
+                                                    ),
+                                                )
+                                            });
+                                            if response.hovered() {
+                                                ui.ctx()
+                                                    .set_cursor_icon(CursorIcon::PointingHand);
+                                            }
+                                            let focused = response.has_focus();
+                                            let hovered = response.hovered() || focused;
+                                            ui.painter().rect_filled(
+                                                rect.expand(2.5),
+                                                CornerRadius::same(R_MD + 2),
+                                                INPUT,
+                                            );
+                                            paint_cover(ui, rect, &texture, R_MD);
+                                            let border = if active {
+                                                Stroke::new(2.2, ACCENT_HOVER)
+                                            } else if hovered {
+                                                Stroke::new(1.5, alpha(ACCENT_HOVER, 175))
+                                            } else {
+                                                Stroke::new(1.0, BORDER)
+                                            };
+                                            ui.painter().rect_stroke(
+                                                rect,
+                                                CornerRadius::same(R_MD),
+                                                border,
+                                                StrokeKind::Inside,
+                                            );
+                                            if focused {
+                                                paint_focus_ring(ui.painter(), rect, R_MD);
+                                            }
+                                            if active {
+                                                let font = theme::semibold(9.0);
+                                                let galley = ui.painter().layout_no_wrap(
+                                                    "ACTIVE".to_string(),
+                                                    font,
+                                                    HIGHLIGHT,
+                                                );
+                                                let badge = egui::Rect::from_min_size(
+                                                    pos2(rect.min.x + 5.0, rect.min.y + 5.0),
+                                                    vec2(
+                                                        galley.size().x + 10.0,
+                                                        galley.size().y + 6.0,
+                                                    ),
+                                                );
+                                                ui.painter().rect_filled(
+                                                    badge,
+                                                    CornerRadius::same(5),
+                                                    scrim(210),
+                                                );
+                                                ui.painter().rect_stroke(
+                                                    badge,
+                                                    CornerRadius::same(5),
+                                                    Stroke::new(1.0, alpha(ACCENT, 150)),
+                                                    StrokeKind::Inside,
+                                                );
+                                                ui.painter().galley(
+                                                    pos2(
+                                                        badge.center().x - galley.size().x / 2.0,
+                                                        badge.center().y - galley.size().y / 2.0
+                                                            + 0.5,
+                                                    ),
+                                                    galley,
+                                                    HIGHLIGHT,
+                                                );
+                                            }
+                                            let response = response.on_hover_text(format!(
+                                                "Use \u{201c}{}\u{201d} from {} ({})",
                                                 choice.label, choice.source, choice.asset
-                                            ),
-                                        )
-                                    });
-                                    if response.hovered() {
-                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                    }
-                                    let focused = response.has_focus();
-                                    let hovered = response.hovered() || focused;
-                                    ui.painter().rect_filled(
-                                        rect.expand(3.0),
-                                        CornerRadius::same(R_MD + 3),
-                                        INPUT,
+                                            ));
+                                            if response.clicked() && (!active || custom_active) {
+                                                *chosen = Some(choice.id.clone());
+                                            }
+                                            ui.add_space(2.0);
+                                            ui.add(
+                                                Label::new(
+                                                    RichText::new(&choice.label)
+                                                        .font(theme::semibold(12.2))
+                                                        .color(if active {
+                                                            HIGHLIGHT
+                                                        } else {
+                                                            TEXT
+                                                        }),
+                                                )
+                                                .truncate(),
+                                            );
+                                            ui.add_space(1.0);
+                                            ui.add(
+                                                Label::new(
+                                                    RichText::new(format!(
+                                                        "{}  ·  {}",
+                                                        choice.asset, choice.source
+                                                    ))
+                                                    .font(theme::body(10.8))
+                                                    .color(TEXT_FAINT),
+                                                )
+                                                .truncate(),
+                                            );
+                                        },
                                     );
-                                    paint_cover(ui, rect, &texture, R_MD);
-                                    let border = if active {
-                                        Stroke::new(2.4, ACCENT_HOVER)
-                                    } else if hovered {
-                                        Stroke::new(1.6, alpha(ACCENT_HOVER, 175))
-                                    } else {
-                                        Stroke::new(1.0, BORDER)
-                                    };
-                                    ui.painter().rect_stroke(
-                                        rect,
-                                        CornerRadius::same(R_MD),
-                                        border,
-                                        StrokeKind::Inside,
-                                    );
-                                    if focused {
-                                        paint_focus_ring(ui.painter(), rect, R_MD);
-                                    }
-                                    if active {
-                                        let font = theme::semibold(10.0);
-                                        let galley = ui.painter().layout_no_wrap(
-                                            "ACTIVE".to_string(),
-                                            font,
-                                            HIGHLIGHT,
-                                        );
-                                        let badge = egui::Rect::from_min_size(
-                                            pos2(rect.min.x + 8.0, rect.min.y + 8.0),
-                                            vec2(galley.size().x + 14.0, 20.0),
-                                        );
-                                        ui.painter().rect_filled(
-                                            badge,
-                                            CornerRadius::same(6),
-                                            scrim(210),
-                                        );
-                                        ui.painter().rect_stroke(
-                                            badge,
-                                            CornerRadius::same(6),
-                                            Stroke::new(1.0, alpha(ACCENT, 150)),
-                                            StrokeKind::Inside,
-                                        );
-                                        ui.painter().galley(
-                                            pos2(
-                                                badge.center().x - galley.size().x / 2.0,
-                                                badge.center().y - galley.size().y / 2.0 + 0.5,
-                                            ),
-                                            galley,
-                                            HIGHLIGHT,
-                                        );
-                                    }
-                                    let response = response.on_hover_text(format!(
-                                        "Use \u{201c}{}\u{201d} from {} ({})",
-                                        choice.label, choice.source, choice.asset
-                                    ));
-                                    if response.clicked() && (!active || custom_active) {
-                                        chosen = Some(choice.id.clone());
-                                    }
-                                    ui.add_space(2.0);
-                                    ui.add(
-                                        Label::new(
-                                            RichText::new(&choice.label)
-                                                .font(theme::semibold(13.5))
-                                                .color(if active { HIGHLIGHT } else { TEXT }),
-                                        )
-                                        .truncate(),
-                                    );
-                                    ui.add_space(1.0);
-                                    ui.add(
-                                        Label::new(
-                                            RichText::new(format!(
-                                                "{}  ·  {}",
-                                                choice.asset, choice.source
-                                            ))
-                                            .font(theme::body(11.5))
-                                            .color(TEXT_FAINT),
-                                        )
-                                        .truncate(),
-                                    );
-                                },
-                            );
+                                });
+                            }
                         });
                     }
-                });
+                };
+                if let Some(max_height) = scroll_height {
+                    egui::ScrollArea::vertical()
+                        .id_salt((id_namespace, "scroll"))
+                        .min_scrolled_height(max_height)
+                        .max_height(max_height)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            draw_grid(ui, &mut chosen);
+                        });
+                } else {
+                    draw_grid(ui, &mut chosen);
+                }
+            }
+            if let Some(target) = target_inner {
+                let used = ui.cursor().min.y - start_y;
+                if used < target {
+                    ui.add_space(target - used);
+                }
             }
         });
         chosen

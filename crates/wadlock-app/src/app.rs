@@ -5949,18 +5949,6 @@ impl WadlockApp {
         }
     }
 
-    pub(crate) fn reset_profile_background(&mut self, profile_id: &str) {
-        match library::reset_profile_background(&mut self.state, profile_id) {
-            Ok(()) => {
-                self.schedule_artwork_refresh(profile_id, true);
-                self.dirty();
-                self.save_now();
-                self.toast_info("Regenerating background from the game and mod files…");
-            }
-            Err(err) => self.toast_error(format!("Couldn't reset background: {err:#}")),
-        }
-    }
-
     pub(crate) fn choose_custom_background(&mut self, profile_id: &str) {
         let profile_id = profile_id.to_owned();
         self.start_dialog(move || {

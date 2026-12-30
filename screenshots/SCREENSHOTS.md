@@ -140,25 +140,27 @@ Example data is a real library with Doom IWADs, Freedoom, Project Brutality and 
 **Functions represented**
 
 - **Banner card**
-  - 8:5 (1280 × 800) banner preview and **Automatic** / **Custom** badge.
+  - 8:5 (1280 × 800) banner preview and **Automatic** / **Custom** badge, paired beside **Banner options**.
   - Explains which artwork families WADlock extracts: title screens, logos, intermission/credit/help backdrops, and more from enabled mods and the game IWAD.
   - Banner file path.
-  - **Choose banner image…** and **Regenerate artwork** (rebuilds banner, background and icon from enabled mods and the game IWAD).
+  - **Choose banner image…**.
   - Automatic artwork also generates the dedicated wide **palette hero** (logo panel + title-screen panorama + dominant-colour spectrum + palette strip) shown on the profile page; choosing a different extracted banner updates the 8:5 banner/cards, while the hero uses the composed artwork and refreshes with artwork or custom-art updates.
 - **Background card**
-  - 16:9 (1600 × 900) faded page/spotlight backdrop preview and **Automatic** / **Custom** badge.
-  - Background file path and **Choose background image…** / **Regenerate background artwork** controls.
-- **Icon & sources card**
+  - 16:9 (1600 × 900) faded page/spotlight backdrop preview and **Automatic** / **Custom** badge, paired beside **Background options**.
+  - Background file path and **Choose background image…**.
+- **Icon card**
   - 512 × 512 profile icon preview, used on cards, the sidebar quick-launch rows and shortcut icons, with an **Automatic** / **Custom** badge.
-  - Explains the automatic default: latest mod's title/logo first, then the game IWAD; lists recognised logo lump names (`M_DOOM`, `M_HTIC`, `M_HEXEN`, etc.).
-  - Icon file path and **Choose icon image…** (custom PNG/JPG/WebP, centre-cropped to 1:1 and stored as PNG).
+  - Icon file path and **Choose icon image…** (custom PNG/JPG/WebP, fitted to 512 × 512; transparent logos stay transparent without an added background).
+- **Regenerate artwork card**
+  - Explains automatic artwork generation (mods in reverse load order then game IWAD, palette, banner/background/icon sources, cyan lock fallback, loadout refresh vs fixed custom art).
+  - Single **Regenerate artwork** button (rebuilds banner, background and icon and restores automatic artwork).
 - **Banner options**
-  - Counter (“15 extracted from your mods & IWADs”) and explanation that choices are scanned from enabled mods (last loaded first) and the IWAD.
-  - Responsive thumbnail grid of every discovered option; the current one carries an **ACTIVE** badge.
+  - Paired with the Banner card at matching size; counter (“15 options”) and explanation that choices are scanned from enabled mods (last loaded first) and the IWAD.
+  - Compact responsive thumbnail grid of every discovered option inside the matched-height card; the current one carries an **ACTIVE** badge.
   - Each tile shows the artwork thumbnail, a label (Title screen, Intermission screen, Logo, Credits screen, …), the source lump name and the mod/IWAD filename.
   - Clicking a tile switches that profile's banner immediately.
 
-**Suggested callouts:** ① Automatic/custom banner preview · ② Background preview & controls · ③ Icon preview & source rules · ④ Banner/background/icon custom image pickers · ⑤ One-click banner options grid.
+**Suggested callouts:** ① Banner preview + choose image · ② Background preview + choose image · ③ Compact banner/background options grids · ④ Icon preview + choose image · ⑤ Regenerate artwork card + explanation.
 
 ---
 

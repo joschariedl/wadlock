@@ -176,9 +176,15 @@ fn selecting_extracted_banner_updates_profile_and_auto_mode() {
     // A custom icon survives picking an extracted banner from the gallery and
     // later automatic banner refreshes.
     let icon_source = dir.path().join("custom-icon.png");
-    image::RgbaImage::from_pixel(64, 64, image::Rgba([240, 20, 200, 255]))
-        .save(&icon_source)
-        .unwrap();
+    image::RgbaImage::from_fn(64, 48, |x, y| {
+        if x > 8 && x < 56 && y > 6 && y < 42 {
+            image::Rgba([240, 20, 200, 255])
+        } else {
+            image::Rgba([0, 0, 0, 0])
+        }
+    })
+    .save(&icon_source)
+    .unwrap();
     apply_custom_art(&mut state, &paths, &profile.id, None, Some(&icon_source)).unwrap();
     let with_icon = state.profile(&profile.id).unwrap();
     let custom_icon = with_icon.icon.clone().unwrap();
@@ -189,6 +195,14 @@ fn selecting_extracted_banner_updates_profile_and_auto_mode() {
             .is_some_and(|name| name.ends_with("-icon-custom.png"))
     );
     assert!(custom_icon.is_file());
+    let saved_icon = image::open(&custom_icon).unwrap().to_rgba8();
+    assert_eq!(saved_icon.dimensions(), (512, 512));
+    assert_eq!(
+        saved_icon.get_pixel(0, 0).0[3],
+        0,
+        "custom transparent icon must not gain a generated background"
+    );
+    assert_eq!(saved_icon.get_pixel(256, 256).0, [240, 20, 200, 255]);
     assert!(!with_icon.icon_auto);
     assert!(with_icon.artwork_auto);
 

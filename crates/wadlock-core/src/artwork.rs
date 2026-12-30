@@ -1025,17 +1025,17 @@ fn auto_art_for_profile_inner(
             hero_background_path.display()
         )
     })?;
-    // A custom profile icon deliberately replaces the extracted logo emblem
-    // on the hero while automatic banner/background artwork refreshes.
-    let custom_icon_image = icon_override.and_then(|path| load_image(path).ok());
-    let hero_logo = if custom_icon_image.is_some() {
-        None
-    } else {
-        logo_candidate.map(|c| c.image.as_ref())
-    };
-    let hero_icon = custom_icon_image.as_ref().unwrap_or(&icon_image);
+    // A custom profile icon is treated like an extracted WAD logo on the
+    // hero: fitted cleanly with its own transparency, without an added tile
+    // background, rings or rounded mask.
+    let custom_icon_image = icon_override
+        .and_then(|path| load_image(path).ok())
+        .map(|image| trim_transparent(&image));
+    let hero_logo = custom_icon_image
+        .as_ref()
+        .or_else(|| logo_candidate.map(|c| c.image.as_ref()));
     let (hero, hero_strip) =
-        render_hero_composite(&hero_background, hero_logo, hero_icon, &hero_background);
+        render_hero_composite(&hero_background, hero_logo, &icon_image, &hero_background);
     write_png(&profile_hero_path(paths, id), &hero)?;
     write_profile_hero_palette(paths, id, &hero_strip)?;
 
@@ -1062,7 +1062,7 @@ pub fn save_custom_banner(paths: &AppPaths, id: &str, source: &Path) -> Result<P
 
 pub fn save_custom_icon(paths: &AppPaths, id: &str, source: &Path) -> Result<PathBuf> {
     let image = load_image(source)?;
-    let rendered = render_icon(&image);
+    let rendered = render_custom_icon(&image);
     let path = paths
         .artwork_dir
         .join(format!("profile-{id}-icon-custom.png"));
@@ -1767,6 +1767,46 @@ fn render_icon(source: &RgbaImage) -> RgbaImage {
         imageops::overlay(&mut canvas, &cover, 0, 0);
     }
     canvas
+}
+
+/// Custom uploaded icons keep their own transparency: alpha artwork is fitted
+/// onto a transparent square exactly like an extracted WAD logo, with no
+/// generated background, glow, rings or vignette. Opaque artwork is centre-
+/// cropped to fill the square without adding a vignette.
+fn render_custom_icon(source: &RgbaImage) -> RgbaImage {
+    if has_alpha(source) {
+        let mut canvas = RgbaImage::new(ICON_SIZE, ICON_SIZE);
+        let fg = fit_into(source, ICON_SIZE, ICON_SIZE, 8.0);
+        let x = (ICON_SIZE as i32 - fg.width() as i32) / 2;
+        let y = (ICON_SIZE as i32 - fg.height() as i32) / 2;
+        imageops::overlay(&mut canvas, &fg, x.max(0) as i64, y.max(0) as i64);
+        canvas
+    } else {
+        cover_crop(source, ICON_SIZE, ICON_SIZE)
+    }
+}
+
+/// Crop fully transparent padding around an image so custom logos are sized on
+/// the hero by their visible emblem, matching extracted WAD logos.
+fn trim_transparent(source: &RgbaImage) -> RgbaImage {
+    let mut min_x = source.width();
+    let mut min_y = source.height();
+    let mut max_x = 0;
+    let mut max_y = 0;
+    let mut found = false;
+    for (x, y, pixel) in source.enumerate_pixels() {
+        if pixel.0[3] > 0 {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+            found = true;
+        }
+    }
+    if !found {
+        return source.clone();
+    }
+    imageops::crop_imm(source, min_x, min_y, max_x - min_x + 1, max_y - min_y + 1).to_image()
 }
 
 fn icon_background() -> RgbaImage {
