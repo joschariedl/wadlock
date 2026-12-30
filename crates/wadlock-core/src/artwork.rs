@@ -82,6 +82,33 @@ pub fn profile_custom_logo_path(paths: &AppPaths, id: &str) -> PathBuf {
         .join(format!("profile-{id}-logo-custom.png"))
 }
 
+/// Deterministic path of the transparent square icon variant (safe padded
+/// logo on a 512×512 transparent canvas) used when a context opts out of the
+/// generated icon background.
+pub fn profile_clear_icon_path(paths: &AppPaths, id: &str) -> PathBuf {
+    paths
+        .artwork_dir
+        .join(format!("profile-{id}-icon-clear.png"))
+}
+
+/// Lazily create the transparent square icon variant for profiles created
+/// before `icon-clear` existed. Returns `None` when the source logo is missing
+/// or unreadable so callers can fall back to the normal icon.
+pub fn ensure_profile_clear_icon(
+    paths: &AppPaths,
+    id: &str,
+    source_logo: &Path,
+) -> Option<PathBuf> {
+    let clear = profile_clear_icon_path(paths, id);
+    if clear.is_file() {
+        return Some(clear);
+    }
+    let image = load_image(source_logo).ok()?;
+    let rendered = render_clear_icon(&image);
+    write_png(&clear, &rendered).ok()?;
+    Some(clear)
+}
+
 fn profile_hero_palette_path(paths: &AppPaths, id: &str) -> PathBuf {
     paths.artwork_dir.join(format!("profile-{id}-hero.json"))
 }
@@ -1018,6 +1045,13 @@ fn auto_art_for_profile_inner(
         .artwork_dir
         .join(format!("profile-{id}-icon-auto.png"));
     write_png(&icon_path, &icon_image)?;
+    let clear_icon_path = profile_clear_icon_path(paths, id);
+    if let Some(candidate) = icon_candidate {
+        let clear_icon = render_clear_icon(&candidate.image);
+        write_png(&clear_icon_path, &clear_icon)?;
+    } else {
+        let _ = fs::remove_file(&clear_icon_path);
+    }
 
     // Dedicated hero composite: dominant-colour spectrum background, the
     // extracted mod/game logo on a palette-lit left panel, and the chosen
@@ -1103,6 +1137,7 @@ pub fn save_custom_icon(paths: &AppPaths, id: &str, source: &Path) -> Result<Pat
     write_png(&path, &rendered)?;
     let logo = render_custom_logo(&image);
     write_png(&profile_custom_logo_path(paths, id), &logo)?;
+    write_png(&profile_clear_icon_path(paths, id), &logo)?;
     Ok(path)
 }
 
@@ -1805,14 +1840,15 @@ fn render_icon(source: &RgbaImage) -> RgbaImage {
     canvas
 }
 
-/// Transparent logo artifact for an uploaded custom icon, used only by the
-/// profile header/hero. Alpha artwork is fitted onto a transparent square
-/// exactly like an extracted WAD logo, with no generated background, glow,
-/// rings or vignette. Opaque artwork is centre-cropped without a vignette.
-fn render_custom_logo(source: &RgbaImage) -> RgbaImage {
+/// Render a transparent square icon variant: alpha artwork is fitted into the
+/// same safe content area as the generated-background icon (360 px inside a
+/// 512 px transparent canvas, scale capped like `render_icon`) so the logo
+/// never looks oversized or gets clipped by rounded icon frames. Opaque
+/// artwork is centre-cropped without adding a background or vignette.
+fn render_clear_icon(source: &RgbaImage) -> RgbaImage {
     if has_alpha(source) {
         let mut canvas = RgbaImage::new(ICON_SIZE, ICON_SIZE);
-        let fg = fit_into(source, ICON_SIZE, ICON_SIZE, 8.0);
+        let fg = fit_into(source, 360, 360, 4.0);
         let x = (ICON_SIZE as i32 - fg.width() as i32) / 2;
         let y = (ICON_SIZE as i32 - fg.height() as i32) / 2;
         imageops::overlay(&mut canvas, &fg, x.max(0) as i64, y.max(0) as i64);
@@ -1820,6 +1856,12 @@ fn render_custom_logo(source: &RgbaImage) -> RgbaImage {
     } else {
         cover_crop(source, ICON_SIZE, ICON_SIZE)
     }
+}
+
+/// Transparent logo artifact for an uploaded custom icon, used by the profile
+/// header/hero and transparent icon contexts.
+fn render_custom_logo(source: &RgbaImage) -> RgbaImage {
+    render_clear_icon(source)
 }
 
 /// Crop fully transparent padding around an image so custom logos are sized on

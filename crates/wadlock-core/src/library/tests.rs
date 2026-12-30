@@ -219,13 +219,24 @@ fn selecting_extracted_banner_updates_profile_and_auto_mode() {
     assert!(!with_icon.icon_bg_header);
     assert!(with_icon.icon_bg_quick_launch);
     assert!(with_icon.icon_bg_profile_card);
+    let clear_icon = paths
+        .artwork_dir
+        .join(format!("profile-{}-icon-clear.png", profile.id));
+    let saved_clear = image::open(&clear_icon).unwrap().to_rgba8();
+    assert_eq!(saved_clear.dimensions(), (512, 512));
+    assert_eq!(
+        saved_clear.get_pixel(0, 0).0[3],
+        0,
+        "transparent square icon must keep a padded transparent background"
+    );
+    assert_eq!(saved_clear.get_pixel(256, 256).0, [240, 20, 200, 255]);
     assert_eq!(
         profile_icon_path(&paths, &with_icon, true).as_ref(),
         Some(&custom_icon)
     );
     assert_eq!(
         profile_icon_path(&paths, &with_icon, false),
-        Some(custom_logo.clone())
+        Some(clear_icon.clone())
     );
     assert_eq!(
         ensure_profile_icon(&mut state, &paths, &profile.id).unwrap(),
@@ -234,7 +245,7 @@ fn selecting_extracted_banner_updates_profile_and_auto_mode() {
     state.profile_mut(&profile.id).unwrap().icon_bg_shortcut = false;
     assert_eq!(
         ensure_profile_icon(&mut state, &paths, &profile.id).unwrap(),
-        custom_logo
+        clear_icon
     );
     state.profile_mut(&profile.id).unwrap().icon_bg_shortcut = true;
 

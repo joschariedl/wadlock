@@ -2122,16 +2122,22 @@ pub fn profile_icon_path(
     if with_background {
         return Some(icon.clone());
     }
-    let variant = if profile.icon_auto {
+    let clear = crate::artwork::profile_clear_icon_path(paths, &profile.id);
+    if clear.is_file() {
+        return Some(clear);
+    }
+    let source_logo = if profile.icon_auto {
         crate::artwork::profile_logo_path(paths, &profile.id)
     } else {
         crate::artwork::profile_custom_logo_path(paths, &profile.id)
     };
-    if variant.is_file() {
-        Some(variant)
-    } else {
-        Some(icon.clone())
+    if source_logo.is_file()
+        && let Some(clear) =
+            crate::artwork::ensure_profile_clear_icon(paths, &profile.id, &source_logo)
+    {
+        return Some(clear);
     }
+    Some(icon.clone())
 }
 
 fn hero_logo_for_profile(paths: &AppPaths, profile: &Profile) -> Option<PathBuf> {
