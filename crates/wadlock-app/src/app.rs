@@ -13,8 +13,8 @@ use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{
-    self, Align2, Area, Color32, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin, Order,
-    Panel, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    self, Align, Align2, Area, Color32, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin,
+    Order, Panel, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use wadlock_core::artwork::ProfileArtwork;
 use wadlock_core::backup::{self, SettingsBackup};
@@ -267,6 +267,91 @@ pub enum RelinkModalChoice {
     Browse,
 }
 
+/// Folder-grouped library collection targeted by bulk Forget actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryPackKind {
+    Mod,
+    Map,
+}
+
+impl LibraryPackKind {
+    pub(crate) fn noun(self) -> &'static str {
+        match self {
+            Self::Mod => "mod pack",
+            Self::Map => "map pack",
+        }
+    }
+}
+
+/// Container type for the bulk missing-file relink dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BulkRelinkKind {
+    ModPack,
+    MapPack,
+    Playlist,
+}
+
+impl BulkRelinkKind {
+    fn file_kind(self) -> library::RelinkFileKind {
+        match self {
+            Self::ModPack => library::RelinkFileKind::Mod,
+            Self::MapPack | Self::Playlist => library::RelinkFileKind::Map,
+        }
+    }
+
+    fn require_maps(self) -> bool {
+        !matches!(self, Self::ModPack)
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::ModPack => "Relink missing mods",
+            Self::MapPack => "Relink missing maps",
+            Self::Playlist => "Relink missing playlist files",
+        }
+    }
+
+    fn subtitle(self) -> &'static str {
+        match self {
+            Self::ModPack => {
+                "Choose the folder the mod pack moved to, or pick files one by one. Existing files are left unchanged."
+            }
+            Self::MapPack => {
+                "Choose the folder the map pack moved to, or pick files one by one. Existing files are left unchanged."
+            }
+            Self::Playlist => {
+                "Choose a folder to find missing files, or pick them one by one. Replacements must contain the map slots this playlist uses."
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BulkRelinkEntry {
+    pub old_path: PathBuf,
+    pub required_maps: Vec<String>,
+    pub replacement: Option<PathBuf>,
+    pub manual: bool,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct BulkRelinkDraft {
+    pub id: u64,
+    pub kind: BulkRelinkKind,
+    pub name: String,
+    pub entries: Vec<BulkRelinkEntry>,
+    pub folder: Option<PathBuf>,
+    pub busy: bool,
+    pub summary: Option<String>,
+}
+
+#[derive(Debug)]
+struct BulkRelinkPrepared {
+    old_path: PathBuf,
+    result: Result<ModEntry, String>,
+}
+
 #[derive(Debug, Clone)]
 pub enum ModalState {
     DeleteProfile {
@@ -350,6 +435,12 @@ pub enum ModalState {
         name: String,
         entry_count: usize,
         linked_profiles: usize,
+    },
+    ForgetLibraryPack {
+        kind: LibraryPackKind,
+        name: String,
+        paths: Vec<PathBuf>,
+        preview: library::ForgetFilesOutcome,
     },
     RelinkSuggestions {
         target: RelinkTarget,
@@ -562,6 +653,9 @@ pub struct UiState {
     /// Missing row under an external file drag, with its screen rectangle,
     /// consumed by the next frame's drop handler.
     pub relink_drop_target: Option<(RelinkTarget, egui::Rect)>,
+    /// Bulk missing-file relink dialog state (packs and playlists).
+    pub bulk_relink: Option<BulkRelinkDraft>,
+    pub bulk_relink_seq: u64,
     /// Previous onboarding step so entering Display re-detects monitors.
     pub last_onboarding_step: Option<OnboardingStep>,
     /// Ask the detail page to jump back to the top (profile or tab change).
@@ -604,6 +698,8 @@ impl Default for UiState {
             library_tag_filter: None,
             focus_library_search: false,
             relink_drop_target: None,
+            bulk_relink: None,
+            bulk_relink_seq: 0,
             last_onboarding_step: None,
             reset_scroll: true,
             loadout_row_heights: std::collections::HashMap::new(),
@@ -2139,6 +2235,13 @@ impl WadlockApp {
     }
 
     pub(crate) fn remove_map_playlist(&mut self, id: &str) -> bool {
+        let playlist_name = self
+            .state
+            .map_playlists
+            .iter()
+            .find(|playlist| playlist.id == id)
+            .map(|playlist| playlist.name.clone())
+            .unwrap_or_else(|| "playlist".into());
         let linked_profiles: Vec<String> = self
             .state
             .profiles
@@ -2149,13 +2252,23 @@ impl WadlockApp {
         match library::remove_map_playlist(&mut self.state, id) {
             Ok(()) => {
                 wadlock_core::playlist::remove_cached_playlist_campaign(&self.paths, id);
-                for profile_id in linked_profiles {
-                    self.report_key_cache.remove(&profile_id);
-                    self.schedule_artwork_refresh(&profile_id, false);
+                for profile_id in &linked_profiles {
+                    self.report_key_cache.remove(profile_id);
+                    self.schedule_artwork_refresh(profile_id, false);
                 }
                 self.dirty();
                 self.save_now();
-                self.toast_info("Map playlist removed.");
+                if linked_profiles.is_empty() {
+                    self.toast_info(format!(
+                        "Removed playlist \u{201c}{playlist_name}\u{201d}. Map files stay in the Map Library."
+                    ));
+                } else {
+                    self.toast_info(format!(
+                        "Removed playlist \u{201c}{playlist_name}\u{201d}. {} profile{} switched to Manual map selection and Default (menu). Map files stay in the Map Library.",
+                        linked_profiles.len(),
+                        if linked_profiles.len() == 1 { "" } else { "s" }
+                    ));
+                }
                 true
             }
             Err(err) => {
@@ -2164,7 +2277,6 @@ impl WadlockApp {
             }
         }
     }
-
     pub(crate) fn apply_map_playlist_to_profile(
         &mut self,
         profile_id: &str,
@@ -4036,6 +4148,527 @@ impl WadlockApp {
         });
     }
 
+    /// Open the bulk relink dialog for a pack's or playlist's missing files.
+    /// `missing` holds each unique old path plus the map slots required by a
+    /// playlist (empty for mod/map packs, where any matching file type works).
+    pub(crate) fn start_bulk_relink(
+        &mut self,
+        kind: BulkRelinkKind,
+        name: String,
+        missing: Vec<(PathBuf, Vec<String>)>,
+    ) {
+        if missing.is_empty() {
+            return;
+        }
+        let mut merged: Vec<(PathBuf, Vec<String>)> = Vec::new();
+        for (path, maps) in missing {
+            if let Some((_, existing)) = merged.iter_mut().find(|(old, _)| old == &path) {
+                for map in maps {
+                    let upper = map.to_ascii_uppercase();
+                    if !upper.is_empty()
+                        && !existing
+                            .iter()
+                            .any(|known| known.eq_ignore_ascii_case(&upper))
+                    {
+                        existing.push(upper);
+                    }
+                }
+            } else {
+                let maps = maps
+                    .into_iter()
+                    .map(|map| map.to_ascii_uppercase())
+                    .filter(|map| !map.is_empty())
+                    .collect();
+                merged.push((path, maps));
+            }
+        }
+        self.ui.bulk_relink_seq = self.ui.bulk_relink_seq.wrapping_add(1);
+        self.ui.modal = None;
+        self.ui.bulk_relink = Some(BulkRelinkDraft {
+            id: self.ui.bulk_relink_seq,
+            kind,
+            name,
+            entries: merged
+                .into_iter()
+                .map(|(old_path, required_maps)| BulkRelinkEntry {
+                    old_path,
+                    required_maps,
+                    replacement: None,
+                    manual: false,
+                    message: None,
+                })
+                .collect(),
+            folder: None,
+            busy: false,
+            summary: None,
+        });
+        self.modal_last_frame = None;
+    }
+
+    fn choose_bulk_relink_folder(&mut self, draft_id: u64) {
+        let Some(draft) = self
+            .ui
+            .bulk_relink
+            .as_ref()
+            .filter(|draft| draft.id == draft_id)
+        else {
+            return;
+        };
+        let start = draft.folder.clone();
+        let title = match draft.kind {
+            BulkRelinkKind::ModPack => "Choose the moved mod pack folder",
+            BulkRelinkKind::MapPack => "Choose the moved map pack folder",
+            BulkRelinkKind::Playlist => "Choose a folder with the missing playlist files",
+        }
+        .to_string();
+        self.start_dialog(move || {
+            let mut dialog = rfd::FileDialog::new().set_title(title);
+            if let Some(dir) = start {
+                dialog = dialog.set_directory(dir);
+            }
+            let picked = dialog.pick_folder();
+            move |app: &mut WadlockApp| {
+                if let Some(folder) = picked {
+                    app.start_bulk_relink_folder_scan(draft_id, folder);
+                }
+            }
+        });
+    }
+
+    fn start_bulk_relink_folder_scan(&mut self, draft_id: u64, folder: PathBuf) {
+        let Some(kind) = self
+            .ui
+            .bulk_relink
+            .as_ref()
+            .filter(|draft| draft.id == draft_id && !draft.busy)
+            .map(|draft| draft.kind)
+        else {
+            return;
+        };
+        if !self.can_start_job(JobLane::Library) {
+            return;
+        }
+        let Some(old_paths) = self
+            .ui
+            .bulk_relink
+            .as_ref()
+            .filter(|draft| draft.id == draft_id)
+            .map(|draft| {
+                draft
+                    .entries
+                    .iter()
+                    .map(|entry| entry.old_path.clone())
+                    .collect::<Vec<_>>()
+            })
+        else {
+            return;
+        };
+        if let Some(draft) = self
+            .ui
+            .bulk_relink
+            .as_mut()
+            .filter(|draft| draft.id == draft_id)
+        {
+            draft.busy = true;
+            draft.summary = None;
+        }
+        let ctx = self.ctx.clone();
+        let folder_for_job = folder.clone();
+        let handle = jobs::spawn_job(
+            &ctx,
+            "Matching replacement files",
+            false,
+            move |progress, _cancel| {
+                progress.set_stage(format!("Looking for files in {}", folder_for_job.display()));
+                let result = library::find_relink_folder_matches(
+                    &old_paths,
+                    kind.file_kind(),
+                    &folder_for_job,
+                )
+                .map_err(|err| format!("{err:#}"));
+                move |app: &mut WadlockApp| {
+                    app.finish_bulk_relink_folder_scan(draft_id, folder, result)
+                }
+            },
+        );
+        self.jobs.start(JobLane::Library, handle);
+    }
+
+    fn finish_bulk_relink_folder_scan(
+        &mut self,
+        draft_id: u64,
+        folder: PathBuf,
+        result: Result<Vec<library::FolderRelinkMatch>, String>,
+    ) {
+        let Some(draft) = self
+            .ui
+            .bulk_relink
+            .as_mut()
+            .filter(|draft| draft.id == draft_id)
+        else {
+            return;
+        };
+        draft.busy = false;
+        let matches = match result {
+            Ok(matches) => matches,
+            Err(err) => {
+                draft.summary = Some(format!("Couldn't scan that folder: {err}"));
+                return;
+            }
+        };
+        draft.folder = Some(folder);
+        let mut matched = 0usize;
+        let mut ambiguous = 0usize;
+        let mut not_found = 0usize;
+        let mut already_chosen = 0usize;
+        for entry in &mut draft.entries {
+            if entry.manual && entry.replacement.is_some() {
+                already_chosen += 1;
+                continue;
+            }
+            entry.replacement = None;
+            entry.message = None;
+            let Some(found) = matches
+                .iter()
+                .find(|found| found.old_path == entry.old_path)
+            else {
+                continue;
+            };
+            match found.candidates.as_slice() {
+                [single] => {
+                    entry.replacement = Some(single.clone());
+                    entry.message = None;
+                    matched += 1;
+                }
+                [] => {
+                    let name = entry
+                        .old_path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("file");
+                    entry.message = Some(format!("No file named {name} found in this folder."));
+                    not_found += 1;
+                }
+                many => {
+                    entry.message = Some(format!(
+                        "{} files match this name — choose one manually.",
+                        many.len()
+                    ));
+                    ambiguous += 1;
+                }
+            }
+        }
+        let mut parts = Vec::new();
+        if matched > 0 {
+            parts.push(format!(
+                "matched {matched} file{}",
+                if matched == 1 { "" } else { "s" }
+            ));
+        }
+        if already_chosen > 0 {
+            parts.push(format!("{already_chosen} already chosen"));
+        }
+        if ambiguous > 0 {
+            parts.push(format!("{ambiguous} ambiguous"));
+        }
+        if not_found > 0 {
+            parts.push(format!("{not_found} not found"));
+        }
+        if parts.is_empty() {
+            parts.push("no matching files found".to_string());
+        }
+        draft.summary = Some(format!("Folder scan: {}.", parts.join(", ")));
+    }
+
+    fn choose_bulk_relink_file(&mut self, draft_id: u64, old_path: PathBuf) {
+        let Some((kind, start_dir)) = self
+            .ui
+            .bulk_relink
+            .as_ref()
+            .filter(|draft| draft.id == draft_id)
+            .map(|draft| {
+                (
+                    draft.kind,
+                    draft.folder.clone().or_else(|| {
+                        old_path
+                            .parent()
+                            .filter(|parent| parent.is_dir())
+                            .map(Path::to_path_buf)
+                    }),
+                )
+            })
+        else {
+            return;
+        };
+        let old_for_dialog = old_path.clone();
+        let title = match kind {
+            BulkRelinkKind::ModPack => "Choose replacement mod file",
+            BulkRelinkKind::MapPack => "Choose replacement map file",
+            BulkRelinkKind::Playlist => "Choose replacement playlist map file",
+        }
+        .to_string();
+        self.start_dialog(move || {
+            let mut dialog = rfd::FileDialog::new().set_title(title);
+            if let Some(dir) = start_dir {
+                dialog = dialog.set_directory(dir);
+            }
+            if let Some(name) = old_for_dialog.file_name().and_then(|name| name.to_str()) {
+                dialog = dialog.set_file_name(name);
+            }
+            dialog = match kind.file_kind() {
+                library::RelinkFileKind::Map => dialog.add_filter(
+                    "Doom map files (WAD, PK3, ZIP, PK7)",
+                    &["wad", "pk3", "ipk3", "pke", "zip", "pk7"],
+                ),
+                _ => dialog.add_filter(
+                    "Doom mods (WAD, PK3, PK7, DEH, BEX)",
+                    &["wad", "pk3", "ipk3", "pke", "zip", "pk7", "deh", "bex"],
+                ),
+            };
+            let picked = dialog.pick_file();
+            move |app: &mut WadlockApp| {
+                if let Some(new_path) = picked {
+                    if let Some(entry) = app
+                        .ui
+                        .bulk_relink
+                        .as_mut()
+                        .filter(|draft| draft.id == draft_id)
+                        .and_then(|draft| {
+                            draft
+                                .entries
+                                .iter_mut()
+                                .find(|entry| entry.old_path == old_path)
+                        })
+                    {
+                        entry.replacement = Some(new_path);
+                        entry.manual = true;
+                        entry.message = None;
+                    }
+                    if let Some(draft) = app
+                        .ui
+                        .bulk_relink
+                        .as_mut()
+                        .filter(|draft| draft.id == draft_id)
+                    {
+                        draft.summary = None;
+                    }
+                }
+            }
+        });
+    }
+
+    fn apply_bulk_relink(&mut self, draft_id: u64) {
+        let Some((kind, selected)) = self
+            .ui
+            .bulk_relink
+            .as_ref()
+            .filter(|draft| draft.id == draft_id && !draft.busy)
+            .map(|draft| {
+                (
+                    draft.kind,
+                    draft
+                        .entries
+                        .iter()
+                        .filter_map(|entry| {
+                            entry
+                                .replacement
+                                .clone()
+                                .map(|replacement| (entry.old_path.clone(), replacement))
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            })
+        else {
+            return;
+        };
+        if selected.is_empty() || !self.can_start_job(JobLane::Library) {
+            return;
+        }
+        if let Some(draft) = self
+            .ui
+            .bulk_relink
+            .as_mut()
+            .filter(|draft| draft.id == draft_id)
+        {
+            draft.busy = true;
+            draft.summary = Some(format!(
+                "Checking {} selected file{}…",
+                selected.len(),
+                if selected.len() == 1 { "" } else { "s" }
+            ));
+        }
+        let total = selected.len();
+        let ctx = self.ctx.clone();
+        let handle = jobs::spawn_job(
+            &ctx,
+            "Relinking missing files",
+            false,
+            move |progress, _cancel| {
+                let indexed: Vec<(usize, (PathBuf, PathBuf))> =
+                    selected.into_iter().enumerate().collect();
+                let results = wadlock_core::util::parallel_map(&indexed, |(index, (old, new))| {
+                    let name = new
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("file");
+                    progress.set(*index as u64, Some(total as u64));
+                    progress.set_stage(format!("Checking {} of {}: {}", index + 1, total, name));
+                    let result = library::prepare_mod_entry(new).map_err(|err| format!("{err:#}"));
+                    BulkRelinkPrepared {
+                        old_path: old.clone(),
+                        result,
+                    }
+                });
+                move |app: &mut WadlockApp| app.finish_bulk_relink_apply(draft_id, kind, results)
+            },
+        );
+        self.jobs.start(JobLane::Library, handle);
+    }
+
+    fn finish_bulk_relink_apply(
+        &mut self,
+        draft_id: u64,
+        kind: BulkRelinkKind,
+        results: Vec<BulkRelinkPrepared>,
+    ) {
+        let mut failures: HashMap<PathBuf, String> = HashMap::new();
+        let mut successes = Vec::new();
+        for prepared in results {
+            match prepared.result {
+                Ok(entry) => match library::apply_relink_mod(
+                    &mut self.state,
+                    &prepared.old_path,
+                    entry,
+                    kind.require_maps(),
+                ) {
+                    Ok(outcome) => successes.push(outcome),
+                    Err(err) => {
+                        failures.insert(prepared.old_path, format!("{err:#}"));
+                    }
+                },
+                Err(err) => {
+                    failures.insert(prepared.old_path, err);
+                }
+            }
+        }
+
+        if !successes.is_empty() {
+            self.report_key_cache.clear();
+            self.invalidate_report();
+            self.invalidate_file_checks();
+            self.sync_file_watches();
+            self.ui.launch_preview = None;
+            let mut changed_profiles: HashSet<String> = HashSet::new();
+            for outcome in &successes {
+                for profile_id in &outcome.profiles {
+                    changed_profiles.insert(profile_id.clone());
+                }
+                if let Some(draft) = self.ui.map_playlist_edit.as_mut() {
+                    for entry in &mut draft.entries {
+                        if entry.path == outcome.old_path {
+                            entry.path = outcome.new_path.clone();
+                        }
+                    }
+                }
+            }
+            for profile_id in &changed_profiles {
+                self.schedule_artwork_refresh(profile_id, false);
+            }
+            self.dirty();
+            self.save_now();
+        }
+
+        let relinked = successes.len();
+        let changed_profiles_count = successes
+            .iter()
+            .flat_map(|outcome| outcome.profiles.iter())
+            .collect::<HashSet<_>>()
+            .len();
+        let playlist_entries = successes
+            .iter()
+            .map(|outcome| outcome.playlist_entries)
+            .sum::<usize>();
+        if let Some(draft) = self
+            .ui
+            .bulk_relink
+            .as_mut()
+            .filter(|draft| draft.id == draft_id)
+        {
+            draft.busy = false;
+            let success_paths: HashSet<&PathBuf> =
+                successes.iter().map(|outcome| &outcome.old_path).collect();
+            draft
+                .entries
+                .retain(|entry| !success_paths.contains(&entry.old_path));
+            for entry in &mut draft.entries {
+                if let Some(message) = failures.remove(&entry.old_path) {
+                    entry.message = Some(message);
+                    entry.replacement = None;
+                    entry.manual = false;
+                }
+            }
+            if !successes.is_empty() && !draft.entries.is_empty() {
+                draft.summary = Some(format!(
+                    "Relinked {relinked} file{}; {} still need attention.",
+                    if relinked == 1 { "" } else { "s" },
+                    draft.entries.len()
+                ));
+            } else if successes.is_empty() {
+                draft.summary = Some(
+                    "Couldn't relink the selected files. Check the messages and choose another file."
+                        .to_string(),
+                );
+            }
+        }
+        let done = self
+            .ui
+            .bulk_relink
+            .as_ref()
+            .is_some_and(|draft| draft.entries.is_empty());
+        if done {
+            self.ui.bulk_relink = None;
+            self.modal_last_frame = None;
+        }
+        if relinked > 0 {
+            let mut notes = Vec::new();
+            if changed_profiles_count > 0 {
+                notes.push(format!(
+                    "updated {changed_profiles_count} profile{}",
+                    if changed_profiles_count == 1 { "" } else { "s" }
+                ));
+            }
+            if playlist_entries > 0 {
+                notes.push(format!(
+                    "{playlist_entries} playlist entr{}",
+                    if playlist_entries == 1 { "y" } else { "ies" }
+                ));
+            }
+            let notes = if notes.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", notes.join(" and "))
+            };
+            let remaining = if self
+                .ui
+                .bulk_relink
+                .as_ref()
+                .is_some_and(|draft| !draft.entries.is_empty())
+            {
+                " Remaining files are still listed."
+            } else {
+                ""
+            };
+            self.toast_success(format!(
+                "Relinked {relinked} file{}{notes}.{remaining}",
+                if relinked == 1 { "" } else { "s" }
+            ));
+        } else if !failures.is_empty() {
+            self.toast_error(
+                "Couldn't relink the selected files. Check the messages and choose another file.",
+            );
+        }
+    }
+
     fn relink_dir(&self, kind: library::RelinkFileKind) -> Option<PathBuf> {
         match kind {
             library::RelinkFileKind::Mod => self.state.ui.relink_mod_dir.clone(),
@@ -4604,6 +5237,167 @@ impl WadlockApp {
         if !errors.is_empty() {
             self.alert("Some mods couldn't be refreshed", errors.join("\n"));
         }
+    }
+
+    pub(crate) fn open_forget_pack_dialog(
+        &mut self,
+        kind: LibraryPackKind,
+        name: String,
+        paths: Vec<PathBuf>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        match library::preview_forget_library_files(&self.state, &paths) {
+            Ok(preview) => {
+                self.ui.bulk_relink = None;
+                self.ui.modal = Some(ModalState::ForgetLibraryPack {
+                    kind,
+                    name,
+                    paths,
+                    preview,
+                });
+            }
+            Err(err) => self.toast_error(format!("Couldn't forget pack: {err:#}")),
+        }
+    }
+
+    fn forget_library_pack(&mut self, kind: LibraryPackKind, name: &str, paths: &[PathBuf]) {
+        match library::forget_library_files(&mut self.state, paths) {
+            Ok(outcome) => {
+                self.after_forget_outcome(&outcome);
+                let mut parts = vec![format!(
+                    "Forgot {} {} file{} from the library",
+                    outcome.forgotten.len(),
+                    kind.noun(),
+                    if outcome.forgotten.len() == 1 {
+                        ""
+                    } else {
+                        "s"
+                    }
+                )];
+                if outcome.removed_loadout_entries > 0 {
+                    parts.push(format!(
+                        "removed {} loadout entr{}",
+                        outcome.removed_loadout_entries,
+                        if outcome.removed_loadout_entries == 1 {
+                            "y"
+                        } else {
+                            "ies"
+                        }
+                    ));
+                }
+                if outcome.removed_profile_map_entries > 0 {
+                    parts.push(format!(
+                        "removed {} profile map file{}",
+                        outcome.removed_profile_map_entries,
+                        if outcome.removed_profile_map_entries == 1 {
+                            ""
+                        } else {
+                            "s"
+                        }
+                    ));
+                }
+                if !outcome.reset_profile_maps.is_empty() {
+                    parts.push(format!(
+                        "reset {} profile{} to Manual map selection and Default (menu)",
+                        outcome.reset_profile_maps.len(),
+                        if outcome.reset_profile_maps.len() == 1 {
+                            ""
+                        } else {
+                            "s"
+                        }
+                    ));
+                }
+                if !outcome.changed_playlists.is_empty() {
+                    parts.push(format!(
+                        "updated {} playlist{}",
+                        outcome.changed_playlists.len(),
+                        if outcome.changed_playlists.len() == 1 {
+                            ""
+                        } else {
+                            "s"
+                        }
+                    ));
+                }
+                self.toast_info(format!(
+                    "{} \u{201c}{name}\u{201d}. Files stay on disk.",
+                    parts.join("; ")
+                ));
+            }
+            Err(err) => self.toast_error(format!("Couldn't forget {}: {err:#}", kind.noun())),
+        }
+    }
+
+    fn after_forget_outcome(&mut self, outcome: &library::ForgetFilesOutcome) {
+        let forgotten: HashSet<&PathBuf> = outcome.forgotten.iter().collect();
+        for path in &outcome.forgotten {
+            self.invalidate_file_check(path);
+        }
+        if self
+            .ui
+            .mod_edit
+            .as_ref()
+            .is_some_and(|draft| forgotten.contains(&draft.path))
+        {
+            self.ui.mod_edit = None;
+        }
+        if let Some(draft) = self.ui.map_playlist_edit.as_mut() {
+            draft
+                .entries
+                .retain(|entry| !forgotten.contains(&entry.path));
+        }
+        if self
+            .ui
+            .map_playlist_add_path
+            .as_ref()
+            .is_some_and(|path| forgotten.contains(path))
+        {
+            self.ui.map_playlist_add_path = None;
+            self.ui.map_playlist_add_slot.clear();
+        }
+        let stale_map_pack = self
+            .ui
+            .map_pack_edit
+            .as_ref()
+            .map(|draft| draft.dir.clone())
+            .filter(|dir| {
+                !self.state.mod_library.iter().any(|entry| {
+                    !entry.maps.is_empty() && entry.path.parent() == Some(dir.as_path())
+                })
+            });
+        if stale_map_pack.is_some() {
+            self.ui.map_pack_edit = None;
+        }
+        let stale_mod_pack = self
+            .ui
+            .mod_pack_edit
+            .as_ref()
+            .map(|draft| draft.dir.clone())
+            .filter(|dir| {
+                !self
+                    .state
+                    .mod_library
+                    .iter()
+                    .any(|entry| !entry.map_only && entry.path.parent() == Some(dir.as_path()))
+            });
+        if stale_mod_pack.is_some() {
+            self.ui.mod_pack_edit = None;
+        }
+        self.report_key_cache.clear();
+        self.invalidate_report();
+        self.invalidate_file_checks();
+        self.sync_file_watches();
+        self.ui.launch_preview = None;
+        self.ui.launch_custom_map = false;
+        for profile_id in &outcome.changed_profiles {
+            self.schedule_artwork_refresh(profile_id, false);
+        }
+        for playlist_id in &outcome.changed_playlists {
+            wadlock_core::playlist::remove_cached_playlist_campaign(&self.paths, playlist_id);
+        }
+        self.dirty();
+        self.save_now();
     }
 
     fn forget_library_mod(&mut self, path: &Path) {
@@ -8241,6 +9035,7 @@ impl WadlockApp {
 
     fn overlays(&mut self, ctx: &egui::Context) {
         self.modal_overlay(ctx);
+        self.bulk_relink_overlay(ctx);
         self.job_overlay(ctx);
         self.toast_overlay(ctx);
     }
@@ -8717,7 +9512,7 @@ impl WadlockApp {
                         ..
                     } => {
                         ui.label(
-                            RichText::new("Remove map playlist?")
+                            RichText::new("Remove playlist?")
                                 .font(theme::display(23.0))
                                 .color(TEXT),
                         );
@@ -8725,7 +9520,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(format!(
-                                    "\u{201c}{name}\u{201d} ({entry_count} map{}) will be removed from the Map Library. Map files stay in the Map Library and any profiles.",
+                                    "\u{201c}{name}\u{201d} ({entry_count} map{}) will be removed from the Map Library. Its map files stay in the Map Library and can still be selected individually.",
                                     if *entry_count == 1 { "" } else { "s" }
                                 ))
                                 .font(theme::body(14.0))
@@ -8738,10 +9533,12 @@ impl WadlockApp {
                             ui.add(
                                 Label::new(
                                     RichText::new(format!(
-                                        "{} profile{} currently use{} this playlist. Playlist selection switches back to Manual map selection, its playlist map files are removed, and the start map returns to Default (menu). Manually added mods and map files stay.",
+                                        "{} profile{} currently use{} this playlist. {} switch{} back to Manual map selection, the start map returns to Default (menu), and playlist-applied map files are removed. Manually added mods and map files stay.",
                                         linked_profiles,
                                         if *linked_profiles == 1 { "" } else { "s" },
                                         if *linked_profiles == 1 { "s" } else { "" },
+                                        if *linked_profiles == 1 { "It" } else { "They" },
+                                        if *linked_profiles == 1 { "es" } else { "" },
                                     ))
                                     .font(theme::body(13.0))
                                     .color(WARNING),
@@ -8755,6 +9552,138 @@ impl WadlockApp {
                             fresh_modal,
                             &mut decision,
                             Btn::danger_solid("Remove playlist").icon(Icon::Trash),
+                            true,
+                            true,
+                        );
+                    }
+                    ModalState::ForgetLibraryPack {
+                        kind,
+                        name,
+                        preview,
+                        ..
+                    } => {
+                        let what = kind.noun();
+                        ui.label(
+                            RichText::new(format!("Forget {what}?"))
+                                .font(theme::display(23.0))
+                                .color(TEXT),
+                        );
+                        ui.add_space(8.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!(
+                                    "\u{201c}{name}\u{201d} and its {} file{} will be removed from WADlock\u{2019}s library and from every profile that uses them. Files on disk are never deleted.",
+                                    preview.forgotten.len(),
+                                    if preview.forgotten.len() == 1 { "" } else { "s" },
+                                ))
+                                .font(theme::body(14.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(10.0);
+                        let mut lines: Vec<String> = Vec::new();
+                        lines.push(format!(
+                            "{} file{} removed from the shared library",
+                            preview.forgotten.len(),
+                            if preview.forgotten.len() == 1 { "" } else { "s" }
+                        ));
+                        if preview.removed_loadout_entries > 0 {
+                            lines.push(format!(
+                                "{} loadout entr{} removed from profiles",
+                                preview.removed_loadout_entries,
+                                if preview.removed_loadout_entries == 1 {
+                                    "y"
+                                } else {
+                                    "ies"
+                                }
+                            ));
+                        }
+                        if preview.removed_profile_map_entries > 0 {
+                            lines.push(format!(
+                                "{} profile map file{} removed",
+                                preview.removed_profile_map_entries,
+                                if preview.removed_profile_map_entries == 1 { "" } else { "s" }
+                            ));
+                        }
+                        if !preview.reset_profile_maps.is_empty() {
+                            lines.push(format!(
+                                "{} profile{} reset to Manual map selection and Default (menu)",
+                                preview.reset_profile_maps.len(),
+                                if preview.reset_profile_maps.len() == 1 { "" } else { "s" }
+                            ));
+                        }
+                        if !preview.changed_playlists.is_empty() {
+                            lines.push(format!(
+                                "{} playlist{} updated ({} entr{} removed); playlists stay",
+                                preview.changed_playlists.len(),
+                                if preview.changed_playlists.len() == 1 { "" } else { "s" },
+                                preview.removed_playlist_entries,
+                                if preview.removed_playlist_entries == 1 {
+                                    "y"
+                                } else {
+                                    "ies"
+                                }
+                            ));
+                        }
+                        if !preview.changed_profiles.is_empty() && preview.reset_profile_maps.is_empty()
+                            && preview.removed_loadout_entries == 0
+                            && preview.removed_profile_map_entries == 0
+                        {
+                            lines.push(format!(
+                                "{} profile{} affected",
+                                preview.changed_profiles.len(),
+                                if preview.changed_profiles.len() == 1 { "" } else { "s" }
+                            ));
+                        }
+                        widgets::inset_frame().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 4.0;
+                            for line in lines {
+                                ui.horizontal(|ui| {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        Vec2::splat(13.0),
+                                        Sense::hover(),
+                                    );
+                                    paint_icon(
+                                        ui.painter(),
+                                        rect,
+                                        Icon::Check,
+                                        ACCENT_HOVER,
+                                    );
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(line)
+                                                .font(theme::body(12.5))
+                                                .color(TEXT_MUTED),
+                                        )
+                                        .wrap(),
+                                    );
+                                });
+                            }
+                        });
+                        if preview.hybrid_files > 0 {
+                            ui.add_space(8.0);
+                            ui.add(
+                                Label::new(
+                                    RichText::new(format!(
+                                        "{} hybrid mod/map file{} also live{} in the other library and will be removed from both.",
+                                        preview.hybrid_files,
+                                        if preview.hybrid_files == 1 { "" } else { "s" },
+                                        if preview.hybrid_files == 1 { "s" } else { "" },
+                                    ))
+                                    .font(theme::body(12.5))
+                                    .color(WARNING),
+                                )
+                                .wrap(),
+                            );
+                        }
+                        ui.add_space(18.0);
+                        modal_actions(
+                            ui,
+                            fresh_modal,
+                            &mut decision,
+                            Btn::danger_solid(format!("Forget {what}")).icon(Icon::Trash),
                             true,
                             true,
                         );
@@ -9059,9 +9988,310 @@ impl WadlockApp {
                     ModalState::DeleteMapPlaylist { id, .. } => {
                         self.remove_map_playlist(&id);
                     }
+                    ModalState::ForgetLibraryPack {
+                        kind, name, paths, ..
+                    } => self.forget_library_pack(kind, &name, &paths),
                     ModalState::RelinkSuggestions { .. } => {}
                 }
             }
+        }
+    }
+
+    fn bulk_relink_overlay(&mut self, ctx: &egui::Context) {
+        let Some(draft) = self.ui.bulk_relink.clone() else {
+            return;
+        };
+        let mut close_clicked = false;
+        let mut folder_clicked = false;
+        let mut apply_clicked = false;
+        let mut manual_old: Option<PathBuf> = None;
+        let ready = draft
+            .entries
+            .iter()
+            .filter(|entry| entry.replacement.is_some())
+            .count();
+        let escape_pressed = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+        let enter_pressed =
+            ctx.input(|input| input.key_pressed(egui::Key::Enter) && !input.modifiers.any());
+        let response = egui::Modal::new(Id::unique("wadlock-bulk-relink-modal"))
+            .frame(
+                Frame::new()
+                    .fill(CARD)
+                    .stroke(Stroke::new(1.3, BORDER_STRONG))
+                    .corner_radius(CornerRadius::same(16))
+                    .inner_margin(Margin::same(22)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(600.0);
+                ui.label(
+                    RichText::new(draft.kind.title())
+                        .font(theme::display(23.0))
+                        .color(TEXT),
+                );
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(format!(
+                        "{}  \u{00b7}  {} missing file{}",
+                        draft.name,
+                        draft.entries.len(),
+                        if draft.entries.len() == 1 { "" } else { "s" }
+                    ))
+                    .font(theme::semibold(13.5))
+                    .color(HIGHLIGHT),
+                );
+                ui.add_space(6.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(draft.kind.subtitle())
+                            .font(theme::body(13.0))
+                            .color(TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(10.0);
+
+                ui.horizontal(|ui| {
+                    let folder_btn = ui.add_enabled(
+                        !draft.busy,
+                        Btn::new("Choose folder…")
+                            .icon(Icon::Folder)
+                            .small()
+                            .height(32.0),
+                    );
+                    if folder_btn.clicked() {
+                        folder_clicked = true;
+                    }
+                    let folder_text = draft
+                        .folder
+                        .as_ref()
+                        .map(|folder| pretty_path(folder))
+                        .unwrap_or_else(|| {
+                            "Auto-match missing files by name in one folder".to_string()
+                        });
+                    ui.add(
+                        Label::new(
+                            RichText::new(folder_text)
+                                .font(theme::mono(11.0))
+                                .color(if draft.folder.is_some() {
+                                    TEXT_MUTED
+                                } else {
+                                    TEXT_FAINT
+                                }),
+                        )
+                        .truncate(),
+                    );
+                });
+                if let Some(summary) = draft.summary.as_deref() {
+                    ui.add_space(6.0);
+                    ui.add(
+                        Label::new(
+                            RichText::new(summary)
+                                .font(theme::body(12.0))
+                                .color(TEXT_MUTED),
+                        )
+                        .wrap(),
+                    );
+                }
+                ui.add_space(10.0);
+                crate::options::row_divider(ui);
+                ui.add_space(8.0);
+
+                egui::ScrollArea::vertical()
+                    .id_salt("wadlock-bulk-relink-files")
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        for entry in &draft.entries {
+                            egui::Frame::new()
+                                .fill(INPUT)
+                                .stroke(Stroke::new(1.0, alpha(BORDER, 210)))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::symmetric(12, 9))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        let text_w = (ui.available_width() - 112.0).max(180.0);
+                                        ui.vertical(|ui| {
+                                            ui.set_width(text_w);
+                                            let old_name = entry
+                                                .old_path
+                                                .file_name()
+                                                .and_then(|name| name.to_str())
+                                                .unwrap_or("file");
+                                            ui.add(
+                                                Label::new(
+                                                    RichText::new(old_name)
+                                                        .font(theme::semibold(13.5))
+                                                        .color(TEXT),
+                                                )
+                                                .truncate(),
+                                            )
+                                            .on_hover_text(entry.old_path.display().to_string());
+                                            if !entry.required_maps.is_empty() {
+                                                ui.add(
+                                                    Label::new(
+                                                        RichText::new(format!(
+                                                            "Playlist slots: {}",
+                                                            entry.required_maps.join(", ")
+                                                        ))
+                                                        .font(theme::body(11.5))
+                                                        .color(TEXT_FAINT),
+                                                    )
+                                                    .truncate(),
+                                                );
+                                            }
+                                            let old_parent = pretty_path(
+                                                entry.old_path.parent().unwrap_or(Path::new("")),
+                                            );
+                                            ui.add(
+                                                Label::new(
+                                                    RichText::new(format!(
+                                                        "From {old_parent}"
+                                                    ))
+                                                    .font(theme::mono(10.5))
+                                                    .color(TEXT_FAINT),
+                                                )
+                                                .truncate(),
+                                            );
+                                            if let Some(replacement) = &entry.replacement {
+                                                let new_name = replacement
+                                                    .file_name()
+                                                    .and_then(|name| name.to_str())
+                                                    .unwrap_or("file");
+                                                let new_parent = pretty_path(
+                                                    replacement.parent().unwrap_or(Path::new("")),
+                                                );
+                                                ui.add(
+                                                    Label::new(
+                                                        RichText::new(format!(
+                                                            "\u{2192} {new_name}  \u{00b7}  {new_parent}"
+                                                        ))
+                                                        .font(theme::body(12.0))
+                                                        .color(HIGHLIGHT),
+                                                    )
+                                                    .truncate(),
+                                                )
+                                                .on_hover_text(replacement.display().to_string());
+                                            } else {
+                                                ui.label(
+                                                    RichText::new("Not matched yet")
+                                                        .font(theme::body(12.0))
+                                                        .color(TEXT_FAINT),
+                                                );
+                                            }
+                                            if let Some(message) = entry.message.as_deref() {
+                                                ui.add(
+                                                    Label::new(
+                                                        RichText::new(message)
+                                                            .font(theme::body(11.5))
+                                                            .color(WARNING),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            }
+                                        });
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                let label = if entry.replacement.is_some() {
+                                                    "Change file…"
+                                                } else {
+                                                    "Choose file…"
+                                                };
+                                                if ui
+                                                    .add_enabled(
+                                                        !draft.busy,
+                                                        Btn::new(label).small().height(28.0),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    manual_old = Some(entry.old_path.clone());
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
+                            ui.add_space(6.0);
+                        }
+                    });
+
+                ui.add_space(8.0);
+                crate::options::row_divider(ui);
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let ready_text = if ready == 0 {
+                        "Choose a folder or pick files to relink.".to_string()
+                    } else if draft.entries.len() == ready {
+                        format!(
+                            "{} file{} ready",
+                            ready,
+                            if ready == 1 { "" } else { "s" }
+                        )
+                    } else {
+                        format!(
+                            "{} of {} files ready",
+                            ready,
+                            draft.entries.len()
+                        )
+                    };
+                    ui.label(
+                        RichText::new(ready_text)
+                            .font(theme::body(12.0))
+                            .color(TEXT_FAINT),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let primary_label = if ready == 0 {
+                            "Relink files".to_string()
+                        } else if ready == draft.entries.len() {
+                            format!(
+                                "Relink {ready} file{}",
+                                if ready == 1 { "" } else { "s" }
+                            )
+                        } else {
+                            format!("Relink {ready} of {} files", draft.entries.len())
+                        };
+                        if ui
+                            .add_enabled(
+                                !draft.busy && ready > 0,
+                                Btn::primary(primary_label)
+                                    .icon(Icon::Link)
+                                    .small()
+                                    .height(32.0),
+                            )
+                            .clicked()
+                        {
+                            apply_clicked = true;
+                        }
+                        if ui
+                            .add_enabled(
+                                !draft.busy,
+                                Btn::new("Cancel").small().height(32.0),
+                            )
+                            .clicked()
+                        {
+                            close_clicked = true;
+                        }
+                    });
+                });
+            });
+        if (response.should_close() || escape_pressed) && !draft.busy {
+            close_clicked = true;
+        }
+        if enter_pressed && ready > 0 && !draft.busy {
+            apply_clicked = true;
+        }
+        if close_clicked {
+            self.ui.bulk_relink = None;
+            self.modal_last_frame = None;
+            return;
+        }
+        if folder_clicked {
+            self.choose_bulk_relink_folder(draft.id);
+        }
+        if let Some(old_path) = manual_old {
+            self.choose_bulk_relink_file(draft.id, old_path);
+        }
+        if apply_clicked {
+            self.apply_bulk_relink(draft.id);
         }
     }
 

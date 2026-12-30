@@ -15,8 +15,8 @@ use wadlock_core::model::{AppState, GameFamily, MapPlaylist, MapPlaylistEntry, M
 use wadlock_core::util;
 
 use crate::app::{
-    LoadoutAction, MapPackEditDraft, MapPlaylistDraft, ModalState, RelinkTarget, View, WadlockApp,
-    page_scroll,
+    BulkRelinkKind, LibraryPackKind, LoadoutAction, MapPackEditDraft, MapPlaylistDraft, ModalState,
+    RelinkTarget, View, WadlockApp, page_scroll,
 };
 use crate::options::{panel_card, row_divider, setting_row};
 use crate::theme::{self, *};
@@ -417,13 +417,16 @@ fn paint_map_pack_chevron(
     painter.add(egui::Shape::line(points, stroke));
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MapPackHeaderAction {
     None,
     Toggle,
     Edit,
+    Relink,
+    Forget,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn map_pack_header(
     ui: &mut Ui,
     dir: &Path,
@@ -432,6 +435,7 @@ fn map_pack_header(
     entries: &[ModEntry],
     expanded: bool,
     allow_edit: bool,
+    missing: usize,
 ) -> MapPackHeaderAction {
     let file_count = indices.len();
     let map_count: usize = indices
@@ -496,7 +500,7 @@ fn map_pack_header(
     );
 
     let chevron_w = 24.0;
-    let controls_w = if allow_edit { 62.0 } else { chevron_w };
+    let controls_w = if allow_edit { 96.0 } else { chevron_w };
     let text_w = (row_ui.available_width() - controls_w - 10.0).max(120.0);
     let file_text = format!(
         "{file_count} file{}",
@@ -504,6 +508,7 @@ fn map_pack_header(
     );
     let map_text = format!("{map_count} map{}", if map_count == 1 { "" } else { "s" });
     let pack_text = "Map pack";
+    let missing_text = (missing > 0).then(|| format!("{missing} missing"));
     row_ui.allocate_ui_with_layout(vec2(text_w, 48.0), Layout::top_down(Align::Min), |ui| {
         ui.set_width(text_w);
         ui.spacing_mut().item_spacing.y = 2.0;
@@ -517,7 +522,14 @@ fn map_pack_header(
                     .x
                     + 16.0
             };
-            let pills_w = pill_w(pack_text) + pill_w(&file_text) + pill_w(&map_text) + 12.0;
+            let pills_w = pill_w(pack_text)
+                + pill_w(&file_text)
+                + pill_w(&map_text)
+                + 12.0
+                + missing_text
+                    .as_deref()
+                    .map(|text| 6.0 + pill_w(text))
+                    .unwrap_or(0.0);
             let name_w = (text_w - pills_w - 6.0).max(60.0);
             let shown_name =
                 widgets::truncate_to_width(ui.painter(), name, theme::semibold(16.0), name_w);
@@ -533,6 +545,11 @@ fn map_pack_header(
             pill(ui, pack_text, HIGHLIGHT, alpha(ACCENT, 32));
             pill(ui, &file_text, ACCENT_HOVER, alpha(ACCENT, 22));
             pill(ui, &map_text, TEXT_MUTED, alpha(TEXT, 16));
+            if let Some(text) = missing_text.as_deref() {
+                pill(ui, text, DANGER, alpha(DANGER, 26)).on_hover_text(
+                    "Some files in this pack are missing from disk — use the \u{22ef} menu to relink them.",
+                );
+            }
         });
         let path_text = format!("{}  ·  {}", pretty_path(dir), util::human_size(total_size));
         ui.add(
@@ -554,6 +571,9 @@ fn map_pack_header(
         ));
     });
     let mut edit_clicked = false;
+    let mut relink_clicked = false;
+    let mut forget_clicked = false;
+    let mut menu_trigger_used = false;
     if allow_edit {
         let edit = row_ui
             .add(
@@ -566,6 +586,46 @@ fn map_pack_header(
         if edit.clicked() {
             edit_clicked = true;
         }
+        let popup_id = egui::Id::unique("map-pack-actions").with(dir);
+        let (menu_trigger, _) = widgets::overflow_menu(
+            &mut row_ui,
+            popup_id,
+            "Map pack actions",
+            26.0,
+            310.0,
+            |ui| {
+                let detail = if missing > 0 {
+                    "Match missing files in a folder or one by one"
+                } else {
+                    "No files are missing"
+                };
+                let relink = ui
+                    .add_enabled_ui(missing > 0, |ui| {
+                        widgets::menu_item(ui, Icon::Link, "Relink missing\u{2026}", detail, false)
+                    })
+                    .inner;
+                if missing > 0 && relink.clicked() {
+                    relink_clicked = true;
+                    ui.close();
+                }
+                widgets::menu_divider(ui);
+                if widgets::menu_item(
+                    ui,
+                    Icon::Trash,
+                    "Forget map pack\u{2026}",
+                    "Remove from library, profiles and playlists; files stay on disk",
+                    true,
+                )
+                .clicked()
+                {
+                    forget_clicked = true;
+                    ui.close();
+                }
+            },
+        );
+        menu_trigger_used = menu_trigger.clicked()
+            || menu_trigger.is_pointer_button_down_on()
+            || egui::Popup::is_id_open(ui.ctx(), popup_id);
     }
     let (chevron_rect, _) = row_ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
     paint_map_pack_chevron(
@@ -591,9 +651,13 @@ fn map_pack_header(
         "Map pack \u{201c}{name}\u{201d} · click to {}",
         if expanded { "collapse" } else { "expand" }
     ));
-    if edit_clicked {
+    if forget_clicked {
+        MapPackHeaderAction::Forget
+    } else if relink_clicked {
+        MapPackHeaderAction::Relink
+    } else if edit_clicked {
         MapPackHeaderAction::Edit
-    } else if clicked {
+    } else if clicked && !menu_trigger_used {
         MapPackHeaderAction::Toggle
     } else {
         MapPackHeaderAction::None
@@ -1290,11 +1354,28 @@ impl WadlockApp {
                             let stored_expanded = self.ui.expanded_map_packs.contains(&dir);
                             let expanded = force_expanded || stored_expanded;
                             let pack_name = snapshot.pack_name(&dir);
+                            let pack_paths: Vec<PathBuf> = entries
+                                .iter()
+                                .filter(|entry| entry.path.parent() == Some(dir.as_path()))
+                                .map(|entry| entry.path.clone())
+                                .collect();
+                            let missing_paths: Vec<PathBuf> = pack_paths
+                                .iter()
+                                .filter(|path| !self.file_check(path).present())
+                                .cloned()
+                                .collect();
                             if pack_editing {
                                 self.map_pack_edit_header(ui, &dir, &indices, entries, expanded);
                             } else {
                                 match map_pack_header(
-                                    ui, &dir, &pack_name, &indices, entries, expanded, true,
+                                    ui,
+                                    &dir,
+                                    &pack_name,
+                                    &indices,
+                                    entries,
+                                    expanded,
+                                    true,
+                                    missing_paths.len(),
                                 ) {
                                     MapPackHeaderAction::Toggle if !force_expanded => {
                                         if stored_expanded {
@@ -1309,6 +1390,23 @@ impl WadlockApp {
                                             name: pack_name,
                                             focus: true,
                                         });
+                                    }
+                                    MapPackHeaderAction::Relink => {
+                                        self.start_bulk_relink(
+                                            BulkRelinkKind::MapPack,
+                                            pack_name,
+                                            missing_paths
+                                                .into_iter()
+                                                .map(|path| (path, Vec::new()))
+                                                .collect(),
+                                        );
+                                    }
+                                    MapPackHeaderAction::Forget => {
+                                        self.open_forget_pack_dialog(
+                                            LibraryPackKind::Map,
+                                            pack_name,
+                                            pack_paths,
+                                        );
                                     }
                                     _ => {}
                                 }
@@ -1744,19 +1842,24 @@ impl WadlockApp {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
+                let text_w = (ui.available_width() - 142.0).max(220.0);
                 ui.vertical(|ui| {
+                    ui.set_width(text_w);
                     ui.label(
                         RichText::new("Map playlists")
                             .font(theme::display(21.0))
                             .color(TEXT),
                     );
                     ui.add_space(1.0);
-                    ui.label(
-                        RichText::new(
-                            "Map playlists give a profile a fixed campaign order. Selecting a playlist loads its map files, starts on its first map and follows the playlist order during play. Create, reorder or remove playlists here.",
+                    ui.add(
+                        Label::new(
+                            RichText::new(
+                                "Map playlists give a profile a fixed campaign order. Selecting one loads its map files and follows the playlist order during play. Use the \u{22ef} menu to relink missing files or remove a playlist.",
+                            )
+                            .font(theme::body(12.5))
+                            .color(TEXT_FAINT),
                         )
-                        .font(theme::body(12.5))
-                        .color(TEXT_FAINT),
+                        .wrap(),
                     );
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1939,14 +2042,29 @@ impl WadlockApp {
         }
 
         let mut edit = false;
+        let mut relink = false;
         let mut delete = false;
-        let missing = playlist
-            .entries
-            .iter()
-            .filter(|entry| {
-                !self.file_check(&entry.path).present() || !map_names.contains_key(&entry.path)
-            })
-            .count();
+        let mut missing = 0usize;
+        let mut missing_paths: Vec<(PathBuf, Vec<String>)> = Vec::new();
+        for entry in &playlist.entries {
+            if self.file_check(&entry.path).present() && map_names.contains_key(&entry.path) {
+                continue;
+            }
+            missing += 1;
+            if let Some((_, maps)) = missing_paths
+                .iter_mut()
+                .find(|(path, _)| path == &entry.path)
+            {
+                if !maps
+                    .iter()
+                    .any(|known| known.eq_ignore_ascii_case(&entry.map))
+                {
+                    maps.push(entry.map.clone());
+                }
+            } else {
+                missing_paths.push((entry.path.clone(), vec![entry.map.clone()]));
+            }
+        }
         let has_description = !playlist.description.trim().is_empty();
         let description = if has_description {
             playlist.description.trim().to_string()
@@ -1984,7 +2102,7 @@ impl WadlockApp {
                             ACCENT_HOVER,
                         );
                         ui.add_space(4.0);
-                        let action_w = 150.0;
+                        let action_w = 78.0;
                         let text_w = (ui.available_width() - action_w).max(140.0);
                         let pill_font = theme::semibold(11.0);
                         let pill_w = |text: &str| {
@@ -2032,7 +2150,7 @@ impl WadlockApp {
                                     if let Some(missing_text) = missing_text.as_deref() {
                                         pill(ui, missing_text, DANGER, alpha(DANGER, 26))
                                             .on_hover_text(
-                                                "Some map files in this playlist are missing or no longer in the Map Library. Edit the playlist to relink or remove them.",
+                                                "Some map files in this playlist are missing or no longer in the Map Library. Use the \u{22ef} menu to relink missing files or edit the playlist to remove entries.",
                                             );
                                     }
                                 });
@@ -2056,17 +2174,60 @@ impl WadlockApp {
                             },
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let popup_id = egui::Id::unique("map-playlist-actions")
+                                .with(playlist.id.as_str());
+                            widgets::overflow_menu(
+                                ui,
+                                popup_id,
+                                "Playlist actions",
+                                30.0,
+                                310.0,
+                                |ui| {
+                                    let detail = if missing > 0 {
+                                        "Match missing files in a folder or one by one"
+                                    } else {
+                                        "No files are missing"
+                                    };
+                                    let relink_response = ui
+                                        .add_enabled_ui(
+                                            missing > 0,
+                                            |ui| {
+                                                widgets::menu_item(
+                                                    ui,
+                                                    Icon::Link,
+                                                    "Relink missing\u{2026}",
+                                                    detail,
+                                                    false,
+                                                )
+                                            },
+                                        )
+                                        .inner;
+                                    if missing > 0 && relink_response.clicked() {
+                                        relink = true;
+                                        ui.close();
+                                    }
+                                    widgets::menu_divider(ui);
+                                    if widgets::menu_item(
+                                        ui,
+                                        Icon::Trash,
+                                        "Remove playlist\u{2026}",
+                                        "Delete the playlist; map files stay in the library",
+                                        true,
+                                    )
+                                    .clicked()
+                                    {
+                                        delete = true;
+                                        ui.close();
+                                    }
+                                },
+                            );
                             if ui
-                                .add(Btn::ghost("Delete").small().height(30.0))
-                                .on_hover_text(
-                                    "Remove this playlist (map files stay in the library)",
+                                .add(
+                                    IconBtn::ghost(Icon::Edit)
+                                        .size(30.0)
+                                        .icon_scale(0.45)
+                                        .label("Edit playlist"),
                                 )
-                                .clicked()
-                            {
-                                delete = true;
-                            }
-                            if ui
-                                .add(Btn::new("Edit").icon(Icon::Edit).small().height(30.0))
                                 .on_hover_text("Edit the title, note and map order")
                                 .clicked()
                             {
@@ -2083,6 +2244,13 @@ impl WadlockApp {
                 description: playlist.description.clone(),
                 entries: playlist.entries.clone(),
             });
+        }
+        if relink && !missing_paths.is_empty() {
+            self.start_bulk_relink(
+                BulkRelinkKind::Playlist,
+                playlist.name.clone(),
+                missing_paths,
+            );
         }
         if delete {
             let linked_profiles = self
@@ -3599,6 +3767,7 @@ impl WadlockApp {
                                                 map_entries,
                                                 expanded,
                                                 false,
+                                                0,
                                             );
                                             if action == MapPackHeaderAction::Toggle
                                                 && !search_active
@@ -3755,6 +3924,63 @@ mod tests {
     }
 
     #[test]
+    fn map_pack_header_overflow_opens_menu_without_toggling() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let entries = vec![
+            entry("/maps/pack/a.wad", &["MAP01"]),
+            entry("/maps/pack/b.wad", &["MAP02"]),
+        ];
+        let indices = [0usize, 1usize];
+        let dir = Path::new("/maps/pack");
+        let popup_id = egui::Id::unique("map-pack-actions").with(dir);
+        let mut action = MapPackHeaderAction::None;
+        let run =
+            |ctx: &egui::Context, events: Vec<egui::Event>, action: &mut MapPackHeaderAction| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::pos2(0.0, 0.0),
+                        vec2(900.0, 200.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    *action = map_pack_header(ui, dir, "pack", &indices, &entries, false, true, 1);
+                });
+                output.textures_delta.clear();
+            };
+        run(&ctx, Vec::new(), &mut action);
+        let target = egui::pos2(839.0, 36.0);
+        run(&ctx, vec![egui::Event::PointerMoved(target)], &mut action);
+        run(
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: target,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut action,
+        );
+        run(
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: target,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut action,
+        );
+        assert_eq!(action, MapPackHeaderAction::None);
+        assert!(
+            egui::Popup::is_id_open(&ctx, popup_id),
+            "the overflow trigger opens its actions menu"
+        );
+    }
+
+    #[test]
     fn map_pack_header_click_reports_toggle() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
@@ -3785,6 +4011,7 @@ mod tests {
                     &entries,
                     false,
                     false,
+                    0,
                 ) == MapPackHeaderAction::Toggle;
                 header_rect = egui::Rect::from_min_size(before, vec2(width, 72.0));
             });

@@ -314,6 +314,27 @@ pub fn apply_relink_mod(
             prepared.path.display()
         );
     }
+    let mut missing_slots = Vec::new();
+    for playlist in &state.map_playlists {
+        for entry in &playlist.entries {
+            if entry.path == old_path
+                && !prepared
+                    .maps
+                    .iter()
+                    .any(|map| map.eq_ignore_ascii_case(&entry.map))
+            {
+                missing_slots.push(format!("{} ({})", playlist.name, entry.map));
+            }
+        }
+    }
+    if !missing_slots.is_empty() {
+        bail!(
+            "{} doesn't contain the map slot{} this playlist uses: {}. Choose a replacement with those maps or edit the playlist first.",
+            prepared.path.display(),
+            if missing_slots.len() == 1 { "" } else { "s" },
+            missing_slots.join(", ")
+        );
+    }
 
     let old_library = state
         .mod_library
@@ -950,6 +971,275 @@ pub fn remove_library_mod(state: &mut AppState, path: &Path) -> Result<()> {
         state.mod_pack_names.retain(|pack| pack.path != parent);
     }
     Ok(())
+}
+
+/// Result of forgetting one or more shared Mod/Map Library files.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ForgetFilesOutcome {
+    /// Canonical library paths removed from the shared metadata cache.
+    pub forgotten: Vec<PathBuf>,
+    /// Removed files that exist in both the Mod and Map Library.
+    pub hybrid_files: usize,
+    /// Profiles whose loadout or map selection changed.
+    pub changed_profiles: Vec<String>,
+    /// Profiles reset to Manual map selection + Default (menu).
+    pub reset_profile_maps: Vec<String>,
+    /// Entries removed from visible profile loadouts.
+    pub removed_loadout_entries: usize,
+    /// Entries removed from profile map-file lists (including cleared playlist-managed maps).
+    pub removed_profile_map_entries: usize,
+    /// Entries removed from map playlists.
+    pub removed_playlist_entries: usize,
+    /// Map playlists whose entries changed (the playlists themselves stay).
+    pub changed_playlists: Vec<String>,
+    /// Custom Map Pack names cleared because their folder lost its last map file.
+    pub removed_map_pack_names: usize,
+    /// Custom Mod Pack names cleared because their folder lost its last visible mod.
+    pub removed_mod_pack_names: usize,
+}
+
+struct ForgetPlan {
+    removed_entries: Vec<ModEntry>,
+    removed_paths: HashSet<PathBuf>,
+    changed_playlists: HashSet<String>,
+    removed_playlist_entries: usize,
+    profile_mod_removals: std::collections::HashMap<String, usize>,
+    profile_map_removals: std::collections::HashMap<String, usize>,
+    reset_profiles: HashSet<String>,
+    map_pack_names_to_remove: HashSet<PathBuf>,
+    mod_pack_names_to_remove: HashSet<PathBuf>,
+    hybrid_files: usize,
+}
+
+fn canonical_forget_path(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn plan_forget_files(state: &AppState, paths: &[PathBuf]) -> Result<ForgetPlan> {
+    let targets: HashSet<PathBuf> = paths
+        .iter()
+        .map(|path| canonical_forget_path(path))
+        .collect();
+    let removed_entries: Vec<ModEntry> = state
+        .mod_library
+        .iter()
+        .filter(|entry| targets.contains(&entry.path))
+        .cloned()
+        .collect();
+    if removed_entries.is_empty() {
+        bail!("Those files are no longer in the library.");
+    }
+    let removed_paths: HashSet<PathBuf> = removed_entries
+        .iter()
+        .map(|entry| entry.path.clone())
+        .collect();
+    let removed_map_slots: HashSet<String> = removed_entries
+        .iter()
+        .flat_map(|entry| entry.maps.iter())
+        .map(|map| map.to_ascii_uppercase())
+        .collect();
+    let hybrid_files = removed_entries
+        .iter()
+        .filter(|entry| !entry.maps.is_empty() && !entry.map_only)
+        .count();
+
+    let mut changed_playlists = HashSet::new();
+    let mut removed_playlist_entries = 0usize;
+    for playlist in &state.map_playlists {
+        let removed = playlist
+            .entries
+            .iter()
+            .filter(|entry| removed_paths.contains(&entry.path))
+            .count();
+        if removed > 0 {
+            changed_playlists.insert(playlist.id.clone());
+            removed_playlist_entries += removed;
+        }
+    }
+
+    let mut profile_mod_removals = std::collections::HashMap::new();
+    let mut profile_map_removals = std::collections::HashMap::new();
+    let mut reset_profiles = HashSet::new();
+    for profile in &state.profiles {
+        let removed_mods = profile
+            .mods
+            .iter()
+            .filter(|entry| removed_paths.contains(&entry.path))
+            .count();
+        let selected_playlist_affected = profile
+            .launch
+            .map_playlist_id
+            .as_deref()
+            .is_some_and(|id| changed_playlists.contains(id));
+        let lost_playlist_managed = profile
+            .map_files
+            .iter()
+            .any(|entry| entry.playlist_managed && removed_paths.contains(&entry.path));
+        let selected_map = profile.launch.map.trim().to_ascii_uppercase();
+        let had_removed_map_source = profile
+            .all_mods()
+            .any(|entry| removed_paths.contains(&entry.path) && !entry.maps.is_empty());
+        let start_map_removed = !selected_map.is_empty()
+            && had_removed_map_source
+            && removed_map_slots.contains(&selected_map);
+        let reset = selected_playlist_affected || lost_playlist_managed || start_map_removed;
+        let removed_maps = profile
+            .map_files
+            .iter()
+            .filter(|entry| {
+                removed_paths.contains(&entry.path) || (reset && entry.playlist_managed)
+            })
+            .count();
+        if removed_mods > 0 || removed_maps > 0 || reset {
+            if removed_mods > 0 {
+                profile_mod_removals.insert(profile.id.clone(), removed_mods);
+            }
+            if removed_maps > 0 {
+                profile_map_removals.insert(profile.id.clone(), removed_maps);
+            }
+            if reset {
+                reset_profiles.insert(profile.id.clone());
+            }
+        }
+    }
+
+    let map_parents: HashSet<PathBuf> = removed_entries
+        .iter()
+        .filter(|entry| !entry.maps.is_empty())
+        .filter_map(|entry| entry.path.parent().map(Path::to_path_buf))
+        .collect();
+    let mod_parents: HashSet<PathBuf> = removed_entries
+        .iter()
+        .filter(|entry| !entry.map_only)
+        .filter_map(|entry| entry.path.parent().map(Path::to_path_buf))
+        .collect();
+    let map_pack_names_to_remove: HashSet<PathBuf> = state
+        .map_pack_names
+        .iter()
+        .filter(|pack| {
+            map_parents.contains(&pack.path)
+                && !state.mod_library.iter().any(|entry| {
+                    !removed_paths.contains(&entry.path)
+                        && !entry.maps.is_empty()
+                        && entry.path.parent() == Some(pack.path.as_path())
+                })
+        })
+        .map(|pack| pack.path.clone())
+        .collect();
+    let mod_pack_names_to_remove: HashSet<PathBuf> = state
+        .mod_pack_names
+        .iter()
+        .filter(|pack| {
+            mod_parents.contains(&pack.path)
+                && !state.mod_library.iter().any(|entry| {
+                    !removed_paths.contains(&entry.path)
+                        && !entry.map_only
+                        && entry.path.parent() == Some(pack.path.as_path())
+                })
+        })
+        .map(|pack| pack.path.clone())
+        .collect();
+
+    Ok(ForgetPlan {
+        removed_entries,
+        removed_paths,
+        changed_playlists,
+        removed_playlist_entries,
+        profile_mod_removals,
+        profile_map_removals,
+        reset_profiles,
+        map_pack_names_to_remove,
+        mod_pack_names_to_remove,
+        hybrid_files,
+    })
+}
+
+fn forget_outcome_from_plan(state: &AppState, plan: &ForgetPlan) -> ForgetFilesOutcome {
+    let mut changed_profiles: Vec<String> = state
+        .profiles
+        .iter()
+        .filter(|profile| {
+            plan.profile_mod_removals.contains_key(&profile.id)
+                || plan.profile_map_removals.contains_key(&profile.id)
+                || plan.reset_profiles.contains(&profile.id)
+        })
+        .map(|profile| profile.id.clone())
+        .collect();
+    changed_profiles.sort();
+    let mut reset_profile_maps: Vec<String> = plan.reset_profiles.iter().cloned().collect();
+    reset_profile_maps.sort();
+    let mut changed_playlists: Vec<String> = plan.changed_playlists.iter().cloned().collect();
+    changed_playlists.sort();
+    ForgetFilesOutcome {
+        forgotten: plan
+            .removed_entries
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect(),
+        hybrid_files: plan.hybrid_files,
+        changed_profiles,
+        reset_profile_maps,
+        removed_loadout_entries: plan.profile_mod_removals.values().sum(),
+        removed_profile_map_entries: plan.profile_map_removals.values().sum(),
+        removed_playlist_entries: plan.removed_playlist_entries,
+        changed_playlists,
+        removed_map_pack_names: plan.map_pack_names_to_remove.len(),
+        removed_mod_pack_names: plan.mod_pack_names_to_remove.len(),
+    }
+}
+
+/// Preview exactly what [`forget_library_files`] would remove/reset without
+/// changing any library or profile state.
+pub fn preview_forget_library_files(
+    state: &AppState,
+    paths: &[PathBuf],
+) -> Result<ForgetFilesOutcome> {
+    let plan = plan_forget_files(state, paths)?;
+    Ok(forget_outcome_from_plan(state, &plan))
+}
+
+/// Forget one or more shared Mod/Map Library files, removing every profile,
+/// map-file and playlist reference along the way. Files on disk are never
+/// deleted. Profiles whose selected start map or playlist depends on a
+/// forgotten map are reset to Manual map selection and Default (menu).
+pub fn forget_library_files(state: &mut AppState, paths: &[PathBuf]) -> Result<ForgetFilesOutcome> {
+    let plan = plan_forget_files(state, paths)?;
+    let outcome = forget_outcome_from_plan(state, &plan);
+    for profile in &mut state.profiles {
+        let had_mods = plan.profile_mod_removals.contains_key(&profile.id);
+        let had_maps = plan.profile_map_removals.contains_key(&profile.id);
+        let reset = plan.reset_profiles.contains(&profile.id);
+        if !had_mods && !had_maps && !reset {
+            continue;
+        }
+        profile
+            .mods
+            .retain(|entry| !plan.removed_paths.contains(&entry.path));
+        profile
+            .map_files
+            .retain(|entry| !plan.removed_paths.contains(&entry.path));
+        if reset {
+            profile.clear_playlist_map_files();
+            profile.launch.map_playlist_id = None;
+            profile.launch.map.clear();
+        }
+        profile.touch();
+    }
+    for playlist in &mut state.map_playlists {
+        playlist
+            .entries
+            .retain(|entry| !plan.removed_paths.contains(&entry.path));
+    }
+    state
+        .mod_library
+        .retain(|entry| !plan.removed_paths.contains(&entry.path));
+    state
+        .map_pack_names
+        .retain(|pack| !plan.map_pack_names_to_remove.contains(&pack.path));
+    state
+        .mod_pack_names
+        .retain(|pack| !plan.mod_pack_names_to_remove.contains(&pack.path));
+    Ok(outcome)
 }
 
 /// True when the library entry has no hash yet or the file's size/timestamps
@@ -1729,6 +2019,127 @@ pub fn find_relink_candidates(
         }
     }
     found
+}
+
+/// One missing file's same-name matches inside a user-chosen replacement
+/// folder. Multiple candidates mean the name was ambiguous; the UI asks the
+/// user to pick one manually.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderRelinkMatch {
+    pub old_path: PathBuf,
+    pub candidates: Vec<PathBuf>,
+}
+
+/// Recursively match missing file names inside a replacement folder. Matching
+/// is case-insensitive and ignores hidden entries and symlinks; the scan is
+/// bounded so choosing a very large folder stays responsive.
+pub fn find_relink_folder_matches(
+    old_paths: &[PathBuf],
+    kind: RelinkFileKind,
+    folder: &Path,
+) -> Result<Vec<FolderRelinkMatch>> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    if !folder.is_dir() {
+        bail!(
+            "The selected replacement folder is missing: {}",
+            folder.display()
+        );
+    }
+    if fs::read_dir(folder).is_err() {
+        bail!("Couldn't read the selected folder: {}", folder.display());
+    }
+    const MAX_DIRS: usize = 2000;
+    const MAX_DEPTH: usize = 8;
+    const MAX_CANDIDATES: usize = 8;
+
+    let mut wanted: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, old_path) in old_paths.iter().enumerate() {
+        if let Some(name) = old_path.file_name().and_then(|name| name.to_str()) {
+            let lower = name.to_ascii_lowercase();
+            if !lower.is_empty() {
+                wanted.entry(lower).or_default().push(index);
+            }
+        }
+    }
+    let mut candidates: Vec<Vec<PathBuf>> = vec![Vec::new(); old_paths.len()];
+    if wanted.is_empty() {
+        return Ok(old_paths
+            .iter()
+            .map(|old_path| FolderRelinkMatch {
+                old_path: old_path.clone(),
+                candidates: Vec::new(),
+            })
+            .collect());
+    }
+
+    let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::from([(folder.to_path_buf(), 0usize)]);
+    let mut visited: HashSet<PathBuf> = HashSet::new();
+    let mut visited_dirs = 0usize;
+    while let Some((dir, depth)) = queue.pop_front() {
+        if visited_dirs >= MAX_DIRS {
+            break;
+        }
+        let canonical_dir = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        if !visited.insert(canonical_dir) {
+            continue;
+        }
+        visited_dirs += 1;
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut children: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        children.sort();
+        for child in children {
+            let Some(name) = child.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&child) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_file() {
+                let lower = name.to_ascii_lowercase();
+                let Some(indices) = wanted.get(&lower) else {
+                    continue;
+                };
+                let ext = child
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if !kind.accepts_extension(&ext) {
+                    continue;
+                }
+                let canonical = fs::canonicalize(&child).unwrap_or_else(|_| child.clone());
+                for &index in indices {
+                    let list = &mut candidates[index];
+                    if list.len() < MAX_CANDIDATES && !list.contains(&canonical) {
+                        list.push(canonical.clone());
+                    }
+                }
+            } else if meta.is_dir() && depth < MAX_DEPTH {
+                queue.push_back((child, depth + 1));
+            }
+        }
+    }
+    Ok(old_paths
+        .iter()
+        .enumerate()
+        .map(|(index, old_path)| {
+            let mut found = std::mem::take(&mut candidates[index]);
+            found.sort();
+            FolderRelinkMatch {
+                old_path: old_path.clone(),
+                candidates: found,
+            }
+        })
+        .collect())
 }
 
 fn hero_logo_for_profile(paths: &AppPaths, profile: &Profile) -> Option<PathBuf> {

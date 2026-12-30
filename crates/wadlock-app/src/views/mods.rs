@@ -17,7 +17,8 @@ use wadlock_core::model::{AppState, ModEntry, ModKind};
 use wadlock_core::util;
 
 use crate::app::{
-    ModEditDraft, ModPackEditDraft, ModalState, RelinkTarget, WadlockApp, page_scroll,
+    BulkRelinkKind, LibraryPackKind, ModEditDraft, ModPackEditDraft, ModalState, RelinkTarget,
+    WadlockApp, page_scroll,
 };
 use crate::theme::{self, *};
 use crate::widgets::{self, Btn, Icon, IconBtn, card_frame, h1, paint_icon, pill, pretty_path};
@@ -305,8 +306,11 @@ enum ModPackHeaderAction {
     None,
     Toggle,
     Edit,
+    Relink,
+    Forget,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn mod_pack_header(
     ui: &mut Ui,
     dir: &Path,
@@ -315,6 +319,7 @@ fn mod_pack_header(
     entries: &[ModEntry],
     expanded: bool,
     allow_edit: bool,
+    missing: usize,
 ) -> ModPackHeaderAction {
     let file_count = indices.len();
     let total_size: u64 = indices
@@ -374,7 +379,7 @@ fn mod_pack_header(
     );
 
     let chevron_w = 24.0;
-    let controls_w = if allow_edit { 62.0 } else { chevron_w };
+    let controls_w = if allow_edit { 96.0 } else { chevron_w };
     let text_w = (row_ui.available_width() - controls_w - 10.0).max(120.0);
     let file_text = format!(
         "{} mod{}",
@@ -383,6 +388,7 @@ fn mod_pack_header(
     );
     let size_text = util::human_size(total_size);
     let pack_text = "Mod pack";
+    let missing_text = (missing > 0).then(|| format!("{missing} missing"));
     row_ui.allocate_ui_with_layout(vec2(text_w, 48.0), Layout::top_down(Align::Min), |ui| {
         ui.set_width(text_w);
         ui.spacing_mut().item_spacing.y = 2.0;
@@ -396,7 +402,14 @@ fn mod_pack_header(
                     .x
                     + 16.0
             };
-            let pills_w = pill_w(pack_text) + pill_w(&file_text) + pill_w(&size_text) + 12.0;
+            let pills_w = pill_w(pack_text)
+                + pill_w(&file_text)
+                + pill_w(&size_text)
+                + 12.0
+                + missing_text
+                    .as_deref()
+                    .map(|text| 6.0 + pill_w(text))
+                    .unwrap_or(0.0);
             let name_w = (text_w - pills_w - 6.0).max(60.0);
             let shown_name =
                 widgets::truncate_to_width(ui.painter(), name, theme::semibold(16.0), name_w);
@@ -412,6 +425,11 @@ fn mod_pack_header(
             pill(ui, pack_text, HIGHLIGHT, alpha(ACCENT, 32));
             pill(ui, &file_text, ACCENT_HOVER, alpha(ACCENT, 22));
             pill(ui, &size_text, TEXT_MUTED, alpha(TEXT, 16));
+            if let Some(text) = missing_text.as_deref() {
+                pill(ui, text, DANGER, alpha(DANGER, 26)).on_hover_text(
+                    "Some files in this pack are missing from disk — use the \u{22ef} menu to relink them.",
+                );
+            }
         });
         ui.add(
             Label::new(
@@ -431,6 +449,9 @@ fn mod_pack_header(
         ));
     });
     let mut edit_clicked = false;
+    let mut relink_clicked = false;
+    let mut forget_clicked = false;
+    let mut menu_trigger_used = false;
     if allow_edit {
         let edit = row_ui
             .add(
@@ -443,6 +464,46 @@ fn mod_pack_header(
         if edit.clicked() {
             edit_clicked = true;
         }
+        let popup_id = egui::Id::unique("mod-pack-actions").with(dir);
+        let (menu_trigger, _) = widgets::overflow_menu(
+            &mut row_ui,
+            popup_id,
+            "Mod pack actions",
+            26.0,
+            310.0,
+            |ui| {
+                let detail = if missing > 0 {
+                    "Match missing files in a folder or one by one"
+                } else {
+                    "No files are missing"
+                };
+                let relink = ui
+                    .add_enabled_ui(missing > 0, |ui| {
+                        widgets::menu_item(ui, Icon::Link, "Relink missing\u{2026}", detail, false)
+                    })
+                    .inner;
+                if missing > 0 && relink.clicked() {
+                    relink_clicked = true;
+                    ui.close();
+                }
+                widgets::menu_divider(ui);
+                if widgets::menu_item(
+                    ui,
+                    Icon::Trash,
+                    "Forget mod pack\u{2026}",
+                    "Remove from library and profiles; files stay on disk",
+                    true,
+                )
+                .clicked()
+                {
+                    forget_clicked = true;
+                    ui.close();
+                }
+            },
+        );
+        menu_trigger_used = menu_trigger.clicked()
+            || menu_trigger.is_pointer_button_down_on()
+            || egui::Popup::is_id_open(ui.ctx(), popup_id);
     }
     let (chevron_rect, _) = row_ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
     paint_mod_pack_chevron(
@@ -468,9 +529,13 @@ fn mod_pack_header(
         "Mod pack \u{201c}{name}\u{201d} · click to {}",
         if expanded { "collapse" } else { "expand" }
     ));
-    if edit_clicked {
+    if forget_clicked {
+        ModPackHeaderAction::Forget
+    } else if relink_clicked {
+        ModPackHeaderAction::Relink
+    } else if edit_clicked {
         ModPackHeaderAction::Edit
-    } else if clicked {
+    } else if clicked && !menu_trigger_used {
         ModPackHeaderAction::Toggle
     } else {
         ModPackHeaderAction::None
@@ -848,11 +913,28 @@ impl WadlockApp {
                         let stored_expanded = self.ui.expanded_mod_packs.contains(&dir);
                         let expanded = force_expanded || stored_expanded;
                         let pack_name = snapshot.pack_name(&dir);
+                        let pack_paths: Vec<PathBuf> = entries
+                            .iter()
+                            .filter(|entry| entry.path.parent() == Some(dir.as_path()))
+                            .map(|entry| entry.path.clone())
+                            .collect();
+                        let missing_paths: Vec<PathBuf> = pack_paths
+                            .iter()
+                            .filter(|path| !self.file_check(path).present())
+                            .cloned()
+                            .collect();
                         if pack_editing {
                             self.mod_pack_edit_header(ui, &dir, &indices, entries, expanded);
                         } else {
                             match mod_pack_header(
-                                ui, &dir, &pack_name, &indices, entries, expanded, true,
+                                ui,
+                                &dir,
+                                &pack_name,
+                                &indices,
+                                entries,
+                                expanded,
+                                true,
+                                missing_paths.len(),
                             ) {
                                 ModPackHeaderAction::Toggle if !force_expanded => {
                                     if stored_expanded {
@@ -867,6 +949,23 @@ impl WadlockApp {
                                         name: pack_name,
                                         focus: true,
                                     });
+                                }
+                                ModPackHeaderAction::Relink => {
+                                    self.start_bulk_relink(
+                                        BulkRelinkKind::ModPack,
+                                        pack_name,
+                                        missing_paths
+                                            .into_iter()
+                                            .map(|path| (path, Vec::new()))
+                                            .collect(),
+                                    );
+                                }
+                                ModPackHeaderAction::Forget => {
+                                    self.open_forget_pack_dialog(
+                                        LibraryPackKind::Mod,
+                                        pack_name,
+                                        pack_paths,
+                                    );
                                 }
                                 _ => {}
                             }
@@ -1700,6 +1799,63 @@ mod tests {
     }
 
     #[test]
+    fn mod_pack_header_overflow_opens_menu_without_toggling() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let entries = vec![
+            pack_entry("/mods/pack/a.pk3"),
+            pack_entry("/mods/pack/b.pk3"),
+        ];
+        let indices = [0usize, 1usize];
+        let dir = Path::new("/mods/pack");
+        let popup_id = egui::Id::unique("mod-pack-actions").with(dir);
+        let mut action = ModPackHeaderAction::None;
+        let run =
+            |ctx: &egui::Context, events: Vec<egui::Event>, action: &mut ModPackHeaderAction| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::pos2(0.0, 0.0),
+                        vec2(900.0, 200.0),
+                    )),
+                    events,
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    *action = mod_pack_header(ui, dir, "pack", &indices, &entries, false, true, 1);
+                });
+                output.textures_delta.clear();
+            };
+        run(&ctx, Vec::new(), &mut action);
+        let target = egui::pos2(839.0, 36.0);
+        run(&ctx, vec![egui::Event::PointerMoved(target)], &mut action);
+        run(
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: target,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut action,
+        );
+        run(
+            &ctx,
+            vec![egui::Event::PointerButton {
+                pos: target,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut action,
+        );
+        assert_eq!(action, ModPackHeaderAction::None);
+        assert!(
+            egui::Popup::is_id_open(&ctx, popup_id),
+            "the overflow trigger opens its actions menu"
+        );
+    }
+
+    #[test]
     fn mod_pack_header_click_reports_toggle() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
@@ -1730,6 +1886,7 @@ mod tests {
                     &entries,
                     false,
                     false,
+                    0,
                 );
                 header_rect = egui::Rect::from_min_size(before, vec2(width, 72.0));
             });

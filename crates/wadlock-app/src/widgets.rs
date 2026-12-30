@@ -54,6 +54,7 @@ pub enum Icon {
     Keyboard,
     Grip,
     Edit,
+    More,
     GitHub,
     Globe,
 }
@@ -371,6 +372,11 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             );
             seg(0.60, 0.26, 0.74, 0.40);
             seg(0.25, 0.61, 0.39, 0.75);
+        }
+        Icon::More => {
+            for x in [0.26, 0.5, 0.74] {
+                dot(x, 0.5, 0.068);
+            }
         }
         Icon::Link => {
             // Two interlocking chain links angled diagonally.
@@ -1478,6 +1484,94 @@ pub fn dropdown_menu<R>(
     (trigger, inner)
 }
 
+/// Compact square icon-only overflow menu used by pack headers and cards.
+/// Opens on pointer-down like [`dropdown_menu`], paints a three-dot glyph and
+/// right-aligns its menu beneath the trigger.
+pub fn overflow_menu<R>(
+    ui: &mut Ui,
+    id: egui::Id,
+    label: &str,
+    size: f32,
+    menu_width: f32,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> (Response, Option<egui::InnerResponse<R>>) {
+    let was_open = egui::Popup::is_id_open(ui.ctx(), id);
+    let enabled = ui.is_enabled();
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, trigger) = ui.allocate_exact_size(Vec2::splat(size), sense);
+    trigger.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    if enabled && trigger.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    let pressed = enabled && trigger.is_pointer_button_down_on();
+    let hovering = enabled && (trigger.hovered() || trigger.has_focus());
+    let active = was_open || pressed;
+    let fill = if !enabled {
+        Color32::TRANSPARENT
+    } else if active {
+        alpha(ACCENT, 28)
+    } else if hovering {
+        alpha(TEXT, 18)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let stroke_col = if !enabled {
+        alpha(BORDER, 90)
+    } else if active {
+        alpha(ACCENT, 125)
+    } else if hovering {
+        alpha(TEXT, 70)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let fg = if !enabled {
+        alpha(TEXT_MUTED, 130)
+    } else if active {
+        HIGHLIGHT
+    } else if hovering {
+        TEXT
+    } else {
+        TEXT_MUTED
+    };
+    let painter = ui.painter_at(rect.expand(4.0));
+    let corner = CornerRadius::same(if size >= 34.0 { 10 } else { 8 });
+    if fill.a() > 0 {
+        painter.rect_filled(rect, corner, fill);
+    }
+    if stroke_col.a() > 0 {
+        painter.rect_stroke(
+            rect,
+            corner,
+            Stroke::new(1.0, stroke_col),
+            StrokeKind::Inside,
+        );
+    }
+    if trigger.has_focus() && enabled {
+        paint_focus_ring(&painter, rect, if size >= 34.0 { 10 } else { 8 });
+    }
+    paint_icon(
+        &painter,
+        Rect::from_center_size(rect.center(), Vec2::splat(size * 0.5)),
+        Icon::More,
+        fg,
+    );
+    let open_command = popup_open_command(ui, &trigger, id);
+    let inner = show_dropdown_popup(
+        &trigger,
+        id,
+        open_command,
+        egui::RectAlign::BOTTOM_END,
+        6.0,
+        menu_width,
+        add_contents,
+    );
+    (trigger, inner)
+}
+
 fn combo_trigger(
     ui: &mut Ui,
     text: &str,
@@ -1739,14 +1833,26 @@ pub fn menu_item(
     description: &str,
     danger: bool,
 ) -> Response {
+    let enabled = ui.is_enabled();
     let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 54.0), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
-    if response.hovered() {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 54.0), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    if enabled && response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
-    let active = response.hovered() || response.has_focus();
-    let tint = if danger { DANGER } else { ACCENT };
+    let active = enabled && (response.hovered() || response.has_focus());
+    let tint = if !enabled {
+        alpha(TEXT_FAINT, 150)
+    } else if danger {
+        DANGER
+    } else {
+        ACCENT
+    };
     let painter = ui.painter_at(rect.expand(6.0));
     let corner = CornerRadius::same(10);
     if active {
@@ -1763,7 +1869,7 @@ pub fn menu_item(
         painter.rect_filled(rect, corner, fill);
         painter.rect_stroke(rect, corner, Stroke::new(1.0, stroke), StrokeKind::Inside);
     }
-    if response.has_focus() {
+    if enabled && response.has_focus() {
         paint_focus_ring(&painter, rect, 10);
     }
     let tile = Rect::from_center_size(pos2(rect.min.x + 24.0, rect.center().y), Vec2::splat(32.0));
@@ -1780,7 +1886,9 @@ pub fn menu_item(
     );
     let text_x = rect.min.x + 50.0;
     let max_text_w = (rect.max.x - text_x - 10.0).max(40.0);
-    let label_color = if danger {
+    let label_color = if !enabled {
+        alpha(TEXT_MUTED, 170)
+    } else if danger {
         if active {
             Color32::from_rgb(255, 170, 170)
         } else {
@@ -1791,7 +1899,9 @@ pub fn menu_item(
     } else {
         TEXT
     };
-    let desc_color = if danger {
+    let desc_color = if !enabled {
+        alpha(TEXT_FAINT, 150)
+    } else if danger {
         alpha(DANGER, 195)
     } else if active {
         TEXT_MUTED
@@ -2100,6 +2210,62 @@ mod tests {
         );
         assert_eq!(state.clicked_action, Some("duplicate"));
         run_dropdown_frame(&ctx, popup_id, &mut state, Vec::new());
+        assert!(!egui::Popup::is_id_open(&ctx, popup_id));
+    }
+
+    #[test]
+    fn overflow_menu_opens_on_press_selects_item_and_closes() {
+        struct State {
+            trigger_rect: Option<Rect>,
+            item_rect: Option<Rect>,
+            clicked: bool,
+        }
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let popup_id = egui::Id::unique("test-overflow-menu");
+        let mut state = State {
+            trigger_rect: None,
+            item_rect: None,
+            clicked: false,
+        };
+        let run = |events: Vec<egui::Event>, state: &mut State| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 420.0))),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let (trigger, _) = overflow_menu(ui, popup_id, "Pack actions", 26.0, 280.0, |ui| {
+                    let item = menu_item(ui, Icon::Trash, "Forget pack…", "Remove it", true);
+                    state.item_rect = Some(item.rect);
+                    if item.clicked() {
+                        state.clicked = true;
+                        ui.close();
+                    }
+                });
+                state.trigger_rect = Some(trigger.rect);
+            });
+            output.textures_delta.clear();
+        };
+        let pointer = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(Vec::new(), &mut state);
+        let center = state.trigger_rect.expect("trigger allocated").center();
+        run(vec![egui::Event::PointerMoved(center)], &mut state);
+        run(vec![pointer(center, true)], &mut state);
+        assert!(egui::Popup::is_id_open(&ctx, popup_id));
+        run(vec![pointer(center, false)], &mut state);
+        assert!(egui::Popup::is_id_open(&ctx, popup_id));
+        let item_center = state.item_rect.expect("menu item allocated").center();
+        run(vec![egui::Event::PointerMoved(item_center)], &mut state);
+        run(vec![pointer(item_center, true)], &mut state);
+        run(vec![pointer(item_center, false)], &mut state);
+        assert!(state.clicked);
+        run(Vec::new(), &mut state);
         assert!(!egui::Popup::is_id_open(&ctx, popup_id));
     }
 
