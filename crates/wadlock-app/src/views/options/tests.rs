@@ -21,6 +21,8 @@ fn scope(global: Option<GameSettings>) -> OptionsScope {
         mod_keybinds_loading: false,
         mod_options: Arc::new(Vec::new()),
         mod_options_loading: false,
+        validation_errors: Arc::new(Vec::new()),
+        derived: OptionsDerivedCache::default(),
     }
 }
 
@@ -45,6 +47,8 @@ fn global_scope() -> OptionsScope {
         mod_keybinds_loading: false,
         mod_options: Arc::new(Vec::new()),
         mod_options_loading: false,
+        validation_errors: Arc::new(Vec::new()),
+        derived: OptionsDerivedCache::default(),
     }
 }
 
@@ -644,6 +648,17 @@ fn custom_cvar_validation_and_counts() {
 fn color_parsing_and_search_match() {
     assert_eq!(parse_color("ff 00 1a"), Some([255, 0, 26]));
     assert_eq!(parse_color("nope"), None);
+    assert_eq!(parse_hex_input("#ff8800"), Some([255, 136, 0]));
+    assert_eq!(parse_hex_input("FF8800"), Some([255, 136, 0]));
+    assert_eq!(parse_hex_input("f80"), Some([255, 136, 0]));
+    assert_eq!(parse_hex_input("ff 88 00"), Some([255, 136, 0]));
+    assert_eq!(parse_hex_input("#f80"), Some([255, 136, 0]));
+    assert_eq!(parse_hex_input("#ff88"), None);
+    assert_eq!(parse_hex_input("#gggggg"), None);
+    assert_eq!(parse_hex_input(""), None);
+    assert_eq!(parse_hex_input("#"), None);
+    assert_eq!(format_color_hex([255, 136, 0]), "#ff8800");
+    assert_eq!(format_color_value([255, 136, 0]), "ff 88 00");
     let cat = catalog::catalog();
     let def = cat.option("cl_run").unwrap();
     assert!(option_matches(def, "always run"));
@@ -662,4 +677,140 @@ fn menu_blur_default_is_shown_as_map_default() {
     assert_eq!(display_value(&def.default, Some(def)), "Map default");
     assert_eq!(display_value("0.0", Some(def)), "0.0");
     assert_eq!(display_value("2.5", Some(def)), "2.5");
+}
+
+#[test]
+fn color_hex_field_commits_typed_custom_hex() {
+    let ctx = egui::Context::default();
+    let field_id = egui::Id::unique("color-hex-test-field");
+    ctx.data_mut(|data| data.insert_temp(field_id, "#ff880".to_string()));
+    ctx.memory_mut(|memory| memory.request_focus(field_id));
+    let mut applied: Option<String> = None;
+    let mut changed = false;
+    let run = |ctx: &egui::Context,
+               events: Vec<egui::Event>,
+               applied: &mut Option<String>,
+               changed: &mut bool| {
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                *changed |= color_option_control(ui, field_id, "00 00 1a", &mut |hex_value| {
+                    *applied = Some(hex_value.to_string());
+                    true
+                });
+            });
+        });
+        output.textures_delta.clear();
+    };
+    run(&ctx, Vec::new(), &mut applied, &mut changed);
+    assert!(ctx.memory(|memory| memory.has_focus(field_id)));
+    run(
+        &ctx,
+        vec![egui::Event::Text("0".to_string())],
+        &mut applied,
+        &mut changed,
+    );
+    assert_eq!(applied.as_deref(), Some("ff 88 00"));
+    assert!(changed);
+}
+
+#[test]
+fn wad_color_detection_handles_catalog_mod_and_custom_values() {
+    assert!(wad_cvar_is_color("am_specialwallcolor", "ff ff ff"));
+    assert!(wad_cvar_is_color("am_wallcolor", "2c 18 08"));
+    assert!(wad_cvar_is_color("my_mod_wallcolor", "00 00 00"));
+    assert!(wad_cvar_is_color("my_mod_tint", "#ff8800"));
+    assert!(wad_cvar_is_color("future_triplet", "ff 00 aa"));
+    assert!(wad_cvar_is_color("future_hex", "#123456"));
+    assert!(!wad_cvar_is_color("sv_skill", "3"));
+    assert!(!wad_cvar_is_color("my_mod_wallcolor", "not a color"));
+    assert!(!wad_cvar_is_color("future_numbers", "10 20 30"));
+    assert!(!wad_cvar_is_color("my_mod_wallcolor", "ff ff"));
+
+    let mut s = scope(None);
+    let cvar = WadCvar {
+        cvar: "my_mod_wallcolor".to_string(),
+        value: "ff ff ff".to_string(),
+        section: "doom.player.mod".to_string(),
+        section_label: "Player · mod",
+    };
+    assert!(set_wad_cvar_value(
+        &mut s, &cvar, "ff ff ff", false, "12 34 56"
+    ));
+    assert_eq!(
+        s.edit.overrides.get("my_mod_wallcolor").map(String::as_str),
+        Some("12 34 56")
+    );
+    assert!(set_wad_cvar_value(
+        &mut s, &cvar, "ff ff ff", false, "ff ff ff"
+    ));
+    assert!(!s.edit.overrides.contains_key("my_mod_wallcolor"));
+    assert!(!set_wad_cvar_value(&mut s, &cvar, "ff ff ff", false, ""));
+}
+
+#[test]
+fn derived_option_row_caches_reuse_and_follow_filters() {
+    let mut s = scope(None);
+    let cat = catalog::catalog();
+    let category = &cat.categories[0].id;
+    let all = s.cached_catalog_rows(category, false).unwrap();
+    let all_again = s.cached_catalog_rows(category, false).unwrap();
+    assert!(Arc::ptr_eq(&all, &all_again));
+    assert_eq!(all.changed_count, 0);
+    assert_eq!(all.total, cat.options_in_category(category).len());
+    let filtered = s.cached_catalog_rows(category, true).unwrap();
+    assert!(!Arc::ptr_eq(&all, &filtered));
+    assert!(filtered.groups.is_empty());
+    assert!(Arc::ptr_eq(
+        &filtered,
+        &s.cached_catalog_rows(category, true).unwrap()
+    ));
+
+    let fov = cat.option("fov").unwrap();
+    let fov_cat = fov.cat.clone();
+    s.edit.overrides.insert("fov".into(), "105".into());
+    let all = build_catalog_rows(&s, &fov_cat, false).unwrap();
+    let only = build_catalog_rows(&s, &fov_cat, true).unwrap();
+    assert!(all.changed_count >= 1);
+    assert!(
+        only.groups
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .any(|row| cat.options[row.option_index].cvar == "fov")
+    );
+    assert!(
+        only.groups
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .all(|row| option_modified(
+                &s,
+                &cat.options[row.option_index].cvar,
+                Some(&cat.options[row.option_index])
+            ))
+    );
+
+    let categories = s.cached_category_entries();
+    assert!(Arc::ptr_eq(&categories, &s.cached_category_entries()));
+    assert_eq!(s.cached_total_changed_count(), 1);
+    assert_eq!(s.cached_total_changed_count(), 1);
+    let mods = s.cached_mod_rows(false);
+    assert!(Arc::ptr_eq(&mods, &s.cached_mod_rows(false)));
+    let wad = s.cached_wad_rows(false);
+    assert!(Arc::ptr_eq(&wad, &s.cached_wad_rows(false)));
+    assert!(!Arc::ptr_eq(&wad, &s.cached_wad_rows(true)));
+
+    let search = s.cached_search_results("fov", false);
+    assert!(Arc::ptr_eq(&search, &s.cached_search_results("fov", false)));
+    assert!(search.total_matches >= 1);
+    let filtered_search = s.cached_search_results("fov", true);
+    assert!(!Arc::ptr_eq(&search, &filtered_search));
+    assert!(Arc::ptr_eq(
+        &filtered_search,
+        &s.cached_search_results("fov", true)
+    ));
+    let other_search = s.cached_search_results("vsync", false);
+    assert!(!Arc::ptr_eq(&search, &other_search));
 }

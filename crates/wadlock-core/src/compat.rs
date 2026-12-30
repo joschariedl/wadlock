@@ -6,16 +6,26 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use log::warn;
+
 use crate::keymap::ModKeybindSource;
-use crate::mod_options::ModOptionSource;
-use crate::model::{GameFamily, Iwad, ModKind, Profile};
+use crate::library::ModMetadataUpdate;
+use crate::mod_options::{
+    ModMenuContext, ModOptionSource, ScannedModConfig, aggregate_mod_configurations,
+    scan_mod_configuration,
+};
+use crate::model::{GameFamily, Iwad, MAP_SCAN_VERSION, ModKind, Profile};
 use crate::paths::AppPaths;
-use crate::util::{atomic_write, atomic_write_json, ensure_dir, valid_id};
+use crate::util::{
+    FileStamp, atomic_write, atomic_write_json, ensure_dir, file_stamp, hash_file, parallel_map,
+    valid_id,
+};
 use crate::wad::{ModInfo, inspect_mod};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -66,7 +76,7 @@ pub struct CheckedMod {
     pub name: String,
     pub enabled: bool,
     pub missing: bool,
-    pub info: Option<ModInfo>,
+    pub info: Option<Arc<ModInfo>>,
     pub sha256: Option<String>,
 }
 
@@ -109,7 +119,7 @@ impl LaunchStatus {
         match self {
             Self::Ready => "Ready",
             Self::Warnings => "Check loadout",
-            Self::Blocked => "Cannot launch",
+            Self::Blocked => "Can't launch",
         }
     }
 }
@@ -160,7 +170,7 @@ impl CompatibilityReport {
 
 /// Version of the on-disk compatibility/mod-options cache. Bump when the
 /// inspection or option-discovery format/logic changes so old caches refetch.
-pub const REPORT_CACHE_VERSION: u32 = 8;
+pub const REPORT_CACHE_VERSION: u32 = 10;
 pub const MAX_LUMP_OVERLAPS: usize = 300;
 
 /// One lump name contained in multiple enabled mods; the last mod in load
@@ -332,38 +342,296 @@ pub fn inspect_profile_reusing(
     previous: Option<&[CheckedMod]>,
     changed_paths: &HashSet<PathBuf>,
 ) -> Vec<CheckedMod> {
+    inspect_profile_reusing_with_info(profile, previous, changed_paths, &HashMap::new())
+}
+
+/// Like [`inspect_profile_reusing`], but also reuses freshly inspected
+/// [`ModInfo`] values from the metadata refresh pass so changed files are not
+/// opened and parsed twice in one background scan.
+pub fn inspect_profile_reusing_with_info(
+    profile: &Profile,
+    previous: Option<&[CheckedMod]>,
+    changed_paths: &HashSet<PathBuf>,
+    preinspected: &HashMap<PathBuf, Arc<ModInfo>>,
+) -> Vec<CheckedMod> {
     let known: HashMap<&PathBuf, &CheckedMod> = previous
         .unwrap_or(&[])
         .iter()
         .filter(|checked| !checked.missing && checked.info.is_some())
         .map(|checked| (&checked.path, checked))
         .collect();
-    profile
-        .mods
+    let indices: Vec<usize> = (0..profile.all_mods_len()).collect();
+    parallel_map(&indices, |&index| {
+        let entry = profile
+            .all_mod_at(index)
+            .expect("index came from the profile length");
+        let missing = !entry.path.is_file();
+        let info = if missing {
+            None
+        } else if let Some(info) = preinspected.get(&entry.path) {
+            Some(Arc::clone(info))
+        } else if !changed_paths.contains(&entry.path)
+            && let Some(checked) = known.get(&entry.path)
+        {
+            checked.info.clone()
+        } else {
+            Some(Arc::new(inspect_mod(&entry.path)))
+        };
+        CheckedMod {
+            index,
+            path: entry.path.clone(),
+            name: entry.display_name(),
+            enabled: entry.enabled,
+            missing,
+            info,
+            sha256: entry.sha256.clone(),
+        }
+    })
+}
+
+/// Result of one combined background profile pass: metadata refreshes,
+/// compatibility inspection and mod option/keybind discovery. Each changed or
+/// newly seen archive is opened and parsed once for all three.
+#[derive(Debug, Clone)]
+pub struct ProfileScanResult {
+    pub metadata_updates: Vec<ModMetadataUpdate>,
+    pub checked: Vec<CheckedMod>,
+    pub mod_options: Vec<ModOptionSource>,
+    pub mod_keybinds: Vec<ModKeybindSource>,
+}
+
+struct PendingMetadata {
+    stamp: FileStamp,
+    hash_needed: bool,
+}
+
+struct ModScanOutcome {
+    info: Option<Arc<ModInfo>>,
+    config: Option<ScannedModConfig>,
+    update: Option<ModMetadataUpdate>,
+}
+
+/// Refresh changed mod metadata, inspect the profile, and extract mod options
+/// in one bounded parallel pass. Unchanged files reuse [`ModInfo`] from the
+/// previous report; enabled files are opened once for both inspection and
+/// option/keybind text extraction. Disabled files are still inspected so the
+/// profile view can describe them, but their menu texts are not read.
+pub fn scan_profile_with_mod_options(
+    profile: &mut Profile,
+    previous: Option<&[CheckedMod]>,
+    context: &ModMenuContext,
+) -> ProfileScanResult {
+    scan_profile_with_mod_options_cached(profile, previous, context, None)
+}
+
+/// Like [`scan_profile_with_mod_options`], optionally reusing per-mod parsed
+/// option/keybind results from `cache_dir/mod-config/` while file stamps stay
+/// unchanged. This avoids re-reading every enabled archive on loadout changes.
+pub fn scan_profile_with_mod_options_cached(
+    profile: &mut Profile,
+    previous: Option<&[CheckedMod]>,
+    context: &ModMenuContext,
+    cache_dir: Option<&Path>,
+) -> ProfileScanResult {
+    let timing_started = std::time::Instant::now();
+    let known: HashMap<&PathBuf, &CheckedMod> = previous
+        .unwrap_or(&[])
         .iter()
-        .enumerate()
-        .map(|(index, entry)| {
-            let missing = !entry.path.is_file();
-            let info = if missing {
-                None
-            } else if !changed_paths.contains(&entry.path)
-                && let Some(checked) = known.get(&entry.path)
-            {
-                checked.info.clone()
-            } else {
-                Some(inspect_mod(&entry.path))
-            };
-            CheckedMod {
-                index,
-                path: entry.path.clone(),
-                name: entry.display_name(),
-                enabled: entry.enabled,
-                missing,
-                info,
-                sha256: entry.sha256.clone(),
-            }
+        .filter(|checked| !checked.missing && checked.info.is_some())
+        .map(|checked| (&checked.path, checked))
+        .collect();
+    let stamps: Vec<Option<FileStamp>> = profile
+        .all_mods()
+        .map(|entry| file_stamp(&entry.path))
+        .collect();
+    let missing: Vec<bool> = profile
+        .all_mods()
+        .map(|entry| !entry.path.is_file())
+        .collect();
+    let pending: Vec<Option<PendingMetadata>> = profile
+        .all_mods()
+        .zip(stamps.iter())
+        .map(|(entry, stamp)| {
+            let stamp = (*stamp)?;
+            let legacy_unknown_mtime = entry.file_mtime.is_none() && entry.file_ctime.is_none();
+            let hash_needed = entry.sha256.is_none()
+                || entry.size != stamp.len
+                || (!legacy_unknown_mtime
+                    && (entry.file_mtime != stamp.modified || entry.file_ctime != stamp.changed));
+            let metadata_changed = entry.size != stamp.len
+                || entry.file_mtime != stamp.modified
+                || entry.file_ctime != stamp.changed;
+            (hash_needed || metadata_changed).then_some(PendingMetadata { stamp, hash_needed })
         })
-        .collect()
+        .collect();
+    let indices: Vec<usize> = (0..profile.all_mods_len()).collect();
+    let outcomes: Vec<ModScanOutcome> = parallel_map(&indices, |&index| {
+        let entry = profile
+            .all_mod_at(index)
+            .expect("index came from the profile length");
+        if missing[index] {
+            return ModScanOutcome {
+                info: None,
+                config: None,
+                update: None,
+            };
+        }
+        let changed = pending[index].is_some();
+        let reused_info = if !changed {
+            known
+                .get(&entry.path)
+                .and_then(|checked| checked.info.clone())
+        } else {
+            None
+        };
+        let known_map_only = !changed
+            && (entry.map_only || reused_info.as_deref().is_some_and(ModInfo::is_map_only));
+        let need_info = changed || reused_info.is_none();
+        let need_texts = entry.enabled && !known_map_only;
+        let cached_config = if need_texts {
+            cache_dir.and_then(|dir| {
+                let stamp = stamps[index]?;
+                let (options, actions, keybinds) = crate::mod_options::load_cached_mod_config(
+                    dir,
+                    &entry.path,
+                    stamp,
+                    context.game,
+                )?;
+                Some((options, actions, keybinds))
+            })
+        } else {
+            None
+        };
+        let (info, config) = if let Some((options, actions, keybinds)) = cached_config {
+            let info = if need_info {
+                scan_mod_configuration(entry, context, true, false)
+                    .info
+                    .map(Arc::new)
+            } else {
+                reused_info
+            };
+            (
+                info,
+                Some(ScannedModConfig {
+                    mod_name: entry.display_name(),
+                    mod_path: entry.path.clone(),
+                    info: None,
+                    options,
+                    actions,
+                    keybinds,
+                }),
+            )
+        } else if need_info || need_texts {
+            let mut config = scan_mod_configuration(entry, context, need_info, need_texts);
+            let info = if need_info {
+                config.info.take().map(Arc::new)
+            } else {
+                reused_info
+            };
+            if need_texts && let (Some(dir), Some(stamp)) = (cache_dir, stamps[index]) {
+                crate::mod_options::store_cached_mod_config(
+                    dir,
+                    &entry.path,
+                    stamp,
+                    context.game,
+                    &config.options,
+                    &config.actions,
+                    &config.keybinds,
+                );
+            }
+            (info, need_texts.then_some(config))
+        } else {
+            (reused_info, None)
+        };
+        let update = pending[index].as_ref().map(|pending| {
+            let sha256 = if pending.hash_needed {
+                match hash_file(&entry.path) {
+                    Ok(hash) => Some(hash),
+                    Err(err) => {
+                        warn!(
+                            "Couldn't rehash modified mod {}: {err:#}",
+                            entry.path.display()
+                        );
+                        entry.sha256.clone()
+                    }
+                }
+            } else {
+                entry.sha256.clone()
+            };
+            let content_changed = pending.hash_needed && sha256 != entry.sha256;
+            let info_ref = info.as_deref();
+            ModMetadataUpdate {
+                path: entry.path.clone(),
+                size: pending.stamp.len,
+                sha256,
+                file_mtime: pending.stamp.modified,
+                file_ctime: pending.stamp.changed,
+                maps: info_ref.map(|info| info.maps.clone()).unwrap_or_default(),
+                map_family: info_ref.map(ModInfo::map_family).unwrap_or_default(),
+                map_only: info_ref.is_some_and(ModInfo::is_map_only),
+                map_scan_version: MAP_SCAN_VERSION,
+                content_changed,
+            }
+        });
+        ModScanOutcome {
+            info,
+            config,
+            update,
+        }
+    });
+
+    let mut metadata_updates = Vec::new();
+    let mut checked = Vec::with_capacity(profile.all_mods_len());
+    let mut configs: Vec<Option<ScannedModConfig>> = Vec::with_capacity(profile.all_mods_len());
+    for (index, outcome) in outcomes.into_iter().enumerate() {
+        if let Some(update) = &outcome.update {
+            let entry = profile
+                .all_mod_at_mut(index)
+                .expect("index came from the profile length");
+            entry.size = update.size;
+            entry.sha256 = update.sha256.clone();
+            entry.file_mtime = update.file_mtime;
+            entry.file_ctime = update.file_ctime;
+            entry.maps = update.maps.clone();
+            entry.map_family = update.map_family;
+            entry.map_only = update.map_only;
+            entry.map_scan_version = update.map_scan_version;
+            metadata_updates.push(update.clone());
+        }
+        let entry = profile
+            .all_mod_at(index)
+            .expect("index came from the profile length");
+        checked.push(CheckedMod {
+            index,
+            path: entry.path.clone(),
+            name: entry.display_name(),
+            enabled: entry.enabled,
+            missing: missing[index],
+            info: outcome.info,
+            sha256: entry.sha256.clone(),
+        });
+        if let Some(config) = outcome.config {
+            configs.push(Some(config));
+        } else {
+            configs.push(None);
+        }
+    }
+    let (mod_options, mod_keybinds) = aggregate_mod_configurations(configs);
+    crate::util::log_timing(
+        &format!(
+            "profile scan+mod options {} ({} mods, {} option groups)",
+            profile.id,
+            profile.all_mods_len(),
+            mod_options.len()
+        ),
+        timing_started,
+    );
+    ProfileScanResult {
+        metadata_updates,
+        checked,
+        mod_options,
+        mod_keybinds,
+    }
 }
 
 pub fn check_profile(
@@ -384,8 +652,8 @@ pub fn check_profile(
         report.issues.push(Issue::new(
             Severity::Error,
             "missing-iwad",
-            "No IWAD selected",
-            "Choose the core game IWAD (Freedoom, Doom, Heretic, ...) before launching.",
+            "No game IWAD selected",
+            "Choose a game IWAD, such as Freedoom, Doom, Heretic or Hexen, before launching.",
         ));
         return report;
     };
@@ -394,7 +662,7 @@ pub fn check_profile(
         report.issues.push(Issue::new(
             Severity::Error,
             "iwad-file-missing",
-            "The selected IWAD is missing",
+            "The selected game IWAD is missing",
             format!("{} no longer exists.", iwad.path.display()),
         ));
     }
@@ -409,16 +677,16 @@ pub fn check_profile(
             report.issues.push(Issue::new(
                 Severity::Error,
                 "iwad-invalid",
-                "The IWAD cannot be read",
+                "The game IWAD can't be read",
                 error.clone(),
             ));
         }
-        if info.header != Some(crate::wad::WadKind::Iwad) {
+        if !info.is_iwad() {
             report.issues.push(Issue::new(
                 Severity::Error,
                 "iwad-not-iwad",
-                "That file is not an IWAD",
-                "A profile must start from an IWAD. PWADs belong in the mod list.",
+                "That file isn't a game IWAD",
+                "A profile must start from a game IWAD or a standalone .ipk3/.iwad game with IWADINFO. PWADs and mods belong in the mod list.",
             ));
         }
     }
@@ -452,12 +720,17 @@ pub fn check_profile(
                     error.clone(),
                 ));
             }
-            if info.header == Some(crate::wad::WadKind::Iwad) {
+            if info.is_iwad() {
+                let detail = if info.iwad_info.is_some() {
+                    "A standalone game IWAD (with IWADINFO) must not be loaded as a mod. Move it to the game IWAD slot."
+                } else {
+                    "A game IWAD must not be loaded as a mod. Move it to the game IWAD slot."
+                };
                 report.issues.push(Issue::new(
                     Severity::Error,
                     "iwad-in-mods",
-                    format!("IWAD in the mod list: {}", m.name),
-                    "An IWAD must not be loaded as a mod. Move it to the IWAD slot.",
+                    format!("Game IWAD in the mod list: {}", m.name),
+                    detail,
                 ));
             }
         }
@@ -480,7 +753,7 @@ pub fn check_profile(
                 Severity::Warning,
                 "duplicate-path",
                 format!("File added twice: {}", m.name),
-                format!("Also entry #{previous}. Duplicate paths waste loading time and can confuse overrides."),
+                format!("Already added as entry #{previous}. Duplicate paths slow loading and can confuse overrides."),
             ));
         }
         if let Some(hash) = m.sha256.as_deref().filter(|h| !h.is_empty())
@@ -513,14 +786,14 @@ pub fn check_profile(
                     Severity::Warning,
                     "map-family-doom2-on-doom1",
                     format!("Doom 2 map format in a Doom 1 loadout: {}", m.name),
-                    "This file defines MAP## maps, but the selected IWAD is Doom 1 / Freedoom Phase 1. The maps may load, but Doom 2 resources or actors can be missing.",
+                    "This file defines MAP## maps, but the profile uses a Doom 1 game IWAD. The maps may load, but Doom 2 resources or actors can be missing.",
                 ));
             } else if iwad_doom2 && family == GameFamily::Doom1 {
                 report.issues.push(Issue::new(
                     Severity::Warning,
                     "map-family-doom1-on-doom2",
                     format!("Doom 1 map format in a Doom 2 loadout: {}", m.name),
-                    "This file defines E#M# maps, but the selected IWAD is Doom 2 / Freedoom Phase 2. The maps may load, but the intended resources can differ.",
+                    "This file defines E#M# maps, but the profile uses a Doom 2 game IWAD. The maps may load, but the intended resources can differ.",
                 ));
             }
         }
@@ -605,7 +878,7 @@ pub fn check_profile(
             "actor-collision",
             format!("{} overlapping actor/class names", collisions.len()),
             format!(
-                "Two or more enabled files define the same actors/classes: {names}{suffix}. This is normal for a compatibility patch, but a red flag between two gameplay mods."
+                "Two or more enabled files define the same actors/classes: {names}{suffix}. This can be normal for a compatibility patch, but is a warning sign between two gameplay mods."
             ),
         ));
     }
@@ -737,6 +1010,7 @@ mod tests {
             name: "Test".into(),
             path: PathBuf::from("/tmp/doom2.wad"),
             game,
+            standalone: false,
             source: IwadSource::Imported,
             version: None,
             size: 1,
@@ -755,11 +1029,16 @@ mod tests {
             description: String::new(),
             iwad_id: Some("iwad".into()),
             mods,
+            map_files: Vec::new(),
             banner: None,
             icon: None,
+            background: None,
             artwork_auto: true,
+            background_auto: true,
             banner_choices: Vec::new(),
             selected_banner: None,
+            background_choices: Vec::new(),
+            selected_background: None,
             banner_choices_scanned: false,
             artwork_version: 0,
             inherit_global_settings: true,
@@ -801,7 +1080,10 @@ mod tests {
             maps: Vec::new(),
 
             map_family: Default::default(),
+
+            map_only: false,
             map_scan_version: 1,
+            playlist_managed: false,
         }]);
         let checked = vec![CheckedMod {
             index: 0,
@@ -809,12 +1091,12 @@ mod tests {
             name: "maps.wad".into(),
             enabled: true,
             missing: false,
-            info: Some(ModInfo {
+            info: Some(Arc::new(ModInfo {
                 kind: ModKind::Wad,
                 maps: vec!["MAP01".into()],
                 game: GameFamily::Doom2,
                 ..Default::default()
-            }),
+            })),
             sha256: None,
         }];
         let info = ModInfo {
@@ -841,10 +1123,10 @@ mod tests {
                 name: "actor".into(),
                 enabled: true,
                 missing: false,
-                info: Some(ModInfo {
+                info: Some(Arc::new(ModInfo {
                     actors: vec!["imp".into()],
                     ..Default::default()
-                }),
+                })),
                 sha256: None,
             },
             CheckedMod {
@@ -853,10 +1135,10 @@ mod tests {
                 name: "maps".into(),
                 enabled: true,
                 missing: false,
-                info: Some(ModInfo {
+                info: Some(Arc::new(ModInfo {
                     maps: vec!["MAP01".into()],
                     ..Default::default()
-                }),
+                })),
                 sha256: None,
             },
         ];
@@ -879,7 +1161,9 @@ mod tests {
             note: String::new(),
             maps: Vec::new(),
             map_family: Default::default(),
+            map_only: false,
             map_scan_version: 1,
+            playlist_managed: false,
         }]);
         let previous = vec![CheckedMod {
             index: 0,
@@ -887,11 +1171,11 @@ mod tests {
             name: "Old name".into(),
             enabled: true,
             missing: false,
-            info: Some(ModInfo {
+            info: Some(Arc::new(ModInfo {
                 kind: ModKind::Wad,
                 lumps: vec!["REUSED".into()],
                 ..Default::default()
-            }),
+            })),
             sha256: None,
         }];
 
@@ -910,14 +1194,64 @@ mod tests {
     }
 
     #[test]
+    fn inspect_profile_uses_preinspected_changed_info() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mod.wad");
+        std::fs::write(&path, b"not a wad").unwrap();
+        let p = profile(vec![ModEntry {
+            path: path.clone(),
+            enabled: true,
+            kind: ModKind::Wad,
+            title: None,
+            sha256: None,
+            size: 9,
+            file_mtime: None,
+            file_ctime: None,
+            note: String::new(),
+            maps: Vec::new(),
+            map_family: Default::default(),
+            map_only: false,
+            map_scan_version: 1,
+            playlist_managed: false,
+        }]);
+        let mut preinspected = HashMap::new();
+        preinspected.insert(
+            path.clone(),
+            Arc::new(ModInfo {
+                kind: ModKind::Wad,
+                lumps: vec!["PREINSPECTED".into()],
+                ..Default::default()
+            }),
+        );
+        let changed = HashSet::from([path]);
+        let checked = inspect_profile_reusing_with_info(&p, None, &changed, &preinspected);
+        assert_eq!(
+            checked[0].info.as_ref().unwrap().lumps,
+            vec!["PREINSPECTED"]
+        );
+    }
+
+    #[test]
     fn cached_report_roundtrips_and_rejects_stale_keys() {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::with_root(dir.path());
         paths.ensure().unwrap();
         let report = CompatibilityReport {
             issues: vec![Issue::new(Severity::Warning, "test", "Title", "Detail")],
-            checked: Vec::new(),
-            enabled_count: 0,
+            checked: vec![CheckedMod {
+                index: 0,
+                path: PathBuf::from("/tmp/a.pk3"),
+                name: "a.pk3".into(),
+                enabled: true,
+                missing: false,
+                info: Some(Arc::new(ModInfo {
+                    maps: vec!["MAP01".into()],
+                    lumps: vec!["MAPINFO".into()],
+                    ..Default::default()
+                })),
+                sha256: None,
+            }],
+            enabled_count: 1,
             maps: vec!["MAP01".into()],
 
             iwad_maps: Vec::new(),
@@ -936,6 +1270,14 @@ mod tests {
         let loaded = load_cached_report(&paths, "profile1", 42).unwrap();
         assert_eq!(loaded.report.maps, vec!["MAP01".to_string()]);
         assert_eq!(loaded.report.issues[0].code, "test");
+        assert_eq!(
+            loaded.report.checked[0].info.as_ref().unwrap().maps,
+            vec!["MAP01".to_string()]
+        );
+        assert_eq!(
+            loaded.report.checked[0].info.as_ref().unwrap().lumps,
+            vec!["MAPINFO".to_string()]
+        );
         assert!(load_cached_report(&paths, "profile1", 43).is_none());
         assert!(load_cached_report(&paths, "other", 42).is_none());
         remove_cached_report(&paths, "profile1");
@@ -951,7 +1293,7 @@ mod tests {
                 name: "A".into(),
                 enabled: true,
                 missing: false,
-                info: Some(ModInfo {
+                info: Some(Arc::new(ModInfo {
                     kind: ModKind::Archive,
                     lumps: vec![
                         "MAP01".into(),
@@ -960,7 +1302,7 @@ mod tests {
                         "MAP01".into(),
                     ],
                     ..Default::default()
-                }),
+                })),
                 sha256: None,
             },
             CheckedMod {
@@ -969,11 +1311,11 @@ mod tests {
                 name: "Disabled".into(),
                 enabled: false,
                 missing: false,
-                info: Some(ModInfo {
+                info: Some(Arc::new(ModInfo {
                     kind: ModKind::Archive,
                     lumps: vec!["lumps/a.txt".into(), "scripts/thing.zs".into()],
                     ..Default::default()
-                }),
+                })),
                 sha256: None,
             },
             CheckedMod {
@@ -982,7 +1324,7 @@ mod tests {
                 name: "B".into(),
                 enabled: true,
                 missing: false,
-                info: Some(ModInfo {
+                info: Some(Arc::new(ModInfo {
                     kind: ModKind::Wad,
                     lumps: vec![
                         "map01".into(),
@@ -990,7 +1332,7 @@ mod tests {
                         "Scripts/Thing.zs".into(),
                     ],
                     ..Default::default()
-                }),
+                })),
                 sha256: None,
             },
         ];
@@ -1025,13 +1367,13 @@ mod tests {
                     name: path.rsplit('/').next().unwrap().to_string(),
                     enabled: true,
                     missing: false,
-                    info: Some(ModInfo {
+                    info: Some(Arc::new(ModInfo {
                         kind,
                         actors: actors.into_iter().map(str::to_string).collect(),
                         lumps: lumps.into_iter().map(str::to_string).collect(),
                         game: GameFamily::Doom2,
                         ..Default::default()
-                    }),
+                    })),
                     sha256: None,
                 }
             };
@@ -1072,5 +1414,203 @@ mod tests {
         assert!(!report.issues.iter().any(|i| i.code == "pk7-uninspected"));
         assert!(report.issues.iter().any(|i| i.code == "actor-collision"));
         assert!(report.issues.iter().any(|i| i.code == "resource-overlap"));
+    }
+
+    #[test]
+    fn profile_scan_combines_inspection_and_mod_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let wad_path = dir.path().join("scanned.wad");
+        let lumps: [(&str, &[u8]); 5] = [
+            ("CVARINFO", b"user bool scan_toggle = false;\n"),
+            (
+                "MENUDEF",
+                b"OptionMenu \"OptionsMenu\" { Submenu \"Scan\", \"ScanMenu\" }\n\
+                  OptionMenu \"ScanMenu\" { Title \"Scan\"; Option \"Scan Toggle\", \"scan_toggle\", \"YesNo\"; }\n",
+            ),
+            ("LANGUAGE", b"[enu default]\nSCAN_TOGGLE = \"Scan Toggle\";\n"),
+            ("MAP01", b""),
+            ("ZSCRIPT", b"class ScanThing : Actor {}\n"),
+        ];
+        let mut data = Vec::new();
+        data.extend_from_slice(b"PWAD");
+        data.extend_from_slice(&(lumps.len() as i32).to_le_bytes());
+        let dir_offset = 12 + lumps.iter().map(|(_, b)| b.len()).sum::<usize>();
+        data.extend_from_slice(&(dir_offset as i32).to_le_bytes());
+        let mut entries = Vec::new();
+        for (name, bytes) in &lumps {
+            let offset = data.len() as i32;
+            data.extend_from_slice(bytes);
+            entries.push((offset, bytes.len() as i32, *name));
+        }
+        for (offset, size, name) in entries {
+            data.extend_from_slice(&offset.to_le_bytes());
+            data.extend_from_slice(&size.to_le_bytes());
+            let mut lump_name = [0u8; 8];
+            for (slot, byte) in lump_name.iter_mut().zip(name.bytes()) {
+                *slot = byte;
+            }
+            data.extend_from_slice(&lump_name);
+        }
+        std::fs::write(&wad_path, data).unwrap();
+
+        let mut p = profile(vec![ModEntry {
+            path: wad_path.clone(),
+            enabled: true,
+            kind: ModKind::Wad,
+            title: Some("Scanned Mod".into()),
+            sha256: None,
+            size: 0,
+            file_mtime: None,
+            file_ctime: None,
+            note: String::new(),
+            maps: Vec::new(),
+            map_family: Default::default(),
+            map_only: false,
+            map_scan_version: 0,
+            playlist_managed: false,
+        }]);
+        let context = ModMenuContext::default();
+        let first = scan_profile_with_mod_options(&mut p, None, &context);
+        assert_eq!(first.metadata_updates.len(), 1);
+        assert_eq!(first.metadata_updates[0].maps, vec!["MAP01".to_string()]);
+        assert!(p.mods[0].sha256.is_some());
+        assert_eq!(first.checked.len(), 1);
+        assert!(
+            first.checked[0]
+                .info
+                .as_ref()
+                .unwrap()
+                .actors
+                .iter()
+                .any(|actor| actor.eq_ignore_ascii_case("scanthing"))
+        );
+        assert_eq!(first.mod_options.len(), 1);
+        assert!(
+            first.mod_options[0]
+                .options
+                .iter()
+                .any(|option| option.cvar == "scan_toggle")
+        );
+        // Same metadata on the next pass: no metadata rewrite, info reused,
+        // and mod options still discovered from the enabled file.
+        let previous_checked = first.checked.clone();
+        let second = scan_profile_with_mod_options(&mut p, Some(&previous_checked), &context);
+        assert!(second.metadata_updates.is_empty());
+        assert_eq!(
+            second.checked[0].info.as_ref().unwrap().maps,
+            vec!["MAP01".to_string()]
+        );
+        assert_eq!(second.mod_options.len(), 1);
+    }
+
+    #[test]
+    fn custom_iwad_archive_is_accepted_and_rejected_in_mod_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("standalone.ipk3");
+        std::fs::write(&path, b"zip placeholder").unwrap();
+        let mut iw = iwad(GameFamily::Doom2);
+        iw.path = path.clone();
+        iw.name = "Standalone Game".into();
+        iw.standalone = true;
+        let info = ModInfo {
+            kind: ModKind::Archive,
+            header: None,
+            game: GameFamily::Doom2,
+            iwad_info: Some(crate::wad::IWadInfo {
+                name: Some("Standalone Game".into()),
+                auto_name: Some("Standalone".into()),
+                game: Some("Doom".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let p = profile(vec![]);
+        let report = check_profile(&p, Some(&iw), Some(&info), &[]);
+        assert!(
+            !report.issues.iter().any(|i| i.code == "iwad-not-iwad"),
+            "custom IWAD should be accepted: {:?}",
+            report.issues
+        );
+        let checked = vec![CheckedMod {
+            index: 0,
+            path,
+            name: "standalone.ipk3".into(),
+            enabled: true,
+            missing: false,
+            info: Some(Arc::new(info.clone())),
+            sha256: None,
+        }];
+        let report = check_profile(&p, Some(&iw), Some(&info), &checked);
+        assert!(report.issues.iter().any(|i| i.code == "iwad-in-mods"));
+    }
+
+    #[test]
+    fn cached_scan_reuses_unchanged_mod_configuration_without_reopening_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cached.pk3");
+        std::fs::write(&path, b"not a zip archive").unwrap();
+        let stamp = file_stamp(&path).unwrap();
+        let cache_dir = dir.path().join("cache");
+        let option = crate::mod_options::ModOptionDef {
+            cvar: "cached_toggle".into(),
+            label: "Cached toggle".into(),
+            desc: "Cached option".into(),
+            group: "Cached menu".into(),
+            kind: crate::catalog::OptionKind::Enum,
+            choices: vec![("false".into(), "No".into()), ("true".into(), "Yes".into())],
+            min: 0.0,
+            max: 1.0,
+            step: 1.0,
+            decimals: 0,
+            default: "false".into(),
+            flag_bit: None,
+        };
+        crate::mod_options::store_cached_mod_config(
+            &cache_dir,
+            &path,
+            stamp,
+            GameFamily::Doom2,
+            std::slice::from_ref(&option),
+            &[],
+            &[],
+        );
+        let mut p = profile(vec![ModEntry {
+            path: path.clone(),
+            enabled: true,
+            kind: ModKind::Archive,
+            title: Some("Cached Mod".into()),
+            sha256: Some("cached-hash".into()),
+            size: stamp.len,
+            file_mtime: stamp.modified,
+            file_ctime: stamp.changed,
+            note: String::new(),
+            maps: Vec::new(),
+            map_family: Default::default(),
+            map_only: false,
+            map_scan_version: 1,
+            playlist_managed: false,
+        }]);
+        let previous = vec![CheckedMod {
+            index: 0,
+            path,
+            name: "Cached Mod".into(),
+            enabled: true,
+            missing: false,
+            info: Some(Arc::new(ModInfo {
+                kind: ModKind::Archive,
+                ..Default::default()
+            })),
+            sha256: Some("cached-hash".into()),
+        }];
+        let result = scan_profile_with_mod_options_cached(
+            &mut p,
+            Some(&previous),
+            &ModMenuContext::for_game(GameFamily::Doom2),
+            Some(&cache_dir),
+        );
+        assert!(result.metadata_updates.is_empty());
+        assert_eq!(result.mod_options.len(), 1);
+        assert_eq!(result.mod_options[0].options[0].cvar, "cached_toggle");
+        assert!(result.mod_options[0].options[0].label == "Cached toggle");
     }
 }

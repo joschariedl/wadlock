@@ -17,11 +17,13 @@ use crate::util::human_size;
 
 const MAX_WAD_LUMPS: usize = 1_000_000;
 const MAX_WAD_SIZE: u64 = 4 * 1024 * 1024 * 1024;
-const MAX_LUMP_SIZE: usize = 64 * 1024 * 1024;
-const MAX_SCRIPT_READ: usize = 8 * 1024 * 1024;
-const MAX_ZIP_ENTRIES: usize = 200_000;
+pub(crate) const MAX_LUMP_SIZE: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_SCRIPT_READ: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_ZIP_ENTRIES: usize = 200_000;
 const MAX_PK7_TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_PK7_MEMORY_KB: usize = 256 * 1024;
+/// IWADINFO lumps are tiny text declarations; keep the parser bounded.
+pub(crate) const MAX_IWADINFO_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WadKind {
@@ -35,6 +37,60 @@ impl WadKind {
             Self::Iwad => "IWAD",
             Self::Pwad => "PWAD",
         }
+    }
+}
+
+/// Parsed custom-IWAD metadata from an `IWADINFO` lump. Standalone `.ipk3`
+/// and `.iwad` archives declare these fields so UZDoom can recognize them as
+/// games instead of mods.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IWadInfo {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub auto_name: Option<String>,
+    #[serde(default)]
+    pub game: Option<String>,
+    #[serde(default)]
+    pub config: Option<String>,
+    #[serde(default)]
+    pub startup_type: Option<String>,
+    #[serde(default)]
+    pub loads: Vec<String>,
+}
+
+impl IWadInfo {
+    pub fn display_name(&self) -> Option<&str> {
+        self.name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+    }
+
+    /// Resolve the base game family from the custom map set and `Game=`.
+    pub fn game_family(&self, maps: &[String]) -> Option<GameFamily> {
+        let base = self
+            .game
+            .as_deref()
+            .map(|game| game.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        match base.as_str() {
+            "heretic" => return Some(GameFamily::Heretic),
+            "hexen" => return Some(GameFamily::Hexen),
+            "strife" => return Some(GameFamily::Strife),
+            "chex" => return Some(GameFamily::Chex),
+            "doom" => {
+                let from_maps = family_from_maps(maps);
+                return Some(if from_maps == GameFamily::Doom1 {
+                    GameFamily::Doom1
+                } else {
+                    GameFamily::Doom2
+                });
+            }
+            _ => {}
+        }
+        let from_maps = family_from_maps(maps);
+        (from_maps != GameFamily::Unknown).then_some(from_maps)
     }
 }
 
@@ -53,6 +109,9 @@ pub struct ModInfo {
     pub gameinfo_iwad: Option<String>,
     pub gameinfo_name: Option<String>,
     pub actors: Vec<String>,
+    /// Present when the file contains a parsed `IWADINFO` declaration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iwad_info: Option<IWadInfo>,
     /// Non-fatal inspection problem (e.g. corrupt WAD). Missing art is not an error.
     pub error: Option<String>,
 }
@@ -62,11 +121,36 @@ impl ModInfo {
         matches!(self.kind, ModKind::Archive | ModKind::Pk7)
     }
 
+    /// Whether this inspection describes a loadable game IWAD: either a
+    /// classic WAD with the IWAD header or a standalone archive declaring
+    /// `IWADINFO`.
+    pub fn is_iwad(&self) -> bool {
+        self.header == Some(WadKind::Iwad) || self.iwad_info.is_some()
+    }
+
     pub fn map_family(&self) -> GameFamily {
         if self.game != GameFamily::Unknown {
             return self.game;
         }
         family_from_maps(&self.maps)
+    }
+
+    /// True when the file contains maps but no gameplay/mod behaviour content
+    /// (scripts, actors, DEHACKED, menu/option declarations, KEYCONF, etc.).
+    /// Embedded map resources such as skies, textures, flats and patches are
+    /// still treated as map content so map packs stay out of the Mod Library.
+    pub fn is_map_only(&self) -> bool {
+        if self.maps.is_empty() || !self.actors.is_empty() {
+            return false;
+        }
+        match self.kind {
+            ModKind::Wad => self.lumps.iter().all(|lump| !wad_mod_behaviour_lump(lump)),
+            ModKind::Archive | ModKind::Pk7 => self
+                .lumps
+                .iter()
+                .all(|entry| !archive_mod_behaviour_entry(entry)),
+            ModKind::Dehacked | ModKind::Other => false,
+        }
     }
 
     pub fn lump_set(&self) -> BTreeSet<&str> {
@@ -99,7 +183,7 @@ impl ModInfo {
 }
 
 pub fn inspect_mod(path: &Path) -> ModInfo {
-    let kind = ModKind::from_path(path);
+    let kind = source_kind(path);
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let mut info = ModInfo {
         kind,
@@ -119,6 +203,9 @@ pub fn inspect_mod(path: &Path) -> ModInfo {
                 info.gameinfo_iwad = wad.gameinfo_iwad;
                 info.gameinfo_name = wad.gameinfo_name;
                 info.actors = wad.actors;
+                if path_extension(path) == "iwad" {
+                    info.iwad_info = read_wad_iwad_info(path);
+                }
             }
             Err(err) => info.error = Some(format!("Invalid WAD: {err}")),
         },
@@ -132,6 +219,7 @@ pub fn inspect_mod(path: &Path) -> ModInfo {
                 info.gameinfo_iwad = zip.gameinfo_iwad;
                 info.gameinfo_name = zip.gameinfo_name;
                 info.actors = zip.actors;
+                info.iwad_info = zip.iwad_info;
             }
             Err(err) => info.error = Some(format!("Invalid archive: {err}")),
         },
@@ -146,7 +234,7 @@ pub fn inspect_mod(path: &Path) -> ModInfo {
                 info.gameinfo_name = pk7.gameinfo_name;
                 info.actors = pk7.actors;
             }
-            Err(err) => info.error = Some(format!("Could not read PK7 archive: {err:#}")),
+            Err(err) => info.error = Some(format!("Couldn't read PK7 archive: {err:#}")),
         },
         ModKind::Dehacked => {
             info.error = None;
@@ -159,19 +247,299 @@ pub fn inspect_mod(path: &Path) -> ModInfo {
     info
 }
 
-/// Inspect an IWAD and require a valid IWAD header.
-pub fn inspect_iwad(path: &Path) -> Result<ModInfo> {
+/// Parse a custom IWAD's `IWADINFO` block. Returns `None` when no complete
+/// `IWad { ... }` declaration is present. Values may be quoted strings; the
+/// parser is deliberately small and bounded since it never executes content.
+fn parse_iwadinfo(input: &str) -> Option<IWadInfo> {
+    let cleaned = strip_iwadinfo_comments(input);
+    let bytes = cleaned.as_bytes();
+    let mut i = 0usize;
+    let mut block_start = None;
+    while i < bytes.len() {
+        if bytes[i] == b'i' || bytes[i] == b'I' {
+            let start = i;
+            let matched = bytes
+                .get(i..i + 4)
+                .is_some_and(|part| part.eq_ignore_ascii_case(b"iwad"));
+            let before_ok =
+                start == 0 || !bytes[start - 1].is_ascii_alphanumeric() && bytes[start - 1] != b'_';
+            if matched && before_ok {
+                let mut j = i + 4;
+                if j >= bytes.len() || (!bytes[j].is_ascii_alphanumeric() && bytes[j] != b'_') {
+                    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if bytes.get(j) == Some(&b'{') {
+                        block_start = Some(j + 1);
+                        break;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    let mut pos = block_start?;
+    let mut info = IWadInfo::default();
+    let mut fields = 0usize;
+    loop {
+        while pos < bytes.len()
+            && (bytes[pos].is_ascii_whitespace() || bytes[pos] == b',' || bytes[pos] == b';')
+        {
+            pos += 1;
+        }
+        if pos >= bytes.len() || bytes[pos] == b'}' {
+            break;
+        }
+        let key_start = pos;
+        while pos < bytes.len() && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_') {
+            pos += 1;
+        }
+        let key = &cleaned[key_start..pos];
+        if key.is_empty() {
+            pos += 1;
+            continue;
+        }
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        if bytes.get(pos) != Some(&b'=') {
+            continue;
+        }
+        pos += 1;
+        let mut values: Vec<String> = Vec::new();
+        loop {
+            while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            if pos >= bytes.len() || bytes[pos] == b'}' {
+                break;
+            }
+            let value = if bytes[pos] == b'"' {
+                pos += 1;
+                let mut value = String::new();
+                let mut escape = false;
+                while pos < bytes.len() {
+                    let ch = bytes[pos];
+                    pos += 1;
+                    if escape {
+                        value.push(match ch {
+                            b'n' => '\n',
+                            b't' => '\t',
+                            b'"' => '"',
+                            b'\\' => '\\',
+                            other => other as char,
+                        });
+                        escape = false;
+                    } else if ch == b'\\' {
+                        escape = true;
+                    } else if ch == b'"' {
+                        break;
+                    } else {
+                        value.push(ch as char);
+                    }
+                }
+                value
+            } else {
+                let start = pos;
+                while pos < bytes.len()
+                    && !bytes[pos].is_ascii_whitespace()
+                    && !matches!(bytes[pos], b',' | b'}' | b';')
+                {
+                    pos += 1;
+                }
+                cleaned[start..pos].to_string()
+            };
+            if !value.is_empty() {
+                values.push(value);
+            }
+            while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            if bytes.get(pos) == Some(&b',') {
+                pos += 1;
+                continue;
+            }
+            break;
+        }
+        if values.is_empty() {
+            continue;
+        }
+        fields += 1;
+        match key.to_ascii_lowercase().as_str() {
+            "name" => info.name = values.into_iter().next(),
+            "autoname" => info.auto_name = values.into_iter().next(),
+            "game" => info.game = values.into_iter().next(),
+            "config" => info.config = values.into_iter().next(),
+            "startuptype" => info.startup_type = values.into_iter().next(),
+            "load" => info.loads.extend(values),
+            _ => {}
+        }
+    }
+    (fields > 0).then_some(info)
+}
+
+fn strip_iwadinfo_comments(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    let mut in_string = false;
+    let mut escape = false;
+    while let Some(ch) = chars.next() {
+        if in_string {
+            out.push(ch);
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            out.push(ch);
+        } else if ch == '/' && chars.peek() == Some(&'/') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c == '\n' {
+                    out.push('\n');
+                    break;
+                }
+            }
+        } else if ch == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            while let Some(c) = chars.next() {
+                if c == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    break;
+                }
+                if c == '\n' {
+                    out.push('\n');
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+pub(crate) fn path_extension_value(path: &Path) -> String {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+fn path_extension(path: &Path) -> String {
+    path_extension_value(path)
+}
+
+fn file_magic(path: &Path) -> Option<[u8; 4]> {
+    let mut file = File::open(path).ok()?;
+    let mut magic = [0u8; 4];
+    file.read_exact(&mut magic).ok()?;
+    Some(magic)
+}
+
+fn file_is_wad(path: &Path) -> bool {
+    matches!(file_magic(path), Some(magic) if &magic == b"IWAD" || &magic == b"PWAD")
+}
+
+fn file_is_zip(path: &Path) -> bool {
+    matches!(
+        file_magic(path),
+        Some(
+            [b'P', b'K', b'\x03', b'\x04']
+                | [b'P', b'K', b'\x05', b'\x06']
+                | [b'P', b'K', b'\x07', b'\x08']
+        )
+    )
+}
+
+/// File kind used when reading a source path, resolving `.iwad` by its magic
+/// (custom IWAD files can be WADs or zip archives).
+pub(crate) fn source_kind(path: &Path) -> ModKind {
+    if path_extension(path) == "iwad" {
+        if file_is_wad(path) {
+            ModKind::Wad
+        } else if file_is_zip(path) {
+            ModKind::Archive
+        } else {
+            ModKind::Other
+        }
+    } else {
+        ModKind::from_path(path)
+    }
+}
+
+fn read_wad_iwad_info(path: &Path) -> Option<IWadInfo> {
+    let bytes = read_lump_limited(path, "IWADINFO", MAX_IWADINFO_BYTES)
+        .ok()
+        .flatten()?;
+    let text = String::from_utf8_lossy(&bytes);
+    parse_iwadinfo(&text)
+}
+
+fn read_zip_iwad_info(archive: &mut zip::ZipArchive<File>, index: usize) -> Option<IWadInfo> {
+    let mut entry = archive.by_index(index).ok()?;
+    if entry.size() > MAX_IWADINFO_BYTES as u64 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(entry.size() as usize);
+    entry
+        .by_ref()
+        .take(MAX_IWADINFO_BYTES as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    parse_iwadinfo(&text)
+}
+
+fn is_iwadinfo_entry(lower: &str) -> bool {
+    let base = lower.rsplit('/').next().unwrap_or(lower);
+    base == "iwadinfo" || base.starts_with("iwadinfo.")
+}
+
+/// Return the `IWADINFO` declaration of a zip archive, if present. Used to
+/// recognize standalone games and to reject them in mod slots.
+pub(crate) fn archive_iwad_info(path: &Path) -> Result<Option<IWadInfo>> {
+    let file = File::open(path)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+    if archive.len() > MAX_ZIP_ENTRIES {
+        bail!("archive contains too many entries");
+    }
+    let mut root_index = None;
+    let mut any_index = None;
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i)?;
+        let name = entry.name()?.replace('\\', "/");
+        let lower = name.to_ascii_lowercase();
+        if is_iwadinfo_entry(&lower) {
+            if lower.starts_with("iwadinfo") {
+                root_index = Some(i);
+            }
+            any_index = Some(i);
+        }
+    }
+    Ok(root_index
+        .or(any_index)
+        .and_then(|index| read_zip_iwad_info(&mut archive, index)))
+}
+
+fn inspect_wad_iwad(path: &Path, ext: &str) -> Result<ModInfo> {
     let wad = read_wad_info(path)?;
-    if wad.header != WadKind::Iwad {
+    let iwad_info = read_wad_iwad_info(path);
+    if wad.header != WadKind::Iwad && !(ext == "iwad" && iwad_info.is_some()) {
         bail!(
-            "{} is a PWAD, not an IWAD. Choose a core game IWAD (doom.wad, doom2.wad, freedoom1.wad, ...).",
+            "{} is a PWAD, not a game IWAD. Choose a core game IWAD (doom.wad, doom2.wad, freedoom1.wad, ...) or a standalone .ipk3/.iwad game.",
             path.display()
         );
     }
     let mut info = ModInfo {
         kind: ModKind::Wad,
         size: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
-        header: Some(WadKind::Iwad),
+        header: Some(wad.header),
         lumps: wad.lumps,
         maps: wad.maps,
         game: wad.game,
@@ -180,8 +548,14 @@ pub fn inspect_iwad(path: &Path) -> Result<ModInfo> {
         gameinfo_iwad: wad.gameinfo_iwad,
         gameinfo_name: wad.gameinfo_name,
         actors: wad.actors,
+        iwad_info,
         error: None,
     };
+    if let Some(iwad_info) = &info.iwad_info
+        && let Some(family) = iwad_info.game_family(&info.maps)
+    {
+        info.game = family;
+    }
     if info.game == GameFamily::Unknown {
         info.game = GameFamily::from_filename(
             path.file_name()
@@ -190,6 +564,128 @@ pub fn inspect_iwad(path: &Path) -> Result<ModInfo> {
         );
     }
     Ok(info)
+}
+
+fn validate_wad_iwad_header(path: &Path) -> Result<()> {
+    let mut file =
+        File::open(path).with_context(|| format!("Couldn't open WAD {}", path.display()))?;
+    let file_len = file.metadata()?.len();
+    if file_len > MAX_WAD_SIZE {
+        bail!("WAD is larger than 4 GiB");
+    }
+    if file_len < 12 {
+        bail!("file is too short to be a WAD");
+    }
+    let mut header = [0u8; 12];
+    file.read_exact(&mut header)?;
+    let header_kind = match &header[0..4] {
+        b"IWAD" => WadKind::Iwad,
+        b"PWAD" => WadKind::Pwad,
+        _ => bail!("missing IWAD/PWAD signature"),
+    };
+    if header_kind != WadKind::Iwad {
+        bail!(
+            "{} is a PWAD, not a game IWAD. Choose a core game IWAD (doom.wad, doom2.wad, freedoom1.wad, ...) or a standalone .ipk3/.iwad game.",
+            path.display()
+        );
+    }
+    let num_lumps = i32::from_le_bytes(header[4..8].try_into().unwrap());
+    let dir_offset = i32::from_le_bytes(header[8..12].try_into().unwrap());
+    if num_lumps < 0 || num_lumps as usize > MAX_WAD_LUMPS {
+        bail!("invalid lump count ({num_lumps})");
+    }
+    if dir_offset < 12 || dir_offset as u64 > file_len {
+        bail!("invalid directory offset");
+    }
+    let dir_len = (num_lumps as u64)
+        .checked_mul(16)
+        .context("WAD directory size overflow")?;
+    if dir_offset as u64 + dir_len > file_len {
+        bail!("WAD directory runs past end of file");
+    }
+    Ok(())
+}
+
+/// Fast launch-time IWAD validation. Classic WADs only need their header and
+/// directory bounds checked; standalone archives only need a readable zip
+/// directory containing IWADINFO, without scanning every archive entry/script
+/// (important for large multi-hundred-MB `.ipk3` games).
+pub fn validate_iwad(path: &Path) -> Result<()> {
+    let ext = path_extension(path);
+    if file_is_wad(path) {
+        if ext == "iwad" {
+            // Custom .iwad WADs may be PWADs with an IWADINFO lump; use the
+            // full validator for that rare compatibility case.
+            inspect_iwad(path)?;
+            return Ok(());
+        }
+        return validate_wad_iwad_header(path);
+    }
+    if ext == "ipk3" || ext == "iwad" {
+        if !file_is_zip(path) {
+            bail!(
+                "{} isn't a readable WAD or standalone .ipk3/.iwad archive.",
+                path.display()
+            );
+        }
+        if archive_iwad_info(path)?.is_some() {
+            return Ok(());
+        }
+        bail!(
+            "{} isn't a standalone game IWAD: it has no IWADINFO lump. Standalone .ipk3/.iwad games must include an IWADINFO declaration; regular PK3 mods belong in a profile loadout.",
+            path.display()
+        );
+    }
+    bail!(
+        "{} isn't a supported game IWAD. Use a .wad IWAD, or a standalone .ipk3/.iwad game archive containing IWADINFO.",
+        path.display()
+    )
+}
+
+/// Inspect a game IWAD. Accepts classic WAD IWADs and standalone `.ipk3` /
+/// `.iwad` archives containing an `IWADINFO` lump.
+pub fn inspect_iwad(path: &Path) -> Result<ModInfo> {
+    let ext = path_extension(path);
+    if file_is_wad(path) {
+        return inspect_wad_iwad(path, &ext);
+    }
+    if ext == "ipk3" || ext == "iwad" {
+        if !file_is_zip(path) {
+            bail!(
+                "{} isn't a readable WAD or standalone .ipk3/.iwad archive.",
+                path.display()
+            );
+        }
+        let zip = read_zip_info(path).with_context(|| {
+            format!("Not a readable standalone game archive: {}", path.display())
+        })?;
+        let Some(iwad_info) = zip.iwad_info.clone() else {
+            bail!(
+                "{} isn't a standalone game IWAD: it has no IWADINFO lump. Standalone .ipk3/.iwad games must include an IWADINFO declaration; regular PK3 mods belong in a profile loadout.",
+                path.display()
+            );
+        };
+        let game = iwad_info.game_family(&zip.maps).unwrap_or(zip.game);
+        return Ok(ModInfo {
+            kind: ModKind::Archive,
+            size: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+            header: None,
+            lumps: zip.lumps,
+            maps: zip.maps,
+            game,
+            has_titlepic: zip.has_titlepic,
+            has_m_doom: zip.has_m_doom,
+            gameinfo_iwad: zip.gameinfo_iwad,
+            gameinfo_name: zip.gameinfo_name,
+            actors: zip.actors,
+            iwad_info: Some(iwad_info),
+            error: None,
+        });
+    }
+    bail!(
+        "{} isn't a supported game IWAD. Use a .wad IWAD, or a standalone .ipk3/.iwad game archive containing IWADINFO.",
+        path.display()
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -207,7 +703,7 @@ pub struct WadInfo {
 
 pub fn read_wad_info(path: &Path) -> Result<WadInfo> {
     let mut file =
-        File::open(path).with_context(|| format!("Cannot open WAD {}", path.display()))?;
+        File::open(path).with_context(|| format!("Couldn't open WAD {}", path.display()))?;
     let file_len = file.metadata()?.len();
     if file_len > MAX_WAD_SIZE {
         bail!("WAD is larger than 4 GiB");
@@ -296,15 +792,16 @@ pub struct ZipInfo {
     pub gameinfo_iwad: Option<String>,
     pub gameinfo_name: Option<String>,
     pub actors: Vec<String>,
+    pub iwad_info: Option<IWadInfo>,
 }
 
 /// Open a PK7 (7z) archive with WADlock's bounded read-only settings: single
 /// decoder thread, bounded decoder memory, entry count and declared total size.
-fn pk7_open(path: &Path) -> Result<sevenz_rust2::ArchiveReader<File>> {
+pub(crate) fn pk7_open(path: &Path) -> Result<sevenz_rust2::ArchiveReader<File>> {
     use sevenz_rust2::{ArchiveReader, Password};
 
-    let file =
-        File::open(path).with_context(|| format!("Cannot open PK7 archive {}", path.display()))?;
+    let file = File::open(path)
+        .with_context(|| format!("Couldn't open PK7 archive {}", path.display()))?;
     let mut reader =
         ArchiveReader::new_with_memory_limit(file, Password::empty(), MAX_PK7_MEMORY_KB)
             .map_err(|err| anyhow::anyhow!("Not a readable 7z archive: {err}"))?;
@@ -324,7 +821,7 @@ fn pk7_open(path: &Path) -> Result<sevenz_rust2::ArchiveReader<File>> {
     Ok(reader)
 }
 
-fn archive_has_titlepic(lumps: &[String]) -> bool {
+pub(crate) fn archive_has_titlepic(lumps: &[String]) -> bool {
     lumps.iter().any(|n| {
         n == "titlepic"
             || n.ends_with("/titlepic")
@@ -339,7 +836,7 @@ fn archive_has_titlepic(lumps: &[String]) -> bool {
     })
 }
 
-fn archive_has_m_doom(lumps: &[String]) -> bool {
+pub(crate) fn archive_has_m_doom(lumps: &[String]) -> bool {
     lumps.iter().any(|n| {
         n == "m_doom"
             || n.ends_with("/m_doom")
@@ -354,7 +851,7 @@ fn archive_has_m_doom(lumps: &[String]) -> bool {
     })
 }
 
-fn archive_script_entry(lower: &str) -> bool {
+pub(crate) fn archive_script_entry(lower: &str) -> bool {
     lower.ends_with(".zc")
         || lower.ends_with(".zs")
         || lower.ends_with(".dec")
@@ -452,7 +949,7 @@ fn read_pk7_info(path: &Path) -> Result<ModInfo> {
             }
         });
         if let Err(err) = result {
-            bail!("Could not read PK7 entries: {err}");
+            bail!("Couldn't read PK7 entries: {err}");
         }
     }
     let (gameinfo_iwad, gameinfo_name) = parse_gameinfo(&gameinfo_text);
@@ -469,13 +966,14 @@ fn read_pk7_info(path: &Path) -> Result<ModInfo> {
         gameinfo_iwad,
         gameinfo_name,
         actors,
+        iwad_info: None,
         error: None,
     })
 }
 
 pub fn read_zip_info(path: &Path) -> Result<ZipInfo> {
     let file =
-        File::open(path).with_context(|| format!("Cannot open archive {}", path.display()))?;
+        File::open(path).with_context(|| format!("Couldn't open archive {}", path.display()))?;
     let mut archive = zip::ZipArchive::new(file)
         .with_context(|| format!("Not a readable zip archive: {}", path.display()))?;
     if archive.len() > MAX_ZIP_ENTRIES {
@@ -485,6 +983,8 @@ pub fn read_zip_info(path: &Path) -> Result<ZipInfo> {
     let mut lumps = Vec::with_capacity(archive.len());
     let mut gameinfo_idx = None;
     let mut palette_idx = None;
+    let mut iwadinfo_root_idx = None;
+    let mut iwadinfo_any_idx = None;
     let mut script_indices = Vec::new();
 
     for i in 0..archive.len() {
@@ -498,6 +998,12 @@ pub fn read_zip_info(path: &Path) -> Result<ZipInfo> {
         if lower == "playpal" || lower == "playpal.lmp" {
             palette_idx = Some(i);
         }
+        if is_iwadinfo_entry(&lower) {
+            if lower.starts_with("iwadinfo") {
+                iwadinfo_root_idx = Some(i);
+            }
+            iwadinfo_any_idx = Some(i);
+        }
         if archive_script_entry(&lower) && entry.size() <= MAX_SCRIPT_READ as u64 {
             script_indices.push(i);
         }
@@ -506,7 +1012,15 @@ pub fn read_zip_info(path: &Path) -> Result<ZipInfo> {
     let maps = find_maps(&lumps);
     let has_titlepic = archive_has_titlepic(&lumps);
     let has_m_doom = archive_has_m_doom(&lumps);
-    let game = game_for(&lumps, &maps, path);
+    let mut game = game_for(&lumps, &maps, path);
+    let iwad_info = iwadinfo_root_idx
+        .or(iwadinfo_any_idx)
+        .and_then(|index| read_zip_iwad_info(&mut archive, index));
+    if let Some(info) = &iwad_info
+        && let Some(family) = info.game_family(&maps)
+    {
+        game = family;
+    }
 
     let mut gameinfo_iwad = None;
     let mut gameinfo_name = None;
@@ -551,6 +1065,7 @@ pub fn read_zip_info(path: &Path) -> Result<ZipInfo> {
         gameinfo_iwad,
         gameinfo_name,
         actors,
+        iwad_info,
     })
 }
 
@@ -886,7 +1401,7 @@ pub fn read_pk7_entries_matching(
             Ok(EntryDecision::SkipBlock)
         }
     });
-    result.map_err(|err| anyhow::anyhow!("Could not read PK7 entries: {err}"))?;
+    result.map_err(|err| anyhow::anyhow!("Couldn't read PK7 entries: {err}"))?;
     Ok(candidates
         .into_iter()
         .zip(out)
@@ -976,6 +1491,68 @@ pub fn decode_picture(data: &[u8], palette: &[[u8; 3]; 256]) -> Result<RgbaImage
     Ok(image)
 }
 
+fn wad_mod_behaviour_lump(name: &str) -> bool {
+    matches!(
+        name.trim_end_matches(".wad").to_ascii_uppercase().as_str(),
+        "DECORATE"
+            | "ZSCRIPT"
+            | "SCRIPTS"
+            | "LOADACS"
+            | "GAMEINFO"
+            | "IWADINFO"
+            | "DEHACKED"
+            | "KEYCONF"
+            | "MENUDEF"
+            | "CVARINFO"
+            | "LANGUAGE"
+            | "SNDINFO"
+            | "SNDSEQ"
+            | "ANIMDEFS"
+            | "MODELDEF"
+            | "GLDEFS"
+            | "SBARINFO"
+    )
+}
+
+fn archive_mod_behaviour_entry(name: &str) -> bool {
+    let lower = name.replace('\\', "/").to_ascii_lowercase();
+    let trimmed = lower.trim_matches('/');
+    if trimmed.is_empty() || lower.ends_with('/') {
+        return false;
+    }
+    if trimmed
+        .split('/')
+        .any(|segment| matches!(segment, "zscript" | "decorate" | "scripts"))
+    {
+        return true;
+    }
+    let base = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    if base.ends_with(".zs") || base.ends_with(".zc") || base.ends_with(".decorate") {
+        return true;
+    }
+    let stem = base.split('.').next().unwrap_or(base);
+    matches!(
+        stem,
+        "decorate"
+            | "zscript"
+            | "scripts"
+            | "loadacs"
+            | "gameinfo"
+            | "iwadinfo"
+            | "dehacked"
+            | "keyconf"
+            | "menudef"
+            | "cvarinfo"
+            | "language"
+            | "sndinfo"
+            | "sndseq"
+            | "animdefs"
+            | "modeldef"
+            | "gldefs"
+            | "sbarinfo"
+    )
+}
+
 pub fn find_maps(names: &[String]) -> Vec<String> {
     let mut maps = Vec::new();
     for name in names {
@@ -1042,7 +1619,7 @@ pub fn family_from_maps(maps: &[String]) -> GameFamily {
     }
 }
 
-fn game_for(lumps: &[String], maps: &[String], path: &Path) -> GameFamily {
+pub(crate) fn game_for(lumps: &[String], maps: &[String], path: &Path) -> GameFamily {
     let from_name = GameFamily::from_filename(
         path.file_name()
             .and_then(|n| n.to_str())
@@ -1115,6 +1692,12 @@ mod tests {
     use std::fs;
 
     fn synthetic_wad(dir: &Path, header: &[u8; 4], lumps: &[(&str, &[u8])]) -> std::path::PathBuf {
+        let path = dir.join("test.wad");
+        synthetic_wad_at(&path, header, lumps);
+        path
+    }
+
+    fn synthetic_wad_at(path: &Path, header: &[u8; 4], lumps: &[(&str, &[u8])]) {
         let mut data = Vec::new();
         data.extend_from_slice(header);
         data.extend_from_slice(&(lumps.len() as i32).to_le_bytes());
@@ -1134,9 +1717,7 @@ mod tests {
         let dir_offset = data.len() as i32;
         data[dir_offset_pos..dir_offset_pos + 4].copy_from_slice(&dir_offset.to_le_bytes());
         data.extend_from_slice(&directory);
-        let path = dir.join("test.wad");
-        fs::write(&path, data).unwrap();
-        path
+        fs::write(path, data).unwrap();
     }
 
     #[test]
@@ -1277,5 +1858,218 @@ mod tests {
                 .iter()
                 .any(|lump| lump.ends_with("graphics/titlepic.png"))
         );
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        use std::io::Write;
+        let file = fs::File::create(path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, bytes) in entries {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn parses_iwadinfo_name_game_and_loads() {
+        let text = r#"
+            // standalone game metadata
+            IWad
+            {
+                Name = "My Game: Standalone" // comment
+                AutoName = "MyGame.Standalone"
+                Game = "Doom"
+                Config = "MyGame"
+                Load = "extras.pk3", "voices.wad"
+            }
+        "#;
+        let info = parse_iwadinfo(text).expect("parse IWADINFO");
+        assert_eq!(info.display_name(), Some("My Game: Standalone"));
+        assert_eq!(info.auto_name.as_deref(), Some("MyGame.Standalone"));
+        assert_eq!(info.game.as_deref(), Some("Doom"));
+        assert_eq!(info.config.as_deref(), Some("MyGame"));
+        assert_eq!(info.loads, vec!["extras.pk3", "voices.wad"]);
+        assert_eq!(info.game_family(&["C1M1".into()]), Some(GameFamily::Doom2));
+        assert_eq!(info.game_family(&["E1M1".into()]), Some(GameFamily::Doom1));
+        assert!(parse_iwadinfo("Not a declaration").is_none());
+    }
+
+    #[test]
+    fn standalone_ipk3_iwad_requires_iwadinfo_and_uses_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let valid = dir.path().join("game.ipk3");
+        let iwadinfo = br#"IWad {
+            Name = "Standalone Test"
+            AutoName = "Standalone.Test"
+            Game = "Doom"
+            Config = "Standalone"
+        }"#;
+        write_zip(
+            &valid,
+            &[
+                ("iwadinfo.txt", iwadinfo),
+                ("gameinfo.txt", b"STARTUPTYPE = \"Doom\"\n"),
+            ],
+        );
+        let info = inspect_iwad(&valid).unwrap();
+        assert_eq!(info.kind, ModKind::Archive);
+        assert_eq!(info.header, None);
+        assert!(info.is_iwad());
+        assert_eq!(
+            info.iwad_info.as_ref().and_then(IWadInfo::display_name),
+            Some("Standalone Test")
+        );
+        assert_eq!(info.game, GameFamily::Doom2);
+
+        let missing = dir.path().join("mod.ipk3");
+        write_zip(&missing, &[("gameinfo.txt", b"STARTUPTYPE = \"Doom\"\n")]);
+        let err = inspect_iwad(&missing).unwrap_err().to_string();
+        assert!(err.contains("IWADINFO"), "unexpected error: {err}");
+
+        let zip_iwad = dir.path().join("game.iwad");
+        write_zip(&zip_iwad, &[("iwadinfo.txt", iwadinfo)]);
+        let zip_info = inspect_iwad(&zip_iwad).unwrap();
+        assert_eq!(zip_info.kind, ModKind::Archive);
+        assert!(zip_info.is_iwad());
+        assert_eq!(
+            zip_info.iwad_info.as_ref().and_then(IWadInfo::display_name),
+            Some("Standalone Test")
+        );
+
+        let pk3 = dir.path().join("game.pk3");
+        write_zip(&pk3, &[("iwadinfo.txt", iwadinfo)]);
+        assert!(inspect_iwad(&pk3).is_err());
+
+        let detected = inspect_mod(&valid);
+        assert!(detected.is_iwad());
+        assert_eq!(
+            detected.gameinfo_name.as_deref(),
+            None,
+            "IWADINFO does not replace GAMEINFO display metadata"
+        );
+    }
+
+    #[test]
+    fn custom_iwad_dot_iwad_wad_with_iwadinfo_is_accepted() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom.iwad");
+        let lump = br#"IWad { Name = "Custom WAD Game" Game = "Heretic" }"#;
+        synthetic_wad_at(&path, b"PWAD", &[("IWADINFO", lump)]);
+        let info = inspect_iwad(&path).unwrap();
+        assert_eq!(info.kind, ModKind::Wad);
+        assert!(info.is_iwad());
+        assert_eq!(info.game, GameFamily::Heretic);
+        assert_eq!(
+            info.iwad_info.and_then(|i| i.name),
+            Some("Custom WAD Game".to_string())
+        );
+    }
+    #[test]
+    fn validate_iwad_accepts_classic_and_standalone_fast_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let wad_path = dir.path().join("classic.wad");
+        synthetic_wad_at(&wad_path, b"IWAD", &[("MAP01", b"")]);
+        validate_iwad(&wad_path).unwrap();
+
+        let pwad_path = dir.path().join("patch.wad");
+        synthetic_wad_at(&pwad_path, b"PWAD", &[("MAP01", b"")]);
+        assert!(validate_iwad(&pwad_path).is_err());
+
+        let ipk3 = dir.path().join("standalone.ipk3");
+        write_zip(
+            &ipk3,
+            &[(
+                "iwadinfo.txt",
+                br#"IWad { Name = "Standalone" Game = "Doom" }"#,
+            )],
+        );
+        validate_iwad(&ipk3).unwrap();
+
+        let no_info = dir.path().join("no-info.ipk3");
+        write_zip(&no_info, &[("readme.txt", b"not a standalone game")]);
+        assert!(validate_iwad(&no_info).is_err());
+    }
+}
+
+#[cfg(test)]
+mod map_only_tests {
+    use super::*;
+
+    fn info(kind: ModKind, lumps: &[&str], maps: &[&str]) -> ModInfo {
+        ModInfo {
+            kind,
+            lumps: lumps.iter().map(|s| s.to_string()).collect(),
+            maps: maps.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn map_only_classifies_pure_maps_but_keeps_gameplay_mods() {
+        assert!(
+            info(
+                ModKind::Wad,
+                &[
+                    "MAP01", "THINGS", "LINEDEFS", "SIDEDEFS", "VERTEXES", "SEGS", "SSECTORS",
+                    "NODES", "SECTORS", "REJECT", "BLOCKMAP", "MAPINFO",
+                ],
+                &["MAP01"],
+            )
+            .is_map_only()
+        );
+        assert!(
+            info(
+                ModKind::Wad,
+                &["MAP01", "THINGS", "TEXTMAP", "ZNODES", "ENDMAP", "UMAPINFO"],
+                &["MAP01"],
+            )
+            .is_map_only()
+        );
+        // Map-local sky/texture/patched textures stay map content.
+        assert!(
+            info(
+                ModKind::Wad,
+                &[
+                    "MAP01", "THINGS", "TEXTURE1", "PNAMES", "RSKY1", "PP_START", "PP_END",
+                ],
+                &["MAP01"],
+            )
+            .is_map_only()
+        );
+        assert!(!info(ModKind::Wad, &["MAP01", "THINGS", "DECORATE"], &["MAP01"],).is_map_only());
+        assert!(!info(ModKind::Wad, &["TEXTURE1"], &[]).is_map_only());
+        assert!(
+            info(
+                ModKind::Archive,
+                &[
+                    "maps/map01/things",
+                    "maps/map01/linedefs",
+                    "maps/map01.wad",
+                    "mapinfo.txt",
+                ],
+                &["MAP01"],
+            )
+            .is_map_only()
+        );
+        assert!(
+            !info(
+                ModKind::Archive,
+                &["maps/map01/things", "zscript/monsters.zs"],
+                &["MAP01"],
+            )
+            .is_map_only()
+        );
+        assert!(
+            !info(
+                ModKind::Archive,
+                &["maps/map01/things", "gameinfo.txt"],
+                &["MAP01"],
+            )
+            .is_map_only()
+        );
+        assert!(!info(ModKind::Dehacked, &[], &["MAP01"]).is_map_only());
     }
 }

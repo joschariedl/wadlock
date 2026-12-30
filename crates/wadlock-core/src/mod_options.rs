@@ -8,9 +8,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use sevenz_rust2::{ArchiveReader, EntryDecision, Password};
 use zip::ZipArchive;
@@ -19,7 +20,12 @@ use crate::catalog::OptionKind;
 use crate::keymap::{self, ModKeybindAction, ModKeybindSource};
 use crate::model::{GameFamily, ModEntry, ModKind};
 use crate::settings::validate_cvar_name;
-use crate::wad::read_lump_limited;
+use crate::util::{FileStamp, atomic_write_json, ensure_dir, sha256_bytes};
+use crate::wad::{
+    MAX_LUMP_SIZE, MAX_SCRIPT_READ, MAX_ZIP_ENTRIES, ModInfo, WadKind, archive_has_m_doom,
+    archive_has_titlepic, archive_script_entry, game_for, parse_gameinfo, pk7_open,
+    read_lump_limited, scan_actor_names,
+};
 
 const MAX_CVARINFO_BYTES: usize = 512 * 1024;
 const MAX_MENUDEF_BYTES: usize = 2 * 1024 * 1024;
@@ -27,7 +33,9 @@ const MAX_LANGUAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_KEYCONF_BYTES: usize = 512 * 1024;
 const MAX_LANGUAGE_FILES: usize = 24;
 const MAX_KEYCONF_FILES: usize = 16;
-const MAX_ZIP_ENTRIES: usize = 200_000;
+const MAX_ZSCRIPT_BYTES: usize = 512 * 1024;
+const MAX_ZSCRIPT_FILES: usize = 64;
+const MAX_ZSCRIPT_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PK7_TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_PK7_MEMORY_KB: usize = 256 * 1024;
 
@@ -116,56 +124,31 @@ pub fn discover_mod_configuration_in(
     mods: &[ModEntry],
     context: &ModMenuContext,
 ) -> (Vec<ModOptionSource>, Vec<ModKeybindSource>) {
-    let mut out = Vec::new();
-    let mut out_keybinds = Vec::new();
-    let mut claimed_cvars: HashSet<String> = HashSet::new();
+    let timing_start = std::time::Instant::now();
+    let result = discover_mod_configuration_inner(mods, context);
+    crate::util::log_timing(
+        &format!("mod options ({} entries)", mods.len()),
+        timing_start,
+    );
+    result
+}
 
-    for entry in mods {
-        if !entry.enabled {
-            continue;
+fn discover_mod_configuration_inner(
+    mods: &[ModEntry],
+    context: &ModMenuContext,
+) -> (Vec<ModOptionSource>, Vec<ModKeybindSource>) {
+    let enabled: Vec<&ModEntry> = mods
+        .iter()
+        .filter(|entry| entry.enabled && !entry.map_only)
+        .collect();
+    let scanned = crate::util::parallel_map(&enabled, |entry| {
+        let config = scan_mod_configuration(entry, context, false, true);
+        if config.options.is_empty() && config.actions.is_empty() && config.keybinds.is_empty() {
+            return None;
         }
-        let texts = match entry.kind {
-            ModKind::Wad => read_wad_texts(&entry.path),
-            ModKind::Archive => read_zip_texts(&entry.path),
-            ModKind::Pk7 => read_pk7_texts(&entry.path),
-            _ => continue,
-        };
-        let Some(texts) = texts else {
-            continue;
-        };
-        let (mut options, actions) = parse_mod_texts(
-            &entry.display_name(),
-            &texts.cvarinfo,
-            &texts.menudef,
-            &texts.languages,
-            context,
-        );
-        // If two enabled mods declare the same cvar, keep the first mod's
-        // presentation so the profile override is only shown once. Flag rows
-        // within the current mod share their underlying cvar and are all kept.
-        options.retain(|option| !claimed_cvars.contains(&option.cvar.to_ascii_lowercase()));
-        if !options.is_empty() || !actions.is_empty() {
-            for option in &options {
-                claimed_cvars.insert(option.cvar.to_ascii_lowercase());
-            }
-            out.push(ModOptionSource {
-                mod_name: entry.display_name(),
-                mod_path: entry.path.clone(),
-                options,
-                actions,
-            });
-        }
-        let actions =
-            parse_keyconf_actions(&entry.display_name(), &texts.keyconf, &texts.languages);
-        if !actions.is_empty() {
-            out_keybinds.push(ModKeybindSource {
-                mod_name: entry.display_name(),
-                mod_path: entry.path.clone(),
-                actions,
-            });
-        }
-    }
-    (out, out_keybinds)
+        Some(config)
+    });
+    aggregate_mod_configurations(scanned)
 }
 
 struct ModTexts {
@@ -173,6 +156,7 @@ struct ModTexts {
     menudef: Vec<String>,
     languages: Vec<String>,
     keyconf: Vec<String>,
+    zscript: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,6 +165,8 @@ enum TextEntryKind {
     Menudef,
     Language,
     Keyconf,
+    /// Pseudo-kind used by the combined PK7 scanner for ZScript text entries.
+    Zscript,
 }
 
 impl TextEntryKind {
@@ -190,6 +176,7 @@ impl TextEntryKind {
             Self::Menudef => MAX_MENUDEF_BYTES,
             Self::Language => MAX_LANGUAGE_BYTES,
             Self::Keyconf => MAX_KEYCONF_BYTES,
+            Self::Zscript => MAX_ZSCRIPT_BYTES,
         }
     }
 }
@@ -214,7 +201,13 @@ fn empty_texts() -> ModTexts {
         menudef: Vec::new(),
         languages: Vec::new(),
         keyconf: Vec::new(),
+        zscript: Vec::new(),
     }
+}
+
+fn is_zscript_path(name_lower: &str) -> bool {
+    let base = name_lower.rsplit('/').next().unwrap_or(name_lower);
+    base == "zscript" || base.ends_with(".zs") || base.ends_with(".zc")
 }
 
 fn decode_utf8_text(bytes: &[u8]) -> String {
@@ -239,7 +232,16 @@ fn read_wad_texts(path: &Path) -> Option<ModTexts> {
         .ok()
         .flatten()
         .map(|bytes| decode_utf8_text(&bytes));
-    if cvarinfo.is_none() && menudef.is_none() && language.is_none() && keyconf.is_none() {
+    let zscript = read_lump_limited(path, "ZSCRIPT", MAX_ZSCRIPT_BYTES)
+        .ok()
+        .flatten()
+        .map(|bytes| decode_utf8_text(&bytes));
+    if cvarinfo.is_none()
+        && menudef.is_none()
+        && language.is_none()
+        && keyconf.is_none()
+        && zscript.is_none()
+    {
         return None;
     }
     Some(ModTexts {
@@ -247,6 +249,7 @@ fn read_wad_texts(path: &Path) -> Option<ModTexts> {
         menudef: menudef.into_iter().collect(),
         languages: language.into_iter().collect(),
         keyconf: keyconf.into_iter().collect(),
+        zscript: zscript.into_iter().collect(),
     })
 }
 
@@ -261,6 +264,8 @@ fn read_zip_texts(path: &Path) -> Option<ModTexts> {
     let mut menu_indices = Vec::new();
     let mut language_indices = Vec::new();
     let mut keyconf_indices = Vec::new();
+    let mut zscript_indices = Vec::new();
+    let mut zscript_total = 0usize;
     for i in 0..archive.len() {
         let Ok(entry) = archive.by_index(i) else {
             continue;
@@ -270,28 +275,35 @@ fn read_zip_texts(path: &Path) -> Option<ModTexts> {
         };
         let name = raw_name.replace('\\', "/").to_ascii_lowercase();
         let base = name.rsplit('/').next().unwrap_or(&name);
-        let Some(kind) = text_entry_kind(base) else {
-            continue;
-        };
-        if entry.size() > kind.limit() as u64 {
-            continue;
-        }
-        match kind {
-            TextEntryKind::Cvarinfo => cvar_indices.push(i),
-            TextEntryKind::Menudef => menu_indices.push(i),
-            TextEntryKind::Language if language_indices.len() < MAX_LANGUAGE_FILES => {
-                language_indices.push(i)
+        if let Some(kind) = text_entry_kind(base) {
+            if entry.size() > kind.limit() as u64 {
+                continue;
             }
-            TextEntryKind::Keyconf if keyconf_indices.len() < MAX_KEYCONF_FILES => {
-                keyconf_indices.push(i)
+            match kind {
+                TextEntryKind::Cvarinfo => cvar_indices.push(i),
+                TextEntryKind::Menudef => menu_indices.push(i),
+                TextEntryKind::Language if language_indices.len() < MAX_LANGUAGE_FILES => {
+                    language_indices.push(i)
+                }
+                TextEntryKind::Keyconf if keyconf_indices.len() < MAX_KEYCONF_FILES => {
+                    keyconf_indices.push(i)
+                }
+                _ => {}
             }
-            _ => {}
+        } else if is_zscript_path(&name)
+            && zscript_indices.len() < MAX_ZSCRIPT_FILES
+            && entry.size() <= MAX_ZSCRIPT_BYTES as u64
+            && zscript_total.saturating_add(entry.size() as usize) <= MAX_ZSCRIPT_TOTAL_BYTES
+        {
+            zscript_total += entry.size() as usize;
+            zscript_indices.push(i);
         }
     }
     if cvar_indices.is_empty()
         && menu_indices.is_empty()
         && language_indices.is_empty()
         && keyconf_indices.is_empty()
+        && zscript_indices.is_empty()
     {
         return None;
     }
@@ -301,12 +313,14 @@ fn read_zip_texts(path: &Path) -> Option<ModTexts> {
         menudef: Vec::new(),
         languages: Vec::new(),
         keyconf: Vec::new(),
+        zscript: Vec::new(),
     };
     for (indices, limit, dest) in [
         (cvar_indices, MAX_CVARINFO_BYTES, &mut texts.cvarinfo),
         (menu_indices, MAX_MENUDEF_BYTES, &mut texts.menudef),
         (language_indices, MAX_LANGUAGE_BYTES, &mut texts.languages),
         (keyconf_indices, MAX_KEYCONF_BYTES, &mut texts.keyconf),
+        (zscript_indices, MAX_ZSCRIPT_BYTES, &mut texts.zscript),
     ] {
         for i in indices {
             if let Some(text) = read_zip_entry_text(&mut archive, i, limit) {
@@ -354,6 +368,7 @@ fn read_pk7_texts(path: &Path) -> Option<ModTexts> {
     }
 
     let mut texts = empty_texts();
+    let mut zscript_total = 0usize;
     let result = reader.for_each_entries_with_decision(|entry, data| {
         let skip = if solid {
             EntryDecision::Continue
@@ -366,6 +381,20 @@ fn read_pk7_texts(path: &Path) -> Option<ModTexts> {
         let name = entry.name().replace('\\', "/").to_ascii_lowercase();
         let base = name.rsplit('/').next().unwrap_or(&name);
         let Some(kind) = text_entry_kind(base) else {
+            if is_zscript_path(&name)
+                && texts.zscript.len() < MAX_ZSCRIPT_FILES
+                && entry.size() <= MAX_ZSCRIPT_BYTES as u64
+                && zscript_total.saturating_add(entry.size() as usize) <= MAX_ZSCRIPT_TOTAL_BYTES
+            {
+                let mut bytes =
+                    Vec::with_capacity(entry.size().min(MAX_ZSCRIPT_BYTES as u64) as usize);
+                data.take(MAX_ZSCRIPT_BYTES as u64)
+                    .read_to_end(&mut bytes)
+                    .map_err(sevenz_rust2::Error::from)?;
+                zscript_total += entry.size() as usize;
+                texts.zscript.push(decode_utf8_text(&bytes));
+                return Ok(EntryDecision::Continue);
+            }
             return Ok(skip);
         };
         if entry.size() > kind.limit() as u64 {
@@ -390,6 +419,7 @@ fn read_pk7_texts(path: &Path) -> Option<ModTexts> {
             TextEntryKind::Menudef => texts.menudef.push(text),
             TextEntryKind::Language => texts.languages.push(text),
             TextEntryKind::Keyconf => texts.keyconf.push(text),
+            TextEntryKind::Zscript => {}
         }
         Ok(EntryDecision::Continue)
     });
@@ -400,10 +430,848 @@ fn read_pk7_texts(path: &Path) -> Option<ModTexts> {
         && texts.menudef.is_empty()
         && texts.languages.is_empty()
         && texts.keyconf.is_empty()
+        && texts.zscript.is_empty()
     {
         None
     } else {
         Some(texts)
+    }
+}
+
+/// Version of the on-disk per-mod option/keybind cache. Bump whenever parsed
+/// mod configuration output changes so stale entries are ignored.
+const MOD_CONFIG_CACHE_VERSION: u32 = 1;
+const MAX_CACHED_MOD_CONFIG_JSON: u64 = 16 * 1024 * 1024;
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CachedModConfiguration {
+    version: u32,
+    path: PathBuf,
+    len: u64,
+    modified: Option<u64>,
+    changed: Option<u64>,
+    game: GameFamily,
+    options: Vec<ModOptionDef>,
+    actions: Vec<ModActionDef>,
+    keybinds: Vec<ModKeybindAction>,
+}
+
+pub(crate) type ModConfigurationParts =
+    (Vec<ModOptionDef>, Vec<ModActionDef>, Vec<ModKeybindAction>);
+
+fn mod_config_cache_path(cache_dir: &Path, path: &Path, game: GameFamily) -> PathBuf {
+    let key = format!("{}\n{game:?}\nv{MOD_CONFIG_CACHE_VERSION}", path.display());
+    let hash = sha256_bytes(key.as_bytes());
+    cache_dir.join("mod-config").join(format!("{hash}.json"))
+}
+
+/// Load parsed options/actions/keybinds for one mod keyed by its filesystem
+/// stamp and menu game context. Unchanged archives can be reused across
+/// loadout reorders, toggles and app restarts without opening them again.
+pub(crate) fn load_cached_mod_config(
+    cache_dir: &Path,
+    path: &Path,
+    stamp: FileStamp,
+    game: GameFamily,
+) -> Option<ModConfigurationParts> {
+    let cache_path = mod_config_cache_path(cache_dir, path, game);
+    let meta = std::fs::metadata(&cache_path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_CACHED_MOD_CONFIG_JSON {
+        return None;
+    }
+    let bytes = std::fs::read(&cache_path).ok()?;
+    let cached: CachedModConfiguration = serde_json::from_slice(&bytes).ok()?;
+    if cached.version != MOD_CONFIG_CACHE_VERSION
+        || cached.path != path
+        || cached.len != stamp.len
+        || cached.modified != stamp.modified
+        || cached.changed != stamp.changed
+        || cached.game != game
+    {
+        return None;
+    }
+    Some((cached.options, cached.actions, cached.keybinds))
+}
+
+/// Store a mod's parsed configuration for reuse while its stamp is unchanged.
+pub(crate) fn store_cached_mod_config(
+    cache_dir: &Path,
+    path: &Path,
+    stamp: FileStamp,
+    game: GameFamily,
+    options: &[ModOptionDef],
+    actions: &[ModActionDef],
+    keybinds: &[ModKeybindAction],
+) {
+    let cache_path = mod_config_cache_path(cache_dir, path, game);
+    if let Some(parent) = cache_path.parent()
+        && ensure_dir(parent).is_err()
+    {
+        return;
+    }
+    let cached = CachedModConfiguration {
+        version: MOD_CONFIG_CACHE_VERSION,
+        path: path.to_path_buf(),
+        len: stamp.len,
+        modified: stamp.modified,
+        changed: stamp.changed,
+        game,
+        options: options.to_vec(),
+        actions: actions.to_vec(),
+        keybinds: keybinds.to_vec(),
+    };
+    let _ = atomic_write_json(&cache_path, &cached);
+}
+
+// ── Combined archive inspection + option text extraction ──────────────────
+
+pub(crate) struct ScannedModConfig {
+    pub mod_name: String,
+    pub mod_path: PathBuf,
+    pub info: Option<ModInfo>,
+    pub options: Vec<ModOptionDef>,
+    pub actions: Vec<ModActionDef>,
+    pub keybinds: Vec<ModKeybindAction>,
+}
+
+/// Inspect a mod file and parse its mod-menu configuration in one pass where
+/// possible. `need_info` skips actor/GAMEINFO inspection when a previous
+/// compatibility report already has it; `need_texts` skips menu text reads for
+/// disabled mods. On malformed archives this falls back to the separate
+/// bounded readers so error messages stay compatible.
+pub(crate) fn scan_mod_configuration(
+    entry: &ModEntry,
+    context: &ModMenuContext,
+    need_info: bool,
+    need_texts: bool,
+) -> ScannedModConfig {
+    let mod_name = entry.display_name();
+    let (info, texts) = if !need_info && !need_texts {
+        (None, None)
+    } else {
+        match entry.kind {
+            ModKind::Wad => scan_wad_combined(&entry.path, need_info, need_texts),
+            ModKind::Archive => scan_zip_combined(&entry.path, need_info, need_texts),
+            ModKind::Pk7 => scan_pk7_combined(&entry.path, need_info, need_texts),
+            _ => (
+                need_info.then(|| crate::wad::inspect_mod(&entry.path)),
+                None,
+            ),
+        }
+    };
+    let (options, actions, keybinds) = if let Some(texts) = &texts {
+        let (options, actions, mut keybinds) = parse_mod_texts_full(
+            &mod_name,
+            &texts.cvarinfo,
+            &texts.menudef,
+            &texts.languages,
+            &texts.zscript,
+            context,
+        );
+        for action in parse_keyconf_actions(&mod_name, &texts.keyconf, &texts.languages) {
+            push_keybind_action(
+                &mut keybinds,
+                action.label,
+                action.command,
+                action.group,
+                action.default_key,
+                action.automap,
+            );
+        }
+        (options, actions, keybinds)
+    } else {
+        (Vec::new(), Vec::new(), Vec::new())
+    };
+    ScannedModConfig {
+        mod_name,
+        mod_path: entry.path.clone(),
+        info,
+        options,
+        actions,
+        keybinds,
+    }
+}
+
+/// Merge per-mod scan results in loadout order, dropping duplicate cvar
+/// presentations so the first mod wins (matching the previous discovery
+/// behavior).
+pub(crate) fn aggregate_mod_configurations(
+    scanned: Vec<Option<ScannedModConfig>>,
+) -> (Vec<ModOptionSource>, Vec<ModKeybindSource>) {
+    let mut out = Vec::new();
+    let mut out_keybinds = Vec::new();
+    let mut claimed_cvars: HashSet<String> = HashSet::new();
+    for scanned in scanned.into_iter().flatten() {
+        let mut options = scanned.options;
+        options.retain(|option| !claimed_cvars.contains(&option.cvar.to_ascii_lowercase()));
+        if !options.is_empty() || !scanned.actions.is_empty() {
+            for option in &options {
+                claimed_cvars.insert(option.cvar.to_ascii_lowercase());
+            }
+            out.push(ModOptionSource {
+                mod_name: scanned.mod_name.clone(),
+                mod_path: scanned.mod_path.clone(),
+                options,
+                actions: scanned.actions,
+            });
+        }
+        if !scanned.keybinds.is_empty() {
+            out_keybinds.push(ModKeybindSource {
+                mod_name: scanned.mod_name,
+                mod_path: scanned.mod_path,
+                actions: scanned.keybinds,
+            });
+        }
+    }
+    (out, out_keybinds)
+}
+
+struct WadDirectoryEntry {
+    name: String,
+    offset: u32,
+    size: u32,
+}
+
+fn read_wad_directory(file: &mut File, file_len: u64) -> Result<(WadKind, Vec<WadDirectoryEntry>)> {
+    let mut header = [0u8; 12];
+    file.read_exact(&mut header)?;
+    let header_kind = match &header[0..4] {
+        b"IWAD" => WadKind::Iwad,
+        b"PWAD" => WadKind::Pwad,
+        _ => anyhow::bail!("missing IWAD/PWAD signature"),
+    };
+    let num_lumps = i32::from_le_bytes(header[4..8].try_into().unwrap());
+    let dir_offset = i32::from_le_bytes(header[8..12].try_into().unwrap());
+    if num_lumps < 0 || num_lumps as usize > 1_000_000 {
+        anyhow::bail!("invalid lump count ({num_lumps})");
+    }
+    if dir_offset < 12 || dir_offset as u64 > file_len {
+        anyhow::bail!("invalid directory offset");
+    }
+    let num_lumps = num_lumps as usize;
+    if dir_offset as u64 + (num_lumps as u64) * 16 > file_len {
+        anyhow::bail!("WAD directory runs past end of file");
+    }
+    file.seek(SeekFrom::Start(dir_offset as u64))?;
+    let mut entries = Vec::with_capacity(num_lumps);
+    for _ in 0..num_lumps {
+        let mut raw = [0u8; 16];
+        file.read_exact(&mut raw)?;
+        let name = String::from_utf8_lossy(&raw[8..16])
+            .trim_end_matches('\0')
+            .to_ascii_uppercase();
+        let offset = i32::from_le_bytes(raw[0..4].try_into().unwrap());
+        let size = i32::from_le_bytes(raw[4..8].try_into().unwrap());
+        if offset < 0 || size < 0 {
+            continue;
+        }
+        entries.push(WadDirectoryEntry {
+            name,
+            offset: offset as u32,
+            size: size as u32,
+        });
+    }
+    Ok((header_kind, entries))
+}
+
+fn read_wad_lump_from_dir(
+    file: &mut File,
+    file_len: u64,
+    entries: &[WadDirectoryEntry],
+    wanted: &str,
+    limit: usize,
+) -> Option<Vec<u8>> {
+    let entry = entries.iter().find(|entry| entry.name == wanted)?;
+    let size = entry.size as usize;
+    if size > limit || entry.offset as u64 + size as u64 > file_len {
+        return None;
+    }
+    let mut data = vec![0u8; size];
+    file.seek(SeekFrom::Start(entry.offset as u64)).ok()?;
+    file.read_exact(&mut data).ok()?;
+    Some(data)
+}
+
+fn scan_wad_combined(
+    path: &Path,
+    need_info: bool,
+    need_texts: bool,
+) -> (Option<ModInfo>, Option<ModTexts>) {
+    let run = || -> Result<(Option<ModInfo>, Option<ModTexts>)> {
+        let mut file = File::open(path)?;
+        let file_len = file.metadata()?.len();
+        if !(12..=4 * 1024 * 1024 * 1024).contains(&file_len) {
+            anyhow::bail!("invalid WAD size");
+        }
+        let (header, entries) = read_wad_directory(&mut file, file_len)?;
+        let info = if need_info {
+            let lumps: Vec<String> = entries
+                .iter()
+                .filter(|entry| !entry.name.is_empty())
+                .map(|entry| entry.name.clone())
+                .collect();
+            let maps = crate::wad::find_maps(&lumps);
+            let has_titlepic = lumps.iter().any(|l| l == "TITLEPIC" || l == "TITLE");
+            let has_m_doom = lumps.iter().any(|l| l == "M_DOOM");
+            let game = game_for(&lumps, &maps, path);
+            let gameinfo_text =
+                read_wad_lump_from_dir(&mut file, file_len, &entries, "GAMEINFO", MAX_LUMP_SIZE)
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_default();
+            let (gameinfo_iwad, gameinfo_name) = parse_gameinfo(&gameinfo_text);
+            let mut script = String::new();
+            for lump in ["DECORATE", "ZSCRIPT"] {
+                if let Some(bytes) =
+                    read_wad_lump_from_dir(&mut file, file_len, &entries, lump, MAX_SCRIPT_READ)
+                {
+                    script.push_str(&String::from_utf8_lossy(&bytes));
+                    script.push('\n');
+                }
+            }
+            let actors = scan_actor_names(&script);
+            Some(ModInfo {
+                kind: ModKind::Wad,
+                size: file_len,
+                header: Some(header),
+                lumps,
+                maps,
+                game,
+                has_titlepic,
+                has_m_doom,
+                gameinfo_iwad,
+                gameinfo_name,
+                actors,
+                iwad_info: None,
+                error: None,
+            })
+        } else {
+            None
+        };
+        let texts = if need_texts {
+            let mut read = |wanted: &str, limit: usize| {
+                read_wad_lump_from_dir(&mut file, file_len, &entries, wanted, limit)
+                    .map(|bytes| decode_utf8_text(&bytes))
+            };
+            let cvarinfo = read("CVARINFO", MAX_CVARINFO_BYTES);
+            let menudef = read("MENUDEF", MAX_MENUDEF_BYTES);
+            let language = read("LANGUAGE", MAX_LANGUAGE_BYTES);
+            let keyconf = read("KEYCONF", MAX_KEYCONF_BYTES);
+            let zscript = read("ZSCRIPT", MAX_ZSCRIPT_BYTES);
+            if cvarinfo.is_none()
+                && menudef.is_none()
+                && language.is_none()
+                && keyconf.is_none()
+                && zscript.is_none()
+            {
+                None
+            } else {
+                Some(ModTexts {
+                    cvarinfo: cvarinfo.into_iter().collect(),
+                    menudef: menudef.into_iter().collect(),
+                    languages: language.into_iter().collect(),
+                    keyconf: keyconf.into_iter().collect(),
+                    zscript: zscript.into_iter().collect(),
+                })
+            }
+        } else {
+            None
+        };
+        Ok((info, texts))
+    };
+    match run() {
+        Ok(result) => result,
+        Err(_) => (
+            need_info.then(|| crate::wad::inspect_mod(path)),
+            need_texts.then(|| read_wad_texts(path)).flatten(),
+        ),
+    }
+}
+
+fn read_zip_entry_bytes(
+    archive: &mut ZipArchive<File>,
+    index: usize,
+    limit: usize,
+) -> Result<Vec<u8>> {
+    let mut entry = archive.by_index(index)?;
+    if entry.size() > limit as u64 {
+        anyhow::bail!("entry too large");
+    }
+    let mut bytes = Vec::with_capacity(entry.size() as usize);
+    entry.by_ref().take(limit as u64).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn scan_zip_combined(
+    path: &Path,
+    need_info: bool,
+    need_texts: bool,
+) -> (Option<ModInfo>, Option<ModTexts>) {
+    let run = || -> Result<(Option<ModInfo>, Option<ModTexts>)> {
+        let file = File::open(path)?;
+        let mut archive = ZipArchive::new(file)?;
+        if archive.len() > MAX_ZIP_ENTRIES {
+            anyhow::bail!("archive contains too many entries");
+        }
+        let mut lumps = if need_info {
+            Vec::with_capacity(archive.len())
+        } else {
+            Vec::new()
+        };
+        let mut gameinfo_idx = None;
+        let mut script_indices = Vec::new();
+        let mut cvar_indices = Vec::new();
+        let mut menu_indices = Vec::new();
+        let mut language_indices = Vec::new();
+        let mut keyconf_indices = Vec::new();
+        let mut zscript_indices = Vec::new();
+        let mut zscript_total = 0usize;
+        for i in 0..archive.len() {
+            let entry = archive.by_index(i)?;
+            let name = entry.name()?.replace('\\', "/");
+            let lower = name.to_ascii_lowercase();
+            if need_info {
+                lumps.push(lower.clone());
+                if lower == "gameinfo" {
+                    gameinfo_idx = Some(i);
+                }
+                if archive_script_entry(&lower) && entry.size() <= MAX_SCRIPT_READ as u64 {
+                    script_indices.push(i);
+                }
+            }
+            if need_texts {
+                let base = lower.rsplit('/').next().unwrap_or(&lower);
+                if let Some(kind) = text_entry_kind(base) {
+                    if entry.size() <= kind.limit() as u64 {
+                        match kind {
+                            TextEntryKind::Cvarinfo => cvar_indices.push(i),
+                            TextEntryKind::Menudef => menu_indices.push(i),
+                            TextEntryKind::Language
+                                if language_indices.len() < MAX_LANGUAGE_FILES =>
+                            {
+                                language_indices.push(i)
+                            }
+                            TextEntryKind::Keyconf if keyconf_indices.len() < MAX_KEYCONF_FILES => {
+                                keyconf_indices.push(i)
+                            }
+                            _ => {}
+                        }
+                    }
+                } else if is_zscript_path(&lower)
+                    && zscript_indices.len() < MAX_ZSCRIPT_FILES
+                    && entry.size() <= MAX_ZSCRIPT_BYTES as u64
+                    && zscript_total.saturating_add(entry.size() as usize)
+                        <= MAX_ZSCRIPT_TOTAL_BYTES
+                {
+                    zscript_total += entry.size() as usize;
+                    zscript_indices.push(i);
+                }
+            }
+        }
+        let mut map_info = None;
+        if need_info {
+            let maps = crate::wad::find_maps(&lumps);
+            let has_titlepic = archive_has_titlepic(&lumps);
+            let has_m_doom = archive_has_m_doom(&lumps);
+            let game = game_for(&lumps, &maps, path);
+            map_info = Some((maps, has_titlepic, has_m_doom, game));
+        }
+        let mut gameinfo_iwad = None;
+        let mut gameinfo_name = None;
+        if let Some(i) = gameinfo_idx
+            && let Ok(mut entry) = archive.by_index(i)
+        {
+            let mut text = String::new();
+            let _ = entry.by_ref().take(256 * 1024).read_to_string(&mut text);
+            (gameinfo_iwad, gameinfo_name) = parse_gameinfo(&text);
+        }
+        let mut script = String::new();
+        let mut script_budget = if need_info { MAX_SCRIPT_READ } else { 0 };
+        let mut texts = need_texts.then(empty_texts);
+        let mut needed: Vec<usize> = Vec::new();
+        if need_info {
+            needed.extend(script_indices.iter().copied());
+        }
+        if need_texts {
+            needed.extend(cvar_indices.iter().copied());
+            needed.extend(menu_indices.iter().copied());
+            needed.extend(language_indices.iter().copied());
+            needed.extend(keyconf_indices.iter().copied());
+            needed.extend(zscript_indices.iter().copied());
+        }
+        needed.sort_unstable();
+        needed.dedup();
+        for index in needed {
+            let in_script = script_indices.binary_search(&index).is_ok();
+            let in_cvar = cvar_indices.binary_search(&index).is_ok();
+            let in_menu = menu_indices.binary_search(&index).is_ok();
+            let in_language = language_indices.binary_search(&index).is_ok();
+            let in_keyconf = keyconf_indices.binary_search(&index).is_ok();
+            let in_zscript = zscript_indices.binary_search(&index).is_ok();
+            let mut limit = 0usize;
+            if in_script {
+                limit = limit.max(MAX_SCRIPT_READ);
+            }
+            if in_zscript {
+                limit = limit.max(MAX_ZSCRIPT_BYTES);
+            }
+            if in_cvar {
+                limit = limit.max(MAX_CVARINFO_BYTES);
+            }
+            if in_menu {
+                limit = limit.max(MAX_MENUDEF_BYTES);
+            }
+            if in_language {
+                limit = limit.max(MAX_LANGUAGE_BYTES);
+            }
+            if in_keyconf {
+                limit = limit.max(MAX_KEYCONF_BYTES);
+            }
+            let Ok(bytes) = read_zip_entry_bytes(&mut archive, index, limit) else {
+                continue;
+            };
+            if in_script && script_budget > 0 {
+                let take = script_budget.min(bytes.len());
+                if let Ok(text) = std::str::from_utf8(&bytes[..take]) {
+                    script_budget = script_budget.saturating_sub(text.len());
+                    script.push_str(text);
+                    script.push('\n');
+                }
+            }
+            if let Some(texts) = texts.as_mut() {
+                if in_zscript {
+                    texts.zscript.push(decode_utf8_text(&bytes));
+                } else if in_cvar {
+                    texts.cvarinfo.push(decode_utf8_text(&bytes));
+                } else if in_menu {
+                    texts.menudef.push(decode_utf8_text(&bytes));
+                } else if in_language {
+                    texts.languages.push(decode_utf8_text(&bytes));
+                } else if in_keyconf {
+                    texts.keyconf.push(decode_utf8_text(&bytes));
+                }
+            }
+        }
+        let info = map_info.map(|(maps, has_titlepic, has_m_doom, game)| {
+            let actors = scan_actor_names(&script);
+            ModInfo {
+                kind: ModKind::Archive,
+                size: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+                header: None,
+                lumps,
+                maps,
+                game,
+                has_titlepic,
+                has_m_doom,
+                gameinfo_iwad,
+                gameinfo_name,
+                actors,
+                iwad_info: None,
+                error: None,
+            }
+        });
+        let texts = texts.filter(|texts| {
+            !(texts.cvarinfo.is_empty()
+                && texts.menudef.is_empty()
+                && texts.languages.is_empty()
+                && texts.keyconf.is_empty()
+                && texts.zscript.is_empty())
+        });
+        Ok((info, texts))
+    };
+    match run() {
+        Ok(result) => result,
+        Err(_) => (
+            need_info.then(|| crate::wad::inspect_mod(path)),
+            need_texts.then(|| read_zip_texts(path)).flatten(),
+        ),
+    }
+}
+
+fn scan_pk7_combined(
+    path: &Path,
+    need_info: bool,
+    need_texts: bool,
+) -> (Option<ModInfo>, Option<ModTexts>) {
+    let run = || -> Result<(Option<ModInfo>, Option<ModTexts>)> {
+        let mut reader = pk7_open(path)?;
+        let (
+            lumps,
+            solid,
+            has_gameinfo_entry,
+            script_entries,
+            cvar_count,
+            menu_count,
+            lang_count,
+            key_count,
+            zscript_count,
+        ) = {
+            let archive = reader.archive();
+            let mut lumps = if need_info {
+                Vec::with_capacity(archive.files.len())
+            } else {
+                Vec::new()
+            };
+            let mut has_gameinfo_entry = false;
+            let mut script_entries = 0usize;
+            let mut cvar_count = 0usize;
+            let mut menu_count = 0usize;
+            let mut lang_count = 0usize;
+            let mut key_count = 0usize;
+            let mut zscript_count = 0usize;
+            let mut zscript_total = 0usize;
+            for entry in &archive.files {
+                if entry.is_directory() || entry.is_anti_item() || !entry.has_stream() {
+                    continue;
+                }
+                let lower = entry.name().replace('\\', "/").to_ascii_lowercase();
+                if need_info {
+                    if lower == "gameinfo" || lower.ends_with("/gameinfo") {
+                        has_gameinfo_entry = true;
+                    }
+                    if entry.size <= MAX_SCRIPT_READ as u64 && archive_script_entry(&lower) {
+                        script_entries += 1;
+                    }
+                    lumps.push(lower.clone());
+                }
+                if need_texts {
+                    let base = lower.rsplit('/').next().unwrap_or(&lower);
+                    if let Some(kind) = text_entry_kind(base) {
+                        if entry.size <= kind.limit() as u64 {
+                            match kind {
+                                TextEntryKind::Cvarinfo => cvar_count += 1,
+                                TextEntryKind::Menudef => menu_count += 1,
+                                TextEntryKind::Language if lang_count < MAX_LANGUAGE_FILES => {
+                                    lang_count += 1
+                                }
+                                TextEntryKind::Keyconf if key_count < MAX_KEYCONF_FILES => {
+                                    key_count += 1
+                                }
+                                _ => {}
+                            }
+                        }
+                    } else if is_zscript_path(&lower)
+                        && zscript_count < MAX_ZSCRIPT_FILES
+                        && entry.size <= MAX_ZSCRIPT_BYTES as u64
+                        && zscript_total.saturating_add(entry.size as usize)
+                            <= MAX_ZSCRIPT_TOTAL_BYTES
+                    {
+                        zscript_total += entry.size as usize;
+                        zscript_count += 1;
+                    }
+                }
+            }
+            (
+                lumps,
+                archive.is_solid,
+                has_gameinfo_entry,
+                script_entries,
+                cvar_count,
+                menu_count,
+                lang_count,
+                key_count,
+                zscript_count,
+            )
+        };
+        let mut gameinfo_text = String::new();
+        let mut gameinfo_seen = !need_info || !has_gameinfo_entry;
+        let mut script = String::new();
+        let mut script_budget = if need_info { MAX_SCRIPT_READ } else { 0 };
+        let mut scripts_remaining = if need_info { script_entries } else { 0 };
+        let mut cvar_rem = if need_texts { cvar_count } else { 0 };
+        let mut menu_rem = if need_texts { menu_count } else { 0 };
+        let mut lang_rem = if need_texts { lang_count } else { 0 };
+        let mut key_rem = if need_texts { key_count } else { 0 };
+        let mut zscript_rem = if need_texts { zscript_count } else { 0 };
+        let mut zscript_total_seen = 0usize;
+        let mut texts = need_texts.then(empty_texts);
+        let has_work = (need_info && (has_gameinfo_entry || script_entries > 0))
+            || (need_texts
+                && (cvar_rem > 0
+                    || menu_rem > 0
+                    || lang_rem > 0
+                    || key_rem > 0
+                    || zscript_rem > 0));
+        if has_work {
+            let result = reader.for_each_entries_with_decision(|entry, data| {
+                let skip = if solid {
+                    EntryDecision::Continue
+                } else {
+                    EntryDecision::SkipBlock
+                };
+                if entry.is_directory() || entry.is_anti_item() || !entry.has_stream() {
+                    return Ok(skip);
+                }
+                let lower = entry.name().replace('\\', "/").to_ascii_lowercase();
+                let base = lower.rsplit('/').next().unwrap_or(&lower);
+                let want_gameinfo = need_info
+                    && !gameinfo_seen
+                    && (lower == "gameinfo" || lower.ends_with("/gameinfo"));
+                let want_script = need_info
+                    && scripts_remaining > 0
+                    && script_budget > 0
+                    && entry.size <= MAX_SCRIPT_READ as u64
+                    && archive_script_entry(&lower);
+                let mut want_text_kind = None;
+                if need_texts {
+                    if let Some(kind) = text_entry_kind(base) {
+                        if entry.size <= kind.limit() as u64 {
+                            match kind {
+                                TextEntryKind::Cvarinfo if cvar_rem > 0 => {
+                                    want_text_kind = Some(TextEntryKind::Cvarinfo)
+                                }
+                                TextEntryKind::Menudef if menu_rem > 0 => {
+                                    want_text_kind = Some(TextEntryKind::Menudef)
+                                }
+                                TextEntryKind::Language if lang_rem > 0 => {
+                                    want_text_kind = Some(TextEntryKind::Language)
+                                }
+                                TextEntryKind::Keyconf if key_rem > 0 => {
+                                    want_text_kind = Some(TextEntryKind::Keyconf)
+                                }
+                                _ => {}
+                            }
+                        }
+                    } else if is_zscript_path(&lower)
+                        && zscript_rem > 0
+                        && entry.size <= MAX_ZSCRIPT_BYTES as u64
+                        && zscript_total_seen.saturating_add(entry.size as usize)
+                            <= MAX_ZSCRIPT_TOTAL_BYTES
+                    {
+                        want_text_kind = Some(TextEntryKind::Zscript);
+                    }
+                }
+                let wants_any = want_gameinfo || want_script || want_text_kind.is_some();
+                if !wants_any {
+                    let info_done = !need_info
+                        || (gameinfo_seen && (scripts_remaining == 0 || script_budget == 0));
+                    let texts_done = !need_texts
+                        || (cvar_rem == 0
+                            && menu_rem == 0
+                            && lang_rem == 0
+                            && key_rem == 0
+                            && zscript_rem == 0);
+                    if info_done && texts_done {
+                        return Ok(EntryDecision::Stop);
+                    }
+                    return Ok(skip);
+                }
+                let script_take = if want_script {
+                    script_budget.min(entry.size.min(MAX_SCRIPT_READ as u64) as usize)
+                } else {
+                    0
+                };
+                let gameinfo_take = if want_gameinfo {
+                    entry.size.min(256 * 1024) as usize
+                } else {
+                    0
+                };
+                let text_limit = match want_text_kind {
+                    Some(kind) => kind.limit().min(entry.size as usize),
+                    None => 0,
+                };
+                let max_take = script_take.max(gameinfo_take).max(text_limit);
+                let mut bytes = Vec::with_capacity(max_take);
+                data.take(max_take as u64)
+                    .read_to_end(&mut bytes)
+                    .map_err(sevenz_rust2::Error::from)?;
+                if want_gameinfo {
+                    let len = gameinfo_take.min(bytes.len());
+                    gameinfo_text = String::from_utf8_lossy(&bytes[..len]).into_owned();
+                    gameinfo_seen = true;
+                }
+                if want_script {
+                    let len = script_take.min(bytes.len());
+                    script_budget = script_budget.saturating_sub(len);
+                    script.push_str(&String::from_utf8_lossy(&bytes[..len]));
+                    script.push('\n');
+                    scripts_remaining = scripts_remaining.saturating_sub(1);
+                }
+                if let (Some(texts), Some(kind)) = (texts.as_mut(), want_text_kind) {
+                    let len = text_limit.min(bytes.len());
+                    let text = decode_utf8_text(&bytes[..len]);
+                    match kind {
+                        TextEntryKind::Cvarinfo => {
+                            texts.cvarinfo.push(text);
+                            cvar_rem = cvar_rem.saturating_sub(1);
+                        }
+                        TextEntryKind::Menudef => {
+                            texts.menudef.push(text);
+                            menu_rem = menu_rem.saturating_sub(1);
+                        }
+                        TextEntryKind::Language => {
+                            texts.languages.push(text);
+                            lang_rem = lang_rem.saturating_sub(1);
+                        }
+                        TextEntryKind::Keyconf => {
+                            texts.keyconf.push(text);
+                            key_rem = key_rem.saturating_sub(1);
+                        }
+                        TextEntryKind::Zscript => {
+                            texts.zscript.push(text);
+                            zscript_total_seen =
+                                zscript_total_seen.saturating_add(entry.size as usize);
+                            zscript_rem = zscript_rem.saturating_sub(1);
+                        }
+                    }
+                }
+                let info_done =
+                    !need_info || (gameinfo_seen && (scripts_remaining == 0 || script_budget == 0));
+                let texts_done = !need_texts
+                    || (cvar_rem == 0
+                        && menu_rem == 0
+                        && lang_rem == 0
+                        && key_rem == 0
+                        && zscript_rem == 0);
+                if info_done && texts_done {
+                    Ok(EntryDecision::Stop)
+                } else {
+                    Ok(skip)
+                }
+            });
+            if let Err(err) = result {
+                anyhow::bail!("{err}");
+            }
+        }
+        let info = if need_info {
+            let maps = crate::wad::find_maps(&lumps);
+            let has_titlepic = archive_has_titlepic(&lumps);
+            let has_m_doom = archive_has_m_doom(&lumps);
+            let game = game_for(&lumps, &maps, path);
+            let (gameinfo_iwad, gameinfo_name) = parse_gameinfo(&gameinfo_text);
+            let actors = scan_actor_names(&script);
+            Some(ModInfo {
+                kind: ModKind::Pk7,
+                size: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+                header: None,
+                lumps,
+                maps,
+                game,
+                has_titlepic,
+                has_m_doom,
+                gameinfo_iwad,
+                gameinfo_name,
+                actors,
+                iwad_info: None,
+                error: None,
+            })
+        } else {
+            None
+        };
+        let texts = texts.filter(|texts| {
+            !(texts.cvarinfo.is_empty()
+                && texts.menudef.is_empty()
+                && texts.languages.is_empty()
+                && texts.keyconf.is_empty()
+                && texts.zscript.is_empty())
+        });
+        Ok((info, texts))
+    };
+    match run() {
+        Ok(result) => result,
+        Err(_) => (
+            need_info.then(|| crate::wad::inspect_mod(path)),
+            need_texts.then(|| read_pk7_texts(path)).flatten(),
+        ),
     }
 }
 
@@ -456,6 +1324,11 @@ enum RawItem {
         command: String,
         safe: bool,
         prompt: Option<String>,
+    },
+    Control {
+        label: String,
+        command: String,
+        automap: bool,
     },
 }
 
@@ -587,6 +1460,7 @@ fn parse_keyconf_actions(
                         command: command.to_string(),
                         group,
                         default_key: None,
+                        automap: false,
                     });
                 }
                 "defaultbind" => {
@@ -617,6 +1491,7 @@ fn parse_keyconf_actions(
                             command: command.to_string(),
                             group,
                             default_key: Some(key),
+                            automap: false,
                         });
                     }
                 }
@@ -627,13 +1502,272 @@ fn parse_keyconf_actions(
     out
 }
 
+#[cfg(test)]
 fn parse_mod_texts(
-    _mod_name: &str,
+    mod_name: &str,
     cvarinfo_texts: &[String],
     menudef_texts: &[String],
     language_texts: &[String],
     context: &ModMenuContext,
 ) -> (Vec<ModOptionDef>, Vec<ModActionDef>) {
+    let (options, actions, _) = parse_mod_texts_full(
+        mod_name,
+        cvarinfo_texts,
+        menudef_texts,
+        language_texts,
+        &[],
+        context,
+    );
+    (options, actions)
+}
+
+fn push_keybind_action(
+    out: &mut Vec<ModKeybindAction>,
+    label: String,
+    command: String,
+    group: String,
+    default_key: Option<String>,
+    automap: bool,
+) {
+    let command = command.trim();
+    if command.is_empty() {
+        return;
+    }
+    if let Some(existing) = out.iter_mut().find(|action| {
+        action.automap == automap && keymap::commands_equal(&action.command, command)
+    }) {
+        if !label.is_empty() {
+            existing.label = label;
+        }
+        if existing.default_key.is_none() {
+            existing.default_key = default_key;
+        }
+        return;
+    }
+    out.push(ModKeybindAction {
+        label: if label.is_empty() {
+            command.to_string()
+        } else {
+            label
+        },
+        command: command.to_string(),
+        group,
+        default_key,
+        automap,
+    });
+}
+
+#[derive(Debug, Clone)]
+struct DynamicMenuItem {
+    class: String,
+    args: Vec<String>,
+}
+
+fn split_zscript_call_args(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut escape = false;
+    for ch in raw.chars() {
+        if let Some(q) = quote {
+            current.push(ch);
+            if escape {
+                escape = false;
+            } else if ch == '\\' && q == '"' {
+                escape = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '"' | '\'' => {
+                quote = Some(ch);
+                current.push(ch);
+            }
+            '(' | '[' | '{' => {
+                depth += 1;
+                current.push(ch);
+            }
+            ')' | ']' | '}' => {
+                depth -= 1;
+                current.push(ch);
+            }
+            ',' if depth == 0 => {
+                out.push(current.trim().to_string());
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    if !current.trim().is_empty() || !out.is_empty() {
+        out.push(current.trim().to_string());
+    }
+    out
+}
+
+fn parse_zscript_dynamic_items(texts: &[String]) -> Vec<DynamicMenuItem> {
+    let mut out = Vec::new();
+    for text in texts {
+        let cleaned = strip_comments(text);
+        let chars: Vec<char> = cleaned.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            if chars[i] != '"' {
+                i += 1;
+                continue;
+            }
+            let start = i + 1;
+            let mut j = start;
+            let mut escape = false;
+            while j < chars.len() {
+                let ch = chars[j];
+                if escape {
+                    escape = false;
+                } else if ch == '\\' {
+                    escape = true;
+                } else if ch == '"' {
+                    break;
+                }
+                j += 1;
+            }
+            if j >= chars.len() {
+                break;
+            }
+            let class: String = chars[start..j].iter().collect();
+            if class.starts_with("OptionMenuItem") && class.len() <= 64 {
+                let mut k = j + 1;
+                while k < chars.len() && (chars[k].is_whitespace() || matches!(chars[k], ')' | '.'))
+                {
+                    k += 1;
+                }
+                if let Some(end_init) = match_ident_at(&chars, k, "Init") {
+                    let open = skip_ws(&chars, end_init);
+                    if chars.get(open) == Some(&'(')
+                        && let Some(close) = find_matching_delim(&chars, open, '(', ')')
+                    {
+                        let raw: String = chars[open + 1..close].iter().collect();
+                        out.push(DynamicMenuItem {
+                            class,
+                            args: split_zscript_call_args(&raw),
+                        });
+                        i = close + 1;
+                        continue;
+                    }
+                }
+            }
+            i = j + 1;
+        }
+    }
+    out
+}
+
+fn dynamic_name_arg(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.starts_with('"') {
+        let (value, rest) = take_menu_token(raw);
+        if rest.trim().is_empty() && !value.is_empty() {
+            return Some(value);
+        }
+        return None;
+    }
+    if let Some(inner) = raw.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        if !inner.is_empty()
+            && inner.chars().all(|ch| {
+                ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '+' | '=' | '.' | '[' | ']')
+            })
+        {
+            return Some(inner.to_string());
+        }
+        return None;
+    }
+    if !raw.is_empty()
+        && raw.chars().all(|ch| {
+            ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '+' | '=' | '.' | '[' | ']')
+        })
+    {
+        return Some(raw.to_string());
+    }
+    None
+}
+
+fn dynamic_number_arg(raw: &str) -> Option<f64> {
+    raw.trim().parse::<f64>().ok()
+}
+
+fn dynamic_label_arg(raw: &str, language: &HashMap<String, String>) -> Option<String> {
+    let raw = raw.trim();
+    if raw.starts_with('"') {
+        let (value, rest) = take_menu_token(raw);
+        if rest.trim().is_empty() {
+            let label = resolve_text(&value, language);
+            return (!label.is_empty()).then_some(label);
+        }
+        return None;
+    }
+    dynamic_name_arg(raw).map(|value| clean_display_text(&value))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_option_def(
+    out: &mut Vec<ModOptionDef>,
+    seen_normal: &mut HashSet<String>,
+    seen_flags: &mut HashSet<(String, u8)>,
+    menu_cvars: &mut HashSet<String>,
+    decl: &CvarDecl,
+    item: &RawItem,
+    group: &str,
+    parsed: &ParsedMenuDef,
+    language: &HashMap<String, String>,
+) {
+    let cvar_key = decl.name.to_ascii_lowercase();
+    menu_cvars.insert(cvar_key.clone());
+    if let RawItem::FlagOption { bit, .. } = item {
+        if !seen_flags.insert((cvar_key, *bit)) {
+            return;
+        }
+        let raw_label = match item {
+            RawItem::FlagOption { label, .. } => label,
+            _ => return,
+        };
+        let label = resolve_text(raw_label, language);
+        let label = if label.is_empty() {
+            pretty_cvar(&decl.name)
+        } else {
+            label
+        };
+        let desc = find_tooltip(language, &decl.name).unwrap_or_default();
+        out.push(ModOptionDef {
+            cvar: decl.name.clone(),
+            label,
+            desc,
+            group: group.to_string(),
+            kind: OptionKind::Enum,
+            choices: bool_choices(),
+            min: 0.0,
+            max: 1.0,
+            step: 1.0,
+            decimals: 0,
+            default: decl.default.clone(),
+            flag_bit: Some(*bit),
+        });
+        return;
+    }
+    if !seen_normal.insert(cvar_key) {
+        return;
+    }
+    out.push(build_menu_def(decl, item, group, parsed, language));
+}
+
+fn parse_mod_texts_full(
+    _mod_name: &str,
+    cvarinfo_texts: &[String],
+    menudef_texts: &[String],
+    language_texts: &[String],
+    zscript_texts: &[String],
+    context: &ModMenuContext,
+) -> (Vec<ModOptionDef>, Vec<ModActionDef>, Vec<ModKeybindAction>) {
     let mut decls: Vec<CvarDecl> = Vec::new();
     let mut decl_index: HashMap<String, usize> = HashMap::new();
     for text in cvarinfo_texts {
@@ -665,6 +1799,7 @@ fn parse_mod_texts(
     let menu_groups = menu_groups(&parsed_menu, &language);
     let mut out: Vec<ModOptionDef> = Vec::new();
     let mut actions_out: Vec<ModActionDef> = Vec::new();
+    let mut keybinds_out: Vec<ModKeybindAction> = Vec::new();
     let mut seen_actions: HashSet<(String, String)> = HashSet::new();
     let mut seen_normal: HashSet<String> = HashSet::new();
     let mut seen_flags: HashSet<(String, u8)> = HashSet::new();
@@ -729,54 +1864,229 @@ fn parse_mod_texts(
                 });
                 continue;
             }
-            let (raw_label, cvar_raw) = match item {
-                RawItem::Option { label, cvar, .. }
-                | RawItem::Slider { label, cvar, .. }
-                | RawItem::TextField { label, cvar }
-                | RawItem::ColorPicker { label, cvar }
-                | RawItem::FlagOption { label, cvar, .. } => (label, cvar),
-                RawItem::Command { .. } => continue,
-            };
-            let key = cvar_raw.to_ascii_lowercase();
-            let Some(&decl_idx) = decl_index.get(&key) else {
-                continue;
-            };
-            let decl = &decls[decl_idx];
-            menu_cvars.insert(key.clone());
-
-            if let RawItem::FlagOption { bit, .. } = item {
-                if !seen_flags.insert((decl.name.to_ascii_lowercase(), *bit)) {
+            if let RawItem::Control {
+                label,
+                command,
+                automap,
+            } = item
+            {
+                let command = command.trim();
+                if command.is_empty() {
                     continue;
                 }
-                let label = resolve_text(raw_label, &language);
-                let label = if label.is_empty() {
-                    pretty_cvar(&decl.name)
-                } else {
-                    label
+                let label = resolve_text(label, &language);
+                push_keybind_action(
+                    &mut keybinds_out,
+                    label,
+                    command.to_string(),
+                    if *automap {
+                        "Automap controls".to_string()
+                    } else {
+                        "Controls".to_string()
+                    },
+                    None,
+                    *automap,
+                );
+                continue;
+            }
+            let cvar_raw = match item {
+                RawItem::Option { cvar, .. }
+                | RawItem::Slider { cvar, .. }
+                | RawItem::TextField { cvar, .. }
+                | RawItem::ColorPicker { cvar, .. }
+                | RawItem::FlagOption { cvar, .. } => cvar,
+                RawItem::Command { .. } | RawItem::Control { .. } => continue,
+            };
+            let Some(&decl_idx) = decl_index.get(&cvar_raw.to_ascii_lowercase()) else {
+                continue;
+            };
+            push_option_def(
+                &mut out,
+                &mut seen_normal,
+                &mut seen_flags,
+                &mut menu_cvars,
+                &decls[decl_idx],
+                item,
+                group,
+                &parsed_menu,
+                &language,
+            );
+        }
+    }
+
+    // Dynamic menus built at runtime in ZScript commonly create
+    // OptionMenuItem* instances with literal constructor arguments. Parse
+    // those bounded literal calls (variables/expressions are skipped).
+    for item in parse_zscript_dynamic_items(zscript_texts) {
+        let class = item.class.as_str();
+        match class {
+            "OptionMenuItemCommand" | "OptionMenuItemSafeCommand" => {
+                let Some(command) = item.args.get(1).and_then(|arg| dynamic_name_arg(arg)) else {
+                    continue;
                 };
-                let desc = find_tooltip(&language, &decl.name).unwrap_or_default();
-                out.push(ModOptionDef {
-                    cvar: decl.name.clone(),
+                if command.trim().is_empty() {
+                    continue;
+                }
+                let label = item
+                    .args
+                    .first()
+                    .and_then(|arg| dynamic_label_arg(arg, &language))
+                    .unwrap_or_else(|| command.clone());
+                let desc = if class == "OptionMenuItemSafeCommand" {
+                    item.args
+                        .get(2)
+                        .and_then(|arg| dynamic_label_arg(arg, &language))
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                let group = "Dynamic menu actions".to_string();
+                if !seen_actions.insert((group.clone(), command.clone())) {
+                    continue;
+                }
+                let reset_cvars = if command_is_reset(&command) {
+                    all_decl_names.clone()
+                } else {
+                    Vec::new()
+                };
+                actions_out.push(ModActionDef {
                     label,
                     desc,
-                    group: group.clone(),
-                    kind: OptionKind::Enum,
-                    choices: bool_choices(),
-                    min: 0.0,
-                    max: 1.0,
-                    step: 1.0,
-                    decimals: 0,
-                    default: decl.default.clone(),
-                    flag_bit: Some(*bit),
+                    group,
+                    command,
+                    safe: class == "OptionMenuItemSafeCommand",
+                    reset_cvars,
                 });
-                continue;
             }
-
-            let normal_key = decl.name.to_ascii_lowercase();
-            if !seen_normal.insert(normal_key) {
-                continue;
+            "OptionMenuItemControl"
+            | "OptionMenuItemMapControl"
+            | "OptionMenuItemDoubleControl" => {
+                let Some(command) = item.args.get(1).and_then(|arg| dynamic_name_arg(arg)) else {
+                    continue;
+                };
+                let label = item
+                    .args
+                    .first()
+                    .and_then(|arg| dynamic_label_arg(arg, &language))
+                    .unwrap_or_else(|| command.clone());
+                let automap = class == "OptionMenuItemMapControl";
+                push_keybind_action(
+                    &mut keybinds_out,
+                    label,
+                    command,
+                    if automap {
+                        "Automap controls".to_string()
+                    } else {
+                        "Controls".to_string()
+                    },
+                    None,
+                    automap,
+                );
             }
-            out.push(build_menu_def(decl, item, group, &parsed_menu, &language));
+            "OptionMenuItemOption"
+            | "OptionMenuItemFlagOption"
+            | "OptionMenuItemSlider"
+            | "OptionMenuItemScaleSlider"
+            | "OptionMenuItemNumberField"
+            | "OptionMenuItemTextField"
+            | "OptionMenuItemColorPicker" => {
+                let Some(cvar) = item.args.get(1).and_then(|arg| dynamic_name_arg(arg)) else {
+                    continue;
+                };
+                let Some(&decl_idx) = decl_index.get(&cvar.to_ascii_lowercase()) else {
+                    continue;
+                };
+                let label_raw = item.args.first().cloned().unwrap_or_default();
+                let raw_item = match class {
+                    "OptionMenuItemOption" => RawItem::Option {
+                        label: label_raw,
+                        cvar,
+                        choice: item.args.get(2).and_then(|arg| dynamic_name_arg(arg)),
+                    },
+                    "OptionMenuItemFlagOption" => {
+                        let Some(bit) = item
+                            .args
+                            .get(3)
+                            .and_then(|arg| arg.trim().parse::<u8>().ok())
+                        else {
+                            continue;
+                        };
+                        RawItem::FlagOption {
+                            label: label_raw,
+                            cvar,
+                            bit,
+                        }
+                    }
+                    "OptionMenuItemSlider" | "OptionMenuItemScaleSlider" => {
+                        let Some(min) = item.args.get(2).and_then(|arg| dynamic_number_arg(arg))
+                        else {
+                            continue;
+                        };
+                        let Some(max) = item.args.get(3).and_then(|arg| dynamic_number_arg(arg))
+                        else {
+                            continue;
+                        };
+                        let Some(step) = item.args.get(4).and_then(|arg| dynamic_number_arg(arg))
+                        else {
+                            continue;
+                        };
+                        RawItem::Slider {
+                            label: label_raw,
+                            cvar,
+                            min,
+                            max,
+                            step,
+                            decimals: item
+                                .args
+                                .get(5)
+                                .and_then(|arg| arg.trim().parse::<u8>().ok()),
+                        }
+                    }
+                    "OptionMenuItemNumberField" => {
+                        let Some(min) = item.args.get(2).and_then(|arg| dynamic_number_arg(arg))
+                        else {
+                            continue;
+                        };
+                        let Some(max) = item.args.get(3).and_then(|arg| dynamic_number_arg(arg))
+                        else {
+                            continue;
+                        };
+                        let step = item
+                            .args
+                            .get(4)
+                            .and_then(|arg| dynamic_number_arg(arg))
+                            .unwrap_or(1.0);
+                        RawItem::Slider {
+                            label: label_raw,
+                            cvar,
+                            min,
+                            max,
+                            step,
+                            decimals: None,
+                        }
+                    }
+                    "OptionMenuItemTextField" => RawItem::TextField {
+                        label: label_raw,
+                        cvar,
+                    },
+                    _ => RawItem::ColorPicker {
+                        label: label_raw,
+                        cvar,
+                    },
+                };
+                push_option_def(
+                    &mut out,
+                    &mut seen_normal,
+                    &mut seen_flags,
+                    &mut menu_cvars,
+                    &decls[decl_idx],
+                    &raw_item,
+                    "Dynamic menu options",
+                    &parsed_menu,
+                    &language,
+                );
+            }
+            _ => {}
         }
     }
 
@@ -791,7 +2101,7 @@ fn parse_mod_texts(
         out.push(fallback_def(decl));
     }
 
-    (out, actions_out)
+    (out, actions_out, keybinds_out)
 }
 
 fn command_is_reset(command: &str) -> bool {
@@ -842,7 +2152,7 @@ fn collect_menu_cvars(
                 | RawItem::TextField { cvar, .. }
                 | RawItem::ColorPicker { cvar, .. }
                 | RawItem::FlagOption { cvar, .. } => cvar,
-                RawItem::Command { .. } => continue,
+                RawItem::Command { .. } | RawItem::Control { .. } => continue,
             };
             let Some(&idx) = decl_index.get(&cvar.to_ascii_lowercase()) else {
                 continue;
@@ -943,9 +2253,9 @@ fn build_menu_def(
         ),
         RawItem::TextField { label, .. } => (label, None, None, true, false),
         RawItem::ColorPicker { label, .. } => (label, None, None, false, true),
-        RawItem::FlagOption { label, .. } | RawItem::Command { label, .. } => {
-            (label, None, None, false, false)
-        }
+        RawItem::FlagOption { label, .. }
+        | RawItem::Command { label, .. }
+        | RawItem::Control { label, .. } => (label, None, None, false, false),
     };
     let mut label = resolve_text(raw_label, language);
     if label.is_empty() {
@@ -1863,6 +3173,61 @@ fn evaluate_menu_condition(keyword: &str, args: &[String], context: &ModMenuCont
     }
 }
 
+fn conditional_keyword_at(chars: &[char], i: usize) -> Option<(&'static str, usize)> {
+    for keyword in ["ifnotoption", "ifnotgame", "ifoption", "ifgame"] {
+        if let Some(end) = match_ident_at(chars, i, keyword) {
+            return Some((keyword, end));
+        }
+    }
+    None
+}
+
+/// Parse one compile-time conditional block (with optional `else { ... }`
+/// or `else if...` chain) and return the raw chosen body plus the index after
+/// the whole chain.
+fn select_conditional_body(
+    chars: &[char],
+    keyword: &str,
+    end_word: usize,
+    context: &ModMenuContext,
+) -> Option<(Option<String>, usize)> {
+    let open_paren = skip_ws(chars, end_word);
+    if chars.get(open_paren) != Some(&'(') {
+        return None;
+    }
+    let close_paren = find_matching_delim(chars, open_paren, '(', ')')?;
+    let args_raw: String = chars[open_paren + 1..close_paren].iter().collect();
+    let block_start = skip_ws(chars, close_paren + 1);
+    if chars.get(block_start) != Some(&'{') {
+        return None;
+    }
+    let block_end = find_matching_delim(chars, block_start, '{', '}')?;
+    let then_body: String = chars[block_start + 1..block_end].iter().collect();
+    let args = condition_arguments(&args_raw);
+    let condition = evaluate_menu_condition(keyword, &args, context);
+    let mut chosen = condition.then_some(then_body);
+    let mut after = block_end + 1;
+    let else_start = skip_ws(chars, after);
+    if let Some(else_end_word) = match_ident_at(chars, else_start, "else") {
+        let next = skip_ws(chars, else_end_word);
+        if chars.get(next) == Some(&'{') {
+            let else_end = find_matching_delim(chars, next, '{', '}')?;
+            if chosen.is_none() {
+                chosen = Some(chars[next + 1..else_end].iter().collect());
+            }
+            after = else_end + 1;
+        } else if let Some((nested_keyword, nested_end)) = conditional_keyword_at(chars, next) {
+            let (nested_chosen, nested_after) =
+                select_conditional_body(chars, nested_keyword, nested_end, context)?;
+            if chosen.is_none() {
+                chosen = nested_chosen;
+            }
+            after = nested_after;
+        }
+    }
+    Some((chosen, after))
+}
+
 fn filter_menu_conditionals(input: &str, context: &ModMenuContext) -> String {
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::with_capacity(input.len());
@@ -1890,51 +3255,15 @@ fn filter_menu_conditionals(input: &str, context: &ModMenuContext) -> String {
             continue;
         }
         if ch.is_ascii_alphabetic() {
-            let mut matched = None;
-            for keyword in ["ifnotoption", "ifnotgame", "ifoption", "ifgame"] {
-                if let Some(end) = match_ident_at(&chars, i, keyword) {
-                    matched = Some((keyword, end));
-                    break;
+            if let Some((keyword, end_word)) = conditional_keyword_at(&chars, i)
+                && let Some((chosen, after)) =
+                    select_conditional_body(&chars, keyword, end_word, context)
+            {
+                if let Some(body) = chosen {
+                    out.push_str(&filter_menu_conditionals(&body, context));
                 }
-            }
-            if let Some((keyword, end_word)) = matched {
-                let open_paren = skip_ws(&chars, end_word);
-                if chars.get(open_paren) == Some(&'(')
-                    && let Some(close_paren) = find_matching_delim(&chars, open_paren, '(', ')')
-                {
-                    let args_raw: String = chars[open_paren + 1..close_paren].iter().collect();
-                    let block_start = skip_ws(&chars, close_paren + 1);
-                    if chars.get(block_start) == Some(&'{')
-                        && let Some(block_end) = find_matching_delim(&chars, block_start, '{', '}')
-                    {
-                        let then_body: String = chars[block_start + 1..block_end].iter().collect();
-                        let mut after = block_end + 1;
-                        let mut else_body: Option<String> = None;
-                        let else_start = skip_ws(&chars, after);
-                        if let Some(else_end_word) = match_ident_at(&chars, else_start, "else") {
-                            let else_brace = skip_ws(&chars, else_end_word);
-                            if chars.get(else_brace) == Some(&'{')
-                                && let Some(else_block_end) =
-                                    find_matching_delim(&chars, else_brace, '{', '}')
-                            {
-                                else_body =
-                                    Some(chars[else_brace + 1..else_block_end].iter().collect());
-                                after = else_block_end + 1;
-                            }
-                        }
-                        let args = condition_arguments(&args_raw);
-                        let chosen = if evaluate_menu_condition(keyword, &args, context) {
-                            Some(then_body)
-                        } else {
-                            else_body
-                        };
-                        if let Some(body) = chosen {
-                            out.push_str(&filter_menu_conditionals(&body, context));
-                        }
-                        i = after;
-                        continue;
-                    }
-                }
+                i = after;
+                continue;
             }
             let start = i;
             while i < chars.len() && is_ident_char(chars[i]) {
@@ -2085,6 +3414,16 @@ fn parse_menu_body(name: &str, body: &str, context: &ModMenuContext) -> MenuBloc
                         command: args[1].clone(),
                         safe,
                         prompt: if safe { args.get(2).cloned() } else { None },
+                    });
+                }
+            }
+            "control" | "mapcontrol" => {
+                let args = parse_menu_args(rest);
+                if args.len() >= 2 && !args[1].trim().is_empty() {
+                    block.items.push(RawItem::Control {
+                        label: args[0].clone(),
+                        command: args[1].clone(),
+                        automap: keyword == "mapcontrol",
                     });
                 }
             }
@@ -2393,7 +3732,10 @@ defaultbind P +pk7special
             maps: Vec::new(),
 
             map_family: Default::default(),
+
+            map_only: false,
             map_scan_version: 1,
+            playlist_managed: false,
         }];
         let (options, keybinds) = discover_mod_configuration(&mods);
         assert_eq!(options.len(), 1);
@@ -2445,7 +3787,10 @@ defaultbind P +pk7special
             maps: Vec::new(),
 
             map_family: Default::default(),
+
+            map_only: false,
             map_scan_version: 1,
+            playlist_managed: false,
         }];
         let discovered = discover_mod_options(&mods);
         assert_eq!(discovered.len(), 1);
@@ -2500,7 +3845,10 @@ defaultbind P +pk7special
             maps: Vec::new(),
 
             map_family: Default::default(),
+
+            map_only: false,
             map_scan_version: 1,
+            playlist_managed: false,
         }];
         let (_options, keybinds) = discover_mod_configuration(&mods);
         assert_eq!(keybinds.len(), 1);
@@ -2601,7 +3949,9 @@ OptionValue "MyChoices" {
             note: String::new(),
             maps: Vec::new(),
             map_family: Default::default(),
+            map_only: false,
             map_scan_version: 1,
+            playlist_managed: false,
         }];
         let discovered = discover_mod_options(&mods);
         assert_eq!(discovered.len(), 1);
@@ -2713,6 +4063,293 @@ PRESET = "Full style";
         assert_eq!(actions[2].label, "Map test");
     }
 
+    #[test]
+    fn nested_else_if_chains_and_control_rows() {
+        let cvarinfo = r#"
+            user bool opt_doom2 = false;
+            user bool opt_heretic = false;
+            user bool opt_other = false;
+        "#;
+        let menudef = r#"
+OptionMenu "OptionsMenu" {
+    Submenu "Root", "RootMenu"
+}
+OptionMenu "RootMenu" {
+    Title "Root"
+    IfGame(Doom2) {
+        Option "Doom 2 only", "opt_doom2", "YesNo"
+    } else IfGame(Heretic) {
+        Option "Heretic only", "opt_heretic", "YesNo"
+    } else {
+        Option "Other game", "opt_other", "YesNo"
+        Control "Custom Fire", "+customfire"
+        MapControl "Custom Zoom", "+customzoom"
+    }
+}
+"#;
+        let (doom2, _, keybinds_doom2) = parse_mod_texts_full(
+            "Mod",
+            &[cvarinfo.to_string()],
+            &[menudef.to_string()],
+            &[],
+            &[],
+            &ModMenuContext::for_game(GameFamily::Doom2),
+        );
+        let in_root = |defs: &[ModOptionDef], cvar: &str| {
+            defs.iter()
+                .any(|def| def.cvar == cvar && def.group == "Root")
+        };
+        assert!(in_root(&doom2, "opt_doom2"));
+        assert!(!in_root(&doom2, "opt_heretic"));
+        assert!(!in_root(&doom2, "opt_other"));
+        assert!(keybinds_doom2.is_empty());
+
+        let (heretic, _, _) = parse_mod_texts_full(
+            "Mod",
+            &[cvarinfo.to_string()],
+            &[menudef.to_string()],
+            &[],
+            &[],
+            &ModMenuContext::for_game(GameFamily::Heretic),
+        );
+        assert!(in_root(&heretic, "opt_heretic"));
+        assert!(!in_root(&heretic, "opt_doom2"));
+
+        let (other, _, keybinds) = parse_mod_texts_full(
+            "Mod",
+            &[cvarinfo.to_string()],
+            &[menudef.to_string()],
+            &[],
+            &[],
+            &ModMenuContext::for_game(GameFamily::Doom1),
+        );
+        assert!(in_root(&other, "opt_other"));
+        let fire = keybinds
+            .iter()
+            .find(|action| action.command == "+customfire")
+            .expect("Control action");
+        assert_eq!(fire.label, "Custom Fire");
+        assert!(!fire.automap);
+        let zoom = keybinds
+            .iter()
+            .find(|action| action.command == "+customzoom")
+            .expect("MapControl action");
+        assert_eq!(zoom.label, "Custom Zoom");
+        assert!(zoom.automap);
+    }
+
+    #[test]
+    fn parses_dynamic_zscript_menu_items_and_controls() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dynamic.wad");
+        let cvarinfo =
+            b"user bool dyn_toggle = false;\nuser int dyn_level = 2;\nuser int dyn_flags = 0;\n";
+        let language =
+            b"[enu default]\nDYN_RESET = \"Dynamic reset\";\nDYN_PROMPT = \"Really?\";\n";
+        let zscript = br#"
+class PB_DynamicMenu : OptionMenu {
+    void BuildMenu() {
+        mDesc.mItems.Push(new("OptionMenuItemOption").Init("Dynamic Toggle", "dyn_toggle", "YesNo"));
+        mDesc.mItems.Push(new("OptionMenuItemSlider").Init("Dynamic Level", "dyn_level", 0, 10, 1, 0));
+        mDesc.mItems.Push(new("OptionMenuItemFlagOption").Init("Dynamic Flag", "dyn_flags", "YesNo", 2));
+        mDesc.mItems.Push(new("OptionMenuItemCommand").Init("Run Dynamic", "dyn_cmd"));
+        mDesc.mItems.Push(new("OptionMenuItemSafeCommand").Init("$DYN_RESET", "dyn_reset", "$DYN_PROMPT"));
+        mDesc.mItems.Push(new("OptionMenuItemControl").Init("Dyn Fire", "+dynfire"));
+        mDesc.mItems.Push(new("OptionMenuItemMapControl").Init("Dyn Zoom", "+dynzoom"));
+        // new("OptionMenuItemCommand").Init("Ignored", "ignored") is commented out
+    }
+}
+"#;
+        let lumps: [(&str, &[u8]); 3] = [
+            ("CVARINFO", cvarinfo),
+            ("LANGUAGE", language),
+            ("ZSCRIPT", zscript),
+        ];
+        write_wad(&path, &lumps);
+        let mods = vec![ModEntry {
+            path,
+            enabled: true,
+            kind: ModKind::Wad,
+            title: Some("Dynamic Mod".into()),
+            sha256: None,
+            size: 0,
+            file_mtime: None,
+            file_ctime: None,
+            note: String::new(),
+            maps: Vec::new(),
+            map_family: Default::default(),
+            map_only: false,
+            map_scan_version: 1,
+            playlist_managed: false,
+        }];
+        let (sources, keybinds) = discover_mod_configuration(&mods);
+        assert_eq!(sources.len(), 1);
+        let source = &sources[0];
+        let toggle = source
+            .options
+            .iter()
+            .find(|option| option.cvar == "dyn_toggle")
+            .expect("dynamic toggle");
+        assert_eq!(toggle.label, "Dynamic Toggle");
+        assert_eq!(toggle.group, "Dynamic menu options");
+        assert_eq!(toggle.choices[0], ("false".to_string(), "No".to_string()));
+        let level = source
+            .options
+            .iter()
+            .find(|option| option.cvar == "dyn_level")
+            .expect("dynamic slider");
+        assert_eq!((level.min, level.max, level.step), (0.0, 10.0, 1.0));
+        let flag = source
+            .options
+            .iter()
+            .find(|option| option.cvar == "dyn_flags" && option.flag_bit == Some(2))
+            .expect("dynamic flag");
+        assert_eq!(flag.label, "Dynamic Flag");
+        let run = source
+            .actions
+            .iter()
+            .find(|action| action.command == "dyn_cmd")
+            .expect("dynamic command");
+        assert_eq!(run.label, "Run Dynamic");
+        assert!(!run.safe);
+        let reset = source
+            .actions
+            .iter()
+            .find(|action| action.command == "dyn_reset")
+            .expect("dynamic safe command");
+        assert_eq!(reset.label, "Dynamic reset");
+        assert_eq!(reset.desc, "Really?");
+        assert!(reset.safe);
+        assert_eq!(keybinds.len(), 1);
+        let fire = keybinds[0]
+            .actions
+            .iter()
+            .find(|action| action.command == "+dynfire")
+            .expect("dynamic control");
+        assert_eq!(fire.label, "Dyn Fire");
+        assert!(!fire.automap);
+        let zoom = keybinds[0]
+            .actions
+            .iter()
+            .find(|action| action.command == "+dynzoom")
+            .expect("dynamic map control");
+        assert_eq!(zoom.label, "Dyn Zoom");
+        assert!(zoom.automap);
+    }
+
+    #[test]
+    fn combined_scanners_match_separate_inspection_and_option_readers() {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let cvarinfo = b"user bool combo_toggle = false;\n";
+        let menudef = b"OptionMenu \"OptionsMenu\" { Submenu \"Combo\", \"ComboMenu\" }\n\
+OptionMenu \"ComboMenu\" { Title \"Combo\"; Option \"Combo Toggle\", \"combo_toggle\", \"YesNo\"; }\n";
+        let language = b"[enu default]\nCOMBO_TOGGLE = \"Combo Toggle\";\n";
+        let keyconf = b"addmenukey \"Combo Key\" +combokey\ndefaultbind K +combokey\n";
+
+        // WAD
+        let wad_path = dir.path().join("combo.wad");
+        write_wad(
+            &wad_path,
+            &[
+                ("CVARINFO", cvarinfo),
+                ("MENUDEF", menudef),
+                ("LANGUAGE", language),
+                ("KEYCONF", keyconf),
+                ("MAP01", b""),
+            ],
+        );
+        // PK3/ZIP
+        let zip_path = dir.path().join("combo.pk3");
+        {
+            let file = fs::File::create(&zip_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            for (name, bytes) in [
+                ("CVARINFO", &cvarinfo[..]),
+                ("MENUDEF", &menudef[..]),
+                ("LANGUAGE", &language[..]),
+                ("KEYCONF", &keyconf[..]),
+                ("maps/map01/things", &b"x"[..]),
+            ] {
+                writer.start_file(name, options).unwrap();
+                use std::io::Write;
+                writer.write_all(bytes).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        // PK7
+        let pk7_src = dir.path().join("pk7src");
+        fs::create_dir_all(&pk7_src).unwrap();
+        fs::write(pk7_src.join("CVARINFO"), cvarinfo).unwrap();
+        fs::write(pk7_src.join("MENUDEF"), menudef).unwrap();
+        fs::write(pk7_src.join("LANGUAGE"), language).unwrap();
+        fs::write(pk7_src.join("KEYCONF"), keyconf).unwrap();
+        fs::write(pk7_src.join("map01.wad"), b"not a real map but named").unwrap();
+        let pk7_path = dir.path().join("combo.pk7");
+        sevenz_rust2::compress_to_path(&pk7_src, &pk7_path).unwrap();
+
+        for (path, kind) in [
+            (wad_path, ModKind::Wad),
+            (zip_path, ModKind::Archive),
+            (pk7_path, ModKind::Pk7),
+        ] {
+            let entry = ModEntry {
+                path: path.clone(),
+                enabled: true,
+                kind,
+                title: Some(format!("Combined {kind:?}")),
+                sha256: None,
+                size: 0,
+                file_mtime: None,
+                file_ctime: None,
+                note: String::new(),
+                maps: Vec::new(),
+                map_family: Default::default(),
+                map_only: false,
+                map_scan_version: 1,
+                playlist_managed: false,
+            };
+            let context = ModMenuContext::default();
+            let combined = scan_mod_configuration(&entry, &context, true, true);
+            let separate_info = crate::wad::inspect_mod(&path);
+            let info = combined.info.expect("combined info");
+            assert_eq!(info.kind, separate_info.kind);
+            assert_eq!(info.maps, separate_info.maps);
+            assert_eq!(info.lumps, separate_info.lumps);
+            assert_eq!(info.actors, separate_info.actors);
+            assert_eq!(info.error, separate_info.error);
+            assert!(info.maps.iter().any(|map| map == "MAP01"));
+
+            let (expected_options, expected_keybinds) =
+                discover_mod_configuration(std::slice::from_ref(&entry));
+            assert!(
+                combined
+                    .options
+                    .iter()
+                    .any(|option| option.cvar == "combo_toggle")
+            );
+            assert!(
+                combined
+                    .keybinds
+                    .iter()
+                    .any(|action| action.command == "+combokey")
+            );
+            assert_eq!(expected_options.len(), 1);
+            assert_eq!(expected_keybinds.len(), 1);
+            assert_eq!(expected_options[0].options.len(), combined.options.len());
+            assert_eq!(expected_keybinds[0].actions.len(), combined.keybinds.len());
+
+            let texts_only = scan_mod_configuration(&entry, &context, false, true);
+            assert!(texts_only.info.is_none());
+            assert_eq!(texts_only.options.len(), combined.options.len());
+            let info_only = scan_mod_configuration(&entry, &context, true, false);
+            assert!(info_only.info.as_ref().is_some());
+            assert!(info_only.options.is_empty());
+        }
+    }
+
     fn write_wad(path: &Path, lumps: &[(&str, &[u8])]) {
         let mut data = Vec::new();
         data.extend_from_slice(b"PWAD");
@@ -2735,5 +4372,49 @@ PRESET = "Full style";
             data.extend_from_slice(&lump_name);
         }
         std::fs::write(path, data).unwrap();
+    }
+    #[test]
+    fn mod_config_cache_roundtrips_and_rejects_stale_timestamps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cached.ipk3");
+        let stamp = FileStamp {
+            len: 123,
+            modified: Some(10),
+            changed: Some(11),
+        };
+        let options = vec![ModOptionDef {
+            cvar: "cached_toggle".into(),
+            label: "Cached toggle".into(),
+            desc: "From cache".into(),
+            group: "Cached menu".into(),
+            kind: OptionKind::Enum,
+            choices: vec![("false".into(), "No".into()), ("true".into(), "Yes".into())],
+            min: 0.0,
+            max: 1.0,
+            step: 1.0,
+            decimals: 0,
+            default: "false".into(),
+            flag_bit: None,
+        }];
+        store_cached_mod_config(
+            dir.path(),
+            &path,
+            stamp,
+            GameFamily::Doom2,
+            &options,
+            &[],
+            &[],
+        );
+        let loaded =
+            load_cached_mod_config(dir.path(), &path, stamp, GameFamily::Doom2).expect("cache hit");
+        assert_eq!(loaded.0.len(), 1);
+        assert_eq!(loaded.0[0].cvar, "cached_toggle");
+        assert!(loaded.1.is_empty() && loaded.2.is_empty());
+        let stale = FileStamp {
+            modified: Some(12),
+            ..stamp
+        };
+        assert!(load_cached_mod_config(dir.path(), &path, stale, GameFamily::Doom2).is_none());
+        assert!(load_cached_mod_config(dir.path(), &path, stamp, GameFamily::Doom1).is_none());
     }
 }

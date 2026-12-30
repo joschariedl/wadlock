@@ -1,6 +1,6 @@
 [package]
 name = "wadlock-app"
-description = "WADlock: a native Doom library and launcher for UZDoom"
+description = "WADlock: a native game library and launcher for UZDoom"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

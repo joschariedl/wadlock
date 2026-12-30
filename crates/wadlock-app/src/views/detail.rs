@@ -4,14 +4,15 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    self, Align, Align2, Color32, ComboBox, CornerRadius, CursorIcon, Label, Layout, RichText,
-    Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2,
+    self, Align, Align2, CollapsingHeader, Color32, CornerRadius, CursorIcon, Frame, Label, Layout,
+    Margin, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2,
+    vec2,
 };
 use wadlock_core::compat::{CheckedMod, CompatibilityReport, LaunchStatus, Severity};
 use wadlock_core::desktop;
 use wadlock_core::launch;
 use wadlock_core::library;
-use wadlock_core::model::{Iwad, LaunchOptions, Profile};
+use wadlock_core::model::{AppImageSandbox, BannerChoice, Iwad, LaunchOptions, Profile};
 use wadlock_core::saves;
 use wadlock_core::util;
 
@@ -32,8 +33,7 @@ use crate::widgets::{
 /// render and stay interactive immediately.
 fn instant_report(profile: &Profile) -> CompatibilityReport {
     let checked = profile
-        .mods
-        .iter()
+        .all_mods()
         .enumerate()
         .map(|(index, entry)| {
             let missing = !entry.path.is_file();
@@ -50,27 +50,42 @@ fn instant_report(profile: &Profile) -> CompatibilityReport {
         .collect();
     CompatibilityReport {
         checked,
-        enabled_count: profile.mods.iter().filter(|m| m.enabled).count(),
+        enabled_count: profile.all_mods().filter(|m| m.enabled).count(),
         ..Default::default()
     }
 }
 
+#[derive(Default)]
+struct ArtworkIconActions {
+    regenerate: bool,
+    choose_banner: bool,
+    choose_icon: bool,
+    choose_background: bool,
+    reset_background: bool,
+}
+
 impl WadlockApp {
     pub(crate) fn detail_view(&mut self, ui: &mut Ui, profile_id: &str) {
-        let Some(mut profile) = self.state.profile(profile_id).cloned() else {
+        let Some(snapshot) = self.detail_profile_snapshot(profile_id) else {
             self.go(View::Library);
             return;
         };
-        self.sync_profile_draft(&profile);
-        if self.ui.detail_tab == DetailTab::Artwork && !profile.banner_choices_scanned {
+        let profile = snapshot.as_ref();
+        self.sync_profile_draft(profile);
+        if self.ui.detail_tab == DetailTab::Artwork
+            && (!profile.banner_choices_scanned
+                || profile.artwork_version < wadlock_core::artwork::ARTWORK_VERSION)
+        {
             self.ensure_artwork_choices(profile_id);
-            if let Some(updated) = self.state.profile(profile_id).cloned() {
-                profile = updated;
-            }
         }
-        let (report, report_pending) = match self.report_for(&profile) {
+        let (report, report_pending) = match self.report_for(profile) {
             ReportState::Ready(report) => (report, false),
-            ReportState::Pending => (std::sync::Arc::new(instant_report(&profile)), true),
+            ReportState::Pending => (std::sync::Arc::new(instant_report(profile)), true),
+        };
+        let report_cache_key = if report_pending {
+            None
+        } else {
+            self.current_report_key_for(profile_id)
         };
         let reset_scroll = std::mem::take(&mut self.ui.reset_scroll);
         page_scroll_opts(
@@ -78,20 +93,20 @@ impl WadlockApp {
             ("detail-scroll", profile.id.clone()),
             reset_scroll,
             |ui| {
-                self.detail_hero(ui, &profile);
+                self.detail_hero(ui, profile);
                 ui.add_space(12.0);
                 self.detail_tabs(ui, &report, report_pending);
                 ui.add_space(14.0);
                 match self.ui.detail_tab {
-                    DetailTab::Loadout => {
-                        self.detail_loadout(ui, &profile, &report, report_pending)
+                    DetailTab::Loadout => self.detail_loadout(ui, profile, &report, report_pending),
+                    DetailTab::Launch => self.detail_launch(ui, profile),
+                    DetailTab::Maps => {
+                        self.detail_maps(ui, profile, &report, report_pending, report_cache_key)
                     }
-                    DetailTab::Launch => self.detail_launch(ui, &profile),
-                    DetailTab::Maps => self.detail_maps(ui, &profile, &report, report_pending),
-                    DetailTab::Backups => self.detail_backups(ui, &profile),
-                    DetailTab::Keymap => self.detail_keymap(ui, &profile),
-                    DetailTab::Options => self.detail_options(ui, &profile),
-                    DetailTab::Artwork => self.detail_artwork(ui, &profile),
+                    DetailTab::Backups => self.detail_backups(ui, profile),
+                    DetailTab::Keymap => self.detail_keymap(ui, profile),
+                    DetailTab::Options => self.detail_options(ui, profile),
+                    DetailTab::Artwork => self.detail_artwork(ui, profile),
                 }
             },
         );
@@ -107,19 +122,18 @@ impl WadlockApp {
         let hero_path = wadlock_core::artwork::profile_hero_path(&self.paths, &profile.id);
         let dedicated = hero_path.is_file();
         let hero_tex = dedicated.then(|| self.images.hero(&ctx, Some(&hero_path), &profile.id));
-        let banner_tex = (!dedicated).then(|| {
-            self.images
-                .banner(&ctx, profile.banner.as_deref(), &profile.id, 1.0)
-        });
+        let fallback_bg = profile.background.as_deref().or(profile.banner.as_deref());
+        let banner_tex =
+            (!dedicated).then(|| self.images.banner(&ctx, fallback_bg, &profile.id, 1.0));
 
         let (banner_rect, _) = ui.allocate_exact_size(vec2(avail, height), Sense::hover());
         if let Some(hero_tex) = &hero_tex {
             paint_cover(ui, banner_rect, hero_tex, 18);
         } else if let Some(banner_tex) = &banner_tex {
             paint_cover(ui, banner_rect, banner_tex, 18);
-            // Faint the banner behind the hero so bright artwork never matches
-            // the white hero text's brightness (legacy fallback when the
-            // dedicated composed hero file does not exist yet).
+            // Faint the background behind the hero so bright artwork never
+            // matches the white hero text's brightness (legacy fallback when
+            // the dedicated composed hero file does not exist yet).
             ui.painter()
                 .rect_filled(banner_rect, CornerRadius::same(18), scrim(96));
             paint_bottom_scrim(ui.painter(), banner_rect, 18, 0.16, 170);
@@ -168,63 +182,68 @@ impl WadlockApp {
                     fav_clicked = true;
                 }
                 ui.add_space(6.0);
-                let menu_button = egui::Button::new(
-                    RichText::new("Profile actions")
-                        .font(theme::medium(13.0))
-                        .color(TEXT),
-                )
-                .fill(alpha(TEXT, 14))
-                .stroke(Stroke::new(1.0, BORDER_STRONG))
-                .corner_radius(CornerRadius::same(11))
-                .min_size(vec2(0.0, 31.0));
-                let _ = egui::containers::menu::MenuButton::from_button(menu_button).ui(ui, |ui| {
-                    ui.set_min_width(210.0);
-                    if ui
-                        .button(
-                            RichText::new("Duplicate profile")
-                                .font(theme::body(13.5))
-                                .color(TEXT),
+                let popup_id = egui::Id::unique("profile-actions-menu").with(profile.id.as_str());
+                let _ =
+                    widgets::dropdown_menu(ui, popup_id, "Profile actions", 31.0, 316.0, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new("PROFILE ACTIONS")
+                                    .font(theme::semibold(9.5))
+                                    .color(TEXT_FAINT),
+                            );
+                        });
+                        ui.add_space(3.0);
+                        if widgets::menu_item(
+                            ui,
+                            Icon::Plus,
+                            "Duplicate profile",
+                            "Copy setup and loadout with fresh saves",
+                            false,
                         )
                         .clicked()
-                    {
-                        duplicate_clicked = true;
-                        ui.close();
-                    }
-                    if ui
-                        .button(
-                            RichText::new("Export bundle…")
-                                .font(theme::body(13.5))
-                                .color(TEXT),
+                        {
+                            duplicate_clicked = true;
+                            ui.close();
+                        }
+                        if widgets::menu_item(
+                            ui,
+                            Icon::Backup,
+                            "Export bundle…",
+                            "Save setup and loadout list as JSON",
+                            false,
                         )
                         .clicked()
-                    {
-                        export_clicked = true;
-                        ui.close();
-                    }
-                    if ui
-                        .button(
-                            RichText::new("Import bundle…")
-                                .font(theme::body(13.5))
-                                .color(TEXT),
+                        {
+                            export_clicked = true;
+                            ui.close();
+                        }
+                        if widgets::menu_item(
+                            ui,
+                            Icon::Restore,
+                            "Import bundle…",
+                            "Apply a bundle after confirmation",
+                            false,
                         )
                         .clicked()
-                    {
-                        import_clicked = true;
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui
-                        .button(
-                            RichText::new("Delete profile…")
-                                .font(theme::body(13.5))
-                                .color(DANGER),
+                        {
+                            import_clicked = true;
+                            ui.close();
+                        }
+                        widgets::menu_divider(ui);
+                        if widgets::menu_item(
+                            ui,
+                            Icon::Trash,
+                            "Delete profile…",
+                            "Remove from WADlock; saves and files stay on disk",
+                            true,
                         )
                         .clicked()
-                    {
-                        delete_clicked = true;
-                        ui.close();
-                    }
-                });
+                        {
+                            delete_clicked = true;
+                            ui.close();
+                        }
+                    });
                 ui.add_space(6.0);
                 if ui
                     .add(Btn::danger("Delete").icon(Icon::Trash).small().height(31.0))
@@ -241,7 +260,7 @@ impl WadlockApp {
             .as_deref()
             .and_then(|id| self.state.iwad(id))
             .map(|w| w.name.clone())
-            .unwrap_or_else(|| "No IWAD selected".to_owned());
+            .unwrap_or_else(|| "No game IWAD selected".to_owned());
         let enabled_mods = profile.mods.iter().filter(|m| m.enabled).count();
         let played = if profile.playtime_secs > 0 {
             format!(
@@ -251,13 +270,16 @@ impl WadlockApp {
         } else {
             String::new()
         };
+        let last_played = if profile.last_played.is_some() {
+            format!("Last played: {}", util::relative_time(profile.last_played))
+        } else {
+            "Not played yet".to_string()
+        };
         let meta = format!(
-            "{}  ·  {} mod{} enabled  ·  Last played: {}{}",
+            "{}  ·  {} mod{} enabled  ·  {last_played}{played}",
             iwad_name,
             enabled_mods,
             if enabled_mods == 1 { "" } else { "s" },
-            util::relative_time(profile.last_played),
-            played
         );
 
         let mut play_clicked = false;
@@ -508,21 +530,40 @@ impl WadlockApp {
         report: &CompatibilityReport,
         pending: bool,
     ) {
+        let gap = 16.0;
+        let card_gap = 14.0;
+        let avail = ui.available_width();
+        if avail < 980.0 {
+            self.loadout_details_card(ui);
+            ui.add_space(card_gap);
+            self.loadout_iwad_card(ui, profile);
+            ui.add_space(card_gap);
+            self.readiness_card(ui, report, pending);
+            ui.add_space(card_gap);
+            self.loadout_mods_card(ui, profile, report, pending);
+            ui.add_space(card_gap);
+            self.loadout_lump_inspector_card(ui, profile, pending);
+            ui.add_space(card_gap);
+            self.loadout_engine_card(ui);
+            return;
+        }
+        let col_w = ((avail - gap) / 2.0).floor();
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 16.0;
-            let avail = ui.available_width();
-            let left_w = ((avail - 16.0) * 0.635).floor().max(360.0);
-            let right_w = (avail - 16.0 - left_w).max(250.0);
-            ui.allocate_ui_with_layout(vec2(left_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(left_w);
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col_w);
                 self.loadout_details_card(ui);
+                ui.add_space(card_gap);
                 self.loadout_iwad_card(ui, profile);
-                self.loadout_mods_card(ui, profile, report, pending);
-                self.loadout_lump_inspector_card(ui, profile, pending);
-            });
-            ui.allocate_ui_with_layout(vec2(right_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(right_w);
+                ui.add_space(card_gap);
                 self.readiness_card(ui, report, pending);
+            });
+            ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col_w);
+                self.loadout_mods_card(ui, profile, report, pending);
+                ui.add_space(card_gap);
+                self.loadout_lump_inspector_card(ui, profile, pending);
+                ui.add_space(card_gap);
                 self.loadout_engine_card(ui);
             });
         });
@@ -576,7 +617,7 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.label(
                 RichText::new(
-                    "Shown on library cards, the Spotlight and shortcut icons. Changes save automatically.",
+                    "Shown on library cards, the Spotlight and shortcut names. Changes save automatically.",
                 )
                 .font(theme::body(12.5))
                 .color(TEXT_FAINT),
@@ -615,7 +656,7 @@ impl WadlockApp {
                     TextEdit::multiline(&mut draft.description)
                         .char_limit(600)
                         .desired_rows(3)
-                        .hint_text("A short description for this profile and what makes it fun")
+                        .hint_text("A short description of this profile and what you enjoy about it")
                         .font(theme::body(14.0))
                         .margin(egui::Margin::symmetric(10, 8))
                         .desired_width(ui.available_width()),
@@ -660,7 +701,6 @@ impl WadlockApp {
         if save_clicked {
             self.save_profile_draft(true);
         }
-        ui.add_space(14.0);
     }
 
     fn loadout_iwad_card(&mut self, ui: &mut Ui, profile: &Profile) {
@@ -682,7 +722,7 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.label(
                 RichText::new(
-                    "The core game IWAD this profile starts from. Doom 2 mods usually want Freedoom: Phase 2 or doom2.wad; episode mods usually want Phase 1 or doom.wad.",
+                    "The core game IWAD this profile starts from. Doom 2 mods usually want Freedoom: Phase 2 or doom2.wad; episode mods usually want Freedoom: Phase 1 or doom.wad.",
                 )
                 .font(theme::body(12.5))
                 .color(TEXT_FAINT),
@@ -697,7 +737,7 @@ impl WadlockApp {
                 ui.add_space(8.0);
                 if ui
                     .add(
-                        Btn::primary("Install Freedoom or import an IWAD")
+                        Btn::primary("Install Freedoom or import a game IWAD")
                             .icon(Icon::Download)
                             .small()
                             .height(32.0),
@@ -716,14 +756,13 @@ impl WadlockApp {
                 Some(w) => format!("{}  ·  {}", w.name, w.game.short()),
                 None => "Select a game IWAD".to_owned(),
             };
-            ComboBox::from_id_salt("loadout-iwad")
-                .selected_text(
-                    RichText::new(selected_text)
-                        .font(theme::medium(14.0))
-                        .color(if current.is_some() { TEXT } else { WARNING }),
-                )
-                .width(ui.available_width().min(400.0))
-                .show_ui(ui, |ui| {
+            let combo_w = ui.available_width().min(400.0);
+            widgets::Select::new(egui::Id::unique("loadout-iwad"), selected_text)
+                .font(theme::medium(14.0))
+                .text_color(if current.is_some() { TEXT } else { WARNING })
+                .width(combo_w)
+                .menu_width(combo_w.max(320.0))
+                .show(ui, |ui| {
                     for w in &iwads {
                         let selected = current_id.as_deref() == Some(w.id.as_str());
                         let label = if w.path.is_file() {
@@ -731,14 +770,7 @@ impl WadlockApp {
                         } else {
                             format!("{}  ·  file missing", w.name)
                         };
-                        if ui
-                            .selectable_label(
-                                selected,
-                                RichText::new(label).font(theme::body(14.0)),
-                            )
-                            .clicked()
-                            && !selected
-                        {
+                        if widgets::combo_option(ui, &label, selected).clicked() && !selected {
                             chosen = Some(w.id.clone());
                         }
                     }
@@ -768,12 +800,12 @@ impl WadlockApp {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
                                 .add(
-                                    Btn::new("Relink IWAD…")
+                                    Btn::new("Relink game IWAD…")
                                         .small()
                                         .height(28.0)
                                         .icon(Icon::Link),
                                 )
-                                .on_hover_text("Locate the moved or renamed IWAD file…")
+                                .on_hover_text("Locate the moved or renamed game IWAD…")
                                 .clicked()
                             {
                                 relink_iwad = Some((w.id.clone(), w.path.clone()));
@@ -827,7 +859,6 @@ impl WadlockApp {
         if let Some((id, path)) = relink_iwad {
             self.start_relink_iwad_dialog(id, path);
         }
-        ui.add_space(14.0);
     }
 
     fn loadout_mods_card(
@@ -850,7 +881,7 @@ impl WadlockApp {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .add(
-                            Btn::primary("Add mods")
+                            Btn::primary("Add mods…")
                                 .icon(Icon::Plus)
                                 .small()
                                 .height(30.0),
@@ -861,14 +892,14 @@ impl WadlockApp {
                     }
                     if ui
                         .add_enabled(
-                            !report.checked.is_empty() && !pending,
+                            !profile.mods.is_empty() && !pending,
                             Btn::new("Suggest order")
                                 .icon(Icon::Refresh)
                                 .small()
                                 .height(30.0),
                         )
                         .on_hover_text(
-                            "Heuristic order: maps first, then resources, then gameplay/total conversions, with DeHackEd last",
+                            "Try this order: maps first, then resources, then gameplay or total conversions, with DeHackEd last",
                         )
                         .clicked()
                     {
@@ -879,7 +910,7 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.label(
                 RichText::new(
-                    "Files load from top to bottom. Drag the grip to reorder — a cyan line shows exactly where the mod will land — or use the arrows. When two mods contain the same lump, the later one wins. Drop mod files or folders here to add more.",
+                    "Mods load from top to bottom. Drag the grip to reorder (the cyan line shows where it will land) or use the arrows. If two mods contain the same lump, the later one wins. Drop files or folders here to add more.",
                 )
                 .font(theme::body(12.5))
                 .color(TEXT_FAINT),
@@ -889,39 +920,36 @@ impl WadlockApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.label(
-                        RichText::new("Reuse from mod library:")
+                        RichText::new("Reuse from Mod Library:")
                             .font(theme::semibold(12.0))
                             .color(TEXT_FAINT),
                     );
-                    ComboBox::from_id_salt(("loadout-add-library", profile.id.as_str()))
-                        .selected_text(
-                            RichText::new("Choose a known mod…")
-                                .font(theme::medium(12.5))
-                                .color(TEXT_MUTED),
-                        )
-                        .width(220.0)
-                        .show_ui(ui, |ui| {
-                            for entry in &library_candidates {
-                                let label = format!(
-                                    "{}  ·  {}",
-                                    entry.display_name(),
-                                    util::human_size(entry.size)
-                                );
-                                if ui
-                                    .selectable_label(
-                                        false,
-                                        RichText::new(label).font(theme::body(13.0)),
-                                    )
-                                    .on_hover_text(entry.path.display().to_string())
-                                    .clicked()
-                                {
-                                    add_library_path = Some(entry.path.clone());
-                                }
+                    widgets::Select::new(
+                        egui::Id::unique("loadout-add-library").with(profile.id.as_str()),
+                        "Choose a known mod…",
+                    )
+                    .font(theme::medium(12.5))
+                    .text_color(TEXT_MUTED)
+                    .width(220.0)
+                    .menu_width(320.0)
+                    .show(ui, |ui| {
+                        for entry in &library_candidates {
+                            let label = format!(
+                                "{}  ·  {}",
+                                entry.display_name(),
+                                util::human_size(entry.size)
+                            );
+                            if widgets::combo_option(ui, &label, false)
+                                .on_hover_text(entry.path.display().to_string())
+                                .clicked()
+                            {
+                                add_library_path = Some(entry.path.clone());
                             }
-                        });
+                        }
+                    });
                     ui.label(
                         RichText::new(format!(
-                            "{} known mod{} can be added without copying or rehashing",
+                            "{} mod{} ready to add",
                             library_candidates.len(),
                             if library_candidates.len() == 1 { "" } else { "s" }
                         ))
@@ -932,7 +960,7 @@ impl WadlockApp {
             }
             ui.add_space(10.0);
 
-            if report.checked.is_empty() {
+            if profile.mods.is_empty() {
                 widgets::inset_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.vertical_centered(|ui| {
@@ -949,7 +977,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(
-                                    "Add WADs, PK3s, maps, total conversions or DeHackEd patches — optional, since the IWAD alone is already a complete game.",
+                                    "Add WADs, PK3s, map packs, total conversions or DeHackEd patches. Optional — the game IWAD alone is already playable.",
                                 )
                                 .font(theme::body(13.0))
                                 .color(TEXT_MUTED),
@@ -959,7 +987,7 @@ impl WadlockApp {
                         ui.add_space(12.0);
                         if ui
                             .add(
-                                Btn::primary("Add mods")
+                                Btn::primary("Add mods…")
                                     .icon(Icon::Plus)
                                     .small()
                                     .height(32.0),
@@ -973,12 +1001,27 @@ impl WadlockApp {
                 });
             }
 
-            let total = report.checked.len();
+            let total = profile.mods.len();
             let mut row_rects: Vec<egui::Rect> = Vec::with_capacity(total);
-            for m in &report.checked {
+            let clip = ui.clip_rect();
+            let width_bucket = ui.available_width().max(1.0).round() as u32;
+            let row_height_key = (profile.id.clone(), width_bucket);
+            let cached_row_advance = self.ui.loadout_row_heights.get(&row_height_key).copied();
+            let mut measured_row_advance = cached_row_advance;
+            let drag_active = egui::DragAndDrop::payload::<usize>(ui.ctx()).is_some();
+            for m in report.checked.iter().take(profile.mods.len()) {
                 let Some(entry) = profile.mods.get(m.index) else {
                     continue;
                 };
+                let row_top = ui.cursor().min.y;
+                if !drag_active
+                    && let Some(advance) = cached_row_advance
+                    && (row_top > clip.max.y + 80.0 || row_top + advance < clip.min.y - 80.0)
+                {
+                    ui.add_space(advance);
+                    continue;
+                }
+                let row_before = ui.cursor().min.y;
                 let changed_on_disk = !m.missing && self.file_check(&entry.path).changed(entry);
                 let dragged_index = egui::DragAndDrop::payload::<usize>(ui.ctx())
                     .map(|payload| *payload);
@@ -1072,9 +1115,9 @@ impl WadlockApp {
                             let enabled = m.enabled;
                             if widgets::toggle_labeled(ui, enabled, format!("Enable {}", m.name))
                                 .on_hover_text(if enabled {
-                                    "Enabled — click to keep it out of the launch"
+                                    "Enabled — click to disable it for this profile"
                                 } else {
-                                    "Disabled — click to load it"
+                                    "Disabled — click to enable it for this profile"
                                 })
                                 .clicked()
                             {
@@ -1187,6 +1230,12 @@ impl WadlockApp {
                 }
                 row_rects.push(row_response.response.rect);
                 ui.add_space(7.0);
+                if measured_row_advance.is_none() {
+                    measured_row_advance = Some(ui.cursor().min.y - row_before);
+                }
+            }
+            if let Some(advance) = measured_row_advance {
+                self.ui.loadout_row_heights.insert(row_height_key, advance);
             }
 
             let dragged_payload =
@@ -1229,7 +1278,8 @@ impl WadlockApp {
                             });
                     });
             }
-            if !row_rects.is_empty()
+            if row_rects.len() == total
+                && !row_rects.is_empty()
                 && let Some(dragged) = dragged_payload
                 && dragged < row_rects.len()
             {
@@ -1295,13 +1345,13 @@ impl WadlockApp {
                 }
             }
 
-            if !report.checked.is_empty() {
+            if !profile.mods.is_empty() {
                 callout(
                     ui,
                     INFO,
                     Icon::Info,
                     "How mods are passed to UZDoom",
-                    "Enabled files pass to UZDoom with -file in this order; DeHackEd patches use -deh. The compatibility panel on the right explains anything that looks risky.",
+                    "Enabled mods are passed to UZDoom with -file in this order; DeHackEd patches use -deh. The Readiness card explains anything that looks risky.",
                 );
             }
         });
@@ -1357,7 +1407,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "When two enabled mods contain the same lump name, the mod later in the load order wins. This inspector lists shared lumps and which mod overrides the others; the IWAD is always the base layer.",
+                        "When two enabled mods contain the same lump name, the mod later in the load order wins. This inspector lists shared lumps and which mod overrides the others; the game IWAD is always the base layer.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -1377,7 +1427,7 @@ impl WadlockApp {
                 ui.add_space(8.0);
                 ui.label(
                     RichText::new(
-                        "No lump names are shared between enabled mods — each mod only overrides the IWAD/game baseline where it defines one.",
+                        "No lump names are shared between enabled mods — each mod only overrides the game IWAD where it defines one.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_MUTED),
@@ -1407,12 +1457,11 @@ impl WadlockApp {
                 .collect();
             ui.add_space(4.0);
             let shown_note = if overlaps.len() < total {
-                format!(
-                    "Showing {} of {} shared lumps (filter: {})",
-                    filtered.len(),
-                    total,
-                    if query.is_empty() { "none" } else { query.as_str() }
-                )
+                let mut note = format!("Showing {} of {} shared lumps", filtered.len(), total);
+                if !query.is_empty() {
+                    note.push_str(&format!(" (filter: {query})"));
+                }
+                note
             } else {
                 format!(
                     "{} match{}",
@@ -1438,6 +1487,7 @@ impl WadlockApp {
                 ui,
                 egui::ScrollArea::vertical()
                     .id_salt(("lump-inspector-scroll", profile.id.as_str()))
+                    .min_scrolled_height(280.0)
                     .max_height(280.0)
                     .auto_shrink([false, true]),
                 |ui| {
@@ -1510,7 +1560,7 @@ impl WadlockApp {
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(format!(
-                        "Only the first {} shared lumps are kept in the report cache; narrow the loadout or use Recheck after editing.",
+                        "Only the first {} shared lumps are shown; filter the list or use Recheck after editing.",
                         overlaps.len()
                     ))
                     .font(theme::body(11.5))
@@ -1519,7 +1569,6 @@ impl WadlockApp {
             }
         });
         self.ui.lump_filter = filter;
-        ui.add_space(14.0);
     }
 
     fn readiness_card(&mut self, ui: &mut Ui, report: &CompatibilityReport, pending: bool) {
@@ -1578,7 +1627,7 @@ impl WadlockApp {
                                 ui.add(
                                     Label::new(
                                         RichText::new(format!(
-                                            "Inspecting {} mod{} in the background. The page stays responsive; results appear here when the scan finishes.",
+                                            "Inspecting {} mod{} in the background. Results will appear here when the check finishes.",
                                             mod_count,
                                             if mod_count == 1 { "" } else { "s" }
                                         ))
@@ -1638,7 +1687,7 @@ impl WadlockApp {
                 if report.issues.is_empty() {
                     ui.label(
                         RichText::new(
-                            "Nothing looks wrong. WADlock compared WAD headers, map families, actor names and shared resource names; these checks are advisory and UZDoom has the final say.",
+                            "Nothing looks risky. WADlock checked WAD headers, map families, actor names and shared resource names. These checks are advisory — UZDoom has the final say.",
                         )
                         .font(theme::body(13.0))
                         .color(TEXT_MUTED),
@@ -1689,7 +1738,6 @@ impl WadlockApp {
         if recheck {
             self.invalidate_report();
         }
-        ui.add_space(14.0);
     }
 
     fn loadout_engine_card(&mut self, ui: &mut Ui) {
@@ -1786,24 +1834,36 @@ impl WadlockApp {
     // ── Launch & desktop tab ───────────────────────────────────────────────
 
     fn detail_launch(&mut self, ui: &mut Ui, profile: &Profile) {
+        let gap = 16.0;
+        let card_gap = 14.0;
+        let avail = ui.available_width();
+        if avail < 980.0 {
+            // launch_options_card/config_card use panel_card (14 px trailing).
+            self.launch_options_card(ui, profile);
+            self.config_card(ui, profile);
+            self.desktop_card(ui, profile);
+            ui.add_space(card_gap);
+            self.launch_tips_card(ui, profile);
+            ui.add_space(card_gap);
+            self.delete_profile_card(ui, profile);
+            return;
+        }
+        let col_w = ((avail - gap) / 2.0).floor();
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 16.0;
-            let avail = ui.available_width();
-            let left_w = ((avail - 16.0) * 0.60).floor().max(360.0);
-            let right_w = (avail - 16.0 - left_w).max(260.0);
-            ui.allocate_ui_with_layout(vec2(left_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(left_w);
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col_w);
                 self.launch_options_card(ui, profile);
                 self.config_card(ui, profile);
+                self.delete_profile_card(ui, profile);
             });
-            ui.allocate_ui_with_layout(vec2(right_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(right_w);
+            ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col_w);
                 self.desktop_card(ui, profile);
+                ui.add_space(card_gap);
                 self.launch_tips_card(ui, profile);
             });
         });
-        ui.add_space(14.0);
-        self.delete_profile_card(ui, profile);
     }
 
     fn delete_profile_card(&mut self, ui: &mut Ui, profile: &Profile) {
@@ -1864,30 +1924,29 @@ impl WadlockApp {
                     "Starting skill",
                     "Jump straight into a difficulty, or leave it to the game's menu.",
                     |ui| {
-                        ComboBox::from_id_salt("launch-skill")
-                            .selected_text(
-                                RichText::new(LaunchOptions::skill_label(launch.skill))
-                                    .font(theme::medium(13.5))
-                                    .color(TEXT),
-                            )
-                            .width(196.0)
-                            .show_ui(ui, |ui| {
-                                for opt in [None, Some(1), Some(2), Some(3), Some(4), Some(5)] {
-                                    let selected = launch.skill == opt;
-                                    if ui
-                                        .selectable_label(
-                                            selected,
-                                            RichText::new(LaunchOptions::skill_label(opt))
-                                                .font(theme::body(13.5)),
-                                        )
-                                        .clicked()
-                                        && !selected
-                                    {
-                                        launch.skill = opt;
-                                        changed = true;
-                                    }
+                        widgets::Select::new(
+                            egui::Id::unique("launch-skill"),
+                            LaunchOptions::skill_label(launch.skill),
+                        )
+                        .font(theme::medium(13.5))
+                        .width(196.0)
+                        .menu_width(220.0)
+                        .show(ui, |ui| {
+                            for opt in [None, Some(1), Some(2), Some(3), Some(4), Some(5)] {
+                                let selected = launch.skill == opt;
+                                if widgets::combo_option(
+                                    ui,
+                                    LaunchOptions::skill_label(opt),
+                                    selected,
+                                )
+                                .clicked()
+                                    && !selected
+                                {
+                                    launch.skill = opt;
+                                    changed = true;
                                 }
-                            });
+                            }
+                        });
                     },
                 );
                 row_divider(ui);
@@ -1898,7 +1957,7 @@ impl WadlockApp {
                 );
                 ui.label(
                     RichText::new(
-                        "Advanced: additional UZDoom parameters, split like a shell (quotes work, no shell is run).",
+                        "Advanced: extra UZDoom arguments. Quotes work as usual, but no shell is run.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -1973,7 +2032,7 @@ impl WadlockApp {
         panel_card(
             ui,
             "Profile config & folders",
-            "Each launch builds a fresh layered UZDoom config for this profile from the vanilla baseline + Global defaults + profile settings, then syncs in-game changes back. Saves stay separate for every profile.",
+            "Each launch builds a fresh UZDoom config for this profile from the vanilla baseline, Global defaults and profile settings. In-game changes sync back into the profile, and saves stay separate for every profile.",
             |ui| {
                 path_line(ui, "Layered config", &config_path, None);
                 ui.add_space(4.0);
@@ -1982,7 +2041,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "The vanilla baseline is bundled and never edited. Global defaults and profile values layer on top, and UZDoom only reads and saves this profile's runtime file. Save-game ZIP backups and profile bundles live in the Backup/Restore tab.",
+                            "The built-in vanilla baseline is never edited. Global defaults and profile values layer on top, and UZDoom only reads and saves this profile's runtime file. Save-game backups and profile bundles live in the Backup/Restore tab.",
                         )
                         .font(theme::body(12.0))
                         .color(TEXT_FAINT),
@@ -2027,28 +2086,31 @@ impl WadlockApp {
     // ── Backup/Restore tab ─────────────────────────────────────────────────
 
     fn detail_backups(&mut self, ui: &mut Ui, profile: &Profile) {
-        self.backup_overview_card(ui);
-        ui.add_space(14.0);
         let gap = 16.0;
+        let card_gap = 14.0;
         let avail = ui.available_width();
-        if avail < 900.0 {
+        if avail < 980.0 {
+            self.backup_overview_card(ui);
+            ui.add_space(card_gap);
             self.save_backup_card(ui, profile);
-            ui.add_space(14.0);
+            ui.add_space(card_gap);
             self.profile_actions_card(ui, profile);
-        } else {
-            let col_w = ((avail - gap) / 2.0).floor();
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(col_w);
-                    self.save_backup_card(ui, profile);
-                });
-                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(col_w);
-                    self.profile_actions_card(ui, profile);
-                });
-            });
+            return;
         }
+        let col_w = ((avail - gap) / 2.0).floor();
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col_w);
+                self.save_backup_card(ui, profile);
+            });
+            ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                ui.set_width(col_w);
+                self.backup_overview_card(ui);
+                ui.add_space(card_gap);
+                self.profile_actions_card(ui, profile);
+            });
+        });
     }
 
     fn backup_overview_card(&mut self, ui: &mut Ui) {
@@ -2063,7 +2125,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Each backup covers a different slice of your setup. Save games and configuration live here; Global defaults live in WADlock Settings.",
+                        "Each backup covers a different part of your setup. Save games and profile configuration live here; Global defaults live in WADlock Settings.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -2073,9 +2135,9 @@ impl WadlockApp {
             ui.add_space(10.0);
             backup_summary_row(
                 ui,
-                "Global defaults settings",
+                "Global defaults backup",
                 "JSON  ·  WADlock Settings → Backup & restore Global defaults",
-                "UZDoom options, overrides and keybindings shared by profiles that inherit Global settings. Restore replaces only Global defaults after confirmation; profiles keep their own files and overrides.",
+                "UZDoom options, overrides and key bindings shared by profiles that inherit Global defaults. Restoring replaces only Global defaults after confirmation; profiles keep their own settings and files.",
             );
             ui.add_space(8.0);
             row_divider(ui);
@@ -2084,7 +2146,7 @@ impl WadlockApp {
                 ui,
                 "Save-game backup",
                 "ZIP  ·  saved and restored in this tab",
-                "This profile's saves folder only. Restore validates the ZIP, snapshots current saves first and replaces only saves after confirmation; up to 8 automatic snapshots are kept. Settings, keymaps, IWADs, mods and artwork are not included.",
+                "This profile's saves folder only. Restore validates the ZIP, takes a snapshot of current saves first and replaces only saves after confirmation; up to 8 automatic snapshots are kept. Settings, key bindings, game IWADs, mods and artwork aren't included.",
             );
             ui.add_space(8.0);
             row_divider(ui);
@@ -2093,7 +2155,7 @@ impl WadlockApp {
                 ui,
                 "Profile bundle",
                 "JSON  ·  exported and imported in this tab",
-                "This profile's configuration: UZDoom options, overrides, all keymaps, launch options, tags and shortcut preference. Import applies it to an existing profile after confirmation; it never creates a profile or includes saves, game IWADs, mods or artwork.",
+                "This profile's setup and ordered loadout list: UZDoom options, overrides, key bindings, launch options, tags, shortcut preference, game IWAD reference and mods (with enabled states and file hashes). Importing replaces those fields and the loadout after confirmation. Actual files, saves and artwork are never included.",
             );
         });
     }
@@ -2102,18 +2164,22 @@ impl WadlockApp {
         let saves_dir = self.paths.profile_saves(&profile.id);
         let profile_dir = self.paths.profile_dir(&profile.id);
         let save_summary = saves::saves_summary(&self.paths, &profile.id);
+        let save_files = saves::list_save_files(&self.paths, &profile.id);
         let snapshots = saves::list_snapshots(&self.paths, &profile.id);
         let latest_snapshot = snapshots.first().cloned();
         let auto_snapshots = self.state.auto_save_snapshots;
         let mut open_folder: Option<PathBuf> = None;
         let mut backup_clicked = false;
         let mut restore_clicked = false;
-        let mut restore_latest: Option<PathBuf> = None;
+        let mut restore_snapshot: Option<PathBuf> = None;
+        let mut delete_snapshot: Option<PathBuf> = None;
+        let mut delete_save: Option<String> = None;
+        let mut restore_file: Option<(PathBuf, String, u64)> = None;
 
         panel_card(
             ui,
             "Save-game backup",
-            "Portable ZIP of this profile's saves folder only. Restore validates the archive, snapshots current saves first and replaces only the saves after confirmation; settings, keymaps, launch options, IWADs, mods and artwork stay untouched.",
+            "Portable ZIP of this profile's saves folder only. Restore validates the archive, takes a snapshot of current saves first and replaces only the saves after confirmation; settings, key bindings, launch options, game IWADs, mods and artwork stay untouched.",
             |ui| {
                 path_line(ui, "Saves folder", &saves_dir, None);
                 ui.add_space(8.0);
@@ -2154,17 +2220,110 @@ impl WadlockApp {
                             .font(theme::body(12.5))
                             .color(TEXT_MUTED),
                     );
+                    ui.add_space(6.0);
+                    let shown_max = 100usize;
+                    theme::accent_scroll_area(
+                        ui,
+                        ScrollArea::vertical()
+                            .id_salt(("profile-save-files", profile.id.as_str()))
+                            .auto_shrink([false, true])
+                            .min_scrolled_height(240.0)
+                            .max_height(240.0),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 5.0;
+                            for entry in save_files.iter().take(shown_max) {
+                                Frame::new()
+                                    .fill(INPUT)
+                                    .stroke(Stroke::new(1.0, BORDER))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(9, 7))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.label(
+                                                    RichText::new(&entry.relative)
+                                                        .font(theme::medium(12.5))
+                                                        .color(TEXT),
+                                                );
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{}  ·  {}",
+                                                        util::human_size(entry.size),
+                                                        util::relative_time(entry.modified)
+                                                    ))
+                                                    .font(theme::body(11.5))
+                                                    .color(TEXT_FAINT),
+                                                );
+                                            });
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .add(
+                                                            Btn::new("Delete")
+                                                                .icon(Icon::Trash)
+                                                                .small()
+                                                                .height(26.0),
+                                                        )
+                                                        .on_hover_text(
+                                                            "Delete this save file after confirmation",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        delete_save =
+                                                            Some(entry.relative.clone());
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    });
+                            }
+                        },
+                    );
+                    if save_files.len() > shown_max {
+                        ui.label(
+                            RichText::new(format!(
+                                "and {} more save file{} (use Open saves folder to inspect all).",
+                                save_files.len() - shown_max,
+                                if save_files.len() - shown_max == 1 {
+                                    ""
+                                } else {
+                                    "s"
+                                }
+                            ))
+                            .font(theme::body(11.8))
+                            .color(TEXT_FAINT),
+                        );
+                    }
                 }
-                ui.add_space(3.0);
+                ui.add_space(8.0);
+                row_divider(ui);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("AUTOMATIC SNAPSHOTS")
+                            .font(theme::semibold(10.5))
+                            .color(TEXT_FAINT),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{} of 8 kept", snapshots.len()))
+                                .font(theme::body(11.5))
+                                .color(TEXT_FAINT),
+                        );
+                    });
+                });
+                ui.add_space(2.0);
                 let snapshot_line = match &latest_snapshot {
                     Some(snapshot) => format!(
-                        "{} automatic snapshot{} · latest {} ({})",
+                        "{} automatic snapshot{} · latest {} ({} files, {})",
                         snapshots.len(),
                         if snapshots.len() == 1 { "" } else { "s" },
                         snapshot
                             .modified
                             .map(|modified| util::relative_time(Some(modified / 1_000_000_000)))
                             .unwrap_or_else(|| "unknown time".to_string()),
+                        snapshot.file_count,
                         util::human_size(snapshot.size)
                     ),
                     None => "No automatic snapshots yet.".to_string(),
@@ -2174,10 +2333,159 @@ impl WadlockApp {
                         .font(theme::body(12.0))
                         .color(TEXT_FAINT),
                 );
-                ui.add_space(2.0);
+                if !snapshots.is_empty() {
+                    ui.add_space(6.0);
+                    theme::accent_scroll_area(
+                        ui,
+                        ScrollArea::vertical()
+                            .id_salt(("profile-save-snapshots", profile.id.as_str()))
+                            .auto_shrink([false, true])
+                            .min_scrolled_height(240.0)
+                            .max_height(240.0),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            for snapshot in &snapshots {
+                                let when = snapshot
+                                    .modified
+                                    .map(|modified| {
+                                        util::relative_time(Some(modified / 1_000_000_000))
+                                    })
+                                    .unwrap_or_else(|| "unknown time".to_string());
+                                Frame::new()
+                                    .fill(INPUT)
+                                    .stroke(Stroke::new(1.0, BORDER))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(9, 7))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.vertical(|ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "{when}  ·  {} file{}  ·  {}",
+                                                        snapshot.file_count,
+                                                        if snapshot.file_count == 1 {
+                                                            ""
+                                                        } else {
+                                                            "s"
+                                                        },
+                                                        util::human_size(snapshot.size)
+                                                    ))
+                                                    .font(theme::medium(12.5))
+                                                    .color(TEXT),
+                                                );
+                                                ui.label(
+                                                    RichText::new(util::truncate_chars(
+                                                        &snapshot.name,
+                                                        42,
+                                                    ))
+                                                    .font(theme::body(11.5))
+                                                    .color(TEXT_FAINT),
+                                                );
+                                            });
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .add(
+                                                            Btn::new("Delete")
+                                                                .icon(Icon::Trash)
+                                                                .small()
+                                                                .height(26.0),
+                                                        )
+                                                        .on_hover_text(
+                                                            "Delete this snapshot after confirmation",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        delete_snapshot =
+                                                            Some(snapshot.path.clone());
+                                                    }
+                                                    if ui
+                                                        .add(
+                                                            Btn::new("Restore")
+                                                                .icon(Icon::Restore)
+                                                                .small()
+                                                                .height(26.0),
+                                                        )
+                                                        .on_hover_text(
+                                                            "Restore all files from this snapshot after confirmation",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        restore_snapshot =
+                                                            Some(snapshot.path.clone());
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        let entries =
+                                            self.snapshot_file_entries(&snapshot.path);
+                                        if !entries.is_empty() {
+                                            ui.add_space(2.0);
+                                            CollapsingHeader::new(
+                                                RichText::new(format!(
+                                                    "Files in this snapshot ({})",
+                                                    entries.len()
+                                                ))
+                                                .font(theme::body(11.8))
+                                                .color(TEXT_FAINT),
+                                            )
+                                            .id_salt(("snapshot-files", snapshot.name.as_str()))
+                                            .show(ui, |ui| {
+                                                for entry in &entries {
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(
+                                                            RichText::new(&entry.name)
+                                                                .font(theme::body(12.0))
+                                                                .color(TEXT_MUTED),
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(
+                                                                util::human_size(entry.size),
+                                                            )
+                                                            .font(theme::body(11.5))
+                                                            .color(TEXT_FAINT),
+                                                        );
+                                                        ui.with_layout(
+                                                            Layout::right_to_left(
+                                                                Align::Center,
+                                                            ),
+                                                            |ui| {
+                                                                if ui
+                                                                    .add(
+                                                                        Btn::new("Restore file")
+                                                                            .icon(
+                                                                                Icon::Restore,
+                                                                            )
+                                                                            .small()
+                                                                            .height(24.0),
+                                                                    )
+                                                                    .on_hover_text(
+                                                                        "Restore only this save file from the snapshot",
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    restore_file = Some((
+                                                                        snapshot.path.clone(),
+                                                                        entry.name.clone(),
+                                                                        entry.size,
+                                                                    ));
+                                                                }
+                                                            },
+                                                        );
+                                                    });
+                                                }
+                                            });
+                                        }
+                                    });
+                            }
+                        },
+                    );
+                }
+                ui.add_space(4.0);
                 ui.label(
                     RichText::new(format!(
-                        "Auto-snapshot before loadout changes and restores: {} (WADlock Settings → Storage & logs · keeps up to 8).",
+                        "Automatic save-game snapshots: {} (WADlock Settings → Storage & logs · keeps up to 8).",
                         if auto_snapshots { "On" } else { "Off" }
                     ))
                     .font(theme::body(11.8))
@@ -2187,7 +2495,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "Only this profile's saves folder is backed up. Archives reject unsafe paths, symlinks, encrypted entries and oversized payloads; restores snapshot current saves first. For configuration, use Profile bundle or WADlock Settings.",
+                            "Only this profile's saves folder is included. ZIP files are checked before restore (unsafe paths, symlinks, encryption and oversized files are rejected), and a snapshot of current saves is taken first. For settings and loadout, use Profile bundle or WADlock Settings.",
                         )
                         .font(theme::body(11.8))
                         .color(TEXT_FAINT),
@@ -2220,7 +2528,7 @@ impl WadlockApp {
                                 .height(30.0),
                         )
                         .on_hover_text(
-                            "Replace this profile's saves from a ZIP archive after confirmation; settings, WADs and mods stay untouched",
+                            "Replace this profile's saves from a ZIP archive after confirmation; settings, game IWADs and mods stay untouched",
                         )
                         .clicked()
                     {
@@ -2235,12 +2543,12 @@ impl WadlockApp {
                                     .height(30.0),
                             )
                             .on_hover_text(
-                                "Restore the newest automatic save snapshot after confirmation",
+                                "Restore the newest automatic snapshot after confirmation",
                             )
                             .clicked()
                         && let Some(snapshot) = &latest_snapshot
                     {
-                        restore_latest = Some(snapshot.path.clone());
+                        restore_snapshot = Some(snapshot.path.clone());
                     }
                 });
                 ui.add_space(8.0);
@@ -2282,8 +2590,17 @@ impl WadlockApp {
         if restore_clicked {
             self.start_restore_saves_dialog(&profile.id);
         }
-        if let Some(snapshot) = restore_latest {
+        if let Some(snapshot) = restore_snapshot {
             self.request_restore_snapshot(&profile.id, &snapshot);
+        }
+        if let Some(relative) = delete_save {
+            self.request_delete_save_file(&profile.id, &relative);
+        }
+        if let Some(path) = delete_snapshot {
+            self.request_delete_snapshot(&profile.id, &path);
+        }
+        if let Some((archive, entry, size)) = restore_file {
+            self.request_restore_save_file(&profile.id, &archive, &entry, size);
         }
     }
 
@@ -2334,9 +2651,9 @@ impl WadlockApp {
             format!("wadlock --launch {}", profile.id)
         };
         let footer = if windows {
-            "The shortcut calls wadlock.exe --launch <profile-id> so no shell command is stored in the file. Configure opens this page; WADlock keeps its shortcuts in a WADlock folder in the Start Menu."
+            "The shortcut runs wadlock.exe --launch <profile-id>, so no shell command is stored in the file. Configure opens this page. WADlock keeps its shortcuts in a WADlock folder in the Start Menu."
         } else {
-            "The entry calls wadlock --launch <profile-id> so no shell command is stored in the file. Configure opens this page; WADlock validates the entry with desktop-file-validate and refreshes the launcher database."
+            "The entry runs wadlock --launch <profile-id>, so no shell command is stored in the file. Configure opens this page. WADlock validates the entry and refreshes the app launcher database."
         };
 
         let mut create_clicked = false;
@@ -2424,7 +2741,7 @@ impl WadlockApp {
                             ui.add(
                                 Label::new(
                                     RichText::new(
-                                        "Places the same .lnk directly on your Windows Desktop as well as in the Start Menu WADlock folder.",
+                                        "Places a second shortcut on your Desktop alongside the Start Menu one.",
                                     )
                                     .font(theme::body(11.5))
                                     .color(TEXT_FAINT),
@@ -2552,7 +2869,6 @@ impl WadlockApp {
         if remove_clicked {
             self.remove_desktop_shortcut(&profile.id);
         }
-        ui.add_space(14.0);
     }
 
     fn profile_actions_card(&mut self, ui: &mut Ui, profile: &Profile) {
@@ -2570,7 +2886,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Export bundle… saves this profile's configuration as JSON: UZDoom options, overrides and all keymaps (gameplay, automap and double-tap), launch options, tags and shortcut preference. Import bundle… applies it to an existing profile after confirmation, replacing those fields.\nBundles never contain saves, game IWADs, mod files, artwork or Global defaults. Duplicate profile copies this profile with fresh saves and copied artwork.",
+                        "Export bundle… saves this profile's setup as a portable JSON file: UZDoom options, key bindings, launch options, tags, shortcut preference and the ordered loadout list (game IWAD and mods, without the actual files). Import bundle… applies a bundle to this profile after confirmation. Bundles never include saves, game or mod files, artwork or Global defaults; on import, WADlock matches local files by path or hash and leaves missing mods listed for relinking. Duplicate profile copies this profile with fresh saves and copied artwork.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -2587,7 +2903,7 @@ impl WadlockApp {
                             .small()
                             .height(32.0),
                     )
-                    .on_hover_text("Copy the IWAD, loadout, settings, launch options, tags and shortcut preference with fresh saves")
+                    .on_hover_text("Copy the game IWAD, loadout, settings, launch options, tags and shortcut preference with fresh saves")
                     .clicked()
                 {
                     duplicate = true;
@@ -2600,7 +2916,7 @@ impl WadlockApp {
                             .height(32.0),
                     )
                     .on_hover_text(
-                        "Save this profile's configuration (settings, launch options, tags, shortcut preference) as JSON — no saves, WADs or artwork",
+                        "Save this profile's setup and loadout list to JSON — without actual files, saves or artwork",
                     )
                     .clicked()
                 {
@@ -2614,7 +2930,7 @@ impl WadlockApp {
                             .height(32.0),
                     )
                     .on_hover_text(
-                        "Apply a bundle's settings, launch options, tags and shortcut preference after confirmation; WADs, mods, saves and artwork stay untouched",
+                        "Apply a bundle's setup and loadout after confirmation; saves, artwork and actual files stay untouched",
                     )
                     .clicked()
                 {
@@ -2631,12 +2947,12 @@ impl WadlockApp {
         if import {
             self.start_import_profile_bundle_dialog(&profile.id);
         }
-        ui.add_space(14.0);
     }
 
     fn launch_tips_card(&mut self, ui: &mut Ui, profile: &Profile) {
         let ctx = ui.ctx().clone();
         let logs_dir = self.paths.logs_dir.clone();
+        let appimage_sandbox = self.state.appimage_sandbox;
         let preview = self
             .ui
             .launch_preview
@@ -2657,34 +2973,48 @@ impl WadlockApp {
                 ui,
                 Icon::Info,
                 if cfg!(windows) {
-                    "Auto strategy resolves engines in this order: System → official Windows build. Pin one in Engine & IWADs."
+                    "Auto tries engines in this order: System, then the official Windows build. You can pin one in Engine & IWADs."
                 } else {
-                    "Auto strategy resolves engines in this order: System → AppImage → Flatpak. Pin one in Engine & IWADs."
+                    "Auto tries engines in this order: System, then AppImage, then Flatpak. You can pin one in Engine & IWADs."
                 },
             );
             bullet(
                 ui,
                 Icon::Info,
-                "Enabled mods are passed in load order with -file; DeHackEd patches use -deh. Disabled mods are skipped.",
+                "Enabled mods are passed with -file in load order; DeHackEd patches use -deh. Disabled mods are skipped.",
             );
             bullet(
                 ui,
                 Icon::Info,
-                "Each launch builds a per-profile UZDoom config from the vanilla baseline + Global defaults + profile settings, then syncs in-game changes back.",
+                "Each launch builds a fresh UZDoom config for this profile from the vanilla baseline, Global defaults and profile settings, then syncs in-game changes back.",
             );
+            if cfg!(windows) {
+                bullet(
+                    ui,
+                    Icon::Info,
+                    "The official Windows build is downloaded from GitHub, checked against its published SHA-256 digest and stored in WADlock's engines folder.",
+                );
+            } else {
+                let sandbox_note = match appimage_sandbox {
+                    AppImageSandbox::Bubblewrap => {
+                        " AppImage launches use Bubblewrap: system files, the game IWAD and mods are read-only, and only this profile's folder is writable."
+                    }
+                    AppImageSandbox::Off => {
+                        " You can enable the optional Bubblewrap AppImage sandbox in WADlock Settings → Compatibility for similar isolation."
+                    }
+                };
+                bullet(
+                    ui,
+                    Icon::Info,
+                    &format!(
+                        "With the Flatpak engine, UZDoom gets read-only access to the game files it needs and write access only to this profile's config and saves.{sandbox_note}"
+                    ),
+                );
+            }
             bullet(
                 ui,
                 Icon::Info,
-                if cfg!(windows) {
-                    "The official Windows build is downloaded from GitHub, checked against its published SHA-256 digest and stored in WADlock's engines folder."
-                } else {
-                    "With the Flatpak engine, the sandbox gets read-only access to the needed game files and read-write access only to this profile's config and saves."
-                },
-            );
-            bullet(
-                ui,
-                Icon::Info,
-                "Each launch appends its command and UZDoom output to WADlock's log — handy when a shortcut misbehaves.",
+                "Each launch writes its command and UZDoom's output to WADlock's log, which helps when a shortcut misbehaves.",
             );
             ui.add_space(6.0);
             row_divider(ui);
@@ -2813,275 +3143,482 @@ impl WadlockApp {
         let banner_tex = self
             .images
             .banner(&ctx, profile.banner.as_deref(), &profile.id, 0.0);
+        let background_tex =
+            self.images
+                .banner(&ctx, profile.background.as_deref(), &profile.id, 0.0);
         let icon_tex = self
             .images
             .icon_sized(&ctx, profile.icon.as_deref(), &profile.id, 132.0);
-        let auto = profile.artwork_auto;
+        let banner_auto = profile.artwork_auto;
 
-        let mut regenerate = false;
-        let mut choose_banner = false;
-        let mut choose_icon = false;
+        let mut actions = ArtworkIconActions::default();
         let mut choose_extracted_banner: Option<String> = None;
+        let mut choose_extracted_background: Option<String> = None;
 
-        let col_w = ui.available_width().min(1100.0);
-        let pad = ((ui.available_width() - col_w) / 2.0).max(0.0);
-        ui.horizontal_top(|ui| {
-            ui.add_space(pad);
-            ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(col_w);
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 16.0;
-                    let avail = ui.available_width();
-                    let left_w = ((avail - 16.0) * 0.555).floor().max(320.0);
-                    let right_w = (avail - 16.0 - left_w).max(280.0);
-
-                    // Banner preview ───────────────────────────────────────
-                    ui.allocate_ui_with_layout(
-                        vec2(left_w, 0.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_width(left_w);
-                            card_frame().show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new("Banner")
-                                            .font(theme::display(21.0))
-                                            .color(TEXT),
-                                    );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if auto {
-                                            status_badge(ui, "Automatic", SUCCESS);
-                                        } else {
-                                            status_badge(ui, "Custom", HIGHLIGHT);
-                                        }
-                                    });
-                                });
-                                ui.add_space(1.0);
-                                ui.label(
-                                    RichText::new(
-                                        "1280 × 800 (8:5) PNG shown on library cards and at the top of this page. WADlock extracts title screens, logos, intermission/credit/help backdrops and more from enabled mods and the game IWAD — pick an option below or choose your own image.",
-                                    )
-                                    .font(theme::body(12.5))
-                                    .color(TEXT_FAINT),
-                                );
-                                ui.add_space(10.0);
-                                let width = ui.available_width();
-                                let tex_size = banner_tex.resolution_vec2();
-                                let aspect = if tex_size.x > 0.0 && tex_size.y > 0.0 {
-                                    tex_size.x / tex_size.y
-                                } else {
-                                    8.0 / 5.0
-                                };
-                                let height = (width / aspect).round();
-                                let (rect, _) =
-                                    ui.allocate_exact_size(vec2(width, height), Sense::hover());
-                                ui.painter().rect_filled(
-                                    rect.expand(5.0),
-                                    CornerRadius::same(15),
-                                    INPUT,
-                                );
-                                ui.painter().rect_stroke(
-                                    rect.expand(5.0),
-                                    CornerRadius::same(15),
-                                    Stroke::new(1.0, BORDER),
-                                    StrokeKind::Inside,
-                                );
-                                paint_cover(ui, rect, &banner_tex, R_MD);
-                                ui.add_space(12.0);
-                                match &profile.banner {
-                                    Some(path) if path.is_file() => {
-                                        path_line(ui, "Banner file", path, None);
-                                    }
-                                    _ => {
-                                        ui.label(
-                                            RichText::new(
-                                                "No banner file yet — regenerate artwork to create one.",
-                                            )
-                                            .font(theme::body(12.5))
-                                            .color(WARNING),
-                                        );
-                                    }
-                                }
-                            });
-                        },
-                    );
-
-                    // Icon preview + actions ───────────────────────────────
-                    ui.allocate_ui_with_layout(
-                        vec2(right_w, 0.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_width(right_w);
-                            card_frame().show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.label(
-                                    RichText::new("Icon & sources")
-                                        .font(theme::display(21.0))
-                                        .color(TEXT),
-                                );
-                                ui.add_space(1.0);
-                                ui.label(
-                                    RichText::new(
-                                        if cfg!(windows) {
-                                            "512 × 512 PNG shown beside the profile title and used as the Start Menu shortcut icon."
-                                        } else {
-                                            "512 × 512 PNG shown beside the profile title and used as the desktop shortcut icon."
-                                        },
-                                    )
-                                    .font(theme::body(12.5))
-                                    .color(TEXT_FAINT),
-                                );
-                                ui.add_space(10.0);
-                                ui.horizontal_top(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 14.0;
-                                    let (rect, _) = ui
-                                        .allocate_exact_size(Vec2::splat(132.0), Sense::hover());
-                                    paint_cover(ui, rect, &icon_tex, 18);
-                                    ui.painter().rect_stroke(
-                                        rect,
-                                        CornerRadius::same(18),
-                                        Stroke::new(1.0, BORDER_STRONG),
-                                        StrokeKind::Inside,
-                                    );
-                                    let w = (ui.available_width() - 2.0).max(140.0);
-                                    ui.allocate_ui_with_layout(
-                                        vec2(w, 0.0),
-                                        Layout::top_down(Align::Min),
-                                        |ui| {
-                                            ui.set_width(w);
-                                            ui.add(
-                                                Label::new(
-                                                    RichText::new(
-                                                        "Automatic default: the latest mod's title screen (TITLEPIC/TITLE/INTERPIC) or logo, then the game IWAD's. Icon sources: M_DOOM* (including variants such as Project Brutality's HIRES/M_DOOMPB.png), M_HTIC, M_HEXEN, M_STRIFE and M_CHEX. WADlock reads enabled mods in reverse load order, then the IWAD, using the game palette.",
-                                                    )
-                                                    .font(theme::body(13.0))
-                                                    .color(TEXT_MUTED),
-                                                )
-                                                .wrap(),
-                                            );
-                                            ui.add_space(6.0);
-                                            ui.add(
-                                                Label::new(
-                                                    RichText::new(
-                                                        "Missing art becomes a generated cyan lock icon. Artwork refreshes automatically when the loadout changes unless custom images are active.",
-                                                    )
-                                                    .font(theme::body(12.0))
-                                                    .color(TEXT_FAINT),
-                                                )
-                                                .wrap(),
-                                            );
-                                        },
-                                    );
-                                });
-                                ui.add_space(10.0);
-                                if let Some(path) = &profile.icon
-                                    && path.is_file()
-                                {
-                                    path_line(ui, "Icon file", path, None);
-                                    ui.add_space(8.0);
-                                }
-                                if !auto {
-                                    ui.add_space(2.0);
-                                    ui.add(
-                                        Label::new(
-                                            RichText::new(
-                                                "Custom artwork is active. Regenerating replaces both images with automatic ones.",
-                                            )
-                                            .font(theme::body(12.5))
-                                            .color(HIGHLIGHT),
-                                        )
-                                        .wrap(),
-                                    );
-                                    ui.add_space(6.0);
-                                }
-                                if ui
-                                    .add(
-                                        Btn::primary("Regenerate from mods & IWADs")
-                                            .icon(Icon::Refresh)
-                                            .height(34.0)
-                                            .fill_width(),
-                                    )
-                                    .on_hover_text(
-                                        "Rebuild the banner and icon from enabled mods and game IWADs, and re-enable automatic artwork",
-                                    )
-                                    .clicked()
-                                {
-                                    regenerate = true;
-                                }
-                                ui.add_space(6.0);
-                                if ui
-                                    .add(
-                                        Btn::new("Choose banner image…")
-                                            .icon(Icon::Picture)
-                                            .height(34.0)
-                                            .fill_width(),
-                                    )
-                                    .clicked()
-                                {
-                                    choose_banner = true;
-                                }
-                                ui.add_space(6.0);
-                                if ui
-                                    .add(
-                                        Btn::new("Choose icon image…")
-                                            .icon(Icon::Picture)
-                                            .height(34.0)
-                                            .fill_width(),
-                                    )
-                                    .clicked()
-                                {
-                                    choose_icon = true;
-                                }
-                                ui.add_space(8.0);
-                                ui.add(
-                                    Label::new(
-                                        RichText::new(
-                                            "Custom images: PNG, JPG or WebP up to 64 MB, centre-cropped to 8:5 and stored as PNG in WADlock's artwork folder.",
-                                        )
-                                        .font(theme::body(11.5))
-                                        .color(TEXT_FAINT),
-                                    )
-                                    .wrap(),
-                                );
-                            });
-                        },
-                    );
-                });
-                ui.add_space(16.0);
-                choose_extracted_banner = self.banner_choices_card(ui, profile);
+        let gap = 16.0;
+        let card_gap = 14.0;
+        let avail = ui.available_width();
+        if avail < 980.0 {
+            self.artwork_banner_card(ui, profile, &banner_tex, banner_auto);
+            ui.add_space(card_gap);
+            self.artwork_background_card(ui, profile, &background_tex, &mut actions);
+            ui.add_space(card_gap);
+            self.artwork_icon_card(ui, profile, &icon_tex, banner_auto, &mut actions);
+            ui.add_space(card_gap);
+            choose_extracted_banner = self.banner_choices_card(ui, profile);
+            ui.add_space(card_gap);
+            choose_extracted_background = self.background_choices_card(ui, profile);
+        } else {
+            // 1/3 previews (banner, background, icon) | 2/3 option grids,
+            // kept as independent vertical masonry columns.
+            let preview_w = ((avail - gap) / 3.0).floor();
+            let options_w = (avail - gap - preview_w).max(0.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.allocate_ui_with_layout(
+                    vec2(preview_w, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(preview_w);
+                        self.artwork_banner_card(ui, profile, &banner_tex, banner_auto);
+                        ui.add_space(card_gap);
+                        self.artwork_background_card(ui, profile, &background_tex, &mut actions);
+                        ui.add_space(card_gap);
+                        self.artwork_icon_card(ui, profile, &icon_tex, banner_auto, &mut actions);
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    vec2(options_w, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(options_w);
+                        choose_extracted_banner = self.banner_choices_card(ui, profile);
+                        ui.add_space(card_gap);
+                        choose_extracted_background = self.background_choices_card(ui, profile);
+                    },
+                );
             });
-        });
+        }
 
-        if regenerate {
+        if actions.regenerate {
             self.regenerate_profile_art(&profile.id);
         }
-        if choose_banner {
+        if actions.choose_banner {
             self.choose_custom_art(&profile.id, true);
         }
-        if choose_icon {
+        if actions.choose_icon {
             self.choose_custom_art(&profile.id, false);
+        }
+        if actions.choose_background {
+            self.choose_custom_background(&profile.id);
+        }
+        if actions.reset_background {
+            self.reset_profile_background(&profile.id);
         }
         if let Some(choice_id) = choose_extracted_banner {
             self.select_profile_banner(&profile.id, &choice_id);
         }
+        if let Some(choice_id) = choose_extracted_background {
+            self.select_profile_background(&profile.id, &choice_id);
+        }
+    }
+
+    fn artwork_banner_card(
+        &mut self,
+        ui: &mut Ui,
+        profile: &Profile,
+        banner_tex: &egui::TextureHandle,
+        auto: bool,
+    ) {
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Banner")
+                        .font(theme::display(21.0))
+                        .color(TEXT),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if auto {
+                        status_badge(ui, "Automatic", SUCCESS);
+                    } else {
+                        status_badge(ui, "Custom", HIGHLIGHT);
+                    }
+                });
+            });
+            ui.add_space(1.0);
+            ui.label(
+                RichText::new(
+                    "1280 × 800 (8:5) PNG shown on library cards and in the spotlight artwork card. WADlock pulls title screens, logos, intermission screens and more from enabled mods and the game IWAD. Pick an extracted option or choose your own image.",
+                )
+                .font(theme::body(12.5))
+                .color(TEXT_FAINT),
+            );
+            ui.add_space(10.0);
+            let width = ui.available_width();
+            let tex_size = banner_tex.resolution_vec2();
+            let aspect = if tex_size.x > 0.0 && tex_size.y > 0.0 {
+                tex_size.x / tex_size.y
+            } else {
+                8.0 / 5.0
+            };
+            let height = (width / aspect).round();
+            let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+            ui.painter().rect_filled(
+                rect.expand(5.0),
+                CornerRadius::same(15),
+                INPUT,
+            );
+            ui.painter().rect_stroke(
+                rect.expand(5.0),
+                CornerRadius::same(15),
+                Stroke::new(1.0, BORDER),
+                StrokeKind::Inside,
+            );
+            paint_cover(ui, rect, banner_tex, R_MD);
+            ui.add_space(12.0);
+            match &profile.banner {
+                Some(path) if path.is_file() => {
+                    path_line(ui, "Banner file", path, None);
+                }
+                _ => {
+                    ui.label(
+                        RichText::new(
+                            "No banner image yet — regenerate artwork to create one.",
+                        )
+                        .font(theme::body(12.5))
+                        .color(WARNING),
+                    );
+                }
+            }
+        });
+    }
+
+    fn artwork_background_card(
+        &mut self,
+        ui: &mut Ui,
+        profile: &Profile,
+        background_tex: &egui::TextureHandle,
+        actions: &mut ArtworkIconActions,
+    ) {
+        let auto = profile.background_auto;
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Background")
+                        .font(theme::display(21.0))
+                        .color(TEXT),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if auto {
+                        status_badge(ui, "Automatic", SUCCESS);
+                    } else {
+                        status_badge(ui, "Custom", HIGHLIGHT);
+                    }
+                });
+            });
+            ui.add_space(1.0);
+            ui.label(
+                RichText::new(
+                    "1600 × 900 (16:9) PNG used as a faded backdrop behind this profile's page and the Library spotlight. It is separate from the banner: WADlock pulls backdrops from enabled mods and the game IWAD automatically, or you can choose your own image.",
+                )
+                .font(theme::body(12.5))
+                .color(TEXT_FAINT),
+            );
+            ui.add_space(10.0);
+            let width = ui.available_width();
+            let tex_size = background_tex.resolution_vec2();
+            let aspect = if tex_size.x > 0.0 && tex_size.y > 0.0 {
+                tex_size.x / tex_size.y
+            } else {
+                16.0 / 9.0
+            };
+            let height = (width / aspect).round();
+            let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+            ui.painter().rect_filled(
+                rect.expand(5.0),
+                CornerRadius::same(15),
+                INPUT,
+            );
+            ui.painter().rect_stroke(
+                rect.expand(5.0),
+                CornerRadius::same(15),
+                Stroke::new(1.0, BORDER),
+                StrokeKind::Inside,
+            );
+            paint_cover(ui, rect, background_tex, R_MD);
+            ui.add_space(12.0);
+            match &profile.background {
+                Some(path) if path.is_file() => {
+                    path_line(ui, "Background file", path, None);
+                }
+                _ => {
+                    ui.label(
+                        RichText::new(
+                            "No background image yet — regenerate artwork to create one.",
+                        )
+                        .font(theme::body(12.5))
+                        .color(WARNING),
+                    );
+                }
+            }
+            ui.add_space(10.0);
+            if ui
+                .add(
+                    Btn::new("Choose background image…")
+                        .icon(Icon::Picture)
+                        .height(34.0)
+                        .fill_width(),
+                )
+                .clicked()
+            {
+                actions.choose_background = true;
+            }
+            ui.add_space(6.0);
+            let can_reset = !profile.background_auto || profile.selected_background.is_some();
+            if ui
+                .add_enabled(
+                    can_reset,
+                    Btn::new("Use automatic background")
+                        .icon(Icon::Refresh)
+                        .height(34.0)
+                        .fill_width(),
+                )
+                .on_hover_text(
+                    "Rebuild only the background from enabled mods and the game IWAD (leaves banner and icon unchanged)",
+                )
+                .clicked()
+            {
+                actions.reset_background = true;
+            }
+            ui.add_space(8.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Custom background images: PNG, JPG or WebP up to 64 MB, centre-cropped to 16:9 and stored as PNG in WADlock's artwork folder.",
+                    )
+                    .font(theme::body(11.5))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+        });
+    }
+
+    fn artwork_icon_card(
+        &mut self,
+        ui: &mut Ui,
+        profile: &Profile,
+        icon_tex: &egui::TextureHandle,
+        auto: bool,
+        actions: &mut ArtworkIconActions,
+    ) {
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Icon & sources")
+                    .font(theme::display(21.0))
+                    .color(TEXT),
+            );
+            ui.add_space(1.0);
+            ui.label(
+                RichText::new(
+                    "512 × 512 PNG shown beside the profile title and used as the shortcut icon.",
+                )
+                .font(theme::body(12.5))
+                .color(TEXT_FAINT),
+            );
+            ui.add_space(10.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(132.0), Sense::hover());
+                paint_cover(ui, rect, icon_tex, 18);
+                ui.painter().rect_stroke(
+                    rect,
+                    CornerRadius::same(18),
+                    Stroke::new(1.0, BORDER_STRONG),
+                    StrokeKind::Inside,
+                );
+                let w = (ui.available_width() - 2.0).max(140.0);
+                ui.allocate_ui_with_layout(
+                    vec2(w, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(w);
+                        ui.add(
+                            Label::new(
+                                RichText::new(
+                                    "Automatic artwork scans enabled mods in reverse load order, then the game IWAD, using the game palette. Banners and backgrounds come from title screens and other artwork; icons come from M_DOOM* (including variants such as Project Brutality's HIRES/M_DOOMPB.png), M_HTIC, M_HEXEN, M_STRIFE or M_CHEX.",
+                                )
+                                .font(theme::body(13.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(6.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(
+                                    "If no artwork is found, WADlock generates a cyan lock icon. Automatic banner, background and icon artwork refreshes when the loadout changes; custom images stay fixed.",
+                                )
+                                .font(theme::body(12.0))
+                                .color(TEXT_FAINT),
+                            )
+                            .wrap(),
+                        );
+                    },
+                );
+            });
+            ui.add_space(10.0);
+            if let Some(path) = &profile.icon
+                && path.is_file()
+            {
+                path_line(ui, "Icon file", path, None);
+                ui.add_space(8.0);
+            }
+            if !auto {
+                ui.add_space(2.0);
+                ui.add(
+                    Label::new(
+                        RichText::new(
+                            "Custom banner, background or icon artwork is active. Regenerating replaces all three with automatic artwork.",
+                        )
+                        .font(theme::body(12.5))
+                        .color(HIGHLIGHT),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(6.0);
+            }
+            if ui
+                .add(
+                    Btn::primary("Regenerate artwork")
+                        .icon(Icon::Refresh)
+                        .height(34.0)
+                        .fill_width(),
+                )
+                .on_hover_text(
+                    "Rebuild the banner, background and icon from enabled mods and the game IWAD, then turn automatic artwork back on",
+                )
+                .clicked()
+            {
+                actions.regenerate = true;
+            }
+            ui.add_space(6.0);
+            if ui
+                .add(
+                    Btn::new("Choose banner image…")
+                        .icon(Icon::Picture)
+                        .height(34.0)
+                        .fill_width(),
+                )
+                .clicked()
+            {
+                actions.choose_banner = true;
+            }
+            ui.add_space(6.0);
+            if ui
+                .add(
+                    Btn::new("Choose icon image…")
+                        .icon(Icon::Picture)
+                        .height(34.0)
+                        .fill_width(),
+                )
+                .clicked()
+            {
+                actions.choose_icon = true;
+            }
+            ui.add_space(8.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Custom banner and icon images: PNG, JPG or WebP up to 64 MB, centre-cropped to 8:5 (banner) or 1:1 (icon) and stored as PNG in WADlock's artwork folder.",
+                    )
+                    .font(theme::body(11.5))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+        });
     }
 
     /// Grid of banner options extracted from enabled mods and the game IWAD.
     fn banner_choices_card(&mut self, ui: &mut Ui, profile: &Profile) -> Option<String> {
-        let ctx = ui.ctx().clone();
-        let mut chosen = None;
+        let scanning = self.artwork_choices_scanning(&profile.id);
         let choices = profile.banner_choices.clone();
         let banner_is_custom = profile.banner.is_some()
             && !choices
                 .iter()
                 .any(|choice| profile.banner.as_deref() == Some(choice.path.as_path()));
         let custom_art_active = !profile.artwork_auto;
+        let custom_note = custom_art_active.then(|| {
+            if banner_is_custom {
+                "A custom banner image is active. Picking an extracted banner below switches back to automatic banner and icon artwork.".to_string()
+            } else {
+                "A custom icon is active. Picking an extracted banner below restores automatic banner and icon artwork.".to_string()
+            }
+        });
+        self.artwork_choices_card(
+            ui,
+            "Banner options",
+            "More banner artwork from enabled mods (last loaded first) and the game IWAD. Click a preview to use it for this profile; previews are cropped to 1280 × 800 (8:5).",
+            &choices,
+            profile.banner.as_deref(),
+            custom_art_active,
+            custom_note.as_deref(),
+            scanning,
+            8.0 / 5.0,
+            "banner-choice",
+            "banner artwork",
+        )
+    }
+
+    /// Grid of background options extracted from enabled mods and the game IWAD.
+    fn background_choices_card(&mut self, ui: &mut Ui, profile: &Profile) -> Option<String> {
+        let scanning = self.artwork_choices_scanning(&profile.id);
+        let choices = profile.background_choices.clone();
+        let custom_active = !profile.background_auto;
+        let custom_note = custom_active.then_some(
+            "A custom background image is active. Picking an extracted background below switches the background back to automatic artwork without changing your banner or icon.",
+        );
+        self.artwork_choices_card(
+            ui,
+            "Background options",
+            "More background artwork from enabled mods (last loaded first) and the game IWAD, excluding logos. Click a preview to use it behind this profile's page and the Library spotlight; previews are cropped to 1600 × 900 (16:9).",
+            &choices,
+            profile.background.as_deref(),
+            custom_active,
+            custom_note,
+            scanning,
+            16.0 / 9.0,
+            "background-choice",
+            "background artwork",
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn artwork_choices_card(
+        &mut self,
+        ui: &mut Ui,
+        title: &str,
+        intro: &str,
+        choices: &[BannerChoice],
+        active_path: Option<&Path>,
+        custom_active: bool,
+        custom_note: Option<&str>,
+        scanning: bool,
+        aspect: f32,
+        id_namespace: &str,
+        empty_kind: &str,
+    ) -> Option<String> {
+        let ctx = ui.ctx().clone();
+        let mut chosen = None;
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new("Banner options")
+                    RichText::new(title)
                         .font(theme::display(21.0))
                         .color(TEXT),
                 );
@@ -3089,7 +3626,7 @@ impl WadlockApp {
                     if !choices.is_empty() {
                         ui.label(
                             RichText::new(format!(
-                                "{} extracted from your mods & IWADs",
+                                "{} extracted from your mods and game IWAD",
                                 choices.len()
                             ))
                             .font(theme::medium(12.5))
@@ -3101,37 +3638,36 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.add(
                 Label::new(
-                    RichText::new(
-                        "More banner-like artwork found in enabled mods (last loaded first) and the game IWAD. Click a preview to make it this profile's banner; extracted banners render clean at 1280 × 800 (8:5).",
-                    )
-                    .font(theme::body(12.5))
-                    .color(TEXT_FAINT),
+                    RichText::new(intro)
+                        .font(theme::body(12.5))
+                        .color(TEXT_FAINT),
                 )
                 .wrap(),
             );
-            if custom_art_active {
+            if let Some(note) = custom_note {
                 ui.add_space(6.0);
                 ui.add(
                     Label::new(
-                        RichText::new(if banner_is_custom {
-                            "A custom banner image is active. Picking an extracted banner below switches back to WAD artwork and re-enables automatic artwork."
-                        } else {
-                            "A custom icon is active. Picking an extracted banner below restores automatic banner and icon artwork."
-                        })
-                        .font(theme::body(12.0))
-                        .color(HIGHLIGHT),
+                        RichText::new(note)
+                            .font(theme::body(12.0))
+                            .color(HIGHLIGHT),
                     )
                     .wrap(),
                 );
             }
             ui.add_space(12.0);
             if choices.is_empty() {
-                ui.label(
-                    RichText::new(
-                        "No banner-like artwork found in enabled mods or the game IWAD yet. Use \"Regenerate from mods & IWADs\" to scan again.",
+                let message = if scanning {
+                    format!("Scanning enabled mods and the game IWAD for {empty_kind}…")
+                } else {
+                    format!(
+                        "No {empty_kind} found in enabled mods or the game IWAD yet. Use \"Regenerate artwork\" to scan again."
                     )
-                    .font(theme::body(12.5))
-                    .color(TEXT_FAINT),
+                };
+                ui.label(
+                    RichText::new(message)
+                        .font(theme::body(12.5))
+                        .color(if scanning { TEXT_MUTED } else { TEXT_FAINT }),
                 );
                 return;
             }
@@ -3147,7 +3683,7 @@ impl WadlockApp {
             let tile_w = ((avail - gap * (cols - 1) as f32) / cols as f32)
                 .floor()
                 .max(140.0);
-            let thumb_h = (tile_w * 5.0 / 8.0).round();
+            let thumb_h = (tile_w / aspect).round();
             for (row_index, row) in choices.chunks(cols).enumerate() {
                 if row_index > 0 {
                     ui.add_space(gap);
@@ -3155,14 +3691,13 @@ impl WadlockApp {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     for choice in row {
-                        let active =
-                            profile.banner.as_deref() == Some(choice.path.as_path());
+                        let active = active_path == Some(choice.path.as_path());
                         let texture = self.images.banner_thumb(
                             &ctx,
                             Some(choice.path.as_path()),
                             &choice.id,
                         );
-                        ui.push_id(("banner-choice", choice.id.as_str()), |ui| {
+                        ui.push_id((id_namespace, choice.id.as_str()), |ui| {
                             ui.allocate_ui_with_layout(
                                 vec2(tile_w, 0.0),
                                 Layout::top_down(Align::Min),
@@ -3243,9 +3778,7 @@ impl WadlockApp {
                                         "Use \u{201c}{}\u{201d} from {} ({})",
                                         choice.label, choice.source, choice.asset
                                     ));
-                                    if response.clicked()
-                                        && (!active || custom_art_active)
-                                    {
+                                    if response.clicked() && (!active || custom_active) {
                                         chosen = Some(choice.id.clone());
                                     }
                                     ui.add_space(2.0);

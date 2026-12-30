@@ -3,7 +3,7 @@
     windows_subsystem = "windows"
 )]
 
-//! WADlock — a native Doom library and launcher for UZDoom.
+//! WADlock — a native game library and launcher for UZDoom.
 //!
 //! `wadlock` opens the library GUI. `.desktop` shortcuts created by WADlock
 //! call `wadlock --launch <profile-id>`, which builds the launch plan headlessly
@@ -40,6 +40,7 @@ use crate::app::WadlockApp;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() -> ExitCode {
+    let startup_started = std::time::Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     let mut launch_id: Option<String> = None;
@@ -152,18 +153,20 @@ fn main() -> ExitCode {
         }
     };
 
+    let load_started = std::time::Instant::now();
     let mut loaded = match state::load_state(&paths) {
         Ok(loaded) => loaded,
         Err(err) => {
             eprintln!("WADlock: {err:#}");
             let _ = rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Error)
-                .set_title("WADlock cannot open the library")
+                .set_title("WADlock couldn't open the library")
                 .set_description(format!("{err:#}"))
                 .show();
             return ExitCode::FAILURE;
         }
     };
+    util::log_timing("startup load state", load_started);
     if library::reconcile_unfinished_play_sessions(
         &mut loaded.state,
         util::now_unix(),
@@ -172,6 +175,7 @@ fn main() -> ExitCode {
     {
         eprintln!("WADlock: could not save recovered playtime: {err:#}");
     }
+    util::log_timing("startup before window", startup_started);
 
     match run_gui(paths, loaded, profile_id, screenshot_scene) {
         Ok(()) => ExitCode::SUCCESS,
@@ -194,7 +198,7 @@ impl GuiLock {
         let path = paths.config_dir.join("gui.lock");
         if let Err(err) = std::fs::create_dir_all(&paths.config_dir) {
             return Err(format!(
-                "Cannot create the config folder {}: {err}",
+                "Couldn't create the config folder {}: {err}",
                 paths.config_dir.display()
             ));
         }
@@ -221,15 +225,18 @@ impl GuiLock {
                     }
                     let _ = std::fs::remove_file(&path);
                     if attempt == 1 {
-                        return Err("Could not lock the WADlock config folder.".to_string());
+                        return Err("Couldn't lock the WADlock config folder.".to_string());
                     }
                 }
                 Err(err) => {
-                    return Err(format!("Cannot create lock file {}: {err}", path.display()));
+                    return Err(format!(
+                        "Couldn't create the lock file {}: {err}",
+                        path.display()
+                    ));
                 }
             }
         }
-        Err("Could not lock the WADlock config folder.".to_string())
+        Err("Couldn't lock the WADlock config folder.".to_string())
     }
 }
 
@@ -414,7 +421,7 @@ fn headless_launch(paths: &AppPaths, id: &str) -> u8 {
                 Ok(_) => 0,
                 Err(err) => fail(
                     &format!("{} ended unexpectedly", profile.title),
-                    format!("Could not wait for the game process: {err:#}"),
+                    format!("Couldn't wait for the game process: {err:#}"),
                 ),
             }
         }
@@ -426,7 +433,7 @@ fn headless_launch(paths: &AppPaths, id: &str) -> u8 {
 }
 
 const HELP: &str = "\
-WADlock — a native Doom library and launcher for UZDoom
+WADlock — a native game library and launcher for UZDoom
 
 Usage:
   wadlock                    Open the library

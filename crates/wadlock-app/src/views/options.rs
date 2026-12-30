@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Align, Align2, ComboBox, CornerRadius, DragValue, Frame, Label, Layout, Margin, RichText,
+    self, Align, Align2, CornerRadius, DragValue, Frame, Label, Layout, Margin, RichText,
     ScrollArea, Sense, Slider, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2,
 };
 use wadlock_core::catalog::{self, IniValues, ManagedField, OptionDef, OptionKind, WadCvar};
@@ -36,7 +36,7 @@ const KEYMAP_CATEGORY: &str = "keymap";
 
 /// Everything the explorer needs while editing either global defaults or one
 /// profile's settings.
-struct OptionsScope {
+pub(crate) struct OptionsScope {
     /// `None` = global defaults, `Some(id)` = that profile's settings.
     profile_id: Option<String>,
     title: String,
@@ -70,6 +70,234 @@ struct OptionsScope {
     /// LANGUAGE), discovered by the profile's background scan.
     mod_options: Arc<Vec<ModOptionSource>>,
     mod_options_loading: bool,
+    /// Validation errors for the effective layered settings, computed once
+    /// per scope build instead of cloning/overlaying settings every frame.
+    validation_errors: Arc<Vec<String>>,
+    /// Per-scope filtered/grouped row caches. Rebuilt only when this scope is
+    /// rebuilt or a view filter changes; edits consume the scope on commit.
+    derived: OptionsDerivedCache,
+}
+
+#[derive(Default)]
+struct OptionsDerivedCache {
+    categories: Option<Arc<Vec<CategoryEntry>>>,
+    total_changed: Option<usize>,
+    catalog_rows: Option<Arc<CatalogRowsCache>>,
+    mod_rows: Option<Arc<ModRowsCache>>,
+    wad_rows: Option<Arc<WadRowsCache>>,
+    search: Option<Arc<SearchResultsCache>>,
+}
+
+type RowHeightKey = (u64, u32);
+
+/// Stable, allocation-free key hash for virtualized row height caches.
+fn row_hash(parts: &[&str]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for part in parts {
+        for byte in part.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+#[derive(Clone, Copy)]
+struct CatalogRow {
+    option_index: usize,
+    key: u64,
+}
+
+fn catalog_row(option_index: usize, def: &OptionDef) -> CatalogRow {
+    CatalogRow {
+        option_index,
+        key: row_hash(&["option", &def.cvar]),
+    }
+}
+
+struct CatalogRowsCache {
+    category: String,
+    modified_only: bool,
+    changed_count: usize,
+    total: usize,
+    groups: Vec<(String, Vec<CatalogRow>)>,
+}
+
+#[derive(Clone, Copy)]
+enum ModRowIndex {
+    Option(usize),
+    Action(usize),
+}
+
+#[derive(Clone, Copy)]
+struct ModRow {
+    index: ModRowIndex,
+    key: u64,
+}
+
+fn mod_option_height_key(prefix: &str, mod_name: &str, def: &ModOptionDef) -> u64 {
+    let flag = def.flag_bit.map(|bit| bit.to_string());
+    row_hash(&[
+        prefix,
+        mod_name,
+        &def.group,
+        &def.cvar,
+        &def.label,
+        flag.as_deref().unwrap_or(""),
+    ])
+}
+
+fn mod_action_height_key(prefix: &str, mod_name: &str, action: &ModActionDef) -> u64 {
+    row_hash(&[prefix, mod_name, &action.group, &action.command])
+}
+
+struct ModSourceRows {
+    source_index: usize,
+    groups: Vec<(String, Vec<ModRow>)>,
+}
+
+struct ModRowsCache {
+    modified_only: bool,
+    options_ptr: usize,
+    total: usize,
+    total_actions: usize,
+    changed_count: usize,
+    sources: Vec<ModSourceRows>,
+    any_visible: bool,
+}
+
+struct WadRow {
+    cvar: WadCvar,
+    key: u64,
+}
+
+fn wad_row(cvar: WadCvar) -> WadRow {
+    let key = row_hash(&["wad", &cvar.section, &cvar.cvar]);
+    WadRow { cvar, key }
+}
+
+struct WadRowsCache {
+    modified_only: bool,
+    wad_ptr: usize,
+    dynamic_changed: usize,
+    custom_changed: usize,
+    filtered: Vec<WadRow>,
+}
+
+struct SearchCatalogSection {
+    heading: String,
+    groups: Vec<(String, Vec<CatalogRow>)>,
+}
+
+struct SearchModOption {
+    mod_name: String,
+    def: ModOptionDef,
+    key: u64,
+}
+
+struct SearchModAction {
+    mod_name: String,
+    action: ModActionDef,
+    key: u64,
+}
+
+struct SearchResultsCache {
+    query: String,
+    modified_only: bool,
+    wad_ptr: usize,
+    options_ptr: usize,
+    catalog_sections: Vec<SearchCatalogSection>,
+    wad_matches: Vec<WadRow>,
+    custom_matches: Vec<(String, String)>,
+    mod_matches: Vec<SearchModOption>,
+    mod_action_matches: Vec<SearchModAction>,
+    keymap_matches: Vec<KeymapActionRow>,
+    keymap_baseline: Keymap,
+    total_matches: usize,
+}
+
+impl OptionsScope {
+    fn cached_category_entries(&mut self) -> Arc<Vec<CategoryEntry>> {
+        if let Some(entries) = &self.derived.categories {
+            return Arc::clone(entries);
+        }
+        let entries = Arc::new(category_entries(self));
+        self.derived.categories = Some(Arc::clone(&entries));
+        entries
+    }
+
+    fn cached_total_changed_count(&mut self) -> usize {
+        if let Some(changed) = self.derived.total_changed {
+            return changed;
+        }
+        let changed = total_changed_count(self);
+        self.derived.total_changed = Some(changed);
+        changed
+    }
+
+    fn cached_catalog_rows(
+        &mut self,
+        category_id: &str,
+        modified_only: bool,
+    ) -> Option<Arc<CatalogRowsCache>> {
+        if let Some(cached) = &self.derived.catalog_rows
+            && cached.category == category_id
+            && cached.modified_only == modified_only
+        {
+            return Some(Arc::clone(cached));
+        }
+        let rows = Arc::new(build_catalog_rows(self, category_id, modified_only)?);
+        self.derived.catalog_rows = Some(Arc::clone(&rows));
+        Some(rows)
+    }
+
+    fn cached_mod_rows(&mut self, modified_only: bool) -> Arc<ModRowsCache> {
+        let options_ptr = Arc::as_ptr(&self.mod_options) as usize;
+        if let Some(cached) = &self.derived.mod_rows
+            && cached.modified_only == modified_only
+            && cached.options_ptr == options_ptr
+        {
+            return Arc::clone(cached);
+        }
+        let rows = Arc::new(build_mod_rows(self, modified_only, options_ptr));
+        self.derived.mod_rows = Some(Arc::clone(&rows));
+        rows
+    }
+
+    fn cached_wad_rows(&mut self, modified_only: bool) -> Arc<WadRowsCache> {
+        let wad_ptr = Arc::as_ptr(&self.wad_cvars) as usize;
+        if let Some(cached) = &self.derived.wad_rows
+            && cached.modified_only == modified_only
+            && cached.wad_ptr == wad_ptr
+        {
+            return Arc::clone(cached);
+        }
+        let rows = Arc::new(build_wad_rows(self, modified_only, wad_ptr));
+        self.derived.wad_rows = Some(Arc::clone(&rows));
+        rows
+    }
+
+    fn cached_search_results(
+        &mut self,
+        query: &str,
+        modified_only: bool,
+    ) -> Arc<SearchResultsCache> {
+        let wad_ptr = Arc::as_ptr(&self.wad_cvars) as usize;
+        let options_ptr = Arc::as_ptr(&self.mod_options) as usize;
+        if let Some(cached) = &self.derived.search
+            && cached.query == query
+            && cached.modified_only == modified_only
+            && cached.wad_ptr == wad_ptr
+            && cached.options_ptr == options_ptr
+        {
+            return Arc::clone(cached);
+        }
+        let results = Arc::new(build_search_results(self, query, modified_only));
+        self.derived.search = Some(Arc::clone(&results));
+        results
+    }
 }
 
 impl WadlockApp {
@@ -100,7 +328,7 @@ impl WadlockApp {
                 bottom: 4,
             })
             .show(ui, |ui| {
-                let subtitle = "Every UZDoom engine, game, mod and custom option, plus key bindings. Vanilla UZDoom defaults are the baseline; Global defaults override vanilla, and profile or in-game edits override Global until reset.";
+                let subtitle = "Browse every UZDoom engine, game, mod and custom option, plus key bindings. Vanilla UZDoom defaults are the baseline; Global defaults override them, and profile or in-game edits override Global until reset.";
                 if ui.available_width() < 880.0 {
                     h1(ui, "UZDoom Options");
                     ui.add_space(1.0);
@@ -162,8 +390,11 @@ impl WadlockApp {
             let _ = self.report_for(&profile);
         }
 
-        let mut scope = self.build_options_scope(self.ui.options.scope_profile.clone());
+        let scope_key = self.ui.options.scope_profile.clone();
+        let mut scope = self.cached_options_scope(scope_key.clone());
         let mut local_ui = std::mem::take(&mut self.ui.options);
+        let categories = scope.cached_category_entries();
+        let total_changed = scope.cached_total_changed_count();
 
         // Search + filter row.
         Frame::new()
@@ -174,7 +405,7 @@ impl WadlockApp {
                 bottom: 10,
             })
             .show(ui, |ui| {
-                explorer_controls(ui, &mut local_ui, &scope, false);
+                explorer_controls(ui, &mut local_ui, &scope, false, total_changed);
             });
 
         let category_id = local_ui.category.clone();
@@ -203,7 +434,7 @@ impl WadlockApp {
                                         bottom: 22,
                                     })
                                     .show(ui, |ui| {
-                                        category_rail(ui, &scope, &mut local_ui.category);
+                                        category_rail(ui, &categories, &mut local_ui.category);
                                     });
                             },
                         );
@@ -255,7 +486,7 @@ impl WadlockApp {
                     bottom: 8,
                 })
                 .show(ui, |ui| {
-                    category_chips(ui, &scope, &mut local_ui.category);
+                    category_chips(ui, &categories, &mut local_ui.category);
                 });
             let body_h = ui.available_height().max(200.0);
             let mut narrow_changed = false;
@@ -294,27 +525,32 @@ impl WadlockApp {
 
         self.ui.options = local_ui;
         if changed {
-            self.commit_options_scope(&scope);
+            self.commit_options_scope(scope);
+        } else {
+            self.options_scope_cache = Some((scope_key, self.state_revision, scope));
         }
     }
 
     /// Embedded "All options" tab in the profile detail page (inside its page
     /// scroll area).
     pub(crate) fn detail_options(&mut self, ui: &mut Ui, profile: &Profile) {
-        let mut scope = self.build_options_scope(Some(profile.id.clone()));
+        let scope_key = Some(profile.id.clone());
+        let mut scope = self.cached_options_scope(scope_key.clone());
         let mut local_ui = std::mem::take(&mut self.ui.options);
         let old_category = local_ui.category.clone();
+        let categories = scope.cached_category_entries();
+        let total_changed = scope.cached_total_changed_count();
 
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let changed = total_changed_count(&scope);
+            let changed = total_changed;
             let changed_label = RichText::new(format!("{changed} changed"))
                 .font(theme::semibold(12.5))
                 .color(if changed > 0 { HIGHLIGHT } else { TEXT_FAINT });
             let subtitle = if scope.inherit_global {
-                "Rows use bundled vanilla UZDoom defaults as the baseline, overridden by Global defaults. Profile edits and in-game changes override Global; Reset to Global removes the profile value so Global applies again. Each launch writes a fresh layered runtime config for this profile. Changes save automatically."
+                "Rows start from built-in vanilla UZDoom defaults, then Global defaults. Profile edits and in-game changes override Global; Reset to Global removes the profile value so Global applies again. Each launch writes a fresh profile config, and changes save automatically."
             } else {
-                "Use global settings as base is off for this profile, so vanilla UZDoom defaults are the baseline. Profile edits and in-game changes override them; reset an option to return to vanilla. Changes save automatically."
+                "This profile doesn't inherit Global defaults, so vanilla UZDoom defaults are the baseline. Profile edits and in-game changes override them; reset an option to return to vanilla. Each launch writes a fresh profile config, and changes save automatically."
             };
             if ui.available_width() < 840.0 {
                 ui.horizontal(|ui| {
@@ -360,9 +596,9 @@ impl WadlockApp {
                 });
             }
             ui.add_space(10.0);
-            explorer_controls(ui, &mut local_ui, &scope, true);
+            explorer_controls(ui, &mut local_ui, &scope, true, total_changed);
             ui.add_space(4.0);
-            category_chips(ui, &scope, &mut local_ui.category);
+            category_chips(ui, &categories, &mut local_ui.category);
         });
         ui.add_space(14.0);
 
@@ -376,7 +612,9 @@ impl WadlockApp {
         }
         self.ui.options = local_ui;
         if changed {
-            self.commit_options_scope(&scope);
+            self.commit_options_scope(scope);
+        } else {
+            self.options_scope_cache = Some((scope_key, self.state_revision, scope));
         }
     }
 
@@ -384,7 +622,8 @@ impl WadlockApp {
     /// layered keymap model as the Key bindings category in the options
     /// browser and Global defaults.
     pub(crate) fn detail_keymap(&mut self, ui: &mut Ui, profile: &Profile) {
-        let mut scope = self.build_options_scope(Some(profile.id.clone()));
+        let scope_key = Some(profile.id.clone());
+        let mut scope = self.cached_options_scope(scope_key.clone());
         let mut local_ui = std::mem::take(&mut self.ui.options);
 
         card_frame().show(ui, |ui| {
@@ -408,9 +647,9 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(if scope.inherit_global {
-                        "Vanilla UZDoom bindings are the baseline, overridden by Global defaults. Profile edits and in-game changes override Global; Reset to Global restores the inherited binding. Mod KEYCONF actions appear below automatically. Changes save automatically."
+                        "Bindings start from vanilla UZDoom defaults, then Global defaults. Profile edits and in-game changes override Global; Reset to Global restores the inherited binding. Mod key actions appear below automatically. Changes save automatically."
                     } else {
-                        "Use global settings as base is off for this profile, so vanilla UZDoom bindings are the baseline. Profile edits and in-game changes override them; reset an action to return to vanilla. Mod KEYCONF actions appear below automatically. Changes save automatically."
+                        "This profile doesn't inherit Global defaults, so vanilla UZDoom bindings are the baseline. Profile edits and in-game changes override them; reset an action to return to vanilla. Mod key actions appear below automatically. Changes save automatically."
                     })
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -425,11 +664,33 @@ impl WadlockApp {
         let changed = keymap_content(ui, &mut scope, &mut local_ui, false, false);
         self.ui.options = local_ui;
         if changed {
-            self.commit_options_scope(&scope);
+            self.commit_options_scope(scope);
+        } else {
+            self.options_scope_cache = Some((scope_key, self.state_revision, scope));
         }
     }
 
     // ── Scope construction & persistence ──────────────────────────────────
+
+    fn cached_options_scope(&mut self, profile_id: Option<String>) -> OptionsScope {
+        if let Some((cached_key, revision, scope)) = self.options_scope_cache.take()
+            && cached_key == profile_id
+            && revision == self.state_revision
+        {
+            return scope;
+        }
+        self.ui.options.option_row_heights.clear();
+        let timing_started = std::time::Instant::now();
+        let scope = self.build_options_scope(profile_id);
+        wadlock_core::util::log_timing(
+            &format!(
+                "options scope build {}",
+                scope.profile_id.as_deref().unwrap_or("global")
+            ),
+            timing_started,
+        );
+        scope
+    }
 
     fn build_options_scope(&mut self, profile_id: Option<String>) -> OptionsScope {
         let Some(profile_id) = profile_id.as_deref() else {
@@ -462,6 +723,13 @@ impl WadlockApp {
         let (mod_options, mod_options_loading) = self.mod_options_for_id(&id);
         let (mod_keybinds, mod_keybinds_loading) = self.mod_keybinds_for_id(&id);
         let global = inherit.then(|| self.state.global_settings.clone());
+        let validation_errors = {
+            let effective = match &global {
+                Some(global) if inherit => global.overlay(&settings),
+                _ => settings.clone(),
+            };
+            Arc::new(validate_cvar_settings(&effective))
+        };
         OptionsScope {
             profile_id: Some(id),
             title,
@@ -482,18 +750,22 @@ impl WadlockApp {
             mod_keybinds_loading,
             mod_options,
             mod_options_loading,
+            validation_errors,
+            derived: OptionsDerivedCache::default(),
         }
     }
 
     fn global_options_scope(&mut self) -> OptionsScope {
         let config_path = self.paths.global_config.clone();
         let (ini, wad_cvars) = self.cached_ini(&config_path, None);
+        let edit = self.state.global_settings.clone();
+        let validation_errors = Arc::new(validate_cvar_settings(&edit));
         OptionsScope {
             profile_id: None,
             title: "Global defaults".to_string(),
             is_global: true,
             inherit_global: false,
-            edit: self.state.global_settings.clone(),
+            edit,
             global: None,
             config_name: "vanilla UZDoom catalogue defaults".to_string(),
             config_path,
@@ -508,28 +780,44 @@ impl WadlockApp {
             mod_keybinds_loading: false,
             mod_options: Arc::new(Vec::new()),
             mod_options_loading: false,
+            validation_errors,
+            derived: OptionsDerivedCache::default(),
         }
     }
 
-    fn commit_options_scope(&mut self, scope: &OptionsScope) {
-        if let Some(profile_id) = &scope.profile_id {
-            if let Some(profile) = self.state.profile_mut(profile_id) {
-                let settings_changed = profile.settings != scope.edit;
-                let markers_changed = !scope.is_global
-                    && (profile.ingame_cvars != scope.ingame_cvars
-                        || profile.ingame_bindings != scope.ingame_bindings);
+    fn commit_options_scope(&mut self, scope: OptionsScope) {
+        let is_global = scope.is_global;
+        let profile_id = scope.profile_id;
+        let OptionsScope {
+            mut edit,
+            ingame_cvars,
+            ingame_bindings,
+            ..
+        } = scope;
+        let mut changed = false;
+        if let Some(profile_id) = profile_id {
+            if let Some(profile) = self.state.profile_mut(&profile_id) {
+                let settings_changed = profile.settings != edit;
+                let markers_changed = !is_global
+                    && (profile.ingame_cvars != ingame_cvars
+                        || profile.ingame_bindings != ingame_bindings);
                 if settings_changed || markers_changed {
-                    profile.settings = scope.edit.clone();
-                    if !scope.is_global {
-                        profile.ingame_cvars = scope.ingame_cvars.clone();
-                        profile.ingame_bindings = scope.ingame_bindings.clone();
+                    if settings_changed {
+                        profile.settings = std::mem::take(&mut edit);
+                    }
+                    if !is_global {
+                        profile.ingame_cvars = ingame_cvars;
+                        profile.ingame_bindings = ingame_bindings;
                     }
                     profile.touch();
-                    self.dirty();
+                    changed = true;
                 }
             }
-        } else if self.state.global_settings != scope.edit {
-            self.state.global_settings = scope.edit.clone();
+        } else if self.state.global_settings != edit {
+            self.state.global_settings = edit;
+            changed = true;
+        }
+        if changed {
             self.dirty();
         }
     }
@@ -600,40 +888,21 @@ fn options_scope_picker(ui: &mut Ui, selected: &mut Option<String>, profiles: &[
                     .map(|(_, title)| truncate(title, 28))
                     .unwrap_or_else(|| "Profile".to_string()),
             };
-            ComboBox::from_id_salt("options-scope-picker")
-                .selected_text(
-                    RichText::new(selected_text)
-                        .font(theme::medium(13.5))
-                        .color(TEXT),
-                )
+            widgets::Select::new(egui::Id::unique("options-scope-picker"), selected_text)
+                .font(theme::medium(13.5))
                 .width(228.0)
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(
-                            selected.is_none(),
-                            RichText::new("Global defaults").font(theme::body(13.5)),
-                        )
-                        .clicked()
-                    {
+                .menu_width(320.0)
+                .show(ui, |ui| {
+                    if widgets::combo_option(ui, "Global defaults", selected.is_none()).clicked() {
                         *selected = None;
                     }
                     if !profiles.is_empty() {
-                        ui.separator();
-                        ui.label(
-                            RichText::new("PROFILES")
-                                .font(theme::semibold(10.5))
-                                .color(TEXT_FAINT),
-                        );
+                        widgets::menu_divider(ui);
+                        widgets::combo_heading(ui, "PROFILES");
                     }
                     for (id, title) in profiles {
                         let is_selected = selected.as_deref() == Some(id.as_str());
-                        if ui
-                            .selectable_label(
-                                is_selected,
-                                RichText::new(truncate(title, 34)).font(theme::body(13.5)),
-                            )
-                            .clicked()
-                        {
+                        if widgets::combo_option(ui, &truncate(title, 34), is_selected).clicked() {
                             *selected = Some(id.clone());
                         }
                     }
@@ -655,13 +924,13 @@ fn explorer_controls(
     opt_ui: &mut OptionsUiState,
     scope: &OptionsScope,
     compact: bool,
+    changed: usize,
 ) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         ui.spacing_mut().item_spacing.y = 8.0;
         search_field(ui, &mut opt_ui.search, if compact { 250.0 } else { 320.0 });
         let mut filter_label = "Changed only".to_string();
-        let changed = total_changed_count(scope);
         if opt_ui.modified_only {
             filter_label = format!("Changed only ({changed})");
         }
@@ -701,7 +970,7 @@ fn explorer_controls(
             if scope.is_global {
                 "Global defaults".to_string()
             } else if scope.inherit_global {
-                "inheriting global".to_string()
+                "inherits Global".to_string()
             } else {
                 "profile only".to_string()
             }
@@ -818,24 +1087,24 @@ fn category_entries(scope: &OptionsScope) -> Vec<CategoryEntry> {
     out
 }
 
-fn category_rail(ui: &mut Ui, scope: &OptionsScope, selected: &mut String) {
+fn category_rail(ui: &mut Ui, entries: &[CategoryEntry], selected: &mut String) {
     ui.label(
         RichText::new("CATEGORIES")
             .font(theme::semibold(10.5))
             .color(TEXT_FAINT),
     );
     ui.add_space(6.0);
-    for entry in category_entries(scope) {
+    for entry in entries {
         let is_selected = selected.as_str() == entry.id;
-        if category_rail_item(ui, &entry, is_selected)
+        if category_rail_item(ui, entry, is_selected)
             .on_hover_text(format!(
-                "{}  ·  {} options  ·  {} changed",
+                "{}  ·  {} total  ·  {} changed",
                 entry.name, entry.total, entry.changed
             ))
             .clicked()
             && !is_selected
         {
-            *selected = entry.id;
+            *selected = entry.id.clone();
         }
         ui.add_space(2.0);
     }
@@ -843,7 +1112,7 @@ fn category_rail(ui: &mut Ui, scope: &OptionsScope, selected: &mut String) {
     ui.add(
         Label::new(
             RichText::new(
-                "Search looks across every category at once; Changed only narrows results to your overrides.",
+                "Search looks across every category; Changed only narrows results to your overrides.",
             )
             .font(theme::body(11.5))
             .color(TEXT_FAINT),
@@ -907,10 +1176,10 @@ fn category_rail_item(ui: &mut Ui, entry: &CategoryEntry, selected: bool) -> egu
     response
 }
 
-fn category_chips(ui: &mut Ui, scope: &OptionsScope, selected: &mut String) {
+fn category_chips(ui: &mut Ui, entries: &[CategoryEntry], selected: &mut String) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-        for entry in category_entries(scope) {
+        for entry in entries {
             let is_selected = selected.as_str() == entry.id;
             let mut label = entry.name.clone();
             if entry.changed > 0 {
@@ -918,13 +1187,13 @@ fn category_chips(ui: &mut Ui, scope: &OptionsScope, selected: &mut String) {
             }
             if category_chip(ui, &label, is_selected)
                 .on_hover_text(format!(
-                    "{}  ·  {} options  ·  {} changed",
+                    "{}  ·  {} total  ·  {} changed",
                     entry.name, entry.total, entry.changed
                 ))
                 .clicked()
                 && !is_selected
             {
-                *selected = entry.id;
+                *selected = entry.id.clone();
             }
         }
     });
@@ -997,20 +1266,19 @@ fn options_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUi
     let mut changed = false;
     if opt_ui.keymap_capture.is_some() {
         let baseline = keymap_baseline(scope);
+        let before = changed;
         changed |= process_keymap_capture(ui, scope, opt_ui, &baseline);
+        if changed && !before {
+            scope.derived.search = None;
+        }
     }
-    let effective = match &scope.global {
-        Some(global) if scope.inherit_global => global.overlay(&scope.edit),
-        _ => scope.edit.clone(),
-    };
-    let errors = validate_cvar_settings(&effective);
-    if !errors.is_empty() {
+    if !scope.validation_errors.is_empty() {
         widgets::callout(
             ui,
             DANGER,
             Icon::Warning,
             "Fix these options before launching",
-            &errors.join("\n"),
+            &scope.validation_errors.join("\n"),
         );
         ui.add_space(12.0);
     }
@@ -1029,12 +1297,18 @@ fn options_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUi
     if opt_ui.category == MODS_CATEGORY {
         if scope.profile_id.is_some() {
             changed |= mods_content(ui, scope, opt_ui);
+            if changed {
+                opt_ui.option_row_heights.clear();
+            }
             return changed;
         }
         opt_ui.category = "video".to_string();
     }
     if opt_ui.category == WAD_CATEGORY {
         changed |= wad_content(ui, scope, opt_ui);
+        if changed {
+            opt_ui.option_row_heights.clear();
+        }
         return changed;
     }
     if cat.category(&opt_ui.category).is_none() {
@@ -1043,21 +1317,11 @@ fn options_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUi
     let Some(category) = cat.category(&opt_ui.category) else {
         return false;
     };
-    let indices = cat.options_in_category(&category.id);
-    let modified_flags: Vec<bool> = indices
-        .iter()
-        .map(|&idx| {
-            let def = &cat.options[idx];
-            option_modified(scope, &def.cvar, Some(def))
-        })
-        .collect();
-    let changed_count = modified_flags.iter().filter(|m| **m).count();
-    let filtered: Vec<usize> = indices
-        .iter()
-        .zip(modified_flags.iter())
-        .filter(|(_, modified)| !opt_ui.modified_only || **modified)
-        .map(|(&idx, _)| idx)
-        .collect();
+    let Some(rows) = scope.cached_catalog_rows(&category.id, opt_ui.modified_only) else {
+        return false;
+    };
+    let changed_count = rows.changed_count;
+    let total = rows.total;
 
     content_breadcrumb(ui, scope, opt_ui);
     card_frame().show(ui, |ui| {
@@ -1070,17 +1334,13 @@ fn options_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUi
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
-                    RichText::new(format!(
-                        "{} changed  ·  {} options",
-                        changed_count,
-                        indices.len()
-                    ))
-                    .font(theme::medium(12.5))
-                    .color(if changed_count > 0 {
-                        HIGHLIGHT
-                    } else {
-                        TEXT_FAINT
-                    }),
+                    RichText::new(format!("{} changed  ·  {} options", changed_count, total))
+                        .font(theme::medium(12.5))
+                        .color(if changed_count > 0 {
+                            HIGHLIGHT
+                        } else {
+                            TEXT_FAINT
+                        }),
                 );
             });
         });
@@ -1096,11 +1356,14 @@ fn options_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUi
     });
     ui.add_space(14.0);
 
-    if filtered.is_empty() {
+    if rows.groups.is_empty() {
         empty_changed_card(ui, opt_ui, "category");
         return false;
     }
-    changed |= render_option_list(ui, scope, &filtered);
+    changed |= render_catalog_groups(ui, scope, &rows.groups, &mut opt_ui.option_row_heights);
+    if changed {
+        opt_ui.option_row_heights.clear();
+    }
     changed
 }
 
@@ -1155,16 +1418,13 @@ fn empty_changed_card(ui: &mut Ui, opt_ui: &mut OptionsUiState, what: &str) {
             ui.add_space(2.0);
             ui.label(
                 RichText::new(
-                    "Override an option to see it here, or turn off Changed only to browse everything.",
+                    "Make a change here to see it, or turn off Changed only to see everything.",
                 )
                 .font(theme::body(13.0))
                 .color(TEXT_FAINT),
             );
             ui.add_space(10.0);
-            if ui
-                .add(Btn::new("Show all options").small())
-                .clicked()
-            {
+            if ui.add(Btn::new("Show everything").small()).clicked() {
                 opt_ui.modified_only = false;
             }
             ui.add_space(14.0);
@@ -1172,16 +1432,12 @@ fn empty_changed_card(ui: &mut Ui, opt_ui: &mut OptionsUiState, what: &str) {
     });
 }
 
-fn options_search_results(
-    ui: &mut Ui,
-    scope: &mut OptionsScope,
-    opt_ui: &mut OptionsUiState,
+fn build_search_results(
+    scope: &OptionsScope,
     query: &str,
-) -> bool {
+    modified_only: bool,
+) -> SearchResultsCache {
     let cat = catalog::catalog();
-    let mut changed = false;
-    let mut total_matches = 0usize;
-
     let catalog_matches: Vec<usize> = cat
         .options
         .iter()
@@ -1190,24 +1446,50 @@ fn options_search_results(
         .map(|(idx, _)| idx)
         .filter(|&idx| {
             let def = &cat.options[idx];
-            !opt_ui.modified_only || option_modified(scope, &def.cvar, Some(def))
+            !modified_only || option_modified(scope, &def.cvar, Some(def))
         })
         .collect();
-    let wad_matches: Vec<WadCvar> = scope
+    let catalog_match_count = catalog_matches.len();
+    let mut catalog_sections = Vec::new();
+    for category in &cat.categories {
+        let matches: Vec<usize> = catalog_matches
+            .iter()
+            .copied()
+            .filter(|&idx| cat.options[idx].cat == category.id)
+            .collect();
+        if matches.is_empty() {
+            continue;
+        }
+        let mut groups: Vec<(String, Vec<CatalogRow>)> = Vec::new();
+        for &idx in &matches {
+            let def = &cat.options[idx];
+            let row = catalog_row(idx, def);
+            match groups.last_mut() {
+                Some((group, rows)) if group == &def.group => rows.push(row),
+                _ => groups.push((def.group.clone(), vec![row])),
+            }
+        }
+        catalog_sections.push(SearchCatalogSection {
+            heading: format!("{}  ·  {}", category.name, matches.len()),
+            groups,
+        });
+    }
+    let wad_matches: Vec<WadRow> = scope
         .wad_cvars
         .iter()
         .filter(|w| {
             let hay = format!("{} {} {}", w.cvar, w.section_label, w.section).to_lowercase();
             hay.contains(query)
         })
-        .filter(|w| !opt_ui.modified_only || wad_option_modified(scope, w))
+        .filter(|w| !modified_only || wad_option_modified(scope, w))
         .cloned()
+        .map(wad_row)
         .collect();
     let custom_matches: Vec<(String, String)> = custom_overrides(scope)
         .into_iter()
         .filter(|(key, value)| key.contains(query) || value.to_lowercase().contains(query))
         .collect();
-    let mod_matches: Vec<(String, ModOptionDef)> = scope
+    let mod_matches: Vec<SearchModOption> = scope
         .mod_options
         .iter()
         .flat_map(|source| {
@@ -1215,12 +1497,15 @@ fn options_search_results(
                 .options
                 .iter()
                 .filter(|def| mod_option_matches(def, &source.mod_name, query))
-                .filter(|def| !opt_ui.modified_only || mod_option_modified(scope, def))
-                .cloned()
-                .map(|def| (source.mod_name.clone(), def))
+                .filter(|def| !modified_only || mod_option_modified(scope, def))
+                .map(|def| SearchModOption {
+                    mod_name: source.mod_name.clone(),
+                    key: mod_option_height_key("mod-search", &source.mod_name, def),
+                    def: def.clone(),
+                })
         })
         .collect();
-    let mod_action_matches: Vec<(String, ModActionDef)> = scope
+    let mod_action_matches: Vec<SearchModAction> = scope
         .mod_options
         .iter()
         .flat_map(|source| {
@@ -1228,9 +1513,12 @@ fn options_search_results(
                 .actions
                 .iter()
                 .filter(|action| mod_action_matches(action, &source.mod_name, query))
-                .filter(|action| !opt_ui.modified_only || mod_action_modified(scope, action))
-                .cloned()
-                .map(|action| (source.mod_name.clone(), action))
+                .filter(|action| !modified_only || mod_action_modified(scope, action))
+                .map(|action| SearchModAction {
+                    mod_name: source.mod_name.clone(),
+                    key: mod_action_height_key("mod-action-search", &source.mod_name, action),
+                    action: action.clone(),
+                })
         })
         .collect();
     let keymap_baseline_map = keymap_baseline(scope);
@@ -1239,16 +1527,40 @@ fn options_search_results(
         .into_iter()
         .filter(|row| keymap_row_matches(row, query, &keymap_baseline_map, &keymap_effective_map))
         .filter(|row| {
-            !opt_ui.modified_only
-                || keymap_row_modified(row, &keymap_baseline_map, &keymap_effective_map)
+            !modified_only || keymap_row_modified(row, &keymap_baseline_map, &keymap_effective_map)
         })
         .collect();
-    total_matches += catalog_matches.len()
+    let total_matches = catalog_match_count
         + wad_matches.len()
         + custom_matches.len()
         + mod_matches.len()
         + mod_action_matches.len()
         + keymap_matches.len();
+    SearchResultsCache {
+        query: query.to_string(),
+        modified_only,
+        wad_ptr: Arc::as_ptr(&scope.wad_cvars) as usize,
+        options_ptr: Arc::as_ptr(&scope.mod_options) as usize,
+        catalog_sections,
+        wad_matches,
+        custom_matches,
+        mod_matches,
+        mod_action_matches,
+        keymap_matches,
+        keymap_baseline: keymap_baseline_map,
+        total_matches,
+    }
+}
+
+fn options_search_results(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    opt_ui: &mut OptionsUiState,
+    query: &str,
+) -> bool {
+    let mut changed = false;
+    let results = scope.cached_search_results(query, opt_ui.modified_only);
+    let total_matches = results.total_matches;
 
     content_breadcrumb(ui, scope, opt_ui);
     card_frame().show(ui, |ui| {
@@ -1275,7 +1587,7 @@ fn options_search_results(
         ui.add(
             Label::new(
                 RichText::new(
-                    "Searching names, cvars, descriptions, categories and choice labels across every category.",
+                    "Searching every category, including option names, cvars, descriptions, mod options, key bindings and custom overrides.",
                 )
                 .font(theme::body(13.0))
                 .color(TEXT_MUTED),
@@ -1314,60 +1626,80 @@ fn options_search_results(
     }
 
     // Catalog matches grouped by category (in catalog order).
-    for category in &cat.categories {
-        let matches: Vec<usize> = catalog_matches
-            .iter()
-            .copied()
-            .filter(|&idx| cat.options[idx].cat == category.id)
-            .collect();
-        if matches.is_empty() {
-            continue;
-        }
-        search_section_heading(ui, &format!("{}  ·  {}", category.name, matches.len()));
-        changed |= render_option_list(ui, scope, &matches);
+    for section in &results.catalog_sections {
+        search_section_heading(ui, &section.heading);
+        changed |=
+            render_catalog_groups(ui, scope, &section.groups, &mut opt_ui.option_row_heights);
     }
 
     // Custom options declared by enabled mods.
-    if !mod_matches.is_empty() {
-        search_section_heading(ui, &format!("Mod options  ·  {}", mod_matches.len()));
-        changed |= render_mod_search_results(ui, scope, &mod_matches);
-    }
-    if !mod_action_matches.is_empty() {
+    if !results.mod_matches.is_empty() {
         search_section_heading(
             ui,
-            &format!("Mod menu actions  ·  {}", mod_action_matches.len()),
+            &format!("Mod options  ·  {}", results.mod_matches.len()),
         );
-        changed |= render_mod_action_search_results(ui, scope, &mod_action_matches);
+        changed |= render_mod_search_results(
+            ui,
+            scope,
+            &results.mod_matches,
+            &mut opt_ui.option_row_heights,
+        );
+    }
+    if !results.mod_action_matches.is_empty() {
+        search_section_heading(
+            ui,
+            &format!("Mod menu actions  ·  {}", results.mod_action_matches.len()),
+        );
+        changed |= render_mod_action_search_results(
+            ui,
+            scope,
+            &results.mod_action_matches,
+            &mut opt_ui.option_row_heights,
+        );
     }
 
     // Key bindings.
-    if !keymap_matches.is_empty() {
+    if !results.keymap_matches.is_empty() {
         if opt_ui.keymap_capture.is_some() {
             keymap_capture_banner(ui, opt_ui);
             ui.add_space(10.0);
         }
-        search_section_heading(ui, &format!("Key bindings  ·  {}", keymap_matches.len()));
-        changed |= render_keymap_groups(ui, scope, &keymap_matches, opt_ui, &keymap_baseline_map);
+        search_section_heading(
+            ui,
+            &format!("Key bindings  ·  {}", results.keymap_matches.len()),
+        );
+        changed |= render_keymap_groups(
+            ui,
+            scope,
+            &results.keymap_matches,
+            opt_ui,
+            &results.keymap_baseline,
+        );
     }
 
     // WAD / mod config options.
-    if !wad_matches.is_empty() {
+    if !results.wad_matches.is_empty() {
         search_section_heading(
             ui,
-            &format!("WAD, game & mod options  ·  {}", wad_matches.len()),
+            &format!("WAD, game & mod options  ·  {}", results.wad_matches.len()),
         );
-        changed |= render_wad_option_list(ui, scope, &wad_matches);
+        changed |= render_wad_option_list(
+            ui,
+            scope,
+            &results.wad_matches,
+            &mut opt_ui.option_row_heights,
+        );
     }
 
     // Custom overrides.
-    if !custom_matches.is_empty() {
+    if !results.custom_matches.is_empty() {
         search_section_heading(
             ui,
-            &format!("Custom overrides  ·  {}", custom_matches.len()),
+            &format!("Custom overrides  ·  {}", results.custom_matches.len()),
         );
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            for (index, (key, value)) in custom_matches.iter().enumerate() {
+            for (index, (key, value)) in results.custom_matches.iter().enumerate() {
                 if index > 0 {
                     row_divider(ui);
                 }
@@ -1375,6 +1707,9 @@ fn options_search_results(
             }
         });
         ui.add_space(12.0);
+    }
+    if changed {
+        opt_ui.option_row_heights.clear();
     }
     changed
 }
@@ -1410,18 +1745,69 @@ fn option_matches(def: &OptionDef, query: &str) -> bool {
         .any(|(value, label)| label.to_lowercase().contains(query) || value.to_lowercase() == query)
 }
 
-fn render_option_list(ui: &mut Ui, scope: &mut OptionsScope, indices: &[usize]) -> bool {
+fn virtual_row(
+    ui: &mut Ui,
+    heights: &mut std::collections::HashMap<RowHeightKey, f32>,
+    key: RowHeightKey,
+    clip: egui::Rect,
+    render: impl FnOnce(&mut Ui) -> bool,
+) -> bool {
+    let row_top = ui.cursor().min.y;
+    if let Some(&advance) = heights.get(&key)
+        && (row_top > clip.max.y + 80.0 || row_top + advance < clip.min.y - 80.0)
+    {
+        ui.add_space(advance);
+        return false;
+    }
+    let changed = render(ui);
+    let advance = ui.cursor().min.y - row_top;
+    heights.insert(key, advance);
+    changed
+}
+
+fn build_catalog_rows(
+    scope: &OptionsScope,
+    category_id: &str,
+    modified_only: bool,
+) -> Option<CatalogRowsCache> {
     let cat = catalog::catalog();
-    let mut changed = false;
-    // Consecutive options sharing a menu group stay in one card.
-    let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+    let category = cat.category(category_id)?;
+    let indices = cat.options_in_category(&category.id);
+    let mut changed_count = 0usize;
+    let mut groups: Vec<(String, Vec<CatalogRow>)> = Vec::new();
     for &idx in indices {
-        let group = cat.options[idx].group.as_str();
+        let def = &cat.options[idx];
+        let modified = option_modified(scope, &def.cvar, Some(def));
+        if modified {
+            changed_count += 1;
+        }
+        if modified_only && !modified {
+            continue;
+        }
+        let row = catalog_row(idx, def);
         match groups.last_mut() {
-            Some((name, members)) if *name == group => members.push(idx),
-            _ => groups.push((group, vec![idx])),
+            Some((group, members)) if group == &def.group => members.push(row),
+            _ => groups.push((def.group.clone(), vec![row])),
         }
     }
+    Some(CatalogRowsCache {
+        category: category.id.clone(),
+        modified_only,
+        changed_count,
+        total: indices.len(),
+        groups,
+    })
+}
+
+fn render_catalog_groups(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    groups: &[(String, Vec<CatalogRow>)],
+    heights: &mut std::collections::HashMap<RowHeightKey, f32>,
+) -> bool {
+    let cat = catalog::catalog();
+    let mut changed = false;
+    let clip = ui.clip_rect();
     for (n, (group, members)) in groups.iter().enumerate() {
         if !group.is_empty() {
             if n > 0 {
@@ -1438,11 +1824,15 @@ fn render_option_list(ui: &mut Ui, scope: &mut OptionsScope, indices: &[usize]) 
         }
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            for (j, &idx) in members.iter().enumerate() {
+            let width_bucket = ui.available_width().max(1.0).round() as u32;
+            for (j, row) in members.iter().enumerate() {
                 if j > 0 {
                     row_divider(ui);
                 }
-                changed |= option_row(ui, scope, &cat.options[idx]);
+                let key = (row.key, width_bucket);
+                changed |= virtual_row(ui, heights, key, clip, |ui| {
+                    option_row(ui, scope, &cat.options[row.option_index])
+                });
             }
         });
         ui.add_space(12.0);
@@ -1739,46 +2129,36 @@ fn option_control(
                         .map(|b| baseline_combo_text(baseline_word, &choice_label(def, b)))
                         .unwrap_or_else(|| baseline_word.to_string()),
                 };
-                ComboBox::from_id_salt(("opt-enum", def.cvar.as_str()))
-                    .selected_text(
-                        RichText::new(selected_text)
-                            .font(theme::medium(13.0))
-                            .color(if current.is_some() { TEXT } else { TEXT_MUTED }),
-                    )
-                    .width(combo_w)
-                    .show_ui(ui, |ui| {
-                        let reset_label = match baseline.as_deref() {
-                            Some(b) => baseline_combo_text(baseline_word, &choice_label(def, b)),
-                            None => baseline_word.to_string(),
-                        };
-                        if ui
-                            .selectable_label(
-                                current.is_none(),
-                                RichText::new(reset_label).font(theme::body(13.0)),
-                            )
+                widgets::Select::new(
+                    egui::Id::unique("opt-enum").with(def.cvar.as_str()),
+                    selected_text,
+                )
+                .font(theme::medium(13.0))
+                .text_color(if current.is_some() { TEXT } else { TEXT_MUTED })
+                .width(combo_w)
+                .menu_width(combo_w.max(270.0))
+                .show(ui, |ui| {
+                    let reset_label = match baseline.as_deref() {
+                        Some(b) => baseline_combo_text(baseline_word, &choice_label(def, b)),
+                        None => baseline_word.to_string(),
+                    };
+                    if widgets::combo_option(ui, &reset_label, current.is_none()).clicked() {
+                        changed |= reset_option(scope, &def.cvar);
+                    }
+                    widgets::menu_divider(ui);
+                    for (choice_value, label) in &def.choices {
+                        let selected = current
+                            .as_deref()
+                            .is_some_and(|v| catalog::values_equivalent(v, choice_value));
+                        let display_label = choice_option_label(choice_value, label);
+                        if widgets::combo_option(ui, &truncate(&display_label, 46), selected)
                             .clicked()
+                            && !selected
                         {
-                            changed |= reset_option(scope, &def.cvar);
+                            changed |= set_option_value(scope, &def.cvar, choice_value);
                         }
-                        ui.separator();
-                        for (choice_value, label) in &def.choices {
-                            let selected = current
-                                .as_deref()
-                                .is_some_and(|v| catalog::values_equivalent(v, choice_value));
-                            let display_label = choice_option_label(choice_value, label);
-                            if ui
-                                .selectable_label(
-                                    selected,
-                                    RichText::new(truncate(&display_label, 46))
-                                        .font(theme::body(13.0)),
-                                )
-                                .clicked()
-                                && !selected
-                            {
-                                changed |= set_option_value(scope, &def.cvar, choice_value);
-                            }
-                        }
-                    });
+                    }
+                });
             }
         }
         OptionKind::Number => {
@@ -1866,18 +2246,12 @@ fn option_control(
             }
         }
         OptionKind::Color => {
-            let mut rgb = parse_color(&value).unwrap_or([0, 0, 0]);
-            // Right-to-left: hex label on the right, colour swatch on its left.
-            ui.label(
-                RichText::new(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]))
-                    .font(theme::mono(11.5))
-                    .color(TEXT_MUTED),
-            );
-            let resp = egui::color_picker::color_edit_button_srgb(ui, &mut rgb);
-            if resp.changed() {
-                let formatted = format!("{:02x} {:02x} {:02x}", rgb[0], rgb[1], rgb[2]);
-                changed |= set_option_value(scope, &def.cvar, &formatted);
-            }
+            // Right-to-left: editable hex field on the right, colour swatch
+            // on its left; both share the same 34 px height so they centre.
+            let field_id = ui.make_persistent_id(("option-color-hex", def.cvar.as_str()));
+            changed |= color_option_control(ui, field_id, &value, &mut |hex_value| {
+                set_option_value(scope, &def.cvar, hex_value)
+            });
         }
     }
 
@@ -2277,12 +2651,80 @@ fn reset_mod_option(scope: &mut OptionsScope, def: &ModOptionDef) -> bool {
     changed
 }
 
-fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiState) -> bool {
-    let mut changed = false;
-    content_breadcrumb(ui, scope, opt_ui);
+fn build_mod_rows(scope: &OptionsScope, modified_only: bool, options_ptr: usize) -> ModRowsCache {
     let total = mods_total_count(scope);
     let total_actions = mods_action_count(scope);
     let changed_count = mods_changed_count(scope);
+    let mut any_visible = false;
+    let mut sources = Vec::new();
+    fn push_row(groups: &mut Vec<(String, Vec<ModRow>)>, group: &str, row: ModRow) {
+        if let Some((_, rows)) = groups.iter_mut().find(|(name, _)| name == group) {
+            rows.push(row);
+        } else {
+            groups.push((group.to_string(), vec![row]));
+        }
+    }
+    for (source_index, source) in scope.mod_options.iter().enumerate() {
+        let mod_path = source.mod_path.to_string_lossy();
+        let mut groups: Vec<(String, Vec<ModRow>)> = Vec::new();
+        let mut source_visible = false;
+        for (index, def) in source.options.iter().enumerate() {
+            if modified_only && !mod_option_modified(scope, def) {
+                continue;
+            }
+            source_visible = true;
+            push_row(
+                &mut groups,
+                &def.group,
+                ModRow {
+                    index: ModRowIndex::Option(index),
+                    key: mod_option_height_key("mod-option", &mod_path, def),
+                },
+            );
+        }
+        for (index, action) in source.actions.iter().enumerate() {
+            if modified_only && !mod_action_modified(scope, action) {
+                continue;
+            }
+            source_visible = true;
+            push_row(
+                &mut groups,
+                &action.group,
+                ModRow {
+                    index: ModRowIndex::Action(index),
+                    key: mod_action_height_key("mod-action", &mod_path, action),
+                },
+            );
+        }
+        if !source_visible {
+            continue;
+        }
+        any_visible = true;
+        sources.push(ModSourceRows {
+            source_index,
+            groups,
+        });
+    }
+    ModRowsCache {
+        modified_only,
+        options_ptr,
+        total,
+        total_actions,
+        changed_count,
+        sources,
+        any_visible,
+    }
+}
+
+fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiState) -> bool {
+    let mut changed = false;
+    content_breadcrumb(ui, scope, opt_ui);
+    let loading = scope.mod_options_loading;
+    let rows_cache = (!loading).then(|| scope.cached_mod_rows(opt_ui.modified_only));
+    let (total, total_actions, changed_count) = match &rows_cache {
+        Some(cache) => (cache.total, cache.total_actions, cache.changed_count),
+        None => (0, 0, 0),
+    };
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -2292,7 +2734,7 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
                     .color(TEXT),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let summary = if scope.mod_options_loading {
+                let summary = if loading {
                     "Scanning enabled mods…".to_string()
                 } else if total_actions > 0 {
                     format!(
@@ -2313,7 +2755,7 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
         ui.add(
             Label::new(
                 RichText::new(
-                    "Options declared by this profile's enabled WADs and mods. WADlock reads CVARINFO (names, types, defaults), MENUDEF (labels, choices, sliders, flag toggles, conditional IfGame/IfOption branches, Command/SafeCommand actions and menu pages) and LANGUAGE (text and tooltips) from PK3/ZIP and WAD files automatically, before UZDoom ever saves them. Edits are passed at launch as +cvar value overrides; values saved in-game appear as In-game profile values, and Reset also clears the saved game-section entry. Mod reset actions reset the affected options right here in WADlock; other menu commands can be copied to the clipboard. Mod files are never modified.",
+                    "Options declared by this profile's enabled mods. WADlock reads CVARINFO, MENUDEF and LANGUAGE from PK3/ZIP, PK7 and WAD files automatically, even before UZDoom saves them. Edits are passed at launch as +cvar value overrides; values UZDoom saves in-game show as In-game profile values, and Reset also clears the saved game entry. Menu reset actions reset those options here; other commands can only be copied to the clipboard. Mod files are never modified.",
                 )
                 .font(theme::body(13.0))
                 .color(TEXT_MUTED),
@@ -2323,7 +2765,7 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
     });
     ui.add_space(14.0);
 
-    if scope.mod_options_loading {
+    if loading {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -2344,7 +2786,7 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
                     ui.add(
                         Label::new(
                             RichText::new(
-                                "Inspecting mod archives in the background — options appear here when the scan finishes.",
+                                "Scanning mod files in the background — options appear here when the scan finishes.",
                             )
                             .font(theme::body(12.5))
                             .color(TEXT_MUTED),
@@ -2359,6 +2801,9 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
         return false;
     }
 
+    let Some(cache) = rows_cache else {
+        return false;
+    };
     if scope.mod_options.is_empty() || (total == 0 && total_actions == 0) {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -2371,7 +2816,7 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
             ui.add(
                 Label::new(
                     RichText::new(
-                        "None of this profile's enabled mods declare CVARINFO/MENUDEF options yet. WAD, PK3/ZIP and PK7 mods are scanned automatically when a profile opens or its load order changes.",
+                        "None of this profile's enabled mods declare options yet. WAD, PK3/ZIP and PK7 mods are scanned automatically when a profile opens or its load order changes.",
                     )
                     .font(theme::body(13.0))
                     .color(TEXT_MUTED),
@@ -2382,39 +2827,9 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
         return false;
     }
 
-    enum ModRowRef<'a> {
-        Option(&'a ModOptionDef),
-        Action(&'a ModActionDef),
-    }
-    fn push_row<'a>(
-        groups: &mut Vec<(&'a str, Vec<ModRowRef<'a>>)>,
-        group: &'a str,
-        row: ModRowRef<'a>,
-    ) {
-        if let Some((_, rows)) = groups.iter_mut().find(|(name, _)| *name == group) {
-            rows.push(row);
-        } else {
-            groups.push((group, vec![row]));
-        }
-    }
-
     let sources = scope.mod_options.clone();
-    let mut any_visible = false;
-    for source in sources.iter() {
-        let visible: Vec<&ModOptionDef> = source
-            .options
-            .iter()
-            .filter(|def| !opt_ui.modified_only || mod_option_modified(scope, def))
-            .collect();
-        let visible_actions: Vec<&ModActionDef> = source
-            .actions
-            .iter()
-            .filter(|action| !opt_ui.modified_only || mod_action_modified(scope, action))
-            .collect();
-        if visible.is_empty() && visible_actions.is_empty() {
-            continue;
-        }
-        any_visible = true;
+    for source_rows in &cache.sources {
+        let source = &sources[source_rows.source_index];
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.label(
@@ -2439,41 +2854,38 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
         });
         ui.add_space(6.0);
 
-        let mut groups: Vec<(&str, Vec<ModRowRef>)> = Vec::new();
-        for def in visible {
-            push_row(&mut groups, def.group.as_str(), ModRowRef::Option(def));
-        }
-        for action in visible_actions {
-            push_row(
-                &mut groups,
-                action.group.as_str(),
-                ModRowRef::Action(action),
-            );
-        }
-        for (group, rows) in groups {
+        for (group, rows) in &source_rows.groups {
             ui.label(
                 RichText::new(group.to_uppercase())
                     .font(theme::semibold(11.5))
                     .color(HIGHLIGHT),
             );
             ui.add_space(4.0);
+            let clip = ui.clip_rect();
+            let heights = &mut opt_ui.option_row_heights;
             card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
+                let width_bucket = ui.available_width().max(1.0).round() as u32;
                 for (index, row) in rows.iter().enumerate() {
                     if index > 0 {
                         row_divider(ui);
                     }
-                    changed |= match row {
-                        ModRowRef::Option(def) => mod_option_row(ui, scope, def),
-                        ModRowRef::Action(action) => mod_action_row(ui, scope, action),
-                    };
+                    let key = (row.key, width_bucket);
+                    changed |= virtual_row(ui, heights, key, clip, |ui| match row.index {
+                        ModRowIndex::Option(option_index) => {
+                            mod_option_row(ui, scope, &source.options[option_index])
+                        }
+                        ModRowIndex::Action(action_index) => {
+                            mod_action_row(ui, scope, &source.actions[action_index])
+                        }
+                    });
                 }
             });
             ui.add_space(12.0);
         }
     }
 
-    if !any_visible && opt_ui.modified_only {
+    if !cache.any_visible && opt_ui.modified_only {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.vertical_centered(|ui| {
@@ -2505,18 +2917,20 @@ fn mods_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiSta
 fn render_mod_search_results(
     ui: &mut Ui,
     scope: &mut OptionsScope,
-    matches: &[(String, ModOptionDef)],
+    matches: &[SearchModOption],
+    heights: &mut std::collections::HashMap<RowHeightKey, f32>,
 ) -> bool {
     let mut changed = false;
     let mut index = 0;
+    let clip = ui.clip_rect();
     while index < matches.len() {
-        let (mod_name, group) = (&matches[index].0, matches[index].1.group.as_str());
-        let mut members: Vec<&ModOptionDef> = Vec::new();
+        let mod_name = &matches[index].mod_name;
+        let group = matches[index].def.group.as_str();
+        let start = index;
         while index < matches.len()
-            && matches[index].0 == *mod_name
-            && matches[index].1.group == group
+            && matches[index].mod_name == *mod_name
+            && matches[index].def.group == group
         {
-            members.push(&matches[index].1);
             index += 1;
         }
         ui.label(
@@ -2527,11 +2941,15 @@ fn render_mod_search_results(
         ui.add_space(4.0);
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            for (i, def) in members.iter().enumerate() {
+            let width_bucket = ui.available_width().max(1.0).round() as u32;
+            for (i, row) in matches[start..index].iter().enumerate() {
                 if i > 0 {
                     row_divider(ui);
                 }
-                changed |= mod_option_row(ui, scope, def);
+                let key = (row.key, width_bucket);
+                changed |= virtual_row(ui, heights, key, clip, |ui| {
+                    mod_option_row(ui, scope, &row.def)
+                });
             }
         });
         ui.add_space(12.0);
@@ -2542,18 +2960,20 @@ fn render_mod_search_results(
 fn render_mod_action_search_results(
     ui: &mut Ui,
     scope: &mut OptionsScope,
-    matches: &[(String, ModActionDef)],
+    matches: &[SearchModAction],
+    heights: &mut std::collections::HashMap<RowHeightKey, f32>,
 ) -> bool {
     let mut changed = false;
     let mut index = 0;
+    let clip = ui.clip_rect();
     while index < matches.len() {
-        let (mod_name, group) = (&matches[index].0, matches[index].1.group.as_str());
-        let mut members: Vec<&ModActionDef> = Vec::new();
+        let mod_name = &matches[index].mod_name;
+        let group = matches[index].action.group.as_str();
+        let start = index;
         while index < matches.len()
-            && matches[index].0 == *mod_name
-            && matches[index].1.group == group
+            && matches[index].mod_name == *mod_name
+            && matches[index].action.group == group
         {
-            members.push(&matches[index].1);
             index += 1;
         }
         ui.label(
@@ -2564,11 +2984,15 @@ fn render_mod_action_search_results(
         ui.add_space(4.0);
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            for (i, action) in members.iter().enumerate() {
+            let width_bucket = ui.available_width().max(1.0).round() as u32;
+            for (i, row) in matches[start..index].iter().enumerate() {
                 if i > 0 {
                     row_divider(ui);
                 }
-                changed |= mod_action_row(ui, scope, action);
+                let key = (row.key, width_bucket);
+                changed |= virtual_row(ui, heights, key, clip, |ui| {
+                    mod_action_row(ui, scope, &row.action)
+                });
             }
         });
         ui.add_space(12.0);
@@ -2612,9 +3036,9 @@ fn mod_action_row_impl(ui: &mut Ui, scope: &mut OptionsScope, action: &ModAction
         "{}  ·  {}",
         action.command,
         if action.safe {
-            "SafeCommand"
+            "Safe command"
         } else {
-            "Command"
+            "Console command"
         }
     );
     if is_reset {
@@ -2950,43 +3374,35 @@ fn mod_value_control(
                     Some(v) => truncate(&mod_choice_label(def, v), 38),
                     None => baseline_combo_text(baseline_word, &mod_choice_label(def, baseline)),
                 };
-                ComboBox::from_id_salt(("mod-enum", def.cvar.as_str(), def.flag_bit))
-                    .selected_text(
-                        RichText::new(selected_text)
-                            .font(theme::medium(13.0))
-                            .color(if current.is_some() { TEXT } else { TEXT_MUTED }),
-                    )
-                    .width(combo_w)
-                    .show_ui(ui, |ui| {
-                        let reset_label =
-                            baseline_combo_text(baseline_word, &mod_choice_label(def, baseline));
-                        if ui
-                            .selectable_label(
-                                current.is_none(),
-                                RichText::new(reset_label).font(theme::body(13.0)),
-                            )
+                widgets::Select::new(
+                    egui::Id::unique("mod-enum")
+                        .with(def.cvar.as_str())
+                        .with(def.flag_bit),
+                    selected_text,
+                )
+                .font(theme::medium(13.0))
+                .text_color(if current.is_some() { TEXT } else { TEXT_MUTED })
+                .width(combo_w)
+                .menu_width(combo_w.max(270.0))
+                .show(ui, |ui| {
+                    let reset_label =
+                        baseline_combo_text(baseline_word, &mod_choice_label(def, baseline));
+                    if widgets::combo_option(ui, &reset_label, current.is_none()).clicked() {
+                        changed |= reset_mod_option(scope, def);
+                    }
+                    widgets::menu_divider(ui);
+                    for (choice_value, label) in &def.choices {
+                        let selected =
+                            current.is_some_and(|v| catalog::values_equivalent(v, choice_value));
+                        let display_label = choice_option_label(choice_value, label);
+                        if widgets::combo_option(ui, &truncate(&display_label, 46), selected)
                             .clicked()
+                            && !selected
                         {
-                            changed |= reset_mod_option(scope, def);
+                            changed |= set_mod_option_value(scope, def, choice_value);
                         }
-                        ui.separator();
-                        for (choice_value, label) in &def.choices {
-                            let selected = current
-                                .is_some_and(|v| catalog::values_equivalent(v, choice_value));
-                            let display_label = choice_option_label(choice_value, label);
-                            if ui
-                                .selectable_label(
-                                    selected,
-                                    RichText::new(truncate(&display_label, 46))
-                                        .font(theme::body(13.0)),
-                                )
-                                .clicked()
-                                && !selected
-                            {
-                                changed |= set_mod_option_value(scope, def, choice_value);
-                            }
-                        }
-                    });
+                    }
+                });
             }
         }
         OptionKind::Number => {
@@ -3066,17 +3482,11 @@ fn mod_value_control(
             }
         }
         OptionKind::Color => {
-            let mut rgb = parse_color(&value).unwrap_or([0, 0, 0]);
-            ui.label(
-                RichText::new(format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]))
-                    .font(theme::mono(11.5))
-                    .color(TEXT_MUTED),
-            );
-            let resp = egui::color_picker::color_edit_button_srgb(ui, &mut rgb);
-            if resp.changed() {
-                let formatted = format!("{:02x} {:02x} {:02x}", rgb[0], rgb[1], rgb[2]);
-                changed |= set_mod_option_value(scope, def, &formatted);
-            }
+            let field_id =
+                ui.make_persistent_id(("mod-option-color-hex", def.cvar.as_str(), def.flag_bit));
+            changed |= color_option_control(ui, field_id, &value, &mut |hex_value| {
+                set_mod_option_value(scope, def, hex_value)
+            });
         }
     }
     changed
@@ -3139,9 +3549,7 @@ fn wad_changed_count(scope: &OptionsScope) -> usize {
     dynamic_changed + extra_custom
 }
 
-fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiState) -> bool {
-    let mut changed = false;
-    content_breadcrumb(ui, scope, opt_ui);
+fn build_wad_rows(scope: &OptionsScope, modified_only: bool, wad_ptr: usize) -> WadRowsCache {
     let cat = catalog::catalog();
     let dynamic_keys: HashSet<&str> = scope.wad_cvars.iter().map(|w| w.cvar.as_str()).collect();
     let dynamic_changed = scope
@@ -3155,6 +3563,28 @@ fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiStat
         .keys()
         .filter(|key| !cat.has_cvar(key) && !dynamic_keys.contains(key.as_str()))
         .count();
+    let filtered = scope
+        .wad_cvars
+        .iter()
+        .filter(|w| !modified_only || wad_option_modified(scope, w))
+        .cloned()
+        .map(wad_row)
+        .collect();
+    WadRowsCache {
+        modified_only,
+        wad_ptr,
+        dynamic_changed,
+        custom_changed,
+        filtered,
+    }
+}
+
+fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiState) -> bool {
+    let mut changed = false;
+    content_breadcrumb(ui, scope, opt_ui);
+    let rows = scope.cached_wad_rows(opt_ui.modified_only);
+    let dynamic_changed = rows.dynamic_changed;
+    let custom_changed = rows.custom_changed;
 
     card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -3195,7 +3625,7 @@ fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiStat
         ui.add(
             Label::new(
                 RichText::new(
-                    "Each launch builds a per-profile runtime UZDoom config from the bundled vanilla baseline + Global defaults + profile settings. UZDoom saves per-game, per-WAD and per-mod values in sections like [Doom.Player], [Doom.Player.Mod] and [Doom.ConsoleVariables]. In-game changes are captured after UZDoom saves and become In-game profile values that override Global; Reset removes the profile value and clears that cvar from the runtime config so Global/vanilla applies again.",
+                    "Each launch builds a fresh config for this profile from the built-in vanilla baseline, Global defaults and profile settings. UZDoom saves per-game, per-WAD and per-mod values in sections like [Doom.Player], [Doom.Player.Mod] and [Doom.ConsoleVariables]. In-game changes become In-game profile values that override Global; Reset removes the profile value and clears it from the runtime config so Global or vanilla applies again.",
                 )
                 .font(theme::body(12.5))
                 .color(TEXT_MUTED),
@@ -3219,7 +3649,7 @@ fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiStat
         ui.add(
             Label::new(
                 RichText::new(
-                    "The runtime config is created on first launch from the bundled vanilla baseline; mod cvars and saved values then appear here and sync back into the profile after UZDoom saves.",
+                    "The runtime config is created on first launch from the built-in vanilla baseline. After that, mod cvars and saved values appear here and sync back into the profile when UZDoom saves.",
                 )
                 .font(theme::body(12.0))
                 .color(TEXT_FAINT),
@@ -3229,14 +3659,9 @@ fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiStat
     });
     ui.add_space(14.0);
 
-    let filtered_wad: Vec<WadCvar> = scope
-        .wad_cvars
-        .iter()
-        .filter(|w| !opt_ui.modified_only || wad_option_modified(scope, w))
-        .cloned()
-        .collect();
-    if !filtered_wad.is_empty() {
-        changed |= render_wad_option_list(ui, scope, &filtered_wad);
+    if !rows.filtered.is_empty() {
+        changed |=
+            render_wad_option_list(ui, scope, &rows.filtered, &mut opt_ui.option_row_heights);
     } else if scope.wad_cvars.is_empty() {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -3266,16 +3691,23 @@ fn wad_content(ui: &mut Ui, scope: &mut OptionsScope, opt_ui: &mut OptionsUiStat
     changed
 }
 
-fn render_wad_option_list(ui: &mut Ui, scope: &mut OptionsScope, wad_cvars: &[WadCvar]) -> bool {
+fn render_wad_option_list(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    wad_rows: &[WadRow],
+    heights: &mut std::collections::HashMap<RowHeightKey, f32>,
+) -> bool {
     let mut changed = false;
     // Group consecutive entries by their ini section.
-    let mut groups: Vec<(&str, &str, Vec<&WadCvar>)> = Vec::new();
-    for cvar in wad_cvars {
+    let mut groups: Vec<(&str, &str, Vec<&WadRow>)> = Vec::new();
+    for row in wad_rows {
+        let cvar = &row.cvar;
         match groups.last_mut() {
-            Some((section, _, members)) if *section == cvar.section => members.push(cvar),
-            _ => groups.push((&cvar.section, cvar.section_label, vec![cvar])),
+            Some((section, _, members)) if *section == cvar.section => members.push(row),
+            _ => groups.push((&cvar.section, cvar.section_label, vec![row])),
         }
     }
+    let clip = ui.clip_rect();
     for (section, label, members) in groups {
         ui.label(
             RichText::new(format!("{}  ·  [{}]", label.to_uppercase(), section))
@@ -3285,11 +3717,15 @@ fn render_wad_option_list(ui: &mut Ui, scope: &mut OptionsScope, wad_cvars: &[Wa
         ui.add_space(4.0);
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            for (j, cvar) in members.iter().enumerate() {
+            let width_bucket = ui.available_width().max(1.0).round() as u32;
+            for (j, row) in members.iter().enumerate() {
                 if j > 0 {
                     row_divider(ui);
                 }
-                changed |= wad_option_row(ui, scope, cvar);
+                let key = (row.key, width_bucket);
+                changed |= virtual_row(ui, heights, key, clip, |ui| {
+                    wad_option_row(ui, scope, &row.cvar)
+                });
             }
         });
         ui.add_space(12.0);
@@ -3421,30 +3857,41 @@ fn wad_option_row(ui: &mut Ui, scope: &mut OptionsScope, cvar: &WadCvar) -> bool
                     }
                 }
             }
-            let mut text = current.clone();
-            let desired = (control_w - 42.0).clamp(150.0, 246.0);
-            let resp = ui.add(
-                TextEdit::singleline(&mut text)
-                    .align(egui::Align2::LEFT_CENTER)
-                    .hint_text(RichText::new("value").color(TEXT_FAINT))
-                    .font(theme::mono(12.5))
-                    .desired_width(desired)
-                    .margin(Margin::symmetric(8, 6)),
-            );
-            if resp.changed() {
-                let new_value = text.trim();
-                if validate_cvar_value(new_value) {
-                    if has_known_baseline {
-                        changed |= set_option_value(scope, &cvar.cvar, new_value);
-                    } else {
-                        let key = cvar.cvar.clone();
-                        if catalog::values_equivalent(&baseline_for_edit, new_value) {
-                            changed |= scope.edit.overrides.remove(&key).is_some();
-                        } else {
-                            let previous = scope.edit.overrides.insert(key, new_value.to_string());
-                            changed |= previous.as_deref() != Some(new_value);
-                        }
-                    }
+            if wad_cvar_is_color(&cvar.cvar, &current) {
+                let field_id = ui.make_persistent_id(("wad-color-hex", cvar.cvar.as_str()));
+                let mut committed = None;
+                let _ = color_option_control(ui, field_id, &current, &mut |hex_value| {
+                    committed = Some(hex_value.to_string());
+                    true
+                });
+                if let Some(new_value) = committed {
+                    changed |= set_wad_cvar_value(
+                        scope,
+                        cvar,
+                        &baseline_for_edit,
+                        has_known_baseline,
+                        &new_value,
+                    );
+                }
+            } else {
+                let mut text = current.clone();
+                let desired = (control_w - 42.0).clamp(150.0, 246.0);
+                let resp = ui.add(
+                    TextEdit::singleline(&mut text)
+                        .align(egui::Align2::LEFT_CENTER)
+                        .hint_text(RichText::new("value").color(TEXT_FAINT))
+                        .font(theme::mono(12.5))
+                        .desired_width(desired)
+                        .margin(Margin::symmetric(8, 6)),
+                );
+                if resp.changed() {
+                    changed |= set_wad_cvar_value(
+                        scope,
+                        cvar,
+                        &baseline_for_edit,
+                        has_known_baseline,
+                        text.trim(),
+                    );
                 }
             }
         };
@@ -3494,7 +3941,7 @@ fn custom_overrides_card(
         ui.add(
             Label::new(
                 RichText::new(
-                    "Any other cvar can be passed to UZDoom at launch as +name value. Names use letters, digits, underscores and dots; values must be a single non-empty line that doesn't start with '+'. Useful for mod cvars not saved yet or options missing from the catalog.",
+                    "Any other cvar can be passed to UZDoom at launch as +name value. Names may use letters, digits, underscores (_) and dots (.); values must be a single non-empty line not starting with '+'. Use this for mod cvars that UZDoom hasn't saved yet or options missing from UZDoom Options.",
                 )
                 .font(theme::body(12.5))
                 .color(TEXT_FAINT),
@@ -3555,7 +4002,7 @@ fn custom_overrides_card(
                 let dynamic = scope.wad_cvars.iter().any(|w| w.cvar == name);
                 let error = if name.is_empty() || !validate_cvar_name(&name) {
                     Some(
-                        "Enter a cvar name using letters, digits, '_' and '.' (for example pb_setting).".to_string(),
+                        "Enter a cvar name using letters, digits, underscores (_) and dots (.), such as pb_setting.".to_string(),
                     )
                 } else if !validate_cvar_value(&value) {
                     Some(
@@ -3599,7 +4046,7 @@ fn custom_overrides_card(
         ui.add(
             Label::new(
                 RichText::new(
-                    "Custom cvars layer into this profile's runtime config and launch arguments. In-game changes are captured as profile values after UZDoom saves.",
+                    "Custom overrides are added to this profile's runtime config and launch arguments. In-game changes are captured as profile values after UZDoom saves.",
                 )
                 .font(theme::body(11.5))
                 .color(TEXT_FAINT),
@@ -3643,20 +4090,36 @@ fn custom_override_row(ui: &mut Ui, scope: &mut OptionsScope, key: &str, value: 
                 scope.edit.overrides.remove(key);
                 changed = true;
             }
-            let desired = (control_w - 42.0).clamp(150.0, 246.0);
-            let resp = ui.add(
-                TextEdit::singleline(&mut text)
-                    .align(egui::Align2::LEFT_CENTER)
-                    .hint_text(RichText::new("value").color(TEXT_FAINT))
-                    .font(theme::mono(12.5))
-                    .desired_width(desired)
-                    .margin(Margin::symmetric(8, 6)),
-            );
-            if resp.changed() && validate_cvar_value(text.trim()) {
-                let new_value = text.trim().to_string();
-                if new_value != value {
+            if wad_cvar_is_color(key, value) {
+                let field_id = ui.make_persistent_id(("custom-color-hex", key));
+                let mut committed = None;
+                let _ = color_option_control(ui, field_id, value, &mut |hex_value| {
+                    committed = Some(hex_value.to_string());
+                    true
+                });
+                if let Some(new_value) = committed
+                    && new_value != value
+                    && validate_cvar_value(&new_value)
+                {
                     scope.edit.overrides.insert(key.to_string(), new_value);
                     changed = true;
+                }
+            } else {
+                let desired = (control_w - 42.0).clamp(150.0, 246.0);
+                let resp = ui.add(
+                    TextEdit::singleline(&mut text)
+                        .align(egui::Align2::LEFT_CENTER)
+                        .hint_text(RichText::new("value").color(TEXT_FAINT))
+                        .font(theme::mono(12.5))
+                        .desired_width(desired)
+                        .margin(Margin::symmetric(8, 6)),
+                );
+                if resp.changed() && validate_cvar_value(text.trim()) {
+                    let new_value = text.trim().to_string();
+                    if new_value != value {
+                        scope.edit.overrides.insert(key.to_string(), new_value);
+                        changed = true;
+                    }
                 }
             }
         };
@@ -3730,6 +4193,199 @@ fn format_number(value: f64, decimals: u8) -> String {
         } else {
             trimmed.to_string()
         }
+    }
+}
+
+/// Decide whether a saved WAD/game/mod cvar (or custom override) should use
+/// the colour swatch + editable hex field. Catalog colour options are always
+/// colour; otherwise require a colour-like name plus a parseable colour value,
+/// or an unmistakably hex colour value (letters `a-f` or a leading `#`) so an
+/// unknown mod cvar such as `mod_wallcolor=ff ff ff` gets the picker too.
+fn wad_cvar_is_color(cvar: &str, value: &str) -> bool {
+    if catalog::catalog()
+        .option(cvar)
+        .is_some_and(|def| def.kind == OptionKind::Color)
+    {
+        return true;
+    }
+    let value = value.trim();
+    if value.is_empty() || (parse_color(value).is_none() && parse_hex_input(value).is_none()) {
+        return false;
+    }
+    let name = cvar.to_ascii_lowercase();
+    if ["color", "colour", "tint", "rgb", "palette"]
+        .iter()
+        .any(|hint| name.contains(hint))
+    {
+        return true;
+    }
+    value.starts_with('#')
+        || value
+            .chars()
+            .any(|ch| ch.is_ascii_hexdigit() && !ch.is_ascii_digit())
+}
+
+fn set_wad_cvar_value(
+    scope: &mut OptionsScope,
+    cvar: &WadCvar,
+    baseline: &str,
+    has_known_baseline: bool,
+    new_value: &str,
+) -> bool {
+    let new_value = new_value.trim();
+    if !validate_cvar_value(new_value) {
+        return false;
+    }
+    if has_known_baseline {
+        return set_option_value(scope, &cvar.cvar, new_value);
+    }
+    if catalog::values_equivalent(baseline, new_value) {
+        return scope.edit.overrides.remove(&cvar.cvar).is_some();
+    }
+    let previous = scope
+        .edit
+        .overrides
+        .insert(cvar.cvar.clone(), new_value.to_string());
+    previous.as_deref() != Some(new_value)
+}
+
+/// Editable `#rrggbb` field paired with the colour swatch. Both controls are
+/// 34 px tall so they share one vertical centre in the right-aligned control
+/// row. Valid hex input commits immediately (any of `#rrggbb`, `rrggbb`,
+/// `#rgb` or `rr gg bb`); partial/invalid text stays in the focused draft and
+/// is not committed.
+fn color_option_control(
+    ui: &mut Ui,
+    field_id: egui::Id,
+    value: &str,
+    apply: &mut dyn FnMut(&str) -> bool,
+) -> bool {
+    const FIELD_HEIGHT: f32 = 34.0;
+    const FIELD_WIDTH: f32 = 92.0;
+    let mut changed = false;
+    let current_rgb = parse_color(value).unwrap_or([0, 0, 0]);
+    let focused = ui.memory(|memory| memory.has_focus(field_id));
+    let mut text = if focused {
+        ui.data(|data| data.get_temp::<String>(field_id))
+            .unwrap_or_else(|| format_color_hex(current_rgb))
+    } else {
+        format_color_hex(current_rgb)
+    };
+    let mut committed_rgb: Option<[u8; 3]> = None;
+    let valid = parse_hex_input(&text).is_some();
+    ui.allocate_ui_with_layout(
+        vec2(FIELD_WIDTH, FIELD_HEIGHT),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.set_width(FIELD_WIDTH);
+            let frame = egui::Frame::new()
+                .fill(if focused { alpha(ACCENT, 18) } else { INPUT })
+                .stroke(Stroke::new(
+                    if focused { 1.5 } else { 1.0 },
+                    if focused {
+                        ACCENT
+                    } else if valid {
+                        BORDER
+                    } else {
+                        alpha(DANGER, 190)
+                    },
+                ))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::symmetric(8, 6));
+            let response = frame
+                .show(ui, |ui| {
+                    ui.add(
+                        TextEdit::singleline(&mut text)
+                            .id(field_id)
+                            .frame(egui::Frame::NONE)
+                            .align(Align2::LEFT_CENTER)
+                            .font(theme::mono(12.0))
+                            .desired_width(FIELD_WIDTH - 18.0)
+                            .margin(Margin::symmetric(0, 0)),
+                    )
+                })
+                .inner;
+            let gained = response.gained_focus();
+            let edited = response.changed();
+            let lost = response.lost_focus();
+            if gained || edited {
+                ui.data_mut(|data| data.insert_temp(field_id, text.clone()));
+            }
+            if edited && let Some(rgb) = parse_hex_input(&text) {
+                committed_rgb = Some(rgb);
+            }
+            if lost {
+                ui.data_mut(|data| data.remove_temp::<String>(field_id));
+            }
+            let _ = response.on_hover_text("Enter a hex colour like #ff8800 or ff8800");
+        },
+    );
+    if let Some(rgb) = committed_rgb {
+        changed |= apply(&format_color_value(rgb));
+    }
+    let mut rgb = committed_rgb.unwrap_or(current_rgb);
+    let swatch = egui::color_picker::color_edit_button_srgb(ui, &mut rgb);
+    if swatch.changed() {
+        changed |= apply(&format_color_value(rgb));
+    }
+    changed
+}
+
+fn format_color_hex(rgb: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
+}
+
+fn format_color_value(rgb: [u8; 3]) -> String {
+    format!("{:02x} {:02x} {:02x}", rgb[0], rgb[1], rgb[2])
+}
+
+/// Parse user input from the hex field: `#rrggbb`, `rrggbb`, `#rgb`, `rgb`,
+/// or three whitespace-separated hex components such as `ff 88 00`.
+fn parse_hex_input(input: &str) -> Option<[u8; 3]> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_hash = trimmed.strip_prefix('#').unwrap_or(trimmed).trim();
+    if without_hash.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = without_hash.split_whitespace().collect();
+    if parts.len() == 3 {
+        let parse_part = |part: &str| -> Option<u8> {
+            if part.is_empty() || part.len() > 2 || !part.chars().all(|ch| ch.is_ascii_hexdigit()) {
+                return None;
+            }
+            u8::from_str_radix(part, 16).ok()
+        };
+        return Some([
+            parse_part(parts[0])?,
+            parse_part(parts[1])?,
+            parse_part(parts[2])?,
+        ]);
+    }
+    let compact: String = without_hash
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
+    if compact.is_empty() || !compact.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return None;
+    }
+    match compact.len() {
+        6 => {
+            let byte = |idx: usize| -> Option<u8> {
+                u8::from_str_radix(compact.get(idx..idx + 2)?, 16).ok()
+            };
+            Some([byte(0)?, byte(2)?, byte(4)?])
+        }
+        3 => {
+            let expand = |idx: usize| -> Option<u8> {
+                let nibble = u8::from_str_radix(compact.get(idx..idx + 1)?, 16).ok()?;
+                Some(nibble * 17)
+            };
+            Some([expand(0)?, expand(1)?, expand(2)?])
+        }
+        _ => None,
     }
 }
 
@@ -4309,7 +4965,11 @@ fn keymap_actions(scope: &OptionsScope) -> Vec<KeymapActionRow> {
                 format!("{} · {}", source.mod_name, action.group)
             };
             push_or_merge(KeymapActionRow {
-                kind: BindingKind::Game,
+                kind: if action.automap {
+                    BindingKind::Automap
+                } else {
+                    BindingKind::Game
+                },
                 command: action.command.clone(),
                 label: action.label.clone(),
                 group,
@@ -4477,7 +5137,7 @@ fn keymap_toolbar(ui: &mut Ui, opt_ui: &mut OptionsUiState, scope: &OptionsScope
                 if scope.is_global {
                     "Global defaults".to_string()
                 } else if scope.inherit_global {
-                    "inheriting global".to_string()
+                    "inherits Global".to_string()
                 } else {
                     "profile only".to_string()
                 }
@@ -4684,7 +5344,7 @@ fn keymap_content(
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Click a key chip to rebind, × to unbind, or press + Key then a key, mouse button or controller button. Vanilla UZDoom bindings < Global defaults < profile and In-game changes. Mod KEYCONF actions appear automatically; use Custom binding for any other console command.",
+                        "Click a key chip to rebind, × to unbind, or press + Key and then a key, mouse button or controller button. Layering goes from vanilla UZDoom bindings to Global defaults to profile and in-game changes. Mod key actions appear automatically; use Custom binding for any other console command.",
                     )
                     .font(theme::body(13.0))
                     .color(TEXT_MUTED),
@@ -4926,6 +5586,9 @@ fn keymap_content(
         ui.add_space(2.0);
         changed |= keymap_custom_binding_card(ui, scope, opt_ui, &baseline);
     }
+    if changed {
+        opt_ui.option_row_heights.clear();
+    }
     changed
 }
 
@@ -4966,6 +5629,8 @@ fn render_keymap_groups(
     baseline: &Keymap,
 ) -> bool {
     let mut changed = false;
+    let mut heights = std::mem::take(&mut opt_ui.option_row_heights);
+    let clip = ui.clip_rect();
     let mut index = 0;
     while index < rows.len() {
         let group = rows[index].group.as_str();
@@ -4984,16 +5649,24 @@ fn render_keymap_groups(
         ui.add_space(4.0);
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let width_bucket = ui.available_width().max(1.0).round() as u32;
             for (offset, row) in rows[index..end].iter().enumerate() {
                 if offset > 0 {
                     row_divider(ui);
                 }
-                changed |= keymap_row(ui, scope, row, opt_ui, baseline);
+                let key = (
+                    row_hash(&["keymap", row.kind.section_suffix(), &row.command]),
+                    width_bucket,
+                );
+                changed |= virtual_row(ui, &mut heights, key, clip, |ui| {
+                    keymap_row(ui, scope, row, opt_ui, baseline)
+                });
             }
         });
         ui.add_space(12.0);
         index = end;
     }
+    opt_ui.option_row_heights = heights;
     changed
 }
 
@@ -5127,7 +5800,7 @@ fn keymap_row_text(
             let (label, tip) = if in_game {
                 (
                     "In-game",
-                    "Changed in UZDoom and saved into this profile's runtime config; overrides Global until reset.",
+                    "Changed in UZDoom and saved in this profile's config; overrides Global until reset.",
                 )
             } else if !scope.is_global && scope.inherit_global {
                 (
@@ -5391,26 +6064,21 @@ fn keymap_custom_binding_card(
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.spacing_mut().item_spacing.y = 6.0;
-            ComboBox::from_id_salt("keymap-custom-kind")
-                .selected_text(
-                    RichText::new(opt_ui.keymap_custom_kind.label())
-                        .font(theme::medium(13.0))
-                        .color(TEXT),
-                )
-                .width(135.0)
-                .show_ui(ui, |ui| {
-                    for kind in BindingKind::ALL {
-                        if ui
-                            .selectable_label(
-                                opt_ui.keymap_custom_kind == kind,
-                                RichText::new(kind.label()).font(theme::body(13.0)),
-                            )
-                            .clicked()
-                        {
-                            opt_ui.keymap_custom_kind = kind;
-                        }
+            widgets::Select::new(
+                egui::Id::unique("keymap-custom-kind"),
+                opt_ui.keymap_custom_kind.label(),
+            )
+            .font(theme::medium(13.0))
+            .width(135.0)
+            .menu_width(190.0)
+            .show(ui, |ui| {
+                for kind in BindingKind::ALL {
+                    let selected = opt_ui.keymap_custom_kind == kind;
+                    if widgets::combo_option(ui, kind.label(), selected).clicked() && !selected {
+                        opt_ui.keymap_custom_kind = kind;
                     }
-                });
+                }
+            });
             key_resp = Some(ui.add(
                 TextEdit::singleline(&mut opt_ui.keymap_custom_key)
                     .align(Align2::LEFT_CENTER)

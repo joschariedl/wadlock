@@ -99,7 +99,7 @@ fn run_flatpak(args: &[&str]) -> Result<String> {
     let output = Command::new("flatpak")
         .args(args)
         .output()
-        .context("Could not run flatpak. Is Flatpak installed?")?;
+        .context("Couldn't run flatpak. Is Flatpak installed?")?;
     let mut text = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if !stderr.is_empty() {
@@ -130,14 +130,14 @@ fn tail_lines(text: &str, n: usize) -> String {
 fn ensure_flathub_user_remote() -> Result<()> {
     // `install --user` only looks at remotes in the *user* installation. A
     // system-wide Flathub remote (common on Fedora/SteamOS/custom setups) is
-    // listed by plain `flatpak remotes`, but is not usable for a per-user
+    // listed by plain `flatpak remotes`, but isn't usable for a per-user
     // install: flatpak then fails with an error like "No remote named
     // 'flathub'" or a not-found error for the app. Check the user installation
     // specifically and add its own Flathub remote when it is missing.
     let output = Command::new("flatpak")
         .args(["remotes", "--user", "--columns=name"])
         .output()
-        .context("Could not run flatpak")?;
+        .context("Couldn't run flatpak")?;
     if output.status.success()
         && String::from_utf8_lossy(&output.stdout)
             .lines()
@@ -162,7 +162,7 @@ pub fn install_flatpak(id: &str) -> Result<String> {
         bail!("Invalid Flatpak application id");
     }
     if !flatpak_binary_available() {
-        bail!("Flatpak is not installed on this system.");
+        bail!("Flatpak isn't installed on this system.");
     }
     ensure_flathub_user_remote()?;
     let text = run_flatpak(&[
@@ -211,7 +211,7 @@ pub fn uninstall_flatpak(id: &str) -> Result<String> {
         bail!("Invalid Flatpak application id");
     }
     if !flatpak_binary_available() {
-        bail!("Flatpak is not installed on this system.");
+        bail!("Flatpak isn't installed on this system.");
     }
     if flatpak_is_user_installed(id) {
         let text = run_flatpak(&["uninstall", "--user", "--noninteractive", "-y", id])?;
@@ -224,7 +224,7 @@ pub fn uninstall_flatpak(id: &str) -> Result<String> {
             "UZDoom is installed system-wide as {id}. WADlock only uninstalls per-user Flatpaks; remove the system installation with your system package manager."
         )
     } else {
-        bail!("UZDoom is not installed as a per-user Flatpak.")
+        bail!("UZDoom isn't installed as a per-user Flatpak.")
     }
 }
 
@@ -237,10 +237,10 @@ pub fn uninstall_flatpak(id: &str) -> Result<String> {
 fn validate_override_path(path: &Path) -> Result<String> {
     let text = path
         .to_str()
-        .ok_or_else(|| anyhow::anyhow!("Path is not valid UTF-8: {}", path.display()))?;
+        .ok_or_else(|| anyhow::anyhow!("Path isn't valid UTF-8: {}", path.display()))?;
     if text.contains(':') || text.contains(';') || text.contains('\n') || text.contains('\r') {
         bail!(
-            "Flatpak cannot express a path containing ':', ';' or newlines: {}",
+            "Flatpak can't express a path containing ':', ';' or newlines: {}",
             path.display()
         );
     }
@@ -281,7 +281,7 @@ fn save_flatpak_managed_state(path: &Path, state: &FlatpakManagedState) -> Resul
             Ok(()) => {}
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
-                return Err(err).with_context(|| format!("Cannot remove {}", path.display()));
+                return Err(err).with_context(|| format!("Couldn't remove {}", path.display()));
             }
         }
         return Ok(());
@@ -448,7 +448,7 @@ fn refresh_flatpak_overrides_in(
         if !path.exists() {
             std::fs::create_dir_all(path).with_context(|| {
                 format!(
-                    "Cannot create folder for Flatpak access: {}",
+                    "Couldn't create folder for Flatpak access: {}",
                     path.display()
                 )
             })?;
@@ -475,7 +475,10 @@ fn refresh_flatpak_overrides_in(
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => {
             return Err(err).with_context(|| {
-                format!("Cannot read Flatpak overrides {}", override_file.display())
+                format!(
+                    "Couldn't read Flatpak overrides {}",
+                    override_file.display()
+                )
             });
         }
     };
@@ -497,7 +500,7 @@ fn refresh_flatpak_overrides_in(
             Err(err) => {
                 return Err(err).with_context(|| {
                     format!(
-                        "Cannot update Flatpak overrides {}",
+                        "Couldn't update Flatpak overrides {}",
                         override_file.display()
                     )
                 });
@@ -521,7 +524,7 @@ pub fn flatpak_reset_overrides(id: &str, managed_file: &Path) -> Result<String> 
         bail!("Invalid Flatpak application id");
     }
     if !flatpak_binary_available() {
-        bail!("Flatpak is not installed on this system.");
+        bail!("Flatpak isn't installed on this system.");
     }
     let text = run_flatpak(&["override", "--user", "--reset", id])?;
     let mut state = load_flatpak_managed_state(managed_file);
@@ -534,6 +537,119 @@ pub fn flatpak_reset_overrides(id: &str, managed_file: &Path) -> Result<String> 
 #[cfg(not(target_os = "linux"))]
 pub fn flatpak_reset_overrides(id: &str, _managed_file: &Path) -> Result<String> {
     reject_flatpak_id(id)
+}
+
+/// Drop WADlock-managed Flatpak filesystem entries that are no longer
+/// referenced by any current profile, loadout or registered IWAD, while
+/// leaving unrelated user overrides untouched. Returns the number of stale
+/// entries removed.
+#[cfg(target_os = "linux")]
+fn reconcile_flatpak_overrides_in(
+    id: &str,
+    read_only: &[PathBuf],
+    read_write: &[PathBuf],
+    managed_file: &Path,
+    user_dir: &Path,
+) -> Result<usize> {
+    if !valid_flatpak_id(id) {
+        bail!("Invalid Flatpak application id");
+    }
+    let mut state = load_flatpak_managed_state(managed_file);
+    let Some(previously_managed) = state.apps.remove(id) else {
+        return Ok(0);
+    };
+    let mut keep = BTreeSet::new();
+    for path in read_only {
+        if let Ok(text) = validate_override_path(path) {
+            keep.insert(format!("{text}:ro"));
+        }
+    }
+    for path in read_write {
+        if let Ok(text) = validate_override_path(path) {
+            keep.insert(text);
+        }
+    }
+    let kept: Vec<String> = previously_managed
+        .iter()
+        .filter(|entry| keep.contains(entry.as_str()))
+        .cloned()
+        .collect();
+    let removed = previously_managed.len().saturating_sub(kept.len());
+    if removed == 0 {
+        state.apps.insert(id.to_string(), previously_managed);
+        return Ok(0);
+    }
+    let override_file = flatpak_override_file(user_dir, id);
+    let existing = match std::fs::read_to_string(&override_file) {
+        Ok(text) => Some(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!(
+                    "Couldn't read Flatpak overrides {}",
+                    override_file.display()
+                )
+            });
+        }
+    };
+    if existing
+        .as_ref()
+        .is_some_and(|text| text.len() > 1024 * 1024)
+    {
+        bail!(
+            "Flatpak override file is unexpectedly large: {}",
+            override_file.display()
+        );
+    }
+    let updated = rewrite_flatpak_filesystems(existing.as_deref(), &previously_managed, &kept);
+    if updated.is_empty() {
+        match std::fs::remove_file(&override_file) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(err).with_context(|| {
+                    format!(
+                        "Couldn't update Flatpak overrides {}",
+                        override_file.display()
+                    )
+                });
+            }
+        }
+    } else if existing.as_deref() != Some(updated.as_str()) {
+        crate::util::atomic_write(&override_file, updated.as_bytes())?;
+    }
+    if !kept.is_empty() {
+        state.apps.insert(id.to_string(), kept);
+    }
+    save_flatpak_managed_state(managed_file, &state)?;
+    Ok(removed)
+}
+
+#[cfg(target_os = "linux")]
+pub fn flatpak_reconcile_managed_overrides(
+    id: &str,
+    read_only: &[PathBuf],
+    read_write: &[PathBuf],
+    managed_file: &Path,
+) -> Result<usize> {
+    if !valid_flatpak_id(id) {
+        bail!("Invalid Flatpak application id");
+    }
+    let Some(user_dir) = flatpak_user_dir() else {
+        return Ok(0);
+    };
+    reconcile_flatpak_overrides_in(id, read_only, read_write, managed_file, &user_dir)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn flatpak_reconcile_managed_overrides(
+    id: &str,
+    _read_only: &[PathBuf],
+    _read_write: &[PathBuf],
+    _managed_file: &Path,
+) -> Result<usize> {
+    reject_flatpak_id::<()>(id)?;
+    Ok(0)
 }
 
 /// Refresh the Flatpak app's WADlock-managed filesystem access for this
@@ -553,7 +669,7 @@ pub fn flatpak_apply_overrides(
         bail!("Invalid Flatpak application id");
     }
     let user_dir = flatpak_user_dir().context(
-        "Could not determine the Flatpak user data directory (FLATPAK_USER_DIR / XDG_DATA_HOME / HOME)",
+        "Couldn't determine the Flatpak user data directory (FLATPAK_USER_DIR / XDG_DATA_HOME / HOME)",
     )?;
     refresh_flatpak_overrides_in(id, read_only, read_write, managed_file, &user_dir)
 }
@@ -744,5 +860,89 @@ mod tests {
                 || text.contains(&format!("filesystems={};", rw.to_string_lossy()))
         );
         assert!(!text.contains(&format!("{}:ro", rw.to_string_lossy())));
+    }
+    #[test]
+    fn flatpak_reconcile_removes_stale_managed_entries_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let user_dir = dir.path().join("flatpak-user");
+        let managed = dir.path().join("config/flatpak-overrides.json");
+        let keep_mod = dir.path().join("mods/keep.pk3");
+        let stale_mod = dir.path().join("mods/stale.pk3");
+        let keep_profile = dir.path().join("profiles/p1");
+        let stale_profile = dir.path().join("profiles/deleted");
+        for path in [&keep_mod, &stale_mod] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"x").unwrap();
+        }
+        for path in [&keep_profile, &stale_profile] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        std::fs::create_dir_all(user_dir.join("overrides")).unwrap();
+        let override_file = flatpak_override_file(&user_dir, "org.zdoom.UZDoom");
+        let keep_mod_entry = format!("{}:ro", keep_mod.to_string_lossy());
+        let stale_mod_entry = format!("{}:ro", stale_mod.to_string_lossy());
+        let keep_profile_entry = keep_profile.to_string_lossy().to_string();
+        let stale_profile_entry = stale_profile.to_string_lossy().to_string();
+        std::fs::write(
+            &override_file,
+            format!(
+                "[Context]\nfilesystems=/home/user/Manual:ro;{stale_mod_entry};{keep_mod_entry};{stale_profile_entry};{keep_profile_entry};\nshared=network;\n"
+            ),
+        )
+        .unwrap();
+        save_flatpak_managed_state(
+            &managed,
+            &FlatpakManagedState {
+                apps: BTreeMap::from([(
+                    "org.zdoom.UZDoom".to_string(),
+                    vec![
+                        stale_mod_entry.clone(),
+                        keep_mod_entry.clone(),
+                        stale_profile_entry.clone(),
+                        keep_profile_entry.clone(),
+                    ],
+                )]),
+            },
+        )
+        .unwrap();
+        let removed = reconcile_flatpak_overrides_in(
+            "org.zdoom.UZDoom",
+            std::slice::from_ref(&keep_mod),
+            std::slice::from_ref(&keep_profile),
+            &managed,
+            &user_dir,
+        )
+        .unwrap();
+        assert_eq!(removed, 2);
+        let text = std::fs::read_to_string(&override_file).unwrap();
+        assert!(text.contains("/home/user/Manual:ro;"));
+        assert!(text.contains(&keep_mod_entry));
+        assert!(text.contains(&keep_profile_entry));
+        assert!(
+            !text.contains(&stale_mod_entry),
+            "text={text:?} stale={stale_mod_entry:?}"
+        );
+        assert!(!text.contains(&stale_profile_entry));
+        assert!(text.contains("shared=network;"));
+        let state = load_flatpak_managed_state(&managed);
+        let kept = state.apps.get("org.zdoom.UZDoom").unwrap();
+        assert_eq!(kept.len(), 2);
+        assert!(kept.contains(&keep_mod_entry));
+        assert!(kept.contains(&keep_profile_entry));
+
+        // Removing the last managed entries drops the managed state entry.
+        let removed =
+            reconcile_flatpak_overrides_in("org.zdoom.UZDoom", &[], &[], &managed, &user_dir)
+                .unwrap();
+        assert_eq!(removed, 2);
+        assert!(
+            !load_flatpak_managed_state(&managed)
+                .apps
+                .contains_key("org.zdoom.UZDoom")
+        );
+        let text = std::fs::read_to_string(&override_file).unwrap();
+        assert!(text.contains("/home/user/Manual:ro;"));
+        assert!(!text.contains(&keep_mod_entry));
+        assert!(!text.contains(&keep_profile_entry));
     }
 }

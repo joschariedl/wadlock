@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       title:
-        description: 'Descriptive release title (vX.Y.Z is prefixed automatically)'
+        description: 'Descriptive release title (required; vX.Y.Z is prefixed automatically)'
         required: true
         type: string
 
@@ -74,6 +74,11 @@ jobs:
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
             || gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[].tag_name' 2>/dev/null | grep -Fxq "$tag"; then
             echo "::error::Release or draft ${tag} already exists."
+            exit 1
+          fi
+          notes_file="docs/releases/${tag}.md"
+          if [[ ! -f "${notes_file}" ]] || ! grep -q '[^[:space:]]' "${notes_file}"; then
+            echo "::error::Missing or empty release highlights ${notes_file}. Add the full user-facing changelog for ${tag} before running the release workflow."
             exit 1
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
@@ -301,6 +306,11 @@ jobs:
           {
             if [[ "${TAG}" == *-* ]]; then
               printf '> **Beta release:** WADlock %s is an early beta and will have bugs. Please keep backups of your library and report issues on GitHub. There is no final/stable release yet.\n\n' "${VERSION}"
+            fi
+            notes_file="docs/releases/${TAG}.md"
+            if [[ -f "${notes_file}" ]]; then
+              cat "${notes_file}"
+              printf '\n'
             fi
             printf 'Prebuilt Linux tarball and Windows zip are attached below; verify the `.sha256` sidecars if you like. Both versions remain buildable from source with Cargo. Website screenshots are refreshed in the repository'"'"'s `screenshots/` folder by this workflow.\n\n'
             printf -- '- **Linux:** extract the tarball (`tar -xzf wadlock-%s-linux-x86_64.tar.gz`), then run `./install.sh` inside the extracted folder.\n' "${VERSION}"

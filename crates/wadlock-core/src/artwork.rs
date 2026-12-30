@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context, Result, bail};
 use image::{ImageFormat, Rgba, RgbaImage, imageops};
@@ -18,7 +19,10 @@ use sha2::{Digest, Sha256};
 
 use crate::model::{BannerChoice, ModKind};
 use crate::paths::AppPaths;
-use crate::util::{atomic_write, ensure_dir};
+use crate::util::{
+    FileStamp, atomic_write, atomic_write_json, ensure_dir, file_stamp, log_timing, parallel_map,
+    sha256_bytes,
+};
 use crate::wad::{
     decode_picture, list_wad_lump_names, read_lump_limited, read_pk7_entries_matching,
     read_pk7_entry_matching, read_pk7_palette, read_wad_palette, read_zip_entries_matching,
@@ -27,10 +31,12 @@ use crate::wad::{
 
 pub const BANNER_W: u32 = 1280;
 pub const BANNER_H: u32 = 800;
+pub const BACKGROUND_W: u32 = 1600;
+pub const BACKGROUND_H: u32 = 900;
 const ICON_SIZE: u32 = 512;
-/// Bump when rendered banner/icon output changes so existing profiles are
-/// refreshed once on the next app start.
-pub const ARTWORK_VERSION: u32 = 4;
+/// Bump when rendered banner/icon/background output changes so existing
+/// profiles are refreshed once on the next app start.
+pub const ARTWORK_VERSION: u32 = 6;
 /// Dedicated wide profile hero artwork dimensions (matches the ~3.72:1
 /// hero viewport at the default window width).
 pub const HERO_W: u32 = 1440;
@@ -39,6 +45,9 @@ const MAX_BANNER_CHOICES: usize = 24;
 const MAX_CHOICES_PER_SOURCE: usize = 12;
 const MAX_MOD_BANNER_CHOICES: usize = 18;
 const MAX_ART_ENTRY_BYTES: usize = 32 * 1024 * 1024;
+/// Bump when extracted candidate metadata or cache file layout changes.
+const ARTWORK_CANDIDATES_CACHE_VERSION: u32 = 1;
+const MAX_CACHED_CANDIDATES_MANIFEST: u64 = 4 * 1024 * 1024;
 
 // UZDoom brand palette for generated artwork (matches the app accent).
 const ACCENT: Rgba<u8> = Rgba([46, 237, 252, 255]);
@@ -53,6 +62,15 @@ pub struct ArtworkPaths {
 /// Deterministic path of a profile's dedicated wide hero artwork.
 pub fn profile_hero_path(paths: &AppPaths, id: &str) -> PathBuf {
     paths.artwork_dir.join(format!("profile-{id}-hero.png"))
+}
+
+/// Deterministic path of the extracted transparent WAD/mod logo kept for
+/// background-driven hero re-renders (so updating a background keeps the same
+/// WAD-generated emblem instead of falling back to the square profile icon).
+pub fn profile_logo_path(paths: &AppPaths, id: &str) -> PathBuf {
+    paths
+        .artwork_dir
+        .join(format!("profile-{id}-logo-auto.png"))
 }
 
 fn profile_hero_palette_path(paths: &AppPaths, id: &str) -> PathBuf {
@@ -122,16 +140,19 @@ pub struct ArtSource {
     pub path: PathBuf,
 }
 
-/// Auto artwork for a profile plus all extracted banner choices.
+/// Auto artwork for a profile plus all extracted banner and background choices.
 #[derive(Debug, Clone)]
 pub struct ProfileArtwork {
     pub banner: PathBuf,
     pub icon: PathBuf,
+    pub background: PathBuf,
     pub choices: Vec<BannerChoice>,
     pub selected_banner: Option<String>,
+    pub background_choices: Vec<BannerChoice>,
+    pub selected_background: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum BannerCategory {
     Title,
     Logo,
@@ -316,7 +337,7 @@ struct CandidateImage {
     asset: String,
     source: String,
     category: BannerCategory,
-    image: RgbaImage,
+    image: Arc<RgbaImage>,
 }
 
 fn candidate_id(bytes: &[u8]) -> String {
@@ -357,12 +378,272 @@ fn candidate_from_bytes(
         asset,
         source: source.name.clone(),
         category: asset_def.category,
-        image,
+        image: Arc::new(image),
     })
 }
 
-fn candidates_from_source(source: &ArtSource, palette_path: &Path) -> Vec<CandidateImage> {
-    let kind = ModKind::from_path(&source.path);
+#[derive(Debug, Serialize, Deserialize)]
+struct CachedCandidateEntry {
+    id: String,
+    label: String,
+    asset: String,
+    category: BannerCategory,
+    image_file: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CachedCandidatesManifest {
+    version: u32,
+    path: PathBuf,
+    len: u64,
+    modified: Option<u64>,
+    changed: Option<u64>,
+    palette_path: PathBuf,
+    palette_len: Option<u64>,
+    palette_modified: Option<u64>,
+    palette_changed: Option<u64>,
+    candidates: Vec<CachedCandidateEntry>,
+}
+
+fn art_candidates_cache_dir(cache_dir: &Path, path: &Path, palette_path: &Path) -> PathBuf {
+    let key = format!(
+        "{}\n{}\nv{ARTWORK_CANDIDATES_CACHE_VERSION}",
+        path.display(),
+        palette_path.display()
+    );
+    cache_dir
+        .join("artwork-candidates")
+        .join(sha256_bytes(key.as_bytes()))
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CandidateMemoryKey {
+    path: PathBuf,
+    stamp: FileStamp,
+    palette_path: PathBuf,
+    palette_stamp: Option<FileStamp>,
+    source_name: String,
+}
+
+struct CandidateMemoryEntry {
+    key: CandidateMemoryKey,
+    candidates: Arc<Vec<CandidateImage>>,
+    bytes: usize,
+}
+
+const MAX_MEMORY_CANDIDATE_ENTRIES: usize = 24;
+const MAX_MEMORY_CANDIDATE_BYTES: usize = 96 * 1024 * 1024;
+
+fn candidate_memory_cache() -> &'static Mutex<Vec<CandidateMemoryEntry>> {
+    static CACHE: OnceLock<Mutex<Vec<CandidateMemoryEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn load_memory_candidates(key: &CandidateMemoryKey) -> Option<Arc<Vec<CandidateImage>>> {
+    let mut cache = candidate_memory_cache()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let index = cache.iter().position(|entry| &entry.key == key)?;
+    let entry = cache.remove(index);
+    let candidates = Arc::clone(&entry.candidates);
+    cache.push(entry);
+    Some(candidates)
+}
+
+fn remember_memory_candidates(key: CandidateMemoryKey, candidates: &[CandidateImage]) {
+    let bytes: usize = candidates
+        .iter()
+        .map(|candidate| candidate.image.as_raw().len())
+        .sum();
+    if bytes > MAX_MEMORY_CANDIDATE_BYTES {
+        return;
+    }
+    let new_entry = CandidateMemoryEntry {
+        key,
+        candidates: Arc::new(candidates.to_vec()),
+        bytes,
+    };
+    let mut cache = candidate_memory_cache()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    if let Some(index) = cache.iter().position(|entry| entry.key == new_entry.key) {
+        cache.remove(index);
+    }
+    cache.push(new_entry);
+    let mut total: usize = cache.iter().map(|entry| entry.bytes).sum();
+    while cache.len() > MAX_MEMORY_CANDIDATE_ENTRIES || total > MAX_MEMORY_CANDIDATE_BYTES {
+        let removed = cache.remove(0);
+        total = total.saturating_sub(removed.bytes);
+    }
+}
+
+#[cfg(test)]
+fn clear_memory_candidates() {
+    candidate_memory_cache()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clear();
+}
+
+fn load_cached_candidates(
+    cache_dir: &Path,
+    source: &ArtSource,
+    palette_path: &Path,
+    source_stamp: FileStamp,
+    palette_stamp: Option<FileStamp>,
+) -> Option<Vec<CandidateImage>> {
+    let dir = art_candidates_cache_dir(cache_dir, &source.path, palette_path);
+    let manifest_path = dir.join("manifest.json");
+    let meta = fs::metadata(&manifest_path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_CACHED_CANDIDATES_MANIFEST {
+        return None;
+    }
+    let bytes = fs::read(&manifest_path).ok()?;
+    let cached: CachedCandidatesManifest = serde_json::from_slice(&bytes).ok()?;
+    let palette_matches = match palette_stamp {
+        Some(stamp) => {
+            cached.palette_len == Some(stamp.len)
+                && cached.palette_modified == stamp.modified
+                && cached.palette_changed == stamp.changed
+        }
+        None => {
+            cached.palette_len.is_none()
+                && cached.palette_modified.is_none()
+                && cached.palette_changed.is_none()
+        }
+    };
+    if cached.version != ARTWORK_CANDIDATES_CACHE_VERSION
+        || cached.path != source.path
+        || cached.len != source_stamp.len
+        || cached.modified != source_stamp.modified
+        || cached.changed != source_stamp.changed
+        || cached.palette_path != palette_path
+        || !palette_matches
+    {
+        return None;
+    }
+    let mut candidates = Vec::with_capacity(cached.candidates.len());
+    for entry in cached.candidates {
+        let image_bytes = fs::read(dir.join(&entry.image_file)).ok()?;
+        let image = image::load_from_memory(&image_bytes).ok()?.to_rgba8();
+        candidates.push(CandidateImage {
+            id: entry.id,
+            label: entry.label,
+            asset: entry.asset,
+            source: source.name.clone(),
+            category: entry.category,
+            image: Arc::new(image),
+        });
+    }
+    Some(candidates)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn store_cached_candidates(
+    cache_dir: &Path,
+    path: &Path,
+    palette_path: &Path,
+    source_stamp: FileStamp,
+    palette_stamp: Option<FileStamp>,
+    candidates: &[CandidateImage],
+) {
+    let dir = art_candidates_cache_dir(cache_dir, path, palette_path);
+    if ensure_dir(&dir).is_err() {
+        return;
+    }
+    let mut entries = Vec::with_capacity(candidates.len());
+    for (index, candidate) in candidates.iter().enumerate() {
+        let image_file = format!("{index}.png");
+        if write_png(&dir.join(&image_file), &candidate.image).is_err() {
+            return;
+        }
+        entries.push(CachedCandidateEntry {
+            id: candidate.id.clone(),
+            label: candidate.label.clone(),
+            asset: candidate.asset.clone(),
+            category: candidate.category,
+            image_file,
+        });
+    }
+    let cached = CachedCandidatesManifest {
+        version: ARTWORK_CANDIDATES_CACHE_VERSION,
+        path: path.to_path_buf(),
+        len: source_stamp.len,
+        modified: source_stamp.modified,
+        changed: source_stamp.changed,
+        palette_path: palette_path.to_path_buf(),
+        palette_len: palette_stamp.map(|stamp| stamp.len),
+        palette_modified: palette_stamp.and_then(|stamp| stamp.modified),
+        palette_changed: palette_stamp.and_then(|stamp| stamp.changed),
+        candidates: entries,
+    };
+    if atomic_write_json(&dir.join("manifest.json"), &cached).is_ok()
+        && let Ok(existing) = fs::read_dir(&dir)
+    {
+        let kept: HashSet<&str> = cached
+            .candidates
+            .iter()
+            .map(|entry| entry.image_file.as_str())
+            .collect();
+        for entry in existing.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) == Some("png")
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| !kept.contains(name))
+            {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+fn candidates_from_source(
+    paths: &AppPaths,
+    source: &ArtSource,
+    palette_path: &Path,
+) -> Vec<CandidateImage> {
+    let Some(source_stamp) = file_stamp(&source.path) else {
+        return extract_candidates_from_source(source, palette_path);
+    };
+    let palette_stamp = file_stamp(palette_path);
+    let memory_key = CandidateMemoryKey {
+        path: source.path.clone(),
+        stamp: source_stamp,
+        palette_path: palette_path.to_path_buf(),
+        palette_stamp,
+        source_name: source.name.clone(),
+    };
+    if let Some(cached) = load_memory_candidates(&memory_key) {
+        return cached.as_ref().clone();
+    }
+    let candidates = if let Some(cached) = load_cached_candidates(
+        &paths.cache_dir,
+        source,
+        palette_path,
+        source_stamp,
+        palette_stamp,
+    ) {
+        cached
+    } else {
+        let extracted = extract_candidates_from_source(source, palette_path);
+        store_cached_candidates(
+            &paths.cache_dir,
+            &source.path,
+            palette_path,
+            source_stamp,
+            palette_stamp,
+            &extracted,
+        );
+        extracted
+    };
+    remember_memory_candidates(memory_key, &candidates);
+    candidates
+}
+
+fn extract_candidates_from_source(source: &ArtSource, palette_path: &Path) -> Vec<CandidateImage> {
+    let kind = crate::wad::source_kind(&source.path);
     let palette = palette_for(palette_path);
     let mut candidates = Vec::new();
     match kind {
@@ -430,6 +711,93 @@ fn render_candidate_banner(candidate: &CandidateImage) -> RgbaImage {
     }
 }
 
+/// Render (or reuse) a content-addressed set of choice PNGs for one profile.
+fn render_choice_set(
+    choice_dir: &Path,
+    candidates: &[&CandidateImage],
+    render: impl Fn(&CandidateImage) -> RgbaImage + Sync,
+) -> Result<Vec<BannerChoice>> {
+    ensure_dir(choice_dir)?;
+    let version_marker = choice_dir.join(".artwork-version");
+    let version_text = format!("{ARTWORK_VERSION}\n");
+    let marker_ok = fs::read_to_string(&version_marker)
+        .map(|text| text == version_text)
+        .unwrap_or(false);
+    if !marker_ok {
+        if let Ok(entries) = fs::read_dir(choice_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) == Some("png") {
+                    let _ = fs::remove_file(path);
+                }
+            }
+        }
+        let _ = fs::write(&version_marker, &version_text);
+    }
+    let mut choices_by_index: Vec<Option<BannerChoice>> =
+        (0..candidates.len()).map(|_| None).collect();
+    let mut render_jobs: Vec<(usize, &CandidateImage)> = Vec::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        let path = choice_dir.join(format!("{}.png", candidate.id));
+        let reusable = marker_ok
+            && fs::metadata(&path)
+                .map(|meta| meta.is_file() && meta.len() > 0)
+                .unwrap_or(false);
+        if reusable {
+            choices_by_index[index] = Some(BannerChoice {
+                id: candidate.id.clone(),
+                label: candidate.label.clone(),
+                asset: candidate.asset.clone(),
+                source: candidate.source.clone(),
+                path,
+            });
+        } else {
+            render_jobs.push((index, candidate));
+        }
+    }
+    let rendered_choices = parallel_map(&render_jobs, |job| -> Result<(usize, BannerChoice)> {
+        let (index, candidate) = *job;
+        let rendered = render(candidate);
+        let path = choice_dir.join(format!("{}.png", candidate.id));
+        write_png(&path, &rendered)?;
+        Ok((
+            index,
+            BannerChoice {
+                id: candidate.id.clone(),
+                label: candidate.label.clone(),
+                asset: candidate.asset.clone(),
+                source: candidate.source.clone(),
+                path,
+            },
+        ))
+    });
+    for rendered in rendered_choices {
+        let (index, choice) = rendered?;
+        choices_by_index[index] = Some(choice);
+    }
+    let mut choices = Vec::with_capacity(choices_by_index.len());
+    let mut kept_ids = HashSet::new();
+    for choice in choices_by_index.into_iter().flatten() {
+        kept_ids.insert(choice.id.clone());
+        choices.push(choice);
+    }
+    // Remove stale rendered choices from earlier loadouts.
+    if let Ok(entries) = fs::read_dir(choice_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) == Some("png")
+                && path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|stem| !kept_ids.contains(stem))
+            {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+    Ok(choices)
+}
+
 /// Generate art for a profile and enumerate all banner-like artwork from the
 /// enabled mods (reverse load order) and IWAD. `preferred_banner` is the id of
 /// a previously chosen extracted banner, if any.
@@ -440,11 +808,55 @@ pub fn auto_art_for_profile(
     mods: &[ArtSource],
     preferred_banner: Option<&str>,
 ) -> Result<ProfileArtwork> {
+    auto_art_for_profile_with_background(paths, id, iwad, mods, preferred_banner, None, None)
+}
+
+/// Like [`auto_art_for_profile`] with a separate preferred background option
+/// and an optional custom-background override used to keep a custom header
+/// background consistent while auto banner/icon artwork refreshes.
+pub fn auto_art_for_profile_with_background(
+    paths: &AppPaths,
+    id: &str,
+    iwad: Option<&ArtSource>,
+    mods: &[ArtSource],
+    preferred_banner: Option<&str>,
+    preferred_background: Option<&str>,
+    background_override: Option<&Path>,
+) -> Result<ProfileArtwork> {
+    let timing_start = std::time::Instant::now();
+    let result = auto_art_for_profile_inner(
+        paths,
+        id,
+        iwad,
+        mods,
+        preferred_banner,
+        preferred_background,
+        background_override,
+    );
+    if result.is_ok() {
+        log_timing(&format!("artwork profile {id}"), timing_start);
+    }
+    result
+}
+
+fn auto_art_for_profile_inner(
+    paths: &AppPaths,
+    id: &str,
+    iwad: Option<&ArtSource>,
+    mods: &[ArtSource],
+    preferred_banner: Option<&str>,
+    preferred_background: Option<&str>,
+    background_override: Option<&Path>,
+) -> Result<ProfileArtwork> {
     let mut seen = HashSet::new();
     let mut mod_candidates: Vec<CandidateImage> = Vec::new();
-    for source in mods.iter().rev() {
+    let mods_rev: Vec<&ArtSource> = mods.iter().rev().collect();
+    let extracted_mods = parallel_map(&mods_rev, |source| {
         let palette_path = iwad.map(|w| w.path.as_path()).unwrap_or(&source.path);
-        for candidate in candidates_from_source(source, palette_path) {
+        candidates_from_source(paths, source, palette_path)
+    });
+    for candidates in extracted_mods {
+        for candidate in candidates {
             if mod_candidates.len() >= MAX_MOD_BANNER_CHOICES {
                 break;
             }
@@ -458,7 +870,7 @@ pub fn auto_art_for_profile(
     }
     let mut iwad_candidates: Vec<CandidateImage> = Vec::new();
     if let Some(iwad) = iwad {
-        for candidate in candidates_from_source(iwad, &iwad.path) {
+        for candidate in candidates_from_source(paths, iwad, &iwad.path) {
             if mod_candidates.len() + iwad_candidates.len() >= MAX_BANNER_CHOICES {
                 break;
             }
@@ -493,37 +905,25 @@ pub fn auto_art_for_profile(
         iwad_logo.or(iwad_title)
     };
 
-    let choice_dir = paths.artwork_dir.join(format!("profile-{id}-banners"));
-    ensure_dir(&choice_dir)?;
-    let mut choices = Vec::new();
-    let mut kept_ids = HashSet::new();
-    for candidate in mod_candidates.iter().chain(iwad_candidates.iter()) {
-        let rendered = render_candidate_banner(candidate);
-        let path = choice_dir.join(format!("{}.png", candidate.id));
-        write_png(&path, &rendered)?;
-        kept_ids.insert(candidate.id.clone());
-        choices.push(BannerChoice {
-            id: candidate.id.clone(),
-            label: candidate.label.clone(),
-            asset: candidate.asset.clone(),
-            source: candidate.source.clone(),
-            path,
-        });
-    }
-    // Remove stale rendered choices from earlier loadouts.
-    if let Ok(entries) = fs::read_dir(&choice_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("png")
-                && path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(|stem| !kept_ids.contains(stem))
-            {
-                let _ = fs::remove_file(path);
-            }
-        }
-    }
+    let all_candidates: Vec<&CandidateImage> = mod_candidates
+        .iter()
+        .chain(iwad_candidates.iter())
+        .collect();
+    let choices = render_choice_set(
+        &paths.artwork_dir.join(format!("profile-{id}-banners")),
+        &all_candidates,
+        render_candidate_banner,
+    )?;
+    let background_candidates: Vec<&CandidateImage> = all_candidates
+        .iter()
+        .copied()
+        .filter(|candidate| candidate.category != BannerCategory::Logo)
+        .collect();
+    let background_choices = render_choice_set(
+        &paths.artwork_dir.join(format!("profile-{id}-backgrounds")),
+        &background_candidates,
+        |candidate| render_background(&candidate.image),
+    )?;
 
     let selected_banner = preferred_banner
         .filter(|wanted| choices.iter().any(|choice| choice.id == *wanted))
@@ -545,6 +945,23 @@ pub fn auto_art_for_profile(
         })
         .unwrap_or("WADlock");
     let seed = format!("{id}:{seed_name}");
+    let selected_background = preferred_background
+        .filter(|wanted| background_choices.iter().any(|choice| choice.id == *wanted))
+        .map(str::to_string);
+    let default_background = background_candidates
+        .iter()
+        .copied()
+        .find(|candidate| candidate.category == BannerCategory::Title)
+        .or_else(|| background_candidates.first().copied())
+        .and_then(|default| {
+            background_choices
+                .iter()
+                .find(|choice| choice.id == default.id)
+        });
+    let chosen_background = preferred_background
+        .and_then(|wanted| background_choices.iter().find(|choice| choice.id == wanted))
+        .or(default_background);
+
     let banner_path = match chosen {
         Some(choice) => choice.path.clone(),
         None => {
@@ -552,6 +969,16 @@ pub fn auto_art_for_profile(
                 .artwork_dir
                 .join(format!("profile-{id}-banner-auto.png"));
             write_png(&path, &placeholder_banner(&seed))?;
+            path
+        }
+    };
+    let background_path = match chosen_background {
+        Some(choice) => choice.path.clone(),
+        None => {
+            let path = paths
+                .artwork_dir
+                .join(format!("profile-{id}-background-auto.png"));
+            write_png(&path, &placeholder_background(&seed))?;
             path
         }
     };
@@ -565,26 +992,9 @@ pub fn auto_art_for_profile(
     write_png(&icon_path, &icon_image)?;
 
     // Dedicated hero composite: dominant-colour spectrum background, the
-    // extracted mod/game logo on a palette-lit left panel, and the best title
-    // art as a panorama on the right (the old 8:5 banner crop is avoided).
-    let panorama_candidate = mod_candidates
-        .iter()
-        .find(|c| c.category == BannerCategory::Title)
-        .or_else(|| {
-            iwad_candidates
-                .iter()
-                .find(|c| c.category == BannerCategory::Title)
-        })
-        .or_else(|| {
-            chosen.and_then(|choice| {
-                mod_candidates
-                    .iter()
-                    .chain(iwad_candidates.iter())
-                    .find(|c| c.id == choice.id && c.category != BannerCategory::Logo)
-            })
-        })
-        .or_else(|| mod_candidates.first())
-        .or_else(|| iwad_candidates.first());
+    // extracted mod/game logo on a palette-lit left panel, and the chosen
+    // background artwork as a panorama on the right. The banner artwork is
+    // deliberately independent of the hero/background.
     let logo_candidate = mod_candidates
         .iter()
         .find(|c| c.category == BannerCategory::Logo)
@@ -593,30 +1003,27 @@ pub fn auto_art_for_profile(
                 .iter()
                 .find(|c| c.category == BannerCategory::Logo)
         });
-    let selected_candidate = chosen.and_then(|choice| {
-        mod_candidates
-            .iter()
-            .chain(iwad_candidates.iter())
-            .find(|c| c.id == choice.id)
-    });
-    let palette_source = selected_candidate
-        .filter(|c| c.category != BannerCategory::Logo)
-        .map(|c| &c.image)
-        .or_else(|| panorama_candidate.map(|c| &c.image))
-        .or_else(|| logo_candidate.map(|c| &c.image))
-        .unwrap_or(&icon_image);
-    let placeholder_panorama = panorama_candidate
-        .is_none()
-        .then(|| placeholder_banner(&seed));
-    let panorama = panorama_candidate
-        .map(|c| &c.image)
-        .or(placeholder_panorama.as_ref())
-        .expect("placeholder panorama exists when no candidate was found");
+    let logo_path = profile_logo_path(paths, id);
+    if let Some(candidate) = logo_candidate {
+        write_png(&logo_path, &candidate.image)?;
+    } else {
+        let _ = fs::remove_file(&logo_path);
+    }
+    let hero_background_path = background_override
+        .filter(|path| path.is_file())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| background_path.clone());
+    let hero_background = load_image(&hero_background_path).with_context(|| {
+        format!(
+            "Couldn't read profile background {}",
+            hero_background_path.display()
+        )
+    })?;
     let (hero, hero_strip) = render_hero_composite(
-        panorama,
-        logo_candidate.map(|c| &c.image),
+        &hero_background,
+        logo_candidate.map(|c| c.image.as_ref()),
         &icon_image,
-        palette_source,
+        &hero_background,
     );
     write_png(&profile_hero_path(paths, id), &hero)?;
     write_profile_hero_palette(paths, id, &hero_strip)?;
@@ -624,8 +1031,11 @@ pub fn auto_art_for_profile(
     Ok(ProfileArtwork {
         banner: banner_path,
         icon: icon_path,
+        background: background_path,
         choices,
         selected_banner,
+        background_choices,
+        selected_background,
     })
 }
 
@@ -649,19 +1059,29 @@ pub fn save_custom_icon(paths: &AppPaths, id: &str, source: &Path) -> Result<Pat
     Ok(path)
 }
 
+pub fn save_custom_background(paths: &AppPaths, id: &str, source: &Path) -> Result<PathBuf> {
+    let image = load_image(source)?;
+    let rendered = render_background(&image);
+    let path = paths
+        .artwork_dir
+        .join(format!("profile-{id}-background-custom.png"));
+    write_png(&path, &rendered)?;
+    Ok(path)
+}
+
 pub fn load_image(path: &Path) -> Result<RgbaImage> {
-    let meta =
-        std::fs::metadata(path).with_context(|| format!("Cannot read image {}", path.display()))?;
+    let meta = std::fs::metadata(path)
+        .with_context(|| format!("Couldn't read image {}", path.display()))?;
     if meta.len() > 64 * 1024 * 1024 {
         bail!("Image is larger than 64 MB");
     }
     let reader = image::ImageReader::open(path)
-        .with_context(|| format!("Cannot open image {}", path.display()))?
+        .with_context(|| format!("Couldn't open image {}", path.display()))?
         .with_guessed_format()
-        .context("Cannot detect image format")?;
+        .context("Couldn't detect image format")?;
     let image = reader
         .decode()
-        .with_context(|| format!("Cannot decode image {}", path.display()))?;
+        .with_context(|| format!("Couldn't decode image {}", path.display()))?;
     if image.width() > 16_384 || image.height() > 16_384 {
         bail!("Image dimensions are too large");
     }
@@ -672,7 +1092,7 @@ fn write_png(path: &Path, image: &RgbaImage) -> Result<()> {
     let mut bytes = Vec::new();
     image::DynamicImage::ImageRgba8(image.clone())
         .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
-        .context("Cannot encode PNG")?;
+        .context("Couldn't encode PNG")?;
     // Reordering mods often regenerates identical auto artwork; leave the file
     // untouched so image caches do not unnecessarily invalidate and re-decode.
     if std::fs::read(path).is_ok_and(|existing| existing == bytes) {
@@ -681,21 +1101,25 @@ fn write_png(path: &Path, image: &RgbaImage) -> Result<()> {
     atomic_write(path, &bytes)
 }
 
-/// Re-render a profile's dedicated hero after custom artwork is applied: the
-/// custom banner becomes the panorama and palette source, while the current
-/// profile icon (custom or auto) provides the left-panel emblem.
-pub fn refresh_custom_profile_hero(
+/// Re-render a profile's dedicated hero from a background artwork file: the
+/// background becomes the panorama and palette source. `logo` (the extracted
+/// WAD/mod logo) keeps the original transparent emblem for automatic artwork;
+/// otherwise `icon` (custom or auto profile icon) is the left-panel fallback.
+pub fn refresh_profile_hero(
     paths: &AppPaths,
     profile_id: &str,
-    banner: &Path,
+    background: &Path,
     icon: Option<&Path>,
+    logo: Option<&Path>,
 ) -> Result<()> {
-    let panorama = load_image(banner)
-        .with_context(|| format!("Cannot read profile banner {}", banner.display()))?;
+    let panorama = load_image(background)
+        .with_context(|| format!("Couldn't read profile background {}", background.display()))?;
     let icon_image = icon
         .and_then(|path| load_image(path).ok())
         .unwrap_or_else(|| placeholder_icon(&format!("{profile_id}:hero")));
-    let (hero, hero_strip) = render_hero_composite(&panorama, None, &icon_image, &panorama);
+    let logo_image = logo.and_then(|path| load_image(path).ok());
+    let (hero, hero_strip) =
+        render_hero_composite(&panorama, logo_image.as_ref(), &icon_image, &panorama);
     write_png(&profile_hero_path(paths, profile_id), &hero)?;
     write_profile_hero_palette(paths, profile_id, &hero_strip)
 }
@@ -1114,13 +1538,13 @@ fn render_hero_composite(
 }
 
 fn extract_titlepic(source: &Path, palette_path: &Path) -> Option<RgbaImage> {
-    let kind = ModKind::from_path(source);
+    let kind = crate::wad::source_kind(source);
     let names = ["TITLEPIC", "TITLE", "INTERPIC"];
     extract_from_source(source, palette_path, kind, &names)
 }
 
 fn extract_logo(source: &Path, palette_path: &Path) -> Option<RgbaImage> {
-    let kind = ModKind::from_path(source);
+    let kind = crate::wad::source_kind(source);
     let names = ["M_DOOM", "M_HTIC", "M_HEXEN", "M_STRIFE", "M_CHEX"];
     extract_from_source(source, palette_path, kind, &names)
 }
@@ -1166,7 +1590,7 @@ fn decode_art_bytes(bytes: &[u8], palette_path: &Path) -> Option<RgbaImage> {
 }
 
 fn palette_for(path: &Path) -> Option<[[u8; 3]; 256]> {
-    match ModKind::from_path(path) {
+    match crate::wad::source_kind(path) {
         ModKind::Wad => read_wad_palette(path).ok().flatten(),
         ModKind::Archive => read_zip_palette(path).ok().flatten(),
         ModKind::Pk7 => read_pk7_palette(path).ok().flatten(),
@@ -1270,14 +1694,14 @@ fn render_logo_banner(source: &RgbaImage) -> RgbaImage {
     canvas
 }
 
-/// Render a clean 8:5 banner from a full-screen source image. The source is
-/// centre-cropped only if its aspect differs from 8:5, then scaled to
-/// 1280×800; small pixel-art sources use nearest-neighbour upscaling so
-/// classic 320×200 title pictures stay crisp edge to edge with no blur halo.
-fn render_banner(source: &RgbaImage) -> RgbaImage {
+/// Render a clean full-screen artwork image from a WAD/mod source. The source
+/// is centre-cropped only if its aspect differs from the target, then scaled
+/// to the requested size; small pixel-art sources use nearest-neighbour
+/// upscaling so classic 320×200 title pictures stay crisp edge to edge.
+fn render_fullscreen_art(source: &RgbaImage, target_w: u32, target_h: u32) -> RgbaImage {
     let sw = source.width().max(1);
     let sh = source.height().max(1);
-    let target_ratio = BANNER_W as f32 / BANNER_H as f32;
+    let target_ratio = target_w as f32 / target_h as f32;
     let source_ratio = sw as f32 / sh as f32;
     let (crop_w, crop_h) = if source_ratio > target_ratio {
         (((sh as f32 * target_ratio).round() as u32).max(1), sh)
@@ -1289,20 +1713,34 @@ fn render_banner(source: &RgbaImage) -> RgbaImage {
     let crop_x = (sw - crop_w) / 2;
     let crop_y = (sh - crop_h) / 2;
     let cropped = imageops::crop_imm(source, crop_x, crop_y, crop_w, crop_h).to_image();
-    let scale = BANNER_W as f32 / crop_w as f32;
+    let scale = target_w as f32 / crop_w as f32;
     let filter = if scale >= 2.0 && sw <= 640 {
         imageops::FilterType::Nearest
     } else {
         imageops::FilterType::Lanczos3
     };
-    let rendered = imageops::resize(&cropped, BANNER_W, BANNER_H, filter);
+    let rendered = imageops::resize(&cropped, target_w, target_h, filter);
     if has_alpha(source) {
-        let mut canvas = RgbaImage::from_pixel(BANNER_W, BANNER_H, Rgba([6, 11, 15, 255]));
+        let mut canvas = RgbaImage::from_pixel(target_w, target_h, Rgba([6, 11, 15, 255]));
         imageops::overlay(&mut canvas, &rendered, 0, 0);
         canvas
     } else {
         rendered
     }
+}
+
+/// Render a clean 8:5 banner (1280×800) from a full-screen source image.
+fn render_banner(source: &RgbaImage) -> RgbaImage {
+    render_fullscreen_art(source, BANNER_W, BANNER_H)
+}
+
+/// Render a clean 16:9 background (1600×900) from a full-screen source image.
+fn render_background(source: &RgbaImage) -> RgbaImage {
+    render_fullscreen_art(source, BACKGROUND_W, BACKGROUND_H)
+}
+
+pub fn placeholder_background(seed: &str) -> RgbaImage {
+    cover_crop(&placeholder_banner(seed), BACKGROUND_W, BACKGROUND_H)
 }
 
 fn render_icon(source: &RgbaImage) -> RgbaImage {
@@ -1725,6 +2163,11 @@ mod tests {
         assert_eq!((banner.width(), banner.height()), (BANNER_W, BANNER_H));
         let icon = placeholder_icon("test");
         assert_eq!((icon.width(), icon.height()), (ICON_SIZE, ICON_SIZE));
+        let background = placeholder_background("test");
+        assert_eq!(
+            (background.width(), background.height()),
+            (BACKGROUND_W, BACKGROUND_H)
+        );
     }
 
     #[test]
@@ -1781,6 +2224,71 @@ mod tests {
         assert_eq!(art.choices[0].label, "Logo");
         assert_eq!(art.choices[0].source, "Project Brutality");
         assert_eq!(art.banner, art.choices[0].path);
+    }
+
+    #[test]
+    fn candidate_cache_reuses_matching_stamp_and_invalidates_changed_archive() {
+        use std::io::Write;
+
+        fn write_art_zip(path: &Path, color: [u8; 4], width: u32, height: u32) {
+            let image = RgbaImage::from_pixel(width, height, Rgba(color));
+            let mut png = Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(image)
+                .write_to(&mut png, ImageFormat::Png)
+                .unwrap();
+            let file = std::fs::File::create(path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            writer.start_file("Graphics/TITLEPIC.png", options).unwrap();
+            writer.write_all(png.get_ref()).unwrap();
+            writer.finish().unwrap();
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(&dir.path().join("data"));
+        paths.ensure().unwrap();
+        let archive = dir.path().join("cached-art.pk3");
+        write_art_zip(&archive, [180, 40, 40, 255], 32, 20);
+        let source = ArtSource {
+            name: "Cached Art Mod".into(),
+            path: archive.clone(),
+        };
+
+        let first = candidates_from_source(&paths, &source, &archive);
+        assert_eq!(first.len(), 1);
+        let original_id = first[0].id.clone();
+        let cache_dir = art_candidates_cache_dir(&paths.cache_dir, &archive, &archive);
+        let manifest_path = cache_dir.join("manifest.json");
+        assert!(manifest_path.is_file());
+        assert!(cache_dir.join("0.png").is_file());
+
+        // The first repeat hits the in-memory cache, even after the disk
+        // manifest changes; clearing memory then loads the disk entry, proving
+        // both cache layers work without re-reading the archive.
+        let mut manifest: CachedCandidatesManifest =
+            serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        manifest.candidates[0].id = "cached-id".into();
+        fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let memory_hit = candidates_from_source(&paths, &source, &archive);
+        assert_eq!(memory_hit[0].id, original_id);
+        clear_memory_candidates();
+        let cached = candidates_from_source(&paths, &source, &archive);
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].id, "cached-id");
+        assert_eq!(cached[0].source, "Cached Art Mod");
+        assert_eq!(cached[0].image.dimensions(), (32, 20));
+
+        // Replacing the archive changes its stamp and re-extracts new art.
+        write_art_zip(&archive, [40, 180, 80, 255], 48, 30);
+        let refreshed = candidates_from_source(&paths, &source, &archive);
+        assert_eq!(refreshed.len(), 1);
+        assert_ne!(refreshed[0].id, "cached-id");
+        assert_ne!(refreshed[0].id, original_id);
+        assert_eq!(refreshed[0].image.dimensions(), (48, 30));
+        let manifest: CachedCandidatesManifest =
+            serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+        assert_eq!(manifest.candidates[0].id, refreshed[0].id);
     }
 
     #[test]
@@ -1855,6 +2363,21 @@ mod tests {
             let img = image::open(&choice.path).unwrap();
             (img.width(), img.height()) == (BANNER_W, BANNER_H)
         }));
+        // Background choices exclude logos and render at 16:9, independently
+        // from the selected banner.
+        assert_eq!(art.background_choices.len(), 3);
+        assert!(
+            art.background_choices
+                .iter()
+                .all(|choice| choice.label != "Logo")
+        );
+        assert_eq!(art.background_choices[0].asset, "TITLEPIC");
+        assert_eq!(art.background, art.background_choices[0].path);
+        assert!(art.background.is_file());
+        assert!(art.background_choices.iter().all(|choice| {
+            let img = image::open(&choice.path).unwrap();
+            (img.width(), img.height()) == (BACKGROUND_W, BACKGROUND_H)
+        }));
         // The 160×100 (8:5) solid TITLEPIC renders clean edge to edge with no
         // blurred background halo.
         let title_img = image::open(&art.choices[0].path).unwrap().to_rgba8();
@@ -1863,6 +2386,23 @@ mod tests {
             title_img.get_pixel(BANNER_W - 1, BANNER_H - 1).0,
             [180, 40, 40, 255]
         );
+        // Existing content-addressed choice renders are reused within the same
+        // artwork version, and a missing version marker invalidates them.
+        let marker = art.choices[0]
+            .path
+            .parent()
+            .unwrap()
+            .join(".artwork-version");
+        assert!(marker.is_file());
+        let sentinel = b"reuse-check";
+        fs::write(&art.choices[0].path, sentinel).unwrap();
+        let reused = auto_art_for_profile(&paths, "multi", None, &mods, Some(&inter_id)).unwrap();
+        assert_eq!(fs::read(&reused.choices[0].path).unwrap(), sentinel);
+        fs::remove_file(&marker).unwrap();
+        let regenerated =
+            auto_art_for_profile(&paths, "multi", None, &mods, Some(&inter_id)).unwrap();
+        let restored = image::open(&regenerated.choices[0].path).unwrap();
+        assert_eq!((restored.width(), restored.height()), (BANNER_W, BANNER_H));
     }
 
     #[test]
@@ -1914,6 +2454,8 @@ mod tests {
         assert!(art.choices.iter().any(|choice| choice.label == "Logo"));
         assert!(art.banner.is_file());
         assert!(art.icon.is_file());
+        assert_eq!(art.background_choices.len(), 1);
+        assert!(art.background.is_file());
         let title = art
             .choices
             .iter()
@@ -2004,7 +2546,7 @@ mod tests {
         assert!(hero_path.is_file(), "hero PNG should be generated");
         let hero = image::open(&hero_path).unwrap().to_rgba8();
         assert_eq!((hero.width(), hero.height()), (HERO_W, HERO_H));
-        // The image is not a flat placeholder: the left logo panel and right
+        // The image isn't a flat placeholder: the left logo panel and right
         // panorama differ materially, and a palette strip sits lower-right.
         let left = hero.get_pixel(40, HERO_H / 2).0;
         let right = hero.get_pixel(HERO_W - 80, HERO_H / 2).0;
@@ -2056,20 +2598,22 @@ mod tests {
     }
 
     #[test]
-    fn refresh_custom_profile_hero_uses_custom_banner() {
+    fn refresh_profile_hero_uses_background_artwork() {
         let dir = tempfile::tempdir().unwrap();
         let paths = AppPaths::with_root(&dir.path().join("data"));
         paths.ensure().unwrap();
-        let banner_path = paths.artwork_dir.join("profile-custom-banner-custom.png");
-        let banner = RgbaImage::from_fn(160, 100, |x, _| {
+        let background_path = paths
+            .artwork_dir
+            .join("profile-custom-background-custom.png");
+        let background = RgbaImage::from_fn(160, 90, |x, _| {
             if x < 80 {
                 Rgba([220, 120, 40, 255])
             } else {
                 Rgba([30, 80, 130, 255])
             }
         });
-        write_png(&banner_path, &banner).unwrap();
-        refresh_custom_profile_hero(&paths, "custom", &banner_path, None).unwrap();
+        write_png(&background_path, &background).unwrap();
+        refresh_profile_hero(&paths, "custom", &background_path, None, None).unwrap();
         let hero_path = profile_hero_path(&paths, "custom");
         let hero = image::open(&hero_path).unwrap();
         assert_eq!((hero.width(), hero.height()), (HERO_W, HERO_H));

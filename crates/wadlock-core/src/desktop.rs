@@ -90,8 +90,8 @@ pub fn render_desktop_entry(profile: &Profile, exe: &Path, icon: &Path) -> Resul
     }
     let exe_str = exe
         .to_str()
-        .context("WADlock executable path is not valid UTF-8")?;
-    let icon_str = icon.to_str().context("Icon path is not valid UTF-8")?;
+        .context("WADlock executable path isn't valid UTF-8")?;
+    let icon_str = icon.to_str().context("Icon path isn't valid UTF-8")?;
     if icon_str.contains('\n') || icon_str.contains('\r') {
         bail!("Icon path contains a newline.");
     }
@@ -149,11 +149,16 @@ mod tests {
             description: "A test profile.\nSecond line.\n".into(),
             iwad_id: None,
             mods: vec![],
+            map_files: Vec::new(),
             banner: None,
             icon: None,
+            background: None,
             artwork_auto: true,
+            background_auto: true,
             banner_choices: Vec::new(),
             selected_banner: None,
+            background_choices: Vec::new(),
+            selected_background: None,
             banner_choices_scanned: false,
             artwork_version: 0,
             inherit_global_settings: true,

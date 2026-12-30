@@ -66,7 +66,7 @@ pub(crate) fn open_external(target: &OsStr, description: &str) -> Result<()> {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 pub(crate) fn open_external(_target: &OsStr, _description: &str) -> Result<()> {
-    anyhow::bail!("Opening external targets is not supported on this platform");
+    anyhow::bail!("Opening external targets isn't supported on this platform");
 }
 
 #[cfg(target_os = "linux")]

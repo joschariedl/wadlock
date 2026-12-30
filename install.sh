@@ -164,15 +164,15 @@ if [ "$SCOPE" = "system" ] || [ "$SCOPE" = "prefix" ]; then
             *) die "--prefix must be an absolute path." ;;
         esac
         PREFIX="${PREFIX%/}"
-        [ -n "$PREFIX" ] || die "--prefix cannot be /."
+        [ -n "$PREFIX" ] || die "--prefix can't be /."
         if [ "$UNINSTALL" -eq 0 ] && [ ! -d "$PREFIX" ] && ! mkdir -p -- "$PREFIX" 2>/dev/null; then
-            die "Cannot create prefix directory: $PREFIX"
+            die "Couldn't create prefix directory: $PREFIX"
         fi
     fi
     BIN_DIR="$PREFIX/bin"
     DATA_DIR="$PREFIX/share"
 else
-    [ -n "${HOME:-}" ] || die "HOME is not set; use --prefix for a custom location."
+    [ -n "${HOME:-}" ] || die "HOME isn't set; use --prefix for a custom location."
     BIN_DIR="$HOME/.local/bin"
     DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
     DATA_DIR="${DATA_DIR%/}"
@@ -269,9 +269,9 @@ fi
 if is_source_tree; then
     BINARY_SRC="$SCRIPT_DIR/target/release/wadlock"
     if [ "$NO_BUILD" -eq 1 ]; then
-        [ -x "$BINARY_SRC" ] || die "--no-build was given but $BINARY_SRC does not exist. Run ./install.sh without --no-build first."
+        [ -x "$BINARY_SRC" ] || die "--no-build was given but $BINARY_SRC doesn't exist. Run ./install.sh without --no-build first."
     else
-        command -v cargo >/dev/null 2>&1 || die "cargo was not found. Install Rust 1.95 or newer from https://rustup.rs, then run ./install.sh again."
+        command -v cargo >/dev/null 2>&1 || die "cargo wasn't found. Install Rust 1.95 or newer from https://rustup.rs, then run ./install.sh again."
         if ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists libudev 2>/dev/null; then
             die "Controller support needs pkg-config and the libudev development files.
     Debian/Ubuntu: sudo apt install pkg-config libudev-dev
@@ -280,7 +280,7 @@ if is_source_tree; then
         fi
         info "Building WADlock in release mode from $SCRIPT_DIR ..."
         (cd "$SCRIPT_DIR" && cargo build --release --locked)
-        [ -x "$BINARY_SRC" ] || die "The build finished but $BINARY_SRC was not produced."
+        [ -x "$BINARY_SRC" ] || die "The build finished but $BINARY_SRC wasn't produced."
     fi
 elif is_release_bundle; then
     BINARY_SRC="$SCRIPT_DIR/$BIN_NAME"
@@ -295,7 +295,7 @@ fi
 VERSION_OUTPUT="$("$BINARY_SRC" --version 2>/dev/null || true)"
 case "$VERSION_OUTPUT" in
     "wadlock "*) ;;
-    *) die "The built file does not look like a WADlock binary (--version returned: $VERSION_OUTPUT)." ;;
+    *) die "The built file doesn't look like a WADlock binary (--version returned: $VERSION_OUTPUT)." ;;
 esac
 DETECTED_VERSION="${VERSION_OUTPUT#wadlock }"
 
@@ -320,7 +320,7 @@ fi
 # ── Install ─────────────────────────────────────────────────────────────────
 
 install_dir_checked() {
-    mkdir -p -- "$1" || die "Cannot create directory: $1"
+    mkdir -p -- "$1" || die "Couldn't create directory: $1"
 }
 
 install_file_atomic() {
@@ -331,7 +331,7 @@ install_file_atomic() {
     tmp="$dir/.$(basename -- "$dest").tmp.$$"
     if ! install -m "$mode" -- "$src" "$tmp"; then
         rm -f -- "$tmp"
-        die "Could not write $dest"
+        die "Couldn't write $dest"
     fi
     mv -f -- "$tmp" "$dest"
 }
@@ -357,7 +357,7 @@ if [ "$NO_DESKTOP" -eq 0 ]; then
     install_file_atomic "$NOTICE_SRC" "$NOTICE_DEST" 0644
 
     case "$TARGET_BIN" in
-        *$'\n'* | *$'\r'*) die "Cannot write a desktop entry: the install path contains a newline." ;;
+        *$'\n'* | *$'\r'*) die "Couldn't write a desktop entry: the install path contains a newline." ;;
     esac
     install_dir_checked "$APPS_DIR"
     DESKTOP_TMP="$APPS_DIR/.wadlock.tmp.$$.desktop"
@@ -367,7 +367,7 @@ if [ "$NO_DESKTOP" -eq 0 ]; then
 Type=Application
 Version=1.0
 Name=WADlock
-GenericName=Doom Library & Launcher
+GenericName=Game Library & Launcher
 Comment=Organize and launch UZDoom profiles, WADs and mods
 Exec=${DESKTOP_EXEC}
 Icon=wadlock
@@ -407,7 +407,7 @@ fi
 case ":${PATH:-}:" in
     *":$BIN_DIR_ABS:"*) ;;
     *)
-        warn "$BIN_DIR_ABS is not in your PATH."
+        warn "$BIN_DIR_ABS isn't in your PATH."
         printf '         The application launcher works without it. For the CLI, add:\n'
         printf '             export PATH="%s:$PATH"\n' "$BIN_DIR_ABS"
         ;;

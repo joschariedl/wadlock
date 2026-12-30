@@ -2,9 +2,10 @@
 //! and in the last onboarding step.
 
 use eframe::egui::{
-    self, Align, ComboBox, CornerRadius, Label, Layout, RichText, Stroke, TextEdit, Ui, Vec2, vec2,
+    self, Align, CornerRadius, Label, Layout, RichText, Stroke, TextEdit, Ui, Vec2, vec2,
 };
-use wadlock_core::model::{Iwad, ModKind};
+use wadlock_core::library;
+use wadlock_core::model::{Iwad, ModEntry, ModKind};
 use wadlock_core::util;
 
 use crate::app::{View, WadlockApp, page_scroll};
@@ -41,7 +42,7 @@ impl WadlockApp {
                     ui.add(
                         Label::new(
                             RichText::new(
-                                "Start with a game IWAD, add optional mods, then name the profile. It gets its own settings and saves.",
+                                "Start with a game IWAD, add optional mods and name the profile. It gets its own settings, saves and artwork.",
                             )
                             .font(theme::body(14.0))
                             .color(TEXT_FAINT),
@@ -99,10 +100,10 @@ impl WadlockApp {
                             Label::new(
                                 RichText::new(if let Some(name) = &loaded {
                                     format!(
-                                        "{name} is loaded. Its UZDoom options, overrides, keymaps, launch options, tags and shortcut preference will be applied when the profile is created. Game IWADs, mod files, saves and artwork are not included — choose an IWAD and optional mods below."
+                                        "{name} is loaded. Its settings, loadout list and other profile options will apply when you create the profile. Matching game IWAD and mod files were prefilled below; missing files stay listed for relinking. Bundles never include actual files, saves or artwork."
                                     )
                                 } else {
-                                    "Bringing a profile from another library? Load an exported bundle to prefill UZDoom options, keymaps, launch options, tags and shortcut preference. Bundles never include game IWADs, mod files, saves or artwork — pick an IWAD and optional mods below."
+                                    "Bringing a profile from another library? Load a bundle to prefill its settings, loadout list and other profile options. WADlock matches local game IWAD and mod files by path or hash; the bundle never includes actual files, saves or artwork."
                                         .to_string()
                                 })
                                 .font(theme::body(12.2))
@@ -110,6 +111,17 @@ impl WadlockApp {
                             )
                             .wrap(),
                         );
+                        for warning in &self.ui.create.bundle_warnings {
+                            ui.add_space(4.0);
+                            ui.add(
+                                Label::new(
+                                    RichText::new(warning)
+                                        .font(theme::body(12.0))
+                                        .color(WARNING),
+                                )
+                                .wrap(),
+                            );
+                        }
                     },
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -131,7 +143,7 @@ impl WadlockApp {
                     if loaded.is_some()
                         && ui
                             .add(Btn::ghost("Remove").small().height(32.0))
-                            .on_hover_text("Do not apply this bundle to the new profile")
+                            .on_hover_text("Remove this bundle from the new profile")
                             .clicked()
                     {
                         remove_clicked = true;
@@ -167,7 +179,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "Install Freedoom (free and open source) or import a game IWAD you already own, such as doom.wad, doom2.wad, heretic.wad or hexen.wad. You'll find Freedoom in Engine & IWADs.",
+                            "Install Freedoom (free and open source) or import a game IWAD you already own, such as doom2.wad, heretic.wad or hexen.wad. You can download Freedoom from Engine & IWADs.",
                         )
                         .font(theme::body(13.5))
                         .color(TEXT_MUTED),
@@ -183,7 +195,7 @@ impl WadlockApp {
                         open_engine = true;
                     }
                     if ui
-                        .add(Btn::new("Import an IWAD…").icon(Icon::Folder))
+                        .add(Btn::new("Import IWADs…").icon(Icon::Folder))
                         .clicked()
                     {
                         import = true;
@@ -227,7 +239,7 @@ impl WadlockApp {
             ui.label(RichText::new("Identity").font(theme::display(21.0)).color(TEXT));
             ui.add_space(1.0);
             ui.label(
-                RichText::new("Shown on library cards, the Spotlight and shortcut icons.")
+                RichText::new("Shown on library cards, the Spotlight and shortcut names.")
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
             );
@@ -261,7 +273,7 @@ impl WadlockApp {
                 TextEdit::multiline(&mut self.ui.create.description)
                     .char_limit(600)
                     .desired_rows(3)
-                    .hint_text("A short description for this profile and what makes it fun")
+                    .hint_text("A short description of this profile and what you enjoy about it")
                     .font(theme::body(14.0))
                     .margin(egui::Margin::symmetric(10, 8))
                     .desired_width(ui.available_width()),
@@ -296,22 +308,17 @@ impl WadlockApp {
                 None => "Select a game IWAD".to_owned(),
             };
             let previous_id = self.ui.create.iwad_id.clone();
-            ComboBox::from_id_salt("create-iwad")
-                .selected_text(
-                    RichText::new(selected_text)
-                        .font(theme::medium(14.0))
-                        .color(if current.is_some() { TEXT } else { WARNING }),
-                )
-                .width(ui.available_width().min(430.0))
-                .show_ui(ui, |ui| {
+            let combo_w = ui.available_width().min(430.0);
+            widgets::Select::new(egui::Id::unique("create-iwad"), selected_text)
+                .font(theme::medium(14.0))
+                .text_color(if current.is_some() { TEXT } else { WARNING })
+                .width(combo_w)
+                .menu_width(combo_w.max(300.0))
+                .show(ui, |ui| {
                     for w in &iwads {
                         let selected = self.ui.create.iwad_id.as_deref() == Some(w.id.as_str());
                         let label = format!("{}  ·  {}", w.name, w.game.short());
-                        if ui
-                            .selectable_label(selected, RichText::new(label).font(theme::body(14.0)))
-                            .clicked()
-                            && !selected
-                        {
+                        if widgets::combo_option(ui, &label, selected).clicked() && !selected {
                             self.ui.create.iwad_id = Some(w.id.clone());
                             // Friendly automatic titles/descriptions while the user has not customised them.
                             let old_name = previous_id
@@ -329,7 +336,8 @@ impl WadlockApp {
                             if self.ui.create.description.trim().is_empty()
                                 || old_desc.as_deref() == Some(self.ui.create.description.trim())
                             {
-                                self.ui.create.description = format!("{} running on UZDoom.", w.name);
+                                self.ui.create.description =
+                                    format!("{} running on UZDoom.", w.name);
                             }
                             self.ui.create.error = None;
                         }
@@ -367,7 +375,7 @@ impl WadlockApp {
                     {
                         add_mods = true;
                     }
-                    if !self.ui.create.mod_paths.is_empty()
+                    if !self.ui.create.mods.is_empty()
                         && ui.add(Btn::ghost("Clear").small().height(30.0)).clicked()
                     {
                         clear_mods = true;
@@ -376,28 +384,38 @@ impl WadlockApp {
             });
             ui.add_space(1.0);
             ui.label(
-                RichText::new("They load in the order listed. Reorder, disable or add more later in the Loadout tab.")
+                RichText::new("Mods load in the order listed. You can reorder, disable or add more later in the Loadout tab.")
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
             );
             ui.add_space(8.0);
-            if self.ui.create.mod_paths.is_empty() {
+            if self.ui.create.mods.is_empty() {
                 ui.label(
-                    RichText::new("None yet — the game IWAD on its own is a complete profile.")
+                    RichText::new("None yet. The game IWAD alone makes a complete profile.")
                         .font(theme::body(13.0))
                         .color(TEXT_FAINT),
                 );
             } else {
-                for (index, path) in self.ui.create.mod_paths.iter().enumerate() {
-                    let name = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("file")
-                        .to_owned();
-                    let kind = ModKind::from_path(path).label();
+                for (index, entry) in self.ui.create.mods.iter().enumerate() {
+                    let missing = !entry.path.is_file();
+                    let name = entry.display_name();
+                    let state_label = if missing {
+                        ("Missing", WARNING)
+                    } else if entry.enabled {
+                        (entry.kind.label(), TEXT_FAINT)
+                    } else {
+                        ("Disabled", TEXT_FAINT)
+                    };
                     egui::Frame::new()
                         .fill(INPUT)
-                        .stroke(Stroke::new(1.0, BORDER))
+                        .stroke(Stroke::new(
+                            1.0,
+                            if missing {
+                                alpha(WARNING, 120)
+                            } else {
+                                BORDER
+                            },
+                        ))
                         .corner_radius(CornerRadius::same(10))
                         .inner_margin(egui::Margin::symmetric(10, 6))
                         .show(ui, |ui| {
@@ -410,11 +428,11 @@ impl WadlockApp {
                                     Label::new(
                                         RichText::new(name)
                                             .font(theme::medium(14.0))
-                                            .color(TEXT),
+                                            .color(if missing { WARNING } else { TEXT }),
                                     )
                                     .truncate(),
                                 );
-                                let _ = name_resp.on_hover_text(path.display().to_string());
+                                let _ = name_resp.on_hover_text(entry.path.display().to_string());
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     if ui
                                         .add(IconBtn::ghost(Icon::Trash).size(28.0).label("Remove from this profile"))
@@ -425,9 +443,9 @@ impl WadlockApp {
                                     }
                                     ui.add_space(2.0);
                                     ui.label(
-                                        RichText::new(kind)
+                                        RichText::new(state_label.0)
                                             .font(theme::semibold(11.0))
-                                            .color(TEXT_FAINT),
+                                            .color(state_label.1),
                                     );
                                 });
                             });
@@ -454,9 +472,9 @@ impl WadlockApp {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let note = if onboarding {
-                    "Banner and icon are generated automatically from the WAD art."
+                    "Banner, background and icon are generated automatically."
                 } else {
-                    "Banner and icon are generated automatically — change them in the Artwork tab."
+                    "Artwork is generated automatically; you can change it in the Artwork tab."
                 };
                 ui.add(
                     Label::new(
@@ -500,13 +518,13 @@ impl WadlockApp {
         });
 
         if clear_mods {
-            self.ui.create.mod_paths.clear();
+            self.ui.create.mods.clear();
             self.ui.create.error = None;
         }
         if let Some(index) = remove_mod_index
-            && index < self.ui.create.mod_paths.len()
+            && index < self.ui.create.mods.len()
         {
-            self.ui.create.mod_paths.remove(index);
+            self.ui.create.mods.remove(index);
             self.ui.create.error = None;
         }
         if add_mods {
@@ -537,10 +555,25 @@ impl WadlockApp {
                 };
                 let mut appended = false;
                 for file in files {
-                    if !app.ui.create.mod_paths.contains(&file) {
-                        app.ui.create.mod_paths.push(file);
-                        appended = true;
+                    let canonical = std::fs::canonicalize(&file).unwrap_or(file);
+                    if app
+                        .ui
+                        .create
+                        .mods
+                        .iter()
+                        .any(|entry| entry.path == canonical)
+                    {
+                        continue;
                     }
+                    let entry = library::reusable_library_entry(&app.state, &canonical)
+                        .unwrap_or_else(|| ModEntry {
+                            path: canonical.clone(),
+                            enabled: true,
+                            kind: ModKind::from_path(&canonical),
+                            ..Default::default()
+                        });
+                    app.ui.create.mods.push(entry);
+                    appended = true;
                 }
                 if appended {
                     app.ui.create.error = None;

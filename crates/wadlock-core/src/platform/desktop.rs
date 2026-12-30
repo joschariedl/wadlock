@@ -189,11 +189,12 @@ fn install_windows_shortcut_at(
     {
         let _ = fs::remove_file(&temp);
         return Err(err)
-            .with_context(|| format!("Cannot replace the old shortcut {}", target.display()));
+            .with_context(|| format!("Couldn't replace the old shortcut {}", target.display()));
     }
     if let Err(err) = fs::rename(&temp, &target) {
         let _ = fs::remove_file(&temp);
-        return Err(err).with_context(|| format!("Cannot move shortcut into {}", target.display()));
+        return Err(err)
+            .with_context(|| format!("Couldn't move shortcut into {}", target.display()));
     }
     Ok(target)
 }
@@ -264,7 +265,7 @@ fn init_com() -> Result<ComGuard> {
         Ok(ComGuard(false))
     } else {
         bail!(
-            "Could not initialize COM for the shortcut: {}",
+            "Couldn't initialize COM for the shortcut: {}",
             windows::core::Error::from(hr)
         );
     }
@@ -299,29 +300,29 @@ fn write_windows_shortcut(
             None::<&windows::core::IUnknown>,
             CLSCTX_INPROC_SERVER,
         )
-        .context("Could not create the Windows shortcut object")?;
+        .context("Couldn't create the Windows shortcut object")?;
         link.SetPath(&wide_hstring(exe.as_os_str()))
-            .context("Could not set the shortcut target")?;
+            .context("Couldn't set the shortcut target")?;
         link.SetArguments(&HSTRING::from(arguments))
-            .context("Could not set the shortcut arguments")?;
+            .context("Couldn't set the shortcut arguments")?;
         link.SetDescription(&HSTRING::from(description))
-            .context("Could not set the shortcut description")?;
+            .context("Couldn't set the shortcut description")?;
         link.SetIconLocation(&wide_hstring(icon.as_os_str()), 0)
-            .context("Could not set the shortcut icon")?;
+            .context("Couldn't set the shortcut icon")?;
         if let Some(dir) = working_dir {
             link.SetWorkingDirectory(&wide_hstring(dir.as_os_str()))
-                .context("Could not set the shortcut working directory")?;
+                .context("Couldn't set the shortcut working directory")?;
         }
         let persist: IPersistFile = link
             .cast()
-            .context("Could not access the shortcut file writer")?;
+            .context("Couldn't access the shortcut file writer")?;
         persist
             .Save(&wide_hstring(lnk_path.as_os_str()), true)
-            .with_context(|| format!("Could not write shortcut {}", lnk_path.display()))?;
+            .with_context(|| format!("Couldn't write shortcut {}", lnk_path.display()))?;
     }
     if !lnk_path.is_file() {
         bail!(
-            "Windows did not create the shortcut file {}.",
+            "Windows didn't create the shortcut file {}.",
             lnk_path.display()
         );
     }
@@ -355,7 +356,7 @@ fn read_windows_shortcut_target_arguments(lnk_path: &Path) -> Result<(String, St
     {
         use std::io::Read;
         let mut file = fs::File::open(lnk_path)
-            .with_context(|| format!("Could not open shortcut {}", lnk_path.display()))?;
+            .with_context(|| format!("Couldn't open shortcut {}", lnk_path.display()))?;
         file.read_exact(&mut header).with_context(|| {
             format!("Refusing to read non-shortcut file {}", lnk_path.display())
         })?;
@@ -367,7 +368,7 @@ fn read_windows_shortcut_target_arguments(lnk_path: &Path) -> Result<(String, St
     ];
     if header != SHELL_LINK_HEADER {
         bail!(
-            "Refusing to read a file that is not a Windows shortcut: {}",
+            "Refusing to read a file that isn't a Windows shortcut: {}",
             lnk_path.display()
         );
     }
@@ -381,20 +382,20 @@ fn read_windows_shortcut_target_arguments(lnk_path: &Path) -> Result<(String, St
             None::<&windows::core::IUnknown>,
             CLSCTX_INPROC_SERVER,
         )
-        .context("Could not open the Windows shortcut")?;
+        .context("Couldn't open the Windows shortcut")?;
         let persist: IPersistFile = link
             .cast()
-            .context("Could not access the shortcut file reader")?;
+            .context("Couldn't access the shortcut file reader")?;
         persist
             .Load(&wide_hstring(lnk_path.as_os_str()), STGM_READ)
-            .with_context(|| format!("Could not read shortcut {}", lnk_path.display()))?;
+            .with_context(|| format!("Couldn't read shortcut {}", lnk_path.display()))?;
         let mut target = [0u16; 2048];
         let mut find: WIN32_FIND_DATAW = std::mem::zeroed();
         link.GetPath(&mut target, &mut find, 0)
-            .context("Could not read the shortcut target")?;
+            .context("Couldn't read the shortcut target")?;
         let mut arguments = [0u16; 2048];
         link.GetArguments(&mut arguments)
-            .context("Could not read the shortcut arguments")?;
+            .context("Couldn't read the shortcut arguments")?;
         Ok((
             wide_buffer_to_string(&target),
             wide_buffer_to_string(&arguments),
@@ -439,7 +440,7 @@ fn validate_desktop_file(path: &Path) -> Result<()> {
     let output = Command::new("desktop-file-validate")
         .arg(path)
         .output()
-        .context("Could not run desktop-file-validate")?;
+        .context("Couldn't run desktop-file-validate")?;
     if output.status.success() {
         return Ok(());
     }
@@ -504,7 +505,7 @@ pub fn remove_desktop(paths: &AppPaths, _profile_id: &str, desktop_file: &Path) 
     }
     if desktop_file.exists() {
         fs::remove_file(desktop_file)
-            .with_context(|| format!("Cannot remove {}", desktop_file.display()))?;
+            .with_context(|| format!("Couldn't remove {}", desktop_file.display()))?;
         refresh_desktop_database(&paths.desktop_dir);
         Ok(true)
     } else {
@@ -566,12 +567,12 @@ fn remove_windows_shortcut_in(
             })?;
         if arguments != expected_arguments {
             bail!(
-                "Refusing to remove a shortcut that does not launch this profile: {}",
+                "Refusing to remove a shortcut that doesn't launch this profile: {}",
                 desktop_file.display()
             );
         }
         fs::remove_file(desktop_file)
-            .with_context(|| format!("Cannot remove {}", desktop_file.display()))?;
+            .with_context(|| format!("Couldn't remove {}", desktop_file.display()))?;
         Ok(true)
     } else {
         Ok(false)
@@ -601,11 +602,16 @@ mod windows_tests {
             description: "A test profile.\nSecond line.".into(),
             iwad_id: None,
             mods: vec![],
+            map_files: Vec::new(),
             banner: None,
             icon: None,
+            background: None,
             artwork_auto: true,
+            background_auto: true,
             banner_choices: Vec::new(),
             selected_banner: None,
+            background_choices: Vec::new(),
+            selected_background: None,
             banner_choices_scanned: false,
             artwork_version: 0,
             inherit_global_settings: true,

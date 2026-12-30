@@ -93,7 +93,7 @@ $UserHome = if ($env:USERPROFILE) {
 } elseif ($env:HOME) {
     $env:HOME
 } else {
-    Fail "Cannot determine the user profile folder."
+    Fail "Couldn't determine the user profile folder."
 }
 
 $LocalAppData = if ($env:LOCALAPPDATA) {
@@ -117,7 +117,7 @@ function Resolve-InstallDir {
     }
     $full = [System.IO.Path]::GetFullPath($Prefix)
     if ($full -eq [System.IO.Path]::GetPathRoot($full)) {
-        Fail "-Prefix cannot be a drive or filesystem root."
+        Fail "-Prefix can't be a drive or filesystem root."
     }
     return $full.TrimEnd([char[]]@('\', '/'))
 }
@@ -188,11 +188,11 @@ if (Test-SourceCheckout) {
     $BinarySrc = Join-Path (Join-Path $ScriptDir "target\release") $BinName
     if ($NoBuild) {
         if (-not (Test-Path -LiteralPath $BinarySrc -PathType Leaf)) {
-            Fail "-NoBuild was given but $BinarySrc does not exist. Run .\install.ps1 without -NoBuild first."
+            Fail "-NoBuild was given but $BinarySrc doesn't exist. Run .\install.ps1 without -NoBuild first."
         }
     } else {
         if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-            Fail "cargo was not found. Install Rust 1.95 or newer from https://rustup.rs, then run .\install.ps1 again."
+            Fail "cargo wasn't found. Install Rust 1.95 or newer from https://rustup.rs, then run .\install.ps1 again."
         }
         Write-Info "Building WADlock in release mode from $ScriptDir ..."
         Push-Location -LiteralPath $ScriptDir
@@ -205,7 +205,7 @@ if (Test-SourceCheckout) {
             Pop-Location
         }
         if (-not (Test-Path -LiteralPath $BinarySrc -PathType Leaf)) {
-            Fail "The build finished but $BinarySrc was not produced."
+            Fail "The build finished but $BinarySrc wasn't produced."
         }
     }
 } elseif (Test-ReleaseFolder) {
@@ -236,13 +236,13 @@ try {
     $VersionError = Get-Content -LiteralPath $VersionErrFile -Raw -ErrorAction SilentlyContinue
     if ($null -eq $VersionError) { $VersionError = "" } else { $VersionError = $VersionError.Trim() }
 } catch {
-    Fail "Could not run $BinarySrc --version: $($_.Exception.Message)"
+    Fail "Couldn't run $BinarySrc --version: $($_.Exception.Message)"
 } finally {
     Remove-Item -LiteralPath $VersionOutFile, $VersionErrFile -Force -ErrorAction SilentlyContinue
 }
 if ($VersionExitCode -ne 0 -or $VersionOutput -notmatch '^wadlock .+') {
     $Detail = if ($VersionError) { " ($VersionError)" } else { "" }
-    Fail "The selected file does not look like a WADlock binary (--version returned: $VersionOutput$Detail)."
+    Fail "The selected file doesn't look like a WADlock binary (--version returned: $VersionOutput$Detail)."
 }
 $DetectedVersion = $VersionOutput -replace '^wadlock\s+', ''
 
@@ -309,7 +309,7 @@ if (-not $NoShortcut) {
             $shortcut.TargetPath = $TargetBin
             $shortcut.WorkingDirectory = $InstallDir
             $shortcut.IconLocation = "$TargetIco,0"
-            $shortcut.Description = "WADlock - a native Doom library and launcher for UZDoom"
+            $shortcut.Description = "WADlock - a native game library and launcher for UZDoom"
             $shortcut.Save()
         } finally {
             if ($null -ne $shortcut) {
@@ -320,7 +320,7 @@ if (-not $NoShortcut) {
             }
         }
     } catch {
-        Fail "Could not create the Start Menu shortcut ${ShortcutPath}: $($_.Exception.Message)"
+        Fail "Couldn't create the Start Menu shortcut ${ShortcutPath}: $($_.Exception.Message)"
     }
 }
 

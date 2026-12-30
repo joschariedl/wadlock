@@ -211,7 +211,9 @@ fn end_to_end_profile_shortcut_launch_backup_bundle_and_duplicate() {
     assert!(!saves::list_snapshots(&paths, &profile_id).is_empty());
 
     // 4. Export, read and apply a profile bundle to another profile.
-    let bundle = backup::create_profile_bundle(loaded.profile(&profile_id).unwrap()).unwrap();
+    let bundle =
+        backup::create_profile_bundle(&loaded, loaded.profile(&profile_id).unwrap()).unwrap();
+    assert!(bundle.loadout.is_some());
     let bundle_path = root.join("workflow-bundle.json");
     backup::write_profile_bundle(&bundle_path, &bundle).unwrap();
     let read_bundle = backup::read_profile_bundle(&bundle_path).unwrap();
@@ -225,10 +227,15 @@ fn end_to_end_profile_shortcut_launch_backup_bundle_and_duplicate() {
         ProfileSource::Custom,
     )
     .unwrap();
-    backup::apply_profile_bundle(&mut loaded, &paths, &target.id, &read_bundle).unwrap();
+    let outcome =
+        backup::apply_profile_bundle(&mut loaded, &paths, &target.id, &read_bundle).unwrap();
+    assert!(outcome.loadout_applied);
     let target = loaded.profile(&target.id).unwrap();
     assert_eq!(target.launch.skill, Some(3));
     assert_eq!(target.launch.map, "MAP01");
+    assert_eq!(target.iwad_id.as_deref(), Some(iwad.id.as_str()));
+    assert_eq!(target.mods.len(), 1);
+    assert_eq!(target.mods[0].path, fs::canonicalize(&mod_path).unwrap());
     assert_eq!(
         target
             .settings

@@ -10,9 +10,10 @@
 //! policy; explicit profile invalidation handles in-app artwork changes while a
 //! short revalidation interval avoids a metadata syscall on every frame.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -35,6 +36,22 @@ const ALBUM_BLUR_SIGMA: f32 = 13.0;
 const MAX_TEXTURE_BYTES: u64 = 112 * 1024 * 1024;
 const MAX_TEXTURE_SLOTS: usize = 96;
 const REVALIDATE_AFTER: Duration = Duration::from_secs(1);
+/// Caps for the "keep previous artwork visible while reloading" handles so
+/// evicted LRU textures are not kept alive indefinitely.
+const MAX_LAST_BANNERS: usize = 64;
+const MAX_LAST_ALBUM_BACKDROPS: usize = 12;
+const MAX_LAST_BACKGROUNDS: usize = 12;
+const MAX_LAST_HEROES: usize = 12;
+#[cfg(test)]
+const MAX_LAST_ICONS: usize = 64;
+const MAX_LAST_ICON_THUMBS: usize = 128;
+/// Keep a small decode worker pool rather than one serialized worker; full
+/// artwork has priority over thumbnail grids.
+const MAX_IMAGE_WORKERS: usize = 4;
+/// Bound texture conversion/upload work per UI frame so a burst of decoded
+/// artwork does not cause one long frame.
+const MAX_INGEST_PER_WINDOW: usize = 4;
+const INGEST_WINDOW: Duration = Duration::from_millis(8);
 
 /// Trilinear filtering with mipmaps keeps artwork and downscaled icons smooth
 /// in the sidebar, quick launch and profile cards (no harsh downscale edges).
@@ -95,8 +112,83 @@ struct ImageJob {
     name_prefix: &'static str,
     modified: Option<SystemTime>,
     len: u64,
+    priority: u8,
     transform: Box<dyn FnOnce(RgbaImage) -> RgbaImage + Send>,
     ctx: egui::Context,
+}
+
+struct ImageQueueState {
+    high: VecDeque<ImageJob>,
+    low: VecDeque<ImageJob>,
+}
+
+struct ImageQueue {
+    state: Mutex<ImageQueueState>,
+    ready: Condvar,
+}
+
+impl ImageQueue {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(ImageQueueState {
+                high: VecDeque::new(),
+                low: VecDeque::new(),
+            }),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn push(&self, job: ImageJob) {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        if job.priority == 0 {
+            state.high.push_back(job);
+        } else {
+            state.low.push_back(job);
+        }
+        self.ready.notify_one();
+    }
+
+    fn pop(&self) -> ImageJob {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        loop {
+            if let Some(job) = state.high.pop_front() {
+                return job;
+            }
+            if let Some(job) = state.low.pop_front() {
+                return job;
+            }
+            state = self
+                .ready
+                .wait(state)
+                .unwrap_or_else(|err| err.into_inner());
+        }
+    }
+}
+
+struct LastTexture {
+    handle: TextureHandle,
+    tick: u64,
+}
+
+fn remember_last<K: Eq + std::hash::Hash + Clone>(
+    map: &mut HashMap<K, LastTexture>,
+    key: K,
+    handle: TextureHandle,
+    tick: u64,
+    max: usize,
+) {
+    map.insert(key, LastTexture { handle, tick });
+    while map.len() > max {
+        let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, last)| last.tick)
+            .map(|(key, _)| key)
+            .cloned()
+        else {
+            break;
+        };
+        map.remove(&oldest);
+    }
 }
 
 struct DecodedImage {
@@ -105,6 +197,8 @@ struct DecodedImage {
     modified: Option<SystemTime>,
     len: u64,
     image: Option<RgbaImage>,
+    /// Set when the source file changed/disappeared while decoding.
+    discard: bool,
 }
 
 struct FailedImage {
@@ -127,16 +221,18 @@ pub struct ImageCache {
     icon_thumb_placeholders: HashMap<(String, u32), TextureHandle>,
     /// Last successfully displayed artwork per seed, used to keep artwork on
     /// screen while a newly referenced file is decoded in the background.
-    last_banners: HashMap<String, TextureHandle>,
-    last_album_backdrops: HashMap<String, TextureHandle>,
-    last_backgrounds: HashMap<String, TextureHandle>,
-    last_heroes: HashMap<String, TextureHandle>,
-    last_icons: HashMap<String, TextureHandle>,
-    last_icon_thumbs: HashMap<(String, u32), TextureHandle>,
-    worker: Option<Sender<ImageJob>>,
+    last_banners: HashMap<String, LastTexture>,
+    last_album_backdrops: HashMap<String, LastTexture>,
+    last_backgrounds: HashMap<String, LastTexture>,
+    last_heroes: HashMap<String, LastTexture>,
+    last_icons: HashMap<String, LastTexture>,
+    last_icon_thumbs: HashMap<(String, u32), LastTexture>,
+    worker: Option<Arc<ImageQueue>>,
     done: Receiver<DecodedImage>,
     pending: HashSet<CacheKey>,
     failed: HashMap<CacheKey, FailedImage>,
+    ingest_window: Instant,
+    ingest_count: usize,
 }
 
 impl Default for ImageCache {
@@ -147,24 +243,50 @@ impl Default for ImageCache {
 
 impl ImageCache {
     pub fn new() -> Self {
-        let (job_tx, job_rx) = mpsc::channel::<ImageJob>();
         let (done_tx, done_rx) = mpsc::channel::<DecodedImage>();
-        let spawned = thread::Builder::new()
-            .name("wadlock-image".into())
-            .spawn(move || {
-                while let Ok(job) = job_rx.recv() {
-                    let image = decode(&job.path, job.max_width).map(|rgba| (job.transform)(rgba));
-                    let _ = done_tx.send(DecodedImage {
-                        key: job.key,
-                        name_prefix: job.name_prefix,
-                        modified: job.modified,
-                        len: job.len,
-                        image,
-                    });
-                    job.ctx.request_repaint();
-                }
-            });
-        let worker = if spawned.is_ok() { Some(job_tx) } else { None };
+        let queue = Arc::new(ImageQueue::new());
+        let source_cache = Arc::new(SourceCache::new());
+        let workers = thread::available_parallelism()
+            .map(|count| count.get().clamp(1, MAX_IMAGE_WORKERS))
+            .unwrap_or(2);
+        let mut spawned_any = false;
+        for index in 0..workers {
+            let worker_queue = Arc::clone(&queue);
+            let worker_source_cache = Arc::clone(&source_cache);
+            let worker_done = done_tx.clone();
+            let spawned = thread::Builder::new()
+                .name(format!("wadlock-image-{index}"))
+                .spawn(move || {
+                    loop {
+                        let job = worker_queue.pop();
+                        let image = decode_with_source_cache(
+                            &job.path,
+                            job.modified,
+                            job.len,
+                            job.max_width,
+                            &worker_source_cache,
+                        )
+                        .map(|rgba| (job.transform)(rgba));
+                        let still_same = std::fs::metadata(&job.path).ok().is_some_and(|meta| {
+                            meta.is_file()
+                                && meta.len() == job.len
+                                && meta.modified().ok() == job.modified
+                        });
+                        let _ = worker_done.send(DecodedImage {
+                            key: job.key,
+                            name_prefix: job.name_prefix,
+                            modified: job.modified,
+                            len: job.len,
+                            image,
+                            discard: !still_same,
+                        });
+                        job.ctx.request_repaint();
+                    }
+                });
+            spawned_any |= spawned.is_ok();
+        }
+        drop(done_tx);
+        let worker = spawned_any.then_some(queue);
         Self {
             slots: HashMap::new(),
             total_bytes: 0,
@@ -183,6 +305,8 @@ impl ImageCache {
             done: done_rx,
             pending: HashSet::new(),
             failed: HashMap::new(),
+            ingest_window: Instant::now(),
+            ingest_count: 0,
         }
     }
 
@@ -199,14 +323,21 @@ impl ImageCache {
         let scrim_q = (scrim.clamp(0.0, 1.0) * 255.0).round() as u8;
         if let Some(path) = path {
             if let Some(handle) = self.load_file(ctx, path, true, scrim_q) {
-                self.last_banners.insert(seed.to_owned(), handle.clone());
+                let tick = self.next_tick();
+                remember_last(
+                    &mut self.last_banners,
+                    seed.to_owned(),
+                    handle.clone(),
+                    tick,
+                    MAX_LAST_BANNERS,
+                );
                 return handle;
             }
             let key = CacheKey::Banner(path.to_path_buf(), scrim_q);
             if self.pending.contains(&key)
-                && let Some(handle) = self.last_banners.get(seed)
+                && let Some(handle) = self.last_banners.get(seed).map(|last| last.handle.clone())
             {
-                return handle.clone();
+                return handle;
             }
         }
         self.placeholder(ctx, seed, true)
@@ -262,15 +393,24 @@ impl ImageCache {
                     rgba
                 },
             ) {
-                self.last_album_backdrops
-                    .insert(seed.to_owned(), handle.clone());
+                let tick = self.next_tick();
+                remember_last(
+                    &mut self.last_album_backdrops,
+                    seed.to_owned(),
+                    handle.clone(),
+                    tick,
+                    MAX_LAST_ALBUM_BACKDROPS,
+                );
                 return handle;
             }
             let key = CacheKey::AlbumBackdrop(path.to_path_buf());
             if self.pending.contains(&key)
-                && let Some(handle) = self.last_album_backdrops.get(seed)
+                && let Some(handle) = self
+                    .last_album_backdrops
+                    .get(seed)
+                    .map(|last| last.handle.clone())
             {
-                return handle.clone();
+                return handle;
             }
         }
         self.placeholder(ctx, seed, true)
@@ -296,15 +436,24 @@ impl ImageCache {
                     blur_background(rgba)
                 },
             ) {
-                self.last_backgrounds
-                    .insert(seed.to_owned(), handle.clone());
+                let tick = self.next_tick();
+                remember_last(
+                    &mut self.last_backgrounds,
+                    seed.to_owned(),
+                    handle.clone(),
+                    tick,
+                    MAX_LAST_BACKGROUNDS,
+                );
                 return handle;
             }
             let key = CacheKey::BackgroundBanner(path.to_path_buf());
             if self.pending.contains(&key)
-                && let Some(handle) = self.last_backgrounds.get(seed)
+                && let Some(handle) = self
+                    .last_backgrounds
+                    .get(seed)
+                    .map(|last| last.handle.clone())
             {
-                return handle.clone();
+                return handle;
             }
         }
         if let Some(handle) = self.background_placeholders.get(seed) {
@@ -337,14 +486,21 @@ impl ImageCache {
                 "hero",
                 |rgba| rgba,
             ) {
-                self.last_heroes.insert(seed.to_owned(), handle.clone());
+                let tick = self.next_tick();
+                remember_last(
+                    &mut self.last_heroes,
+                    seed.to_owned(),
+                    handle.clone(),
+                    tick,
+                    MAX_LAST_HEROES,
+                );
                 return handle;
             }
             let key = CacheKey::Hero(path.to_path_buf());
             if self.pending.contains(&key)
-                && let Some(handle) = self.last_heroes.get(seed)
+                && let Some(handle) = self.last_heroes.get(seed).map(|last| last.handle.clone())
             {
-                return handle.clone();
+                return handle;
             }
         }
         self.placeholder(ctx, seed, true)
@@ -354,14 +510,21 @@ impl ImageCache {
     pub fn icon(&mut self, ctx: &egui::Context, path: Option<&Path>, seed: &str) -> TextureHandle {
         if let Some(path) = path {
             if let Some(handle) = self.load_file(ctx, path, false, 0) {
-                self.last_icons.insert(seed.to_owned(), handle.clone());
+                let tick = self.next_tick();
+                remember_last(
+                    &mut self.last_icons,
+                    seed.to_owned(),
+                    handle.clone(),
+                    tick,
+                    MAX_LAST_ICONS,
+                );
                 return handle;
             }
             let key = CacheKey::Icon(path.to_path_buf());
             if self.pending.contains(&key)
-                && let Some(handle) = self.last_icons.get(seed)
+                && let Some(handle) = self.last_icons.get(seed).map(|last| last.handle.clone())
             {
-                return handle.clone();
+                return handle;
             }
         }
         self.placeholder(ctx, seed, false)
@@ -380,9 +543,13 @@ impl ImageCache {
         seed: &str,
         logical_px: f32,
     ) -> TextureHandle {
-        let px = (logical_px.max(1.0) * ctx.pixels_per_point())
-            .round()
-            .clamp(16.0, ICON_MAX as f32) as u32;
+        // Quantize icon textures to 8 physical px buckets. Animated layouts
+        // (the sidebar expanding/collapsing changes card widths every frame)
+        // would otherwise request a new prescaled texture per frame, flooding
+        // the decode queue and spiking texture uploads when the motion stops.
+        // The texture is still drawn at the exact logical rect.
+        let raw_px = logical_px.max(1.0) * ctx.pixels_per_point();
+        let px = (((raw_px / 8.0).round() * 8.0).max(16.0) as u32).min(ICON_MAX);
         if let Some(path) = path {
             if let Some(handle) = self.load_texture(
                 ctx,
@@ -392,15 +559,34 @@ impl ImageCache {
                 "icon-thumb",
                 |rgba| rgba,
             ) {
-                self.last_icon_thumbs
-                    .insert((seed.to_owned(), px), handle.clone());
+                let tick = self.next_tick();
+                remember_last(
+                    &mut self.last_icon_thumbs,
+                    (seed.to_owned(), px),
+                    handle.clone(),
+                    tick,
+                    MAX_LAST_ICON_THUMBS,
+                );
                 return handle;
             }
             let key = CacheKey::IconThumb(path.to_path_buf(), px);
-            if self.pending.contains(&key)
-                && let Some(handle) = self.last_icon_thumbs.get(&(seed.to_owned(), px))
-            {
-                return handle.clone();
+            if self.pending.contains(&key) {
+                // Keep whatever size of this icon is already on screen while
+                // the new bucket decodes; paint_cover scales it to the rect.
+                if let Some(handle) = self
+                    .last_icon_thumbs
+                    .get(&(seed.to_owned(), px))
+                    .map(|last| last.handle.clone())
+                    .or_else(|| {
+                        self.last_icon_thumbs
+                            .iter()
+                            .filter(|((cached_seed, _), _)| cached_seed == seed)
+                            .min_by_key(|((_, cached_px), _)| cached_px.abs_diff(px))
+                            .map(|(_, last)| last.handle.clone())
+                    })
+                {
+                    return handle;
+                }
             }
         }
         self.icon_thumb_placeholder(ctx, seed, px)
@@ -412,8 +598,9 @@ impl ImageCache {
         ctx: &egui::Context,
         path: Option<&Path>,
         seed: &str,
+        logical_size: f32,
     ) -> TextureHandle {
-        self.icon_sized(ctx, path, seed, 22.0)
+        self.icon_sized(ctx, path, seed, logical_size)
     }
 
     fn icon_thumb_placeholder(
@@ -447,25 +634,40 @@ impl ImageCache {
     /// flash (for example after applying a playlist refreshes artwork).
     pub fn refresh_profile(&mut self, profile_id: &str) {
         let prefix = format!("profile-{profile_id}-");
-        let choice_dir = format!("profile-{profile_id}-banners");
         for (key, slot) in &mut self.slots {
-            if path_matches_profile(key.path(), &prefix, &choice_dir) {
+            if path_matches_profile(key.path(), &prefix) {
                 slot.needs_reload = true;
             }
         }
         self.failed
-            .retain(|key, _| !path_matches_profile(key.path(), &prefix, &choice_dir));
+            .retain(|key, _| !path_matches_profile(key.path(), &prefix));
+    }
+
+    /// Revalidate cached IWAD artwork files rewritten in place (for example
+    /// after a startup artwork-format refresh).
+    pub fn refresh_iwad(&mut self, iwad_id: &str) {
+        let prefix = format!("iwad-{iwad_id}-");
+        let matches = |path: &Path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(&prefix))
+        };
+        for (key, slot) in &mut self.slots {
+            if matches(key.path()) {
+                slot.needs_reload = true;
+            }
+        }
+        self.failed.retain(|key, _| !matches(key.path()));
     }
 
     /// Drop cached textures and placeholders belonging to a profile whose
     /// artwork files were just replaced/selected by WADlock.
     pub fn invalidate_profile(&mut self, profile_id: &str) {
         let prefix = format!("profile-{profile_id}-");
-        let choice_dir = format!("profile-{profile_id}-banners");
         let keys: Vec<CacheKey> = self
             .slots
             .iter()
-            .filter(|(key, _)| path_matches_profile(key.path(), &prefix, &choice_dir))
+            .filter(|(key, _)| path_matches_profile(key.path(), &prefix))
             .map(|(key, _)| key.clone())
             .collect();
         for key in keys {
@@ -474,9 +676,9 @@ impl ImageCache {
             }
         }
         self.pending
-            .retain(|key| !path_matches_profile(key.path(), &prefix, &choice_dir));
+            .retain(|key| !path_matches_profile(key.path(), &prefix));
         self.failed
-            .retain(|key, _| !path_matches_profile(key.path(), &prefix, &choice_dir));
+            .retain(|key, _| !path_matches_profile(key.path(), &prefix));
         self.banner_placeholders.remove(profile_id);
         self.background_placeholders.remove(profile_id);
         self.icon_placeholders.remove(profile_id);
@@ -489,6 +691,31 @@ impl ImageCache {
         self.last_icons.remove(profile_id);
         self.last_icon_thumbs
             .retain(|(seed, _), _| seed != profile_id);
+    }
+
+    /// Drop all cached textures and placeholders, for example after importing
+    /// a completely different library. In-flight worker results are ignored
+    /// because their `pending` keys are cleared.
+    pub fn clear(&mut self) {
+        self.slots.clear();
+        self.total_bytes = 0;
+        self.banner_placeholders.clear();
+        self.background_placeholders.clear();
+        self.icon_placeholders.clear();
+        self.icon_thumb_placeholders.clear();
+        self.last_banners.clear();
+        self.last_album_backdrops.clear();
+        self.last_backgrounds.clear();
+        self.last_heroes.clear();
+        self.last_icons.clear();
+        self.last_icon_thumbs.clear();
+        self.failed.clear();
+        self.pending.clear();
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.wrapping_add(1);
+        self.tick
     }
 
     fn placeholder(&mut self, ctx: &egui::Context, seed: &str, banner: bool) -> TextureHandle {
@@ -599,6 +826,10 @@ impl ImageCache {
         }
 
         if let Some(worker) = self.worker.as_ref() {
+            let priority = match key {
+                CacheKey::BannerThumb(_) => 1,
+                _ => 0,
+            };
             let job = ImageJob {
                 key: key.clone(),
                 path: path.to_path_buf(),
@@ -606,14 +837,12 @@ impl ImageCache {
                 name_prefix,
                 modified,
                 len,
+                priority,
                 transform: Box::new(transform),
                 ctx: ctx.clone(),
             };
-            if worker.send(job).is_ok() {
-                self.pending.insert(key);
-                return stale_texture;
-            }
-            self.failed.insert(key, FailedImage { modified, len });
+            worker.push(job);
+            self.pending.insert(key);
             return stale_texture;
         }
 
@@ -626,15 +855,19 @@ impl ImageCache {
     }
 
     fn ingest_completed(&mut self, ctx: &egui::Context) {
-        while let Ok(done) = self.done.try_recv() {
-            if !self.pending.remove(&done.key) {
-                // Invalidated while the worker was decoding: drop the stale result.
-                continue;
-            }
-            let still_same = std::fs::metadata(done.key.path()).ok().is_some_and(|meta| {
-                meta.is_file() && meta.len() == done.len && meta.modified().ok() == done.modified
-            });
-            if !still_same {
+        let now = Instant::now();
+        if now.duration_since(self.ingest_window) >= INGEST_WINDOW {
+            self.ingest_window = now;
+            self.ingest_count = 0;
+        }
+        while self.ingest_count < MAX_INGEST_PER_WINDOW {
+            let Ok(done) = self.done.try_recv() else {
+                break;
+            };
+            self.ingest_count += 1;
+            if !self.pending.remove(&done.key) || done.discard {
+                // Invalidated while the worker was decoding, or the file was
+                // replaced mid-decode: drop the stale result.
                 continue;
             }
             match done.image {
@@ -659,6 +892,9 @@ impl ImageCache {
                     );
                 }
             }
+        }
+        if self.ingest_count >= MAX_INGEST_PER_WINDOW {
+            ctx.request_repaint();
         }
     }
 
@@ -719,16 +955,96 @@ impl ImageCache {
     }
 }
 
-fn path_matches_profile(path: &Path, prefix: &str, choice_dir: &str) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.starts_with(prefix))
-        || path
-            .components()
-            .any(|part| part.as_os_str().to_str() == Some(choice_dir))
+fn path_matches_profile(path: &Path, prefix: &str) -> bool {
+    path.components().any(|part| {
+        part.as_os_str()
+            .to_str()
+            .is_some_and(|name| name.starts_with(prefix))
+    })
 }
 
-fn decode(path: &Path, max_width: u32) -> Option<RgbaImage> {
+const MAX_SOURCE_CACHE_BYTES: u64 = 72 * 1024 * 1024;
+const MAX_SOURCE_CACHE_SLOTS: usize = 24;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SourceKey {
+    path: PathBuf,
+    modified_ns: Option<u128>,
+    len: u64,
+}
+
+struct SourceCacheState {
+    entries: HashMap<SourceKey, (Arc<RgbaImage>, u64)>,
+    tick: u64,
+    total_bytes: u64,
+}
+
+/// Shared decoded-source bitmap cache used by the image workers. Different
+/// size/transform variants of the same banner (card banner, album backdrop,
+/// background blur, hero, thumbnail) no longer decode the PNG independently.
+struct SourceCache {
+    state: Mutex<SourceCacheState>,
+}
+
+impl SourceCache {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(SourceCacheState {
+                entries: HashMap::new(),
+                tick: 0,
+                total_bytes: 0,
+            }),
+        }
+    }
+
+    fn get(&self, key: &SourceKey) -> Option<Arc<RgbaImage>> {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        let tick = state.tick + 1;
+        state.tick = tick;
+        if let Some((image, last_used)) = state.entries.get_mut(key) {
+            *last_used = tick;
+            return Some(Arc::clone(image));
+        }
+        None
+    }
+
+    fn insert(&self, key: SourceKey, image: Arc<RgbaImage>) {
+        let bytes = u64::from(image.width())
+            .saturating_mul(u64::from(image.height()))
+            .saturating_mul(4);
+        if bytes > MAX_SOURCE_CACHE_BYTES {
+            return;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        if state.entries.contains_key(&key) {
+            return;
+        }
+        let tick = state.tick + 1;
+        state.tick = tick;
+        state.entries.insert(key, (image, tick));
+        state.total_bytes = state.total_bytes.saturating_add(bytes);
+        while state.entries.len() > MAX_SOURCE_CACHE_SLOTS
+            || state.total_bytes > MAX_SOURCE_CACHE_BYTES
+        {
+            let Some(oldest) = state
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, last_used))| *last_used)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            if let Some((image, _)) = state.entries.remove(&oldest) {
+                let bytes = u64::from(image.width())
+                    .saturating_mul(u64::from(image.height()))
+                    .saturating_mul(4);
+                state.total_bytes = state.total_bytes.saturating_sub(bytes);
+            }
+        }
+    }
+}
+
+fn decode_source(path: &Path) -> Option<Arc<RgbaImage>> {
     let reader = image::ImageReader::open(path)
         .ok()?
         .with_guessed_format()
@@ -741,16 +1057,52 @@ fn decode(path: &Path, max_width: u32) -> Option<RgbaImage> {
     {
         return None;
     }
-    let (w, h) = (image.width(), image.height());
-    let resized = if w > max_width || h > max_width * 2 {
+    Some(Arc::new(image.to_rgba8()))
+}
+
+fn resize_source(source: &RgbaImage, max_width: u32) -> RgbaImage {
+    let (w, h) = source.dimensions();
+    if w > max_width || h > max_width * 2 {
         let scale = (max_width as f32 / w as f32).min((max_width * 2) as f32 / h as f32);
         let nw = ((w as f32 * scale).round() as u32).max(1);
         let nh = ((h as f32 * scale).round() as u32).max(1);
-        image.resize_exact(nw, nh, FilterType::Lanczos3)
+        image::imageops::resize(source, nw, nh, FilterType::Lanczos3)
     } else {
-        image
+        source.clone()
+    }
+}
+
+fn source_key(path: &Path, modified: Option<SystemTime>, len: u64) -> SourceKey {
+    SourceKey {
+        path: path.to_path_buf(),
+        modified_ns: modified
+            .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_nanos()),
+        len,
+    }
+}
+
+fn decode_with_source_cache(
+    path: &Path,
+    modified: Option<SystemTime>,
+    len: u64,
+    max_width: u32,
+    cache: &SourceCache,
+) -> Option<RgbaImage> {
+    let key = source_key(path, modified, len);
+    let source = if let Some(cached) = cache.get(&key) {
+        cached
+    } else {
+        let decoded = decode_source(path)?;
+        cache.insert(key, Arc::clone(&decoded));
+        decoded
     };
-    Some(resized.to_rgba8())
+    Some(resize_source(&source, max_width))
+}
+
+fn decode(path: &Path, max_width: u32) -> Option<RgbaImage> {
+    let source = decode_source(path)?;
+    Some(resize_source(&source, max_width))
 }
 
 fn color_image(image: RgbaImage) -> ColorImage {
@@ -851,6 +1203,16 @@ mod tests {
         }
         let handle = loaded.expect("icon thumbnail should load");
         assert_eq!(handle.resolution_vec2(), egui::vec2(40.0, 40.0));
+        // Nearby logical sizes quantize to the same 8 px bucket, and a newly
+        // requested bucket keeps the nearest loaded icon visible while it decodes.
+        assert_eq!(
+            cache.icon_sized(&ctx, Some(&path), "card", 39.0).id(),
+            handle.id()
+        );
+        assert_eq!(
+            cache.icon_sized(&ctx, Some(&path), "card", 32.0).id(),
+            handle.id()
+        );
     }
 
     #[test]
@@ -1035,33 +1397,94 @@ mod tests {
     }
 
     #[test]
+    fn last_texture_handles_are_capped() {
+        let ctx = egui::Context::default();
+        let mut map: HashMap<String, LastTexture> = HashMap::new();
+        for index in 0..12u64 {
+            let handle = ctx.load_texture(
+                format!("test-{index}"),
+                ColorImage::new([2, 2], vec![egui::Color32::WHITE; 4]),
+                SMOOTH_TEXTURE,
+            );
+            remember_last(&mut map, format!("seed-{index}"), handle, index, 4);
+        }
+        assert_eq!(map.len(), 4);
+        assert!(map.contains_key("seed-11"));
+        assert!(!map.contains_key("seed-0"));
+    }
+
+    #[test]
+    fn image_queue_prefers_high_priority_jobs() {
+        let queue = ImageQueue::new();
+        let ctx = egui::Context::default();
+        for (priority, name) in [(1, "thumb"), (0, "hero"), (1, "thumb-2")] {
+            queue.push(ImageJob {
+                key: CacheKey::BannerThumb(PathBuf::from(name)),
+                path: PathBuf::from(name),
+                max_width: 16,
+                name_prefix: "test",
+                modified: None,
+                len: 0,
+                priority,
+                transform: Box::new(|image| image),
+                ctx: ctx.clone(),
+            });
+        }
+        assert!(matches!(queue.pop().key, CacheKey::BannerThumb(p) if p == Path::new("hero")));
+        assert!(matches!(queue.pop().key, CacheKey::BannerThumb(p) if p == Path::new("thumb")));
+        assert!(matches!(queue.pop().key, CacheKey::BannerThumb(p) if p == Path::new("thumb-2")));
+    }
+
+    #[test]
     fn profile_artwork_paths_are_matched_for_invalidation() {
         let prefix = "profile-abc-";
-        let choice_dir = "profile-abc-banners";
         assert!(path_matches_profile(
             Path::new("/data/artwork/profile-abc-banner-auto.png"),
-            prefix,
-            choice_dir
+            prefix
+        ));
+        assert!(path_matches_profile(
+            Path::new("/data/artwork/profile-abc-background-auto.png"),
+            prefix
         ));
         assert!(path_matches_profile(
             Path::new("/data/artwork/profile-abc-hero.png"),
-            prefix,
-            choice_dir
+            prefix
         ));
         assert!(path_matches_profile(
             Path::new("/data/artwork/profile-abc-banners/deadbeef.png"),
-            prefix,
-            choice_dir
+            prefix
+        ));
+        assert!(path_matches_profile(
+            Path::new("/data/artwork/profile-abc-backgrounds/deadbeef.png"),
+            prefix
         ));
         assert!(!path_matches_profile(
             Path::new("/data/artwork/profile-abc2-banner-auto.png"),
-            prefix,
-            choice_dir
+            prefix
         ));
         assert!(!path_matches_profile(
             Path::new("/data/artwork/profile-other-icon-custom.png"),
-            prefix,
-            choice_dir
+            prefix
         ));
+    }
+
+    #[test]
+    fn source_cache_reuses_decoded_bitmap_across_widths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.png");
+        let source = RgbaImage::from_pixel(64, 40, image::Rgba([200, 80, 20, 255]));
+        source.save(&path).unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        let modified = meta.modified().ok();
+        let len = meta.len();
+        let cache = SourceCache::new();
+        let large = decode_with_source_cache(&path, modified, len, 64, &cache).unwrap();
+        assert_eq!(large.dimensions(), (64, 40));
+        // Once the source is decoded, another variant can reuse it even if the
+        // file disappears (proving the bitmap cache, not the disk, was read).
+        std::fs::remove_file(&path).unwrap();
+        let thumb = decode_with_source_cache(&path, modified, len, 16, &cache).unwrap();
+        assert!(thumb.width() <= 16);
+        assert!(decode_with_source_cache(&path, modified, len, 16, &cache).is_some());
     }
 }

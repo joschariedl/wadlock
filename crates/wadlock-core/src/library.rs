@@ -1,6 +1,7 @@
 //! Library mutations: adding IWADs, building profiles, managing load order
 //! and keeping automatic artwork in sync.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -9,16 +10,20 @@ use log::warn;
 use uuid::Uuid;
 
 use crate::artwork::{
-    ARTWORK_VERSION, ArtSource, ProfileArtwork, auto_art_for_iwad, auto_art_for_profile,
-    save_custom_banner, save_custom_icon,
+    ARTWORK_VERSION, ArtSource, ProfileArtwork, auto_art_for_iwad,
+    auto_art_for_profile_with_background, save_custom_background, save_custom_banner,
+    save_custom_icon,
 };
 use crate::model::{
-    ActivePlay, AppState, GameFamily, Iwad, IwadSource, MAP_SCAN_VERSION, MapPlaylist,
-    MapPlaylistEntry, ModEntry, ModKind, Profile, ProfileSource,
+    ActivePlay, AppState, GameFamily, Iwad, IwadSource, MAP_SCAN_VERSION, MapPackName, MapPlaylist,
+    MapPlaylistEntry, ModEntry, ModKind, ModPackName, Profile, ProfileSource,
 };
 use crate::paths::AppPaths;
-use crate::util::{ensure_dir, file_stamp, hash_file, now_unix, title_from_path, truncate_chars};
-use crate::wad::{WadKind, inspect_iwad, inspect_mod};
+use crate::util::{
+    FileStamp, ensure_dir, file_stamp, hash_file, now_unix, parallel_map, title_from_path,
+    truncate_chars,
+};
+use crate::wad::{ModInfo, WadKind, inspect_iwad, inspect_mod};
 
 pub fn new_id() -> String {
     Uuid::new_v4().to_string()
@@ -64,14 +69,22 @@ pub fn prepare_iwad(
     version: Option<&str>,
 ) -> Result<Iwad> {
     paths.ensure()?;
-    let canonical =
-        fs::canonicalize(path).with_context(|| format!("Cannot access IWAD {}", path.display()))?;
+    let canonical = fs::canonicalize(path)
+        .with_context(|| format!("Couldn't access IWAD {}", path.display()))?;
     let info = inspect_iwad(&canonical)?;
     let size = fs::metadata(&canonical).map(|m| m.len()).unwrap_or(0);
     let sha256 = hash_file(&canonical).ok();
+    let standalone = info.iwad_info.is_some();
+    let info_name = info
+        .iwad_info
+        .as_ref()
+        .and_then(|iwad| iwad.display_name())
+        .map(|name| truncate_chars(name, 80));
 
     let game = if info.game != GameFamily::Unknown {
         info.game
+    } else if info.map_family() != GameFamily::Unknown {
+        info.map_family()
     } else {
         GameFamily::from_filename(&canonical.to_string_lossy())
     };
@@ -80,13 +93,14 @@ pub fn prepare_iwad(
     let label = name
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+        .or(info_name)
         .unwrap_or_else(|| friendly_iwad_name(&canonical));
 
     let (banner, icon) = match auto_art_for_iwad(paths, &id, &canonical) {
         Ok(art) => (Some(art.banner), Some(art.icon)),
         Err(err) => {
             warn!(
-                "Could not generate artwork for {}: {err:#}",
+                "Couldn't generate artwork for {}: {err:#}",
                 canonical.display()
             );
             (None, None)
@@ -98,6 +112,7 @@ pub fn prepare_iwad(
         name: label,
         path: canonical,
         game,
+        standalone,
         source,
         version: version.map(str::to_string),
         size,
@@ -113,7 +128,7 @@ pub fn prepare_iwad(
 pub fn add_prepared_iwad(state: &mut AppState, iwad: Iwad) -> Result<()> {
     if let Some(existing) = state.iwads.iter().find(|w| w.path == iwad.path) {
         bail!(
-            "This IWAD is already in the library as '{}'.",
+            "This game IWAD is already in the library as '{}'.",
             existing.name
         );
     }
@@ -132,11 +147,11 @@ pub fn add_iwad(
     version: Option<&str>,
 ) -> Result<Iwad> {
     paths.ensure()?;
-    let canonical =
-        fs::canonicalize(path).with_context(|| format!("Cannot access IWAD {}", path.display()))?;
+    let canonical = fs::canonicalize(path)
+        .with_context(|| format!("Couldn't access game IWAD {}", path.display()))?;
     if let Some(existing) = state.iwads.iter().find(|w| w.path == canonical) {
         bail!(
-            "This IWAD is already in the library as '{}'.",
+            "This game IWAD is already in the library as '{}'.",
             existing.name
         );
     }
@@ -149,25 +164,31 @@ pub fn add_iwad(
 /// resulting entry can be installed with [`add_prepared_mod_without_art`].
 pub fn prepare_mod_entry(path: &Path) -> Result<ModEntry> {
     let canonical = fs::canonicalize(path)
-        .with_context(|| format!("Cannot access mod file {}", path.display()))?;
+        .with_context(|| format!("Couldn't access mod file {}", path.display()))?;
     let kind = ModKind::from_path(&canonical);
     if !kind.extension_allowed() {
         bail!(
-            "{} is not a supported mod type. Use WAD, PK3/IPK3/PKE/ZIP, PK7, DEH or BEX.",
+            "{} isn't a supported mod type. Use WAD, PK3/IPK3/PKE/ZIP, PK7, DEH or BEX.",
             canonical.display()
         );
     }
     let info = inspect_mod(&canonical);
     if kind == ModKind::Wad {
         if let Some(err) = info.error.as_deref() {
-            bail!("{} is not a readable WAD: {err}", canonical.display());
+            bail!("{} isn't a readable WAD: {err}", canonical.display());
         }
         if info.header == Some(WadKind::Iwad) {
             bail!(
-                "{} is an IWAD, not a mod. Add core game IWADs in Engine & IWADs.",
+                "{} is a game IWAD, not a mod. Add game IWADs in Engine & IWADs.",
                 canonical.display()
             );
         }
+    }
+    if info.iwad_info.is_some() && kind != ModKind::Wad {
+        bail!(
+            "{} is a standalone game IWAD, not a mod. Add it in Engine & IWADs.",
+            canonical.display()
+        );
     }
     let stamp = file_stamp(&canonical);
     let size = stamp
@@ -186,7 +207,9 @@ pub fn prepare_mod_entry(path: &Path) -> Result<ModEntry> {
         note: String::new(),
         maps: info.maps.clone(),
         map_family: info.map_family(),
+        map_only: info.is_map_only(),
         map_scan_version: MAP_SCAN_VERSION,
+        playlist_managed: false,
     })
 }
 
@@ -201,6 +224,7 @@ pub struct ModMetadataUpdate {
     pub file_ctime: Option<u64>,
     pub maps: Vec<String>,
     pub map_family: GameFamily,
+    pub map_only: bool,
     pub map_scan_version: u8,
     /// True when the rehashed file's SHA-256 differs from the stored one (or
     /// no prior hash existed); false for timestamp-only changes/backfill.
@@ -226,6 +250,7 @@ fn apply_prepared_mod_fields(target: &mut ModEntry, prepared: &ModEntry) {
     target.file_ctime = prepared.file_ctime;
     target.maps = prepared.maps.clone();
     target.map_family = prepared.map_family;
+    target.map_only = prepared.map_only;
     target.map_scan_version = prepared.map_scan_version;
 }
 
@@ -233,14 +258,49 @@ fn apply_prepared_mod_fields(target: &mut ModEntry, prepared: &ModEntry) {
 /// file. Profiles, the shared Mod/Map Library and map playlists are all
 /// updated together so relinking a single missing row repairs every place it
 /// is used. Custom titles, notes and profile enable toggles are preserved.
+fn relink_profile_entries(
+    entries: &mut Vec<ModEntry>,
+    old_path: &Path,
+    new_path: &Path,
+    relinked: &ModEntry,
+    existing_new: bool,
+    converted: &mut bool,
+    old_enabled: &mut bool,
+) -> bool {
+    let mut changed = false;
+    let mut kept = Vec::with_capacity(entries.len());
+    for mut entry in entries.drain(..) {
+        if entry.path == old_path {
+            changed = true;
+            *old_enabled |= entry.enabled;
+            if old_path == new_path {
+                apply_prepared_mod_fields(&mut entry, relinked);
+                kept.push(entry);
+            } else if !existing_new && !*converted {
+                apply_prepared_mod_fields(&mut entry, relinked);
+                kept.push(entry);
+                *converted = true;
+            }
+        } else {
+            kept.push(entry);
+        }
+    }
+    *entries = kept;
+    changed
+}
+
 pub fn apply_relink_mod(
     state: &mut AppState,
     old_path: &Path,
     mut prepared: ModEntry,
     require_maps: bool,
 ) -> Result<RelinkOutcome> {
-    let new_path = fs::canonicalize(&prepared.path)
-        .with_context(|| format!("Cannot access replacement file {}", prepared.path.display()))?;
+    let new_path = fs::canonicalize(&prepared.path).with_context(|| {
+        format!(
+            "Couldn't access replacement file {}",
+            prepared.path.display()
+        )
+    })?;
     prepared.path = new_path.clone();
     if !prepared.path.is_file() {
         bail!(
@@ -254,6 +314,27 @@ pub fn apply_relink_mod(
             prepared.path.display()
         );
     }
+    let mut missing_slots = Vec::new();
+    for playlist in &state.map_playlists {
+        for entry in &playlist.entries {
+            if entry.path == old_path
+                && !prepared
+                    .maps
+                    .iter()
+                    .any(|map| map.eq_ignore_ascii_case(&entry.map))
+            {
+                missing_slots.push(format!("{} ({})", playlist.name, entry.map));
+            }
+        }
+    }
+    if !missing_slots.is_empty() {
+        bail!(
+            "{} doesn't contain the map slot{} this playlist uses: {}. Choose a replacement with those maps or edit the playlist first.",
+            prepared.path.display(),
+            if missing_slots.len() == 1 { "" } else { "s" },
+            missing_slots.join(", ")
+        );
+    }
 
     let old_library = state
         .mod_library
@@ -263,7 +344,7 @@ pub fn apply_relink_mod(
     let old_profile_entry = state
         .profiles
         .iter()
-        .flat_map(|profile| profile.mods.iter())
+        .flat_map(|profile| profile.all_mods())
         .find(|entry| entry.path == old_path)
         .cloned();
     let old_playlist_entry = state
@@ -285,32 +366,30 @@ pub fn apply_relink_mod(
 
     let mut touched_profiles = Vec::new();
     for profile in &mut state.profiles {
-        let mut changed = false;
-        let existing_new =
-            old_path != new_path && profile.mods.iter().any(|entry| entry.path == new_path);
+        let existing_new = old_path != new_path && profile.contains_mod_path(&new_path);
         let mut converted = false;
         let mut old_enabled = false;
-        let mut kept = Vec::with_capacity(profile.mods.len());
-        for mut entry in profile.mods.drain(..) {
-            if entry.path == old_path {
-                changed = true;
-                old_enabled |= entry.enabled;
-                if old_path == new_path {
-                    apply_prepared_mod_fields(&mut entry, &relinked);
-                    kept.push(entry);
-                } else if !existing_new && !converted {
-                    apply_prepared_mod_fields(&mut entry, &relinked);
-                    kept.push(entry);
-                    converted = true;
-                }
-            } else {
-                kept.push(entry);
-            }
-        }
-        profile.mods = kept;
-        if changed {
+        let changed_mods = relink_profile_entries(
+            &mut profile.mods,
+            old_path,
+            &new_path,
+            &relinked,
+            existing_new,
+            &mut converted,
+            &mut old_enabled,
+        );
+        let changed_maps = relink_profile_entries(
+            &mut profile.map_files,
+            old_path,
+            &new_path,
+            &relinked,
+            existing_new,
+            &mut converted,
+            &mut old_enabled,
+        );
+        if changed_mods || changed_maps {
             if existing_new {
-                for entry in &mut profile.mods {
+                for entry in profile.all_mods_mut() {
                     if entry.path == new_path {
                         entry.enabled |= old_enabled;
                         apply_prepared_mod_fields(entry, &relinked);
@@ -401,8 +480,12 @@ pub fn apply_relink_iwad(
     iwad_id: &str,
     prepared: Iwad,
 ) -> Result<Vec<String>> {
-    let new_path = fs::canonicalize(&prepared.path)
-        .with_context(|| format!("Cannot access replacement IWAD {}", prepared.path.display()))?;
+    let new_path = fs::canonicalize(&prepared.path).with_context(|| {
+        format!(
+            "Couldn't access replacement IWAD {}",
+            prepared.path.display()
+        )
+    })?;
     if let Some(other) = state
         .iwads
         .iter()
@@ -418,6 +501,7 @@ pub fn apply_relink_iwad(
     let old = &mut state.iwads[index];
     old.path = new_path;
     old.game = prepared.game;
+    old.standalone = prepared.standalone;
     old.size = prepared.size;
     old.sha256 = prepared.sha256;
     old.banner = prepared.banner;
@@ -434,36 +518,59 @@ pub fn apply_relink_iwad(
         .collect())
 }
 
-/// Rehash mod files whose size or timestamps no longer match the metadata
-/// stored at import/last refresh. Intended for a background worker before
-/// compatibility scanning; returns only entries that changed. Readable legacy
-/// entries without timestamp metadata are adopted without forcing a rehash
-/// when their size still matches.
-pub fn refresh_changed_mod_metadata(profile: &mut Profile) -> Vec<ModMetadataUpdate> {
-    let mut updates = Vec::new();
-    for entry in &mut profile.mods {
-        let Some(stamp) = file_stamp(&entry.path) else {
-            continue;
-        };
-        let legacy_unknown_mtime = entry.file_mtime.is_none() && entry.file_ctime.is_none();
-        let hash_needed = entry.sha256.is_none()
-            || entry.size != stamp.len
-            || (!legacy_unknown_mtime
-                && (entry.file_mtime != stamp.modified || entry.file_ctime != stamp.changed));
-        let metadata_changed = entry.size != stamp.len
-            || entry.file_mtime != stamp.modified
-            || entry.file_ctime != stamp.changed;
-        if !hash_needed && !metadata_changed {
-            continue;
-        }
+/// One refreshed metadata update plus the full inspection result reused by
+/// the compatibility pass so changed files are only inspected once.
+#[derive(Debug, Clone)]
+pub struct RefreshedModMetadata {
+    pub update: ModMetadataUpdate,
+    pub info: ModInfo,
+}
+
+/// Rehash and inspect mod files whose size or timestamps no longer match the
+/// metadata stored at import/last refresh. Work runs across up to four
+/// bounded worker threads; results keep loadout order. Readable legacy entries
+/// without timestamp metadata are adopted without forcing a rehash when their
+/// size still matches.
+pub fn refresh_changed_mod_metadata_with_info(profile: &mut Profile) -> Vec<RefreshedModMetadata> {
+    struct Pending {
+        index: usize,
+        stamp: FileStamp,
+        hash_needed: bool,
+    }
+    let pending: Vec<Pending> = (0..profile.all_mods_len())
+        .filter_map(|index| {
+            let entry = profile.all_mod_at(index)?;
+            let stamp = file_stamp(&entry.path)?;
+            let legacy_unknown_mtime = entry.file_mtime.is_none() && entry.file_ctime.is_none();
+            let hash_needed = entry.sha256.is_none()
+                || entry.size != stamp.len
+                || (!legacy_unknown_mtime
+                    && (entry.file_mtime != stamp.modified || entry.file_ctime != stamp.changed));
+            let metadata_changed = entry.size != stamp.len
+                || entry.file_mtime != stamp.modified
+                || entry.file_ctime != stamp.changed;
+            (hash_needed || metadata_changed).then_some(Pending {
+                index,
+                stamp,
+                hash_needed,
+            })
+        })
+        .collect();
+    if pending.is_empty() {
+        return Vec::new();
+    }
+    let refreshed: Vec<RefreshedModMetadata> = parallel_map(&pending, |pending| {
+        let entry = profile
+            .all_mod_at(pending.index)
+            .expect("pending index came from the profile");
         let previous_hash = entry.sha256.clone();
         let info = inspect_mod(&entry.path);
-        let sha256 = if hash_needed {
+        let sha256 = if pending.hash_needed {
             match hash_file(&entry.path) {
                 Ok(hash) => Some(hash),
                 Err(err) => {
                     warn!(
-                        "Could not rehash modified mod {}: {err:#}",
+                        "Couldn't rehash modified mod {}: {err:#}",
                         entry.path.display()
                     );
                     None
@@ -472,28 +579,45 @@ pub fn refresh_changed_mod_metadata(profile: &mut Profile) -> Vec<ModMetadataUpd
         } else {
             previous_hash.clone()
         };
-        let content_changed = hash_needed && sha256 != previous_hash;
-        entry.size = stamp.len;
-        entry.sha256 = sha256.clone();
-        entry.file_mtime = stamp.modified;
-        entry.file_ctime = stamp.changed;
-        let map_family = info.map_family();
-        entry.maps = info.maps.clone();
-        entry.map_family = map_family;
-        entry.map_scan_version = MAP_SCAN_VERSION;
-        updates.push(ModMetadataUpdate {
+        let content_changed = pending.hash_needed && sha256 != previous_hash;
+        let update = ModMetadataUpdate {
             path: entry.path.clone(),
-            size: entry.size,
+            size: pending.stamp.len,
             sha256,
-            file_mtime: entry.file_mtime,
-            file_ctime: entry.file_ctime,
-            maps: info.maps,
-            map_family,
+            file_mtime: pending.stamp.modified,
+            file_ctime: pending.stamp.changed,
+            maps: info.maps.clone(),
+            map_family: info.map_family(),
+            map_only: info.is_map_only(),
             map_scan_version: MAP_SCAN_VERSION,
             content_changed,
-        });
+        };
+        RefreshedModMetadata { update, info }
+    });
+    for (pending, refreshed) in pending.iter().zip(refreshed.iter()) {
+        let entry = profile
+            .all_mod_at_mut(pending.index)
+            .expect("pending index came from the profile");
+        entry.size = refreshed.update.size;
+        entry.sha256 = refreshed.update.sha256.clone();
+        entry.file_mtime = refreshed.update.file_mtime;
+        entry.file_ctime = refreshed.update.file_ctime;
+        entry.maps = refreshed.update.maps.clone();
+        entry.map_family = refreshed.update.map_family;
+        entry.map_only = refreshed.update.map_only;
+        entry.map_scan_version = refreshed.update.map_scan_version;
     }
-    updates
+    refreshed
+}
+
+/// Rehash mod files whose size or timestamps no longer match the metadata
+/// stored at import/last refresh. Intended for a background worker before
+/// compatibility scanning; returns only entries that changed.
+pub fn refresh_changed_mod_metadata(profile: &mut Profile) -> Vec<ModMetadataUpdate> {
+    refresh_changed_mod_metadata_with_info(profile)
+        .into_iter()
+        .map(|refreshed| refreshed.update)
+        .collect()
 }
 
 /// Synchronize the shared mod metadata library from profile entries, filling
@@ -503,9 +627,16 @@ pub fn populate_mod_library(state: &mut AppState) {
     for entry in &mut library {
         entry.enabled = true;
     }
+    // Index the library once so loading many profiles does not rescan it for
+    // every loadout entry.
+    let mut index: HashMap<PathBuf, usize> = HashMap::with_capacity(library.len());
+    for (position, entry) in library.iter().enumerate() {
+        index.entry(entry.path.clone()).or_insert(position);
+    }
     for profile in &state.profiles {
-        for entry in &profile.mods {
-            if let Some(existing) = library.iter_mut().find(|m| m.path == entry.path) {
+        for entry in profile.all_mods() {
+            if let Some(&position) = index.get(&entry.path) {
+                let existing = &mut library[position];
                 if existing.sha256.is_none() && entry.sha256.is_some() {
                     existing.sha256 = entry.sha256.clone();
                 }
@@ -529,11 +660,15 @@ pub fn populate_mod_library(state: &mut AppState) {
                 if existing.map_scan_version < entry.map_scan_version {
                     existing.maps = entry.maps.clone();
                     existing.map_family = entry.map_family;
+                    existing.map_only = entry.map_only;
                     existing.map_scan_version = entry.map_scan_version;
                 }
             } else {
                 let mut copy = entry.clone();
                 copy.enabled = true;
+                copy.playlist_managed = false;
+                let position = library.len();
+                index.insert(copy.path.clone(), position);
                 library.push(copy);
             }
         }
@@ -544,6 +679,7 @@ pub fn populate_mod_library(state: &mut AppState) {
 fn upsert_library_entry(state: &mut AppState, entry: &ModEntry) {
     let mut lib = entry.clone();
     lib.enabled = true;
+    lib.playlist_managed = false;
     if let Some(existing) = state
         .mod_library
         .iter_mut()
@@ -557,15 +693,15 @@ fn upsert_library_entry(state: &mut AppState, entry: &ModEntry) {
 
 /// Library mods not yet in this profile and still present on disk.
 pub fn library_candidates_for_profile(state: &AppState, profile: &Profile) -> Vec<ModEntry> {
+    let profile_paths: HashSet<&Path> = profile
+        .all_mods()
+        .map(|entry| entry.path.as_path())
+        .collect();
     let mut out: Vec<ModEntry> = state
         .mod_library
         .iter()
         .filter(|entry| {
-            entry.path.is_file()
-                && !profile
-                    .mods
-                    .iter()
-                    .any(|existing| existing.path == entry.path)
+            entry.path.is_file() && !entry.map_only && !profile_paths.contains(entry.path.as_path())
         })
         .cloned()
         .map(|mut entry| {
@@ -573,12 +709,7 @@ pub fn library_candidates_for_profile(state: &AppState, profile: &Profile) -> Ve
             entry
         })
         .collect();
-    out.sort_by(|a, b| {
-        a.display_name()
-            .to_lowercase()
-            .cmp(&b.display_name().to_lowercase())
-            .then_with(|| a.path.cmp(&b.path))
-    });
+    out.sort_by_cached_key(|entry| (entry.display_name().to_lowercase(), entry.path.clone()));
     out
 }
 
@@ -625,7 +756,7 @@ pub fn add_library_mod_without_art(
     }
     entry.enabled = true;
     let profile = state.profile_mut(profile_id).context("Profile not found")?;
-    if profile.mods.iter().any(|m| m.path == entry.path) {
+    if profile.contains_mod_path(&entry.path) {
         bail!("That file is already in this profile.");
     }
     profile.mods.push(entry);
@@ -633,67 +764,123 @@ pub fn add_library_mod_without_art(
     Ok(())
 }
 
+/// Add a Map Library file to a profile's hidden map-file list (selected from
+/// the profile Maps tab). It loads with the profile but stays out of Loadout.
+pub fn add_profile_map_file(state: &mut AppState, profile_id: &str, path: &Path) -> Result<()> {
+    let mut entry = state
+        .mod_library
+        .iter()
+        .find(|entry| entry.path == path)
+        .cloned()
+        .context("That map file is no longer in the Map Library.")?;
+    if !entry.path.is_file() {
+        bail!("The map file is missing: {}", entry.path.display());
+    }
+    entry.enabled = true;
+    entry.playlist_managed = false;
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
+    if profile
+        .mods
+        .iter()
+        .any(|existing| existing.path == entry.path)
+    {
+        bail!("That file is already in this profile's loadout.");
+    }
+    if let Some(existing) = profile
+        .map_files
+        .iter_mut()
+        .find(|existing| existing.path == entry.path)
+    {
+        existing.enabled = true;
+        existing.maps = entry.maps.clone();
+        existing.map_family = entry.map_family;
+        existing.map_only = entry.map_only;
+        existing.map_scan_version = entry.map_scan_version;
+    } else {
+        profile.map_files.push(entry);
+    }
+    profile.touch();
+    Ok(())
+}
+
+/// Enable or disable one profile map file selected in the Maps tab.
+pub fn set_profile_map_file_enabled(
+    state: &mut AppState,
+    profile_id: &str,
+    index: usize,
+    enabled: bool,
+) -> Result<()> {
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
+    let entry = profile
+        .map_files
+        .get_mut(index)
+        .context("That map file is no longer selected for this profile.")?;
+    entry.enabled = enabled;
+    profile.touch();
+    Ok(())
+}
+
 /// Apply externally refreshed mod metadata across the shared mod library and
 /// every profile that uses the same path. Returns the touched profile ids.
+fn apply_mod_metadata_fields(target: &mut ModEntry, update: &ModMetadataUpdate) -> bool {
+    if target.sha256 == update.sha256
+        && target.size == update.size
+        && target.file_mtime == update.file_mtime
+        && target.file_ctime == update.file_ctime
+        && target.maps == update.maps
+        && target.map_family == update.map_family
+        && target.map_only == update.map_only
+        && target.map_scan_version == update.map_scan_version
+    {
+        return false;
+    }
+    target.sha256 = update.sha256.clone();
+    target.size = update.size;
+    target.file_mtime = update.file_mtime;
+    target.file_ctime = update.file_ctime;
+    target.maps = update.maps.clone();
+    target.map_family = update.map_family;
+    target.map_only = update.map_only;
+    target.map_scan_version = update.map_scan_version;
+    true
+}
+
 pub fn apply_mod_metadata_updates(
     state: &mut AppState,
     updates: &[ModMetadataUpdate],
 ) -> Vec<String> {
-    let mut changed_profiles = Vec::new();
+    if updates.is_empty() {
+        return Vec::new();
+    }
+    let update_by_path: HashMap<&Path, &ModMetadataUpdate> = updates
+        .iter()
+        .map(|update| (update.path.as_path(), update))
+        .collect();
+    let mut library_index: HashMap<PathBuf, usize> =
+        HashMap::with_capacity(state.mod_library.len());
+    for (position, entry) in state.mod_library.iter().enumerate() {
+        library_index.entry(entry.path.clone()).or_insert(position);
+    }
     for update in updates {
-        if let Some(existing) = state
-            .mod_library
-            .iter_mut()
-            .find(|entry| entry.path == update.path)
-            && (existing.sha256 != update.sha256
-                || existing.size != update.size
-                || existing.file_mtime != update.file_mtime
-                || existing.file_ctime != update.file_ctime
-                || existing.maps != update.maps
-                || existing.map_family != update.map_family
-                || existing.map_scan_version != update.map_scan_version)
-        {
-            existing.sha256 = update.sha256.clone();
-            existing.size = update.size;
-            existing.file_mtime = update.file_mtime;
-            existing.file_ctime = update.file_ctime;
-            existing.maps = update.maps.clone();
-            existing.map_family = update.map_family;
-            existing.map_scan_version = update.map_scan_version;
+        if let Some(&position) = library_index.get(&update.path) {
+            apply_mod_metadata_fields(&mut state.mod_library[position], update);
         }
-        for profile in &mut state.profiles {
-            let mut changed = false;
-            for entry in &mut profile.mods {
-                if entry.path == update.path
-                    && (entry.sha256 != update.sha256
-                        || entry.size != update.size
-                        || entry.file_mtime != update.file_mtime
-                        || entry.file_ctime != update.file_ctime
-                        || entry.maps != update.maps
-                        || entry.map_family != update.map_family
-                        || entry.map_scan_version != update.map_scan_version)
-                {
-                    entry.sha256 = update.sha256.clone();
-                    entry.size = update.size;
-                    entry.file_mtime = update.file_mtime;
-                    entry.file_ctime = update.file_ctime;
-                    entry.maps = update.maps.clone();
-                    entry.map_family = update.map_family;
-                    entry.map_scan_version = update.map_scan_version;
-                    changed = true;
-                }
+    }
+    let mut changed_profiles = Vec::new();
+    for profile in &mut state.profiles {
+        let mut changed = false;
+        for entry in profile.all_mods_mut() {
+            if let Some(update) = update_by_path.get(entry.path.as_path()) {
+                changed |= apply_mod_metadata_fields(entry, update);
             }
-            if changed {
-                profile.touch();
-                if !changed_profiles.contains(&profile.id) {
-                    changed_profiles.push(profile.id.clone());
-                }
-            }
+        }
+        if changed {
+            profile.touch();
+            changed_profiles.push(profile.id.clone());
         }
     }
     changed_profiles
 }
-
 /// True when the file's current size/timestamps no longer match the metadata
 /// stored for this mod entry (the next background scan refreshes it).
 pub fn mod_changed_on_disk(entry: &ModEntry) -> bool {
@@ -724,41 +911,277 @@ pub fn library_mod_usage(state: &AppState, path: &Path) -> usize {
     state
         .profiles
         .iter()
-        .filter(|profile| profile.mods.iter().any(|entry| entry.path == path))
+        .filter(|profile| profile.contains_mod_path(path))
         .count()
 }
 
-/// Remove one entry from the shared mods library metadata cache. Refuses
-/// while any profile still uses that path (remove it from their loadouts
-/// first) and never deletes the mod file itself.
-pub fn remove_library_mod(state: &mut AppState, path: &Path) -> Result<()> {
-    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let users = library_mod_usage(state, &canonical);
-    if users > 0 {
-        bail!(
-            "This mod is still used by {} profile{}. Remove it from {} loadout{} first; the file itself is never deleted.",
-            users,
-            if users == 1 { "" } else { "s" },
-            if users == 1 { "that" } else { "those" },
-            if users == 1 { "" } else { "s" }
-        );
+/// Result of forgetting one or more shared Mod/Map Library files.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ForgetFilesOutcome {
+    /// Canonical library paths removed from the shared metadata cache.
+    pub forgotten: Vec<PathBuf>,
+    /// Removed files that exist in both the Mod and Map Library.
+    pub hybrid_files: usize,
+    /// Profiles whose loadout or map selection changed.
+    pub changed_profiles: Vec<String>,
+    /// Profiles reset to Manual map selection + Default (menu).
+    pub reset_profile_maps: Vec<String>,
+    /// Entries removed from visible profile loadouts.
+    pub removed_loadout_entries: usize,
+    /// Entries removed from profile map-file lists (including cleared playlist-managed maps).
+    pub removed_profile_map_entries: usize,
+    /// Entries removed from map playlists.
+    pub removed_playlist_entries: usize,
+    /// Map playlists whose entries changed (the playlists themselves stay).
+    pub changed_playlists: Vec<String>,
+    /// Custom Map Pack names cleared because their folder lost its last map file.
+    pub removed_map_pack_names: usize,
+    /// Custom Mod Pack names cleared because their folder lost its last visible mod.
+    pub removed_mod_pack_names: usize,
+}
+
+struct ForgetPlan {
+    removed_entries: Vec<ModEntry>,
+    removed_paths: HashSet<PathBuf>,
+    changed_playlists: HashSet<String>,
+    removed_playlist_entries: usize,
+    profile_mod_removals: std::collections::HashMap<String, usize>,
+    profile_map_removals: std::collections::HashMap<String, usize>,
+    reset_profiles: HashSet<String>,
+    map_pack_names_to_remove: HashSet<PathBuf>,
+    mod_pack_names_to_remove: HashSet<PathBuf>,
+    hybrid_files: usize,
+}
+
+fn canonical_forget_path(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn plan_forget_files(state: &AppState, paths: &[PathBuf]) -> Result<ForgetPlan> {
+    let targets: HashSet<PathBuf> = paths
+        .iter()
+        .map(|path| canonical_forget_path(path))
+        .collect();
+    let removed_entries: Vec<ModEntry> = state
+        .mod_library
+        .iter()
+        .filter(|entry| targets.contains(&entry.path))
+        .cloned()
+        .collect();
+    if removed_entries.is_empty() {
+        bail!("Those files are no longer in the library.");
     }
-    let playlist_uses = map_playlist_usage(state, &canonical);
-    if playlist_uses > 0 {
-        bail!(
-            "This map is still used by {} map playlist{}. Remove it from {} playlist{} first; the file itself is never deleted.",
-            playlist_uses,
-            if playlist_uses == 1 { "" } else { "s" },
-            if playlist_uses == 1 { "that" } else { "those" },
-            if playlist_uses == 1 { "" } else { "s" }
-        );
+    let removed_paths: HashSet<PathBuf> = removed_entries
+        .iter()
+        .map(|entry| entry.path.clone())
+        .collect();
+    let removed_map_slots: HashSet<String> = removed_entries
+        .iter()
+        .flat_map(|entry| entry.maps.iter())
+        .map(|map| map.to_ascii_uppercase())
+        .collect();
+    let hybrid_files = removed_entries
+        .iter()
+        .filter(|entry| !entry.maps.is_empty() && !entry.map_only)
+        .count();
+
+    let mut changed_playlists = HashSet::new();
+    let mut removed_playlist_entries = 0usize;
+    for playlist in &state.map_playlists {
+        let removed = playlist
+            .entries
+            .iter()
+            .filter(|entry| removed_paths.contains(&entry.path))
+            .count();
+        if removed > 0 {
+            changed_playlists.insert(playlist.id.clone());
+            removed_playlist_entries += removed;
+        }
     }
-    let before = state.mod_library.len();
-    state.mod_library.retain(|entry| entry.path != canonical);
-    if state.mod_library.len() == before {
-        bail!("That mod is no longer in the Mod Library.");
+
+    let mut profile_mod_removals = std::collections::HashMap::new();
+    let mut profile_map_removals = std::collections::HashMap::new();
+    let mut reset_profiles = HashSet::new();
+    for profile in &state.profiles {
+        let removed_mods = profile
+            .mods
+            .iter()
+            .filter(|entry| removed_paths.contains(&entry.path))
+            .count();
+        let selected_playlist_affected = profile
+            .launch
+            .map_playlist_id
+            .as_deref()
+            .is_some_and(|id| changed_playlists.contains(id));
+        let lost_playlist_managed = profile
+            .map_files
+            .iter()
+            .any(|entry| entry.playlist_managed && removed_paths.contains(&entry.path));
+        let selected_map = profile.launch.map.trim().to_ascii_uppercase();
+        let had_removed_map_source = profile
+            .all_mods()
+            .any(|entry| removed_paths.contains(&entry.path) && !entry.maps.is_empty());
+        let start_map_removed = !selected_map.is_empty()
+            && had_removed_map_source
+            && removed_map_slots.contains(&selected_map);
+        let reset = selected_playlist_affected || lost_playlist_managed || start_map_removed;
+        let removed_maps = profile
+            .map_files
+            .iter()
+            .filter(|entry| {
+                removed_paths.contains(&entry.path) || (reset && entry.playlist_managed)
+            })
+            .count();
+        if removed_mods > 0 || removed_maps > 0 || reset {
+            if removed_mods > 0 {
+                profile_mod_removals.insert(profile.id.clone(), removed_mods);
+            }
+            if removed_maps > 0 {
+                profile_map_removals.insert(profile.id.clone(), removed_maps);
+            }
+            if reset {
+                reset_profiles.insert(profile.id.clone());
+            }
+        }
     }
-    Ok(())
+
+    let map_parents: HashSet<PathBuf> = removed_entries
+        .iter()
+        .filter(|entry| !entry.maps.is_empty())
+        .filter_map(|entry| entry.path.parent().map(Path::to_path_buf))
+        .collect();
+    let mod_parents: HashSet<PathBuf> = removed_entries
+        .iter()
+        .filter(|entry| !entry.map_only)
+        .filter_map(|entry| entry.path.parent().map(Path::to_path_buf))
+        .collect();
+    let map_pack_names_to_remove: HashSet<PathBuf> = state
+        .map_pack_names
+        .iter()
+        .filter(|pack| {
+            map_parents.contains(&pack.path)
+                && !state.mod_library.iter().any(|entry| {
+                    !removed_paths.contains(&entry.path)
+                        && !entry.maps.is_empty()
+                        && entry.path.parent() == Some(pack.path.as_path())
+                })
+        })
+        .map(|pack| pack.path.clone())
+        .collect();
+    let mod_pack_names_to_remove: HashSet<PathBuf> = state
+        .mod_pack_names
+        .iter()
+        .filter(|pack| {
+            mod_parents.contains(&pack.path)
+                && !state.mod_library.iter().any(|entry| {
+                    !removed_paths.contains(&entry.path)
+                        && !entry.map_only
+                        && entry.path.parent() == Some(pack.path.as_path())
+                })
+        })
+        .map(|pack| pack.path.clone())
+        .collect();
+
+    Ok(ForgetPlan {
+        removed_entries,
+        removed_paths,
+        changed_playlists,
+        removed_playlist_entries,
+        profile_mod_removals,
+        profile_map_removals,
+        reset_profiles,
+        map_pack_names_to_remove,
+        mod_pack_names_to_remove,
+        hybrid_files,
+    })
+}
+
+fn forget_outcome_from_plan(state: &AppState, plan: &ForgetPlan) -> ForgetFilesOutcome {
+    let mut changed_profiles: Vec<String> = state
+        .profiles
+        .iter()
+        .filter(|profile| {
+            plan.profile_mod_removals.contains_key(&profile.id)
+                || plan.profile_map_removals.contains_key(&profile.id)
+                || plan.reset_profiles.contains(&profile.id)
+        })
+        .map(|profile| profile.id.clone())
+        .collect();
+    changed_profiles.sort();
+    let mut reset_profile_maps: Vec<String> = plan.reset_profiles.iter().cloned().collect();
+    reset_profile_maps.sort();
+    let mut changed_playlists: Vec<String> = plan.changed_playlists.iter().cloned().collect();
+    changed_playlists.sort();
+    ForgetFilesOutcome {
+        forgotten: plan
+            .removed_entries
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect(),
+        hybrid_files: plan.hybrid_files,
+        changed_profiles,
+        reset_profile_maps,
+        removed_loadout_entries: plan.profile_mod_removals.values().sum(),
+        removed_profile_map_entries: plan.profile_map_removals.values().sum(),
+        removed_playlist_entries: plan.removed_playlist_entries,
+        changed_playlists,
+        removed_map_pack_names: plan.map_pack_names_to_remove.len(),
+        removed_mod_pack_names: plan.mod_pack_names_to_remove.len(),
+    }
+}
+
+/// Preview exactly what [`forget_library_files`] would remove/reset without
+/// changing any library or profile state.
+pub fn preview_forget_library_files(
+    state: &AppState,
+    paths: &[PathBuf],
+) -> Result<ForgetFilesOutcome> {
+    let plan = plan_forget_files(state, paths)?;
+    Ok(forget_outcome_from_plan(state, &plan))
+}
+
+/// Forget one or more shared Mod/Map Library files, removing every profile,
+/// map-file and playlist reference along the way. Files on disk are never
+/// deleted. Profiles whose selected start map or playlist depends on a
+/// forgotten map are reset to Manual map selection and Default (menu).
+pub fn forget_library_files(state: &mut AppState, paths: &[PathBuf]) -> Result<ForgetFilesOutcome> {
+    let plan = plan_forget_files(state, paths)?;
+    let outcome = forget_outcome_from_plan(state, &plan);
+    for profile in &mut state.profiles {
+        let had_mods = plan.profile_mod_removals.contains_key(&profile.id);
+        let had_maps = plan.profile_map_removals.contains_key(&profile.id);
+        let reset = plan.reset_profiles.contains(&profile.id);
+        if !had_mods && !had_maps && !reset {
+            continue;
+        }
+        profile
+            .mods
+            .retain(|entry| !plan.removed_paths.contains(&entry.path));
+        profile
+            .map_files
+            .retain(|entry| !plan.removed_paths.contains(&entry.path));
+        if reset {
+            profile.clear_playlist_map_files();
+            profile.launch.map_playlist_id = None;
+            profile.launch.map.clear();
+        }
+        profile.touch();
+    }
+    for playlist in &mut state.map_playlists {
+        playlist
+            .entries
+            .retain(|entry| !plan.removed_paths.contains(&entry.path));
+    }
+    state
+        .mod_library
+        .retain(|entry| !plan.removed_paths.contains(&entry.path));
+    state
+        .map_pack_names
+        .retain(|pack| !plan.map_pack_names_to_remove.contains(&pack.path));
+    state
+        .mod_pack_names
+        .retain(|pack| !plan.mod_pack_names_to_remove.contains(&pack.path));
+    Ok(outcome)
 }
 
 /// True when the library entry has no hash yet or the file's size/timestamps
@@ -779,7 +1202,7 @@ pub fn map_entry_needs_scan(entry: &ModEntry) -> bool {
 /// run on a background job; apply the result with [`apply_mod_metadata_updates`].
 pub fn refresh_library_mod_metadata(entry: &ModEntry) -> Result<ModMetadataUpdate> {
     let stamp = file_stamp(&entry.path)
-        .with_context(|| format!("Cannot access mod file {}", entry.path.display()))?;
+        .with_context(|| format!("Couldn't access mod file {}", entry.path.display()))?;
     let sha256 = Some(hash_file(&entry.path)?);
     let info = inspect_mod(&entry.path);
     Ok(ModMetadataUpdate {
@@ -790,6 +1213,7 @@ pub fn refresh_library_mod_metadata(entry: &ModEntry) -> Result<ModMetadataUpdat
         file_ctime: stamp.changed,
         maps: info.maps.clone(),
         map_family: info.map_family(),
+        map_only: info.is_map_only(),
         map_scan_version: MAP_SCAN_VERSION,
         content_changed: entry.sha256 != sha256,
     })
@@ -833,7 +1257,7 @@ pub fn update_mod_text(
     let mut touched = 0usize;
     for profile in &mut state.profiles {
         let mut changed = false;
-        for entry in &mut profile.mods {
+        for entry in profile.all_mods_mut() {
             if entry.path == canonical {
                 entry.title = clean_title.clone();
                 entry.note = note.clone();
@@ -952,14 +1376,18 @@ pub fn duplicate_profile(
     };
     let banner = copy_art(&original.banner, "banner-copy");
     let icon = copy_art(&original.icon, "icon-copy");
+    let background = copy_art(&original.background, "background-copy");
     let mut copy = original.clone();
     copy.id = new_id;
     copy.title = unique_duplicate_title(state, &original.title);
     copy.banner = banner;
     copy.icon = icon;
+    copy.background = background;
     copy.banner_choices.clear();
     copy.banner_choices_scanned = false;
     copy.selected_banner = original.selected_banner;
+    copy.background_choices.clear();
+    copy.selected_background = original.selected_background;
     copy.artwork_version = 0;
     copy.created_at = now;
     copy.updated_at = now;
@@ -1042,11 +1470,16 @@ pub fn create_profile(
         description,
         iwad_id: Some(iwad.id.clone()),
         mods,
+        map_files: Vec::new(),
         banner: None,
         icon: None,
+        background: None,
         artwork_auto: true,
+        background_auto: true,
         banner_choices: Vec::new(),
         selected_banner: None,
+        background_choices: Vec::new(),
+        selected_background: None,
         banner_choices_scanned: false,
         artwork_version: 0,
         inherit_global_settings: true,
@@ -1082,8 +1515,7 @@ pub fn create_profile(
 
 fn enabled_art_sources(profile: &Profile) -> Vec<ArtSource> {
     profile
-        .mods
-        .iter()
+        .all_mods()
         .filter(|m| m.enabled)
         .map(|m| ArtSource {
             name: m.display_name(),
@@ -1113,12 +1545,19 @@ pub fn prepare_profile_art(
         name: iwad.name.clone(),
         path: iwad.path.clone(),
     });
-    auto_art_for_profile(
+    let background_override = if profile.background_auto {
+        None
+    } else {
+        profile.background.as_deref()
+    };
+    auto_art_for_profile_with_background(
         paths,
         &profile.id,
         iwad_source.as_ref(),
         &mods,
         profile.selected_banner.as_deref(),
+        profile.selected_background.as_deref(),
+        background_override,
     )
 }
 
@@ -1127,10 +1566,24 @@ pub fn prepare_profile_art(
 pub fn apply_profile_art(profile: &mut Profile, result: Result<ProfileArtwork>) -> Result<()> {
     match result {
         Ok(art) => {
-            profile.banner = Some(art.banner);
-            profile.icon = Some(art.icon);
+            let apply_banner_icon = profile.artwork_auto;
+            let apply_background = profile.background_auto
+                || profile
+                    .background
+                    .as_ref()
+                    .is_none_or(|path| !path.is_file());
             profile.banner_choices = art.choices;
             profile.selected_banner = art.selected_banner;
+            profile.background_choices = art.background_choices;
+            profile.selected_background = art.selected_background;
+            if apply_banner_icon {
+                profile.banner = Some(art.banner);
+                profile.icon = Some(art.icon);
+            }
+            if apply_background {
+                profile.background = Some(art.background);
+                profile.background_auto = true;
+            }
             profile.banner_choices_scanned = true;
             profile.artwork_version = ARTWORK_VERSION;
             Ok(())
@@ -1139,7 +1592,7 @@ pub fn apply_profile_art(profile: &mut Profile, result: Result<ProfileArtwork>) 
             profile.banner_choices_scanned = true;
             profile.artwork_version = ARTWORK_VERSION;
             warn!(
-                "Could not generate artwork for profile '{}': {err:#}",
+                "Couldn't generate artwork for profile '{}': {err:#}",
                 profile.title
             );
             Err(err)
@@ -1179,10 +1632,22 @@ pub fn ensure_profile_banner_choices(
         iwad.as_ref(),
         paths,
     )?;
-    let (custom_banner, custom_icon) = {
+    let hero_inputs = {
         let profile = state.profile_mut(profile_id).context("Profile not found")?;
         profile.banner_choices = art.choices;
         profile.selected_banner = art.selected_banner;
+        profile.background_choices = art.background_choices;
+        profile.selected_background = art.selected_background;
+        if profile
+            .background
+            .as_ref()
+            .is_none_or(|path| !path.is_file())
+        {
+            profile.background_auto = true;
+        }
+        if profile.background_auto {
+            profile.background = Some(art.background);
+        }
         if profile.banner.as_ref().is_none_or(|path| !path.is_file()) {
             profile.banner = Some(art.banner);
         }
@@ -1192,17 +1657,29 @@ pub fn ensure_profile_banner_choices(
         profile.banner_choices_scanned = true;
         profile.artwork_version = ARTWORK_VERSION;
         profile.touch();
-        (profile.banner.clone(), profile.icon.clone())
+        if auto {
+            None
+        } else {
+            let logo = hero_logo_for_profile(paths, profile);
+            profile
+                .background
+                .clone()
+                .filter(|path| path.is_file())
+                .map(|background| (background, profile.icon.clone(), logo))
+        }
     };
-    if let Some(banner) = custom_banner
-        && let Err(err) = crate::artwork::refresh_custom_profile_hero(
+    // Custom artwork profiles need a fresh hero pass after migration; keep
+    // the extracted WAD logo unless a custom profile icon is active.
+    if let Some((background, icon, logo)) = hero_inputs
+        && let Err(err) = crate::artwork::refresh_profile_hero(
             paths,
             profile_id,
-            &banner,
-            custom_icon.as_deref(),
+            &background,
+            icon.as_deref(),
+            logo.as_deref(),
         )
     {
-        warn!("Could not render custom hero artwork for '{profile_id}': {err:#}");
+        warn!("Couldn't render profile hero for '{profile_id}': {err:#}");
     }
     Ok(())
 }
@@ -1244,6 +1721,59 @@ pub fn select_profile_banner(
         // selected banner id is preserved by the refresh.
         refresh_auto_art_with_iwad(profile, iwad.as_ref(), paths);
     }
+    profile.touch();
+    Ok(())
+}
+
+/// Switch a profile to one of its extracted background options. Background
+/// selection is independent from the banner/icon artwork and keeps the
+/// profile's current banner unchanged.
+pub fn select_profile_background(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    choice_id: &str,
+) -> Result<()> {
+    let (background, icon, logo) = {
+        let profile = state.profile(profile_id).context("Profile not found")?;
+        let Some(choice) = profile
+            .background_choices
+            .iter()
+            .find(|choice| choice.id == choice_id)
+            .cloned()
+        else {
+            bail!(
+                "That background option is no longer available. Regenerate artwork and try again."
+            );
+        };
+        let logo = hero_logo_for_profile(paths, profile);
+        (choice.path, profile.icon.clone(), logo)
+    };
+    crate::artwork::refresh_profile_hero(
+        paths,
+        profile_id,
+        &background,
+        icon.as_deref(),
+        logo.as_deref(),
+    )?;
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
+    profile.selected_background = Some(choice_id.to_string());
+    profile.background_auto = true;
+    profile.background = Some(background);
+    profile.artwork_version = ARTWORK_VERSION;
+    profile.touch();
+    Ok(())
+}
+
+/// Return a profile to automatic background artwork without changing its
+/// banner or icon selection. The caller schedules the background refresh.
+pub fn reset_profile_background(state: &mut AppState, profile_id: &str) -> Result<()> {
+    let profile = state.profile_mut(profile_id).context("Profile not found")?;
+    profile.background_auto = true;
+    profile.selected_background = None;
+    // Mark the artwork stale until the scheduled background refresh completes
+    // so quitting before it runs is repaired on the next startup.
+    profile.artwork_version = 0;
     profile.touch();
     Ok(())
 }
@@ -1312,7 +1842,7 @@ pub enum RelinkFileKind {
 impl RelinkFileKind {
     fn accepts_extension(self, ext: &str) -> bool {
         match self {
-            Self::Iwad => ext == "wad",
+            Self::Iwad => matches!(ext, "wad" | "ipk3" | "iwad"),
             Self::Map => matches!(ext, "wad" | "pk3" | "ipk3" | "pke" | "zip" | "pk7"),
             Self::Mod => matches!(
                 ext,
@@ -1433,13 +1963,150 @@ pub fn find_relink_candidates(
     found
 }
 
+/// One missing file's same-name matches inside a user-chosen replacement
+/// folder. Multiple candidates mean the name was ambiguous; the UI asks the
+/// user to pick one manually.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderRelinkMatch {
+    pub old_path: PathBuf,
+    pub candidates: Vec<PathBuf>,
+}
+
+/// Recursively match missing file names inside a replacement folder. Matching
+/// is case-insensitive and ignores hidden entries and symlinks; the scan is
+/// bounded so choosing a very large folder stays responsive.
+pub fn find_relink_folder_matches(
+    old_paths: &[PathBuf],
+    kind: RelinkFileKind,
+    folder: &Path,
+) -> Result<Vec<FolderRelinkMatch>> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    if !folder.is_dir() {
+        bail!(
+            "The selected replacement folder is missing: {}",
+            folder.display()
+        );
+    }
+    if fs::read_dir(folder).is_err() {
+        bail!("Couldn't read the selected folder: {}", folder.display());
+    }
+    const MAX_DIRS: usize = 2000;
+    const MAX_DEPTH: usize = 8;
+    const MAX_CANDIDATES: usize = 8;
+
+    let mut wanted: HashMap<String, Vec<usize>> = HashMap::new();
+    for (index, old_path) in old_paths.iter().enumerate() {
+        if let Some(name) = old_path.file_name().and_then(|name| name.to_str()) {
+            let lower = name.to_ascii_lowercase();
+            if !lower.is_empty() {
+                wanted.entry(lower).or_default().push(index);
+            }
+        }
+    }
+    let mut candidates: Vec<Vec<PathBuf>> = vec![Vec::new(); old_paths.len()];
+    if wanted.is_empty() {
+        return Ok(old_paths
+            .iter()
+            .map(|old_path| FolderRelinkMatch {
+                old_path: old_path.clone(),
+                candidates: Vec::new(),
+            })
+            .collect());
+    }
+
+    let mut queue: VecDeque<(PathBuf, usize)> = VecDeque::from([(folder.to_path_buf(), 0usize)]);
+    let mut visited: HashSet<PathBuf> = HashSet::new();
+    let mut visited_dirs = 0usize;
+    while let Some((dir, depth)) = queue.pop_front() {
+        if visited_dirs >= MAX_DIRS {
+            break;
+        }
+        let canonical_dir = fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+        if !visited.insert(canonical_dir) {
+            continue;
+        }
+        visited_dirs += 1;
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut children: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        children.sort();
+        for child in children {
+            let Some(name) = child.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&child) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_file() {
+                let lower = name.to_ascii_lowercase();
+                let Some(indices) = wanted.get(&lower) else {
+                    continue;
+                };
+                let ext = child
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if !kind.accepts_extension(&ext) {
+                    continue;
+                }
+                let canonical = fs::canonicalize(&child).unwrap_or_else(|_| child.clone());
+                for &index in indices {
+                    let list = &mut candidates[index];
+                    if list.len() < MAX_CANDIDATES && !list.contains(&canonical) {
+                        list.push(canonical.clone());
+                    }
+                }
+            } else if meta.is_dir() && depth < MAX_DEPTH {
+                queue.push_back((child, depth + 1));
+            }
+        }
+    }
+    Ok(old_paths
+        .iter()
+        .enumerate()
+        .map(|(index, old_path)| {
+            let mut found = std::mem::take(&mut candidates[index]);
+            found.sort();
+            FolderRelinkMatch {
+                old_path: old_path.clone(),
+                candidates: found,
+            }
+        })
+        .collect())
+}
+
+fn hero_logo_for_profile(paths: &AppPaths, profile: &Profile) -> Option<PathBuf> {
+    // A custom profile icon deliberately replaces the hero emblem. With the
+    // automatic (or custom-banner-only) icon, keep the extracted transparent
+    // WAD/mod logo so changing the background never swaps the header emblem
+    // for the square profile icon/banner crop.
+    let custom_icon = profile
+        .icon
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.ends_with("-icon-custom.png"));
+    if custom_icon {
+        return None;
+    }
+    let path = crate::artwork::profile_logo_path(paths, &profile.id);
+    path.is_file().then_some(path)
+}
+
 fn refresh_if_auto(profile: &mut Profile, iwad: Option<&Iwad>, paths: &AppPaths) {
-    if !profile.artwork_auto {
+    if !profile.artwork_auto && !profile.background_auto {
         return;
     }
-    if let Some(iwad) = iwad {
-        refresh_auto_art(profile, iwad, paths);
-    }
+    refresh_auto_art_with_iwad(profile, iwad, paths);
 }
 
 fn iwad_for<'a>(state: &'a AppState, profile: &Profile) -> Option<&'a Iwad> {
@@ -1462,9 +2129,7 @@ pub fn add_prepared_mod_without_art(
     if state
         .profile(profile_id)
         .context("Profile not found")?
-        .mods
-        .iter()
-        .any(|m| m.path == entry.path)
+        .contains_mod_path(&entry.path)
     {
         bail!("That file is already in this profile.");
     }
@@ -1493,9 +2158,7 @@ fn add_mod_inner(
     if state
         .profile(profile_id)
         .context("Profile not found")?
-        .mods
-        .iter()
-        .any(|m| m.path == entry.path)
+        .contains_mod_path(&entry.path)
     {
         bail!("That file is already in this profile.");
     }
@@ -1775,7 +2438,9 @@ fn regenerate_art_inner(
     .cloned();
     let profile = state.profile_mut(profile_id).context("Profile not found")?;
     profile.artwork_auto = true;
+    profile.background_auto = true;
     profile.selected_banner = None;
+    profile.selected_background = None;
     if refresh_art {
         refresh_if_auto(profile, iwad.as_ref(), paths);
     }
@@ -1798,7 +2463,9 @@ pub fn regenerate_art_without_art(
 
 /// Decode/center-crop custom artwork to 1280×800 / 512×512 PNGs without
 /// mutating state. Safe to run on a background thread; apply the returned
-/// paths with [`apply_prepared_custom_art`].
+/// paths with [`apply_prepared_custom_art`]. Background images use
+/// [`prepare_custom_background`] separately so they stay decoupled from the
+/// banner and icon.
 pub fn prepare_custom_art(
     paths: &AppPaths,
     profile_id: &str,
@@ -1827,7 +2494,8 @@ pub fn apply_prepared_custom_art(
     banner: Option<PathBuf>,
     icon: Option<PathBuf>,
 ) -> Result<()> {
-    let (hero_banner, hero_icon) = {
+    let mut icon_changed = false;
+    let custom_background = {
         let profile = state.profile_mut(profile_id).context("Profile not found")?;
         if let Some(dest) = banner {
             profile.banner = Some(dest);
@@ -1835,21 +2503,79 @@ pub fn apply_prepared_custom_art(
         }
         if let Some(dest) = icon {
             profile.icon = Some(dest);
+            icon_changed = true;
         }
         profile.artwork_auto = false;
         profile.artwork_version = ARTWORK_VERSION;
         profile.touch();
-        (profile.banner.clone(), profile.icon.clone())
+        if profile.background_auto {
+            None
+        } else {
+            profile
+                .background
+                .clone()
+                .map(|path| (path, profile.icon.clone()))
+        }
     };
-    if let Some(banner) = hero_banner
-        && let Err(err) = crate::artwork::refresh_custom_profile_hero(
+    // The hero header follows the background artwork, not the banner. Only
+    // touch it here when a custom background is active and its icon emblem
+    // may have changed; otherwise the existing background/hero stays intact.
+    if icon_changed
+        && let Some((background, icon)) = custom_background
+        && let Err(err) = crate::artwork::refresh_profile_hero(
             paths,
             profile_id,
-            &banner,
-            hero_icon.as_deref(),
+            &background,
+            icon.as_deref(),
+            None,
         )
     {
-        warn!("Could not render custom hero artwork for '{profile_id}': {err:#}");
+        warn!("Couldn't render profile hero for '{profile_id}': {err:#}");
+    }
+    Ok(())
+}
+
+/// Decode/center-crop a custom background image to 1600×900 (16:9) without
+/// mutating state. Safe to run on a background thread.
+pub fn prepare_custom_background(
+    paths: &AppPaths,
+    profile_id: &str,
+    source: &Path,
+) -> Result<PathBuf> {
+    save_custom_background(paths, profile_id, source)
+}
+
+/// Apply a background file already written by [`prepare_custom_background`].
+/// Keeps the banner and icon selections untouched and re-renders the profile
+/// hero from the custom background.
+pub fn apply_prepared_custom_background(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    background: PathBuf,
+) -> Result<()> {
+    let (background, icon, logo) = {
+        let profile = state.profile_mut(profile_id).context("Profile not found")?;
+        profile.background = Some(background);
+        profile.background_auto = false;
+        profile.selected_background = None;
+        profile.artwork_version = ARTWORK_VERSION;
+        profile.touch();
+        let logo = hero_logo_for_profile(paths, profile);
+        (
+            profile.background.clone().expect("just set"),
+            profile.icon.clone(),
+            logo,
+        )
+    };
+    if let Err(err) = crate::artwork::refresh_profile_hero(
+        paths,
+        profile_id,
+        &background,
+        icon.as_deref(),
+        logo.as_deref(),
+    ) {
+        warn!("Couldn't render profile hero from custom background for '{profile_id}': {err:#}");
     }
     Ok(())
 }
@@ -1993,8 +2719,9 @@ pub fn remove_iwad(state: &mut AppState, iwad_id: &str) -> Result<()> {
         .collect();
     if !used_by.is_empty() {
         bail!(
-            "This IWAD is used by {} profile(s): {}. Change or delete those first.",
+            "This game IWAD is used by {} profile{}: {}. Switch or delete those profiles first.",
             used_by.len(),
+            if used_by.len() == 1 { "" } else { "s" },
             used_by
                 .iter()
                 .take(4)
@@ -2006,7 +2733,7 @@ pub fn remove_iwad(state: &mut AppState, iwad_id: &str) -> Result<()> {
     let before = state.iwads.len();
     state.iwads.retain(|w| w.id != iwad_id);
     if state.iwads.len() == before {
-        bail!("IWAD not found.");
+        bail!("Game IWAD not found.");
     }
     Ok(())
 }
@@ -2037,7 +2764,176 @@ pub fn ensure_profile_icon(
         .profile(profile_id)
         .and_then(|p| p.icon.clone())
         .filter(|p| p.is_file())
-        .context("Could not create an icon for this profile.")
+        .context("Couldn't create an icon for this profile.")
+}
+
+/// Fallback folder-based display name for a Map Pack.
+pub fn map_pack_folder_name(folder: &Path) -> String {
+    folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let text = folder.to_string_lossy();
+            if text.trim().is_empty() {
+                "Map files".to_string()
+            } else {
+                text.into_owned()
+            }
+        })
+}
+
+/// Display name for one folder-based Map Pack: custom name when set, else the
+/// folder basename. The underlying folder path remains the pack key.
+pub fn map_pack_name(state: &AppState, folder: &Path) -> String {
+    state
+        .map_pack_names
+        .iter()
+        .find(|pack| pack.path == folder)
+        .map(|pack| pack.name.clone())
+        .unwrap_or_else(|| map_pack_folder_name(folder))
+}
+
+/// Set or clear (empty input) the custom display name for a Map Pack folder.
+/// Rejects folders that no longer contain any Map Library files.
+pub fn set_map_pack_name(state: &mut AppState, folder: &Path, raw: &str) -> Result<()> {
+    if !state
+        .mod_library
+        .iter()
+        .any(|entry| !entry.maps.is_empty() && entry.path.parent() == Some(folder))
+    {
+        bail!("That map folder is no longer in the Map Library.");
+    }
+    let name = crate::util::single_line(raw, 80);
+    if name.is_empty() {
+        state.map_pack_names.retain(|pack| pack.path != folder);
+        return Ok(());
+    }
+    if let Some(pack) = state
+        .map_pack_names
+        .iter_mut()
+        .find(|pack| pack.path == folder)
+    {
+        pack.name = name;
+    } else {
+        state.map_pack_names.push(MapPackName {
+            path: folder.to_path_buf(),
+            name,
+        });
+    }
+    Ok(())
+}
+
+/// Fallback folder-based display name for a Mod Pack.
+pub fn mod_pack_folder_name(folder: &Path) -> String {
+    folder
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let text = folder.to_string_lossy();
+            if text.trim().is_empty() {
+                "Mod files".to_string()
+            } else {
+                text.into_owned()
+            }
+        })
+}
+
+/// Display name for one folder-based Mod Pack: custom name when set, else the
+/// folder basename. The underlying folder path remains the pack key.
+pub fn mod_pack_name(state: &AppState, folder: &Path) -> String {
+    state
+        .mod_pack_names
+        .iter()
+        .find(|pack| pack.path == folder)
+        .map(|pack| pack.name.clone())
+        .unwrap_or_else(|| mod_pack_folder_name(folder))
+}
+
+/// Set or clear (empty input) the custom display name for a Mod Pack folder.
+/// Rejects folders that no longer contain any visible Mod Library files.
+pub fn set_mod_pack_name(state: &mut AppState, folder: &Path, raw: &str) -> Result<()> {
+    if !state
+        .mod_library
+        .iter()
+        .any(|entry| !entry.map_only && entry.path.parent() == Some(folder))
+    {
+        bail!("That mod folder is no longer in the Mod Library.");
+    }
+    let name = crate::util::single_line(raw, 80);
+    if name.is_empty() {
+        state.mod_pack_names.retain(|pack| pack.path != folder);
+        return Ok(());
+    }
+    if let Some(pack) = state
+        .mod_pack_names
+        .iter_mut()
+        .find(|pack| pack.path == folder)
+    {
+        pack.name = name;
+    } else {
+        state.mod_pack_names.push(ModPackName {
+            path: folder.to_path_buf(),
+            name,
+        });
+    }
+    Ok(())
+}
+
+/// Install or refresh a profile's desktop shortcut(s), generating its icon
+/// artwork first if needed. Runs against `state` and `paths`; callers can run
+/// this on a background worker with a minimal state containing the profile
+/// and its game IWAD, then merge the returned/updated profile on the UI thread.
+pub fn prepare_desktop_shortcut(
+    state: &mut AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+    exe: &Path,
+) -> Result<PathBuf> {
+    let icon = ensure_profile_icon(state, paths, profile_id)?;
+    let profile = state
+        .profile(profile_id)
+        .cloned()
+        .context("Profile not found.")?;
+    let old_primary = profile.desktop.desktop_file.clone();
+    let old_folder = profile.desktop.desktop_folder_file.clone();
+    let installed = crate::desktop::install_desktop_shortcuts(&profile, exe, &icon, paths)?;
+    // The shortcut is named after the profile title, so a rename leaves the
+    // previous shortcut at its old path; clean it up after the new one is in
+    // place.
+    if let Some(old) = old_primary.as_deref()
+        && old != installed.primary.as_path()
+        && let Err(err) = crate::desktop::remove_desktop(paths, profile_id, old)
+    {
+        eprintln!(
+            "WADlock: couldn't remove old shortcut {}: {err:#}",
+            old.display()
+        );
+    }
+    if let Some(old) = old_folder.as_deref()
+        && installed.desktop_folder.as_deref() != Some(old)
+        && let Err(err) = crate::desktop::remove_desktop_folder_shortcut(paths, profile_id, old)
+    {
+        eprintln!(
+            "WADlock: couldn't remove old Desktop shortcut {}: {err:#}",
+            old.display()
+        );
+    }
+    let primary = installed.primary.clone();
+    if let Some(p) = state.profile_mut(profile_id) {
+        p.desktop.enabled = true;
+        p.desktop.desktop_file = Some(installed.primary);
+        p.desktop.desktop_folder_file = installed.desktop_folder;
+        if !cfg!(windows) {
+            p.desktop.desktop_folder = false;
+            p.desktop.desktop_folder_file = None;
+        }
+        p.desktop.icon_file = Some(icon);
+    }
+    Ok(primary)
 }
 
 /// All map-containing files currently registered in the shared library.
@@ -2048,12 +2944,7 @@ pub fn map_library_entries(state: &AppState) -> Vec<ModEntry> {
         .filter(|entry| !entry.maps.is_empty())
         .cloned()
         .collect();
-    entries.sort_by(|a, b| {
-        a.display_name()
-            .to_lowercase()
-            .cmp(&b.display_name().to_lowercase())
-            .then_with(|| a.path.cmp(&b.path))
-    });
+    entries.sort_by_cached_key(|entry| (entry.display_name().to_lowercase(), entry.path.clone()));
     entries
 }
 
@@ -2109,6 +3000,46 @@ pub fn update_map_playlist(
     Ok(())
 }
 
+/// Apply an inline playlist edit atomically: name, description and the edited
+/// ordered map list are validated first and committed together on Apply.
+pub fn apply_map_playlist_edit(
+    state: &mut AppState,
+    playlist_id: &str,
+    name: &str,
+    description: &str,
+    entries: &[MapPlaylistEntry],
+) -> Result<()> {
+    let name = crate::util::single_line(name, 80);
+    if name.is_empty() {
+        bail!("A playlist needs a name.");
+    }
+    let description = crate::util::single_line(description, 300);
+    let mut seen = HashSet::new();
+    let mut normalized = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let map = entry.map.trim().to_ascii_uppercase();
+        if !crate::util::valid_map_name(&map) {
+            bail!("Map names may only contain letters, digits, '_' or '-'.");
+        }
+        if !seen.insert((entry.path.clone(), map.clone())) {
+            bail!("That map is already in the playlist.");
+        }
+        normalized.push(MapPlaylistEntry {
+            path: entry.path.clone(),
+            map,
+        });
+    }
+    let playlist = state
+        .map_playlists
+        .iter_mut()
+        .find(|playlist| playlist.id == playlist_id)
+        .context("That playlist no longer exists.")?;
+    playlist.name = name;
+    playlist.description = description;
+    playlist.entries = normalized;
+    Ok(())
+}
+
 pub fn remove_map_playlist(state: &mut AppState, playlist_id: &str) -> Result<()> {
     let before = state.map_playlists.len();
     state
@@ -2121,6 +3052,7 @@ pub fn remove_map_playlist(state: &mut AppState, playlist_id: &str) -> Result<()
         if profile.launch.map_playlist_id.as_deref() == Some(playlist_id) {
             profile.launch.map_playlist_id = None;
             profile.launch.map.clear();
+            profile.clear_playlist_map_files();
             profile.touch();
         }
     }
@@ -2143,7 +3075,7 @@ pub fn map_playlist_add_entry(
         .iter()
         .find(|entry| entry.path == canonical)
     else {
-        bail!("That map file is not in the Map Library.");
+        bail!("That map file isn't in the Map Library.");
     };
     if !library_entry
         .maps
@@ -2151,7 +3083,7 @@ pub fn map_playlist_add_entry(
         .any(|candidate| candidate.eq_ignore_ascii_case(&map))
     {
         bail!(
-            "{} does not provide map {}.",
+            "{} doesn't provide map {}.",
             library_entry.display_name(),
             map
         );
@@ -2173,6 +3105,58 @@ pub fn map_playlist_add_entry(
         map,
     });
     Ok(())
+}
+
+/// Add every map provided by one Map Library file to a playlist in the
+/// file's detected slot order, skipping maps already present for that file.
+/// Returns the number of entries added.
+pub fn map_playlist_add_all_maps(
+    state: &mut AppState,
+    playlist_id: &str,
+    path: &Path,
+) -> Result<usize> {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let (canonical, entry_name, maps) = {
+        let Some(library_entry) = state
+            .mod_library
+            .iter()
+            .find(|entry| entry.path == canonical)
+        else {
+            bail!("That map file isn't in the Map Library.");
+        };
+        (
+            library_entry.path.clone(),
+            library_entry.display_name(),
+            library_entry.maps.clone(),
+        )
+    };
+    if maps.is_empty() {
+        bail!("{entry_name} doesn't provide any maps.");
+    }
+    let playlist = state
+        .map_playlists
+        .iter_mut()
+        .find(|playlist| playlist.id == playlist_id)
+        .context("That playlist no longer exists.")?;
+    let mut existing: std::collections::HashSet<String> = playlist
+        .entries
+        .iter()
+        .filter(|entry| entry.path == canonical)
+        .map(|entry| entry.map.to_ascii_uppercase())
+        .collect();
+    let mut added = 0usize;
+    for raw_map in maps {
+        let map = raw_map.trim().to_ascii_uppercase();
+        if !crate::util::valid_map_name(&map) || !existing.insert(map.clone()) {
+            continue;
+        }
+        playlist.entries.push(MapPlaylistEntry {
+            path: canonical.clone(),
+            map,
+        });
+        added += 1;
+    }
+    Ok(added)
 }
 
 pub fn map_playlist_remove_entry(
@@ -2250,6 +3234,7 @@ pub fn apply_map_playlist_to_profile(
             .profile_mut(profile_id)
             .context("Profile not found.")?;
         profile.launch.map_playlist_id = None;
+        profile.clear_playlist_map_files();
         profile.touch();
         return Ok(());
     };
@@ -2291,24 +3276,39 @@ pub fn apply_map_playlist_to_profile(
     let profile = state
         .profile_mut(profile_id)
         .context("Profile not found.")?;
-    let mut appended = Vec::with_capacity(ordered_library_entries.len());
+    // Replace only the previous playlist's implicit map files; manually
+    // selected profile map files and visible loadout entries stay in place.
+    profile.clear_playlist_map_files();
     for lib_entry in &ordered_library_entries {
-        let mut entry = profile
+        if let Some(existing) = profile
             .mods
-            .iter()
+            .iter_mut()
             .find(|existing| existing.path == lib_entry.path)
-            .cloned()
-            .unwrap_or_else(|| lib_entry.clone());
+        {
+            existing.enabled = true;
+            existing.maps = lib_entry.maps.clone();
+            existing.map_family = lib_entry.map_family;
+            existing.map_only = lib_entry.map_only;
+            existing.map_scan_version = lib_entry.map_scan_version;
+            continue;
+        }
+        if let Some(existing) = profile
+            .map_files
+            .iter_mut()
+            .find(|existing| existing.path == lib_entry.path)
+        {
+            existing.enabled = true;
+            existing.maps = lib_entry.maps.clone();
+            existing.map_family = lib_entry.map_family;
+            existing.map_only = lib_entry.map_only;
+            existing.map_scan_version = lib_entry.map_scan_version;
+            continue;
+        }
+        let mut entry = lib_entry.clone();
         entry.enabled = true;
-        entry.maps = lib_entry.maps.clone();
-        entry.map_family = lib_entry.map_family;
-        entry.map_scan_version = lib_entry.map_scan_version;
-        appended.push(entry);
+        entry.playlist_managed = true;
+        profile.map_files.push(entry);
     }
-    profile
-        .mods
-        .retain(|existing| !ordered_paths.contains(&existing.path));
-    profile.mods.extend(appended);
     profile.launch.map = start_map;
     profile.launch.map_playlist_id = Some(playlist.id);
     profile.touch();

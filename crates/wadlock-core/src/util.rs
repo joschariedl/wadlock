@@ -4,10 +4,128 @@ use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 use sha2::{Digest, Sha256};
+
+struct ParallelLimiter {
+    free: Mutex<usize>,
+    ready: Condvar,
+}
+
+impl ParallelLimiter {
+    fn new() -> Self {
+        Self {
+            free: Mutex::new(parallel_worker_limit()),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn acquire(&self) -> ParallelPermit<'_> {
+        let mut free = self.free.lock().unwrap_or_else(|err| err.into_inner());
+        while *free == 0 {
+            free = self.ready.wait(free).unwrap_or_else(|err| err.into_inner());
+        }
+        *free -= 1;
+        ParallelPermit(self)
+    }
+}
+
+struct ParallelPermit<'a>(&'a ParallelLimiter);
+
+impl Drop for ParallelPermit<'_> {
+    fn drop(&mut self) {
+        let mut free = self.0.free.lock().unwrap_or_else(|err| err.into_inner());
+        *free += 1;
+        self.0.ready.notify_one();
+    }
+}
+
+fn parallel_worker_limit() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .clamp(1, 4)
+}
+
+fn parallel_limiter() -> &'static ParallelLimiter {
+    static LIMITER: std::sync::OnceLock<ParallelLimiter> = std::sync::OnceLock::new();
+    LIMITER.get_or_init(ParallelLimiter::new)
+}
+
+/// Map `items` in order using a small bounded scoped thread pool when there
+/// are multiple items. Chunks run in parallel and results are reassembled in
+/// original order; if a worker panics the map is retried serially. A process-
+/// wide permit pool bounds the total number of active chunks, so overlapping
+/// scans and artwork jobs cannot oversubscribe the CPU.
+pub fn parallel_map<T, R, F>(items: &[T], f: F) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(&T) -> R + Sync,
+{
+    let n = items.len();
+    if n <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let threads = parallel_worker_limit().min(n);
+    if threads <= 1 {
+        return items.iter().map(f).collect();
+    }
+    let chunk = n.div_ceil(threads);
+    let limiter = parallel_limiter();
+    let parallel = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for (chunk_index, chunk_items) in items.chunks(chunk).enumerate() {
+            let f = &f;
+            handles.push(scope.spawn(move || {
+                let _permit = limiter.acquire();
+                let base = chunk_index * chunk;
+                chunk_items
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, item)| (base + offset, f(item)))
+                    .collect::<Vec<_>>()
+            }));
+        }
+        let mut results = Vec::with_capacity(n);
+        let mut ok = true;
+        for handle in handles {
+            match handle.join() {
+                Ok(part) => results.extend(part),
+                Err(_) => ok = false,
+            }
+        }
+        if !ok {
+            return None;
+        }
+        results.sort_by_key(|(index, _)| *index);
+        Some(results.into_iter().map(|(_, result)| result).collect())
+    });
+    parallel.unwrap_or_else(|| items.iter().map(f).collect())
+}
+
+/// Whether opt-in `WADLOCK_TIMING` diagnostics are enabled.
+pub fn timing_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var_os("WADLOCK_TIMING").is_some_and(|value| !value.is_empty() && value != "0")
+    })
+}
+
+/// Print one timing line when `WADLOCK_TIMING` is enabled. Intended for
+/// measuring startup, profile scans, archive parsing and artwork refreshes
+/// without adding any overhead or output in normal runs.
+pub fn log_timing(label: &str, started: std::time::Instant) {
+    if timing_enabled() {
+        eprintln!(
+            "[wadlock-timing] {label}: {:.1} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+}
 
 pub fn now_unix() -> u64 {
     SystemTime::now()
@@ -39,7 +157,7 @@ pub fn file_mtime_nanos(path: &Path) -> Option<u64> {
 /// Filesystem change stamp for a readable file. `modified` and, on Unix,
 /// `changed` (ctime) are nanoseconds since the Unix epoch; `len` is bytes.
 /// Used to detect external edits and refresh stored mod hashes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileStamp {
     pub len: u64,
     pub modified: Option<u64>,
@@ -161,8 +279,8 @@ pub fn title_from_path(path: &Path) -> String {
 }
 
 pub fn hash_file(path: &Path) -> Result<String> {
-    let mut file =
-        File::open(path).with_context(|| format!("Cannot open {} for hashing", path.display()))?;
+    let mut file = File::open(path)
+        .with_context(|| format!("Couldn't open {} for hashing", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1024 * 1024];
     loop {
@@ -180,7 +298,7 @@ pub fn sha256_bytes(bytes: &[u8]) -> String {
 }
 
 pub fn ensure_dir(path: &Path) -> Result<()> {
-    fs::create_dir_all(path).with_context(|| format!("Cannot create {}", path.display()))
+    fs::create_dir_all(path).with_context(|| format!("Couldn't create {}", path.display()))
 }
 
 /// Write bytes to a temporary sibling and rename into place, so a crash or
@@ -203,18 +321,19 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
             .write(true)
             .create_new(true)
             .open(&tmp)
-            .with_context(|| format!("Cannot create temporary file {}", tmp.display()))?;
+            .with_context(|| format!("Couldn't create temporary file {}", tmp.display()))?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
 
         #[cfg(windows)]
         if path.exists() {
-            fs::remove_file(path).with_context(|| format!("Cannot replace {}", path.display()))?;
+            fs::remove_file(path)
+                .with_context(|| format!("Couldn't replace {}", path.display()))?;
         }
 
         fs::rename(&tmp, path)
-            .with_context(|| format!("Cannot move temporary file into {}", path.display()))?;
+            .with_context(|| format!("Couldn't move temporary file into {}", path.display()))?;
         Ok(())
     })();
 
@@ -243,6 +362,39 @@ pub fn is_executable(path: &Path) -> bool {
     {
         fs::metadata(path).is_ok_and(|meta| meta.is_file())
     }
+}
+
+/// True for file types that are already compressed and gain nothing from
+/// deflating again in backup/snapshot ZIPs.
+pub fn prefers_stored_zip(path: &Path) -> bool {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        extension.as_str(),
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "gif"
+            | "zip"
+            | "pk3"
+            | "ipk3"
+            | "pke"
+            | "7z"
+            | "pk7"
+            | "gz"
+            | "tgz"
+            | "xz"
+            | "zst"
+            | "zds"
+            | "mp3"
+            | "ogg"
+            | "flac"
+            | "rar"
+    )
 }
 
 pub fn human_size(bytes: u64) -> String {
@@ -360,7 +512,7 @@ pub fn valid_map_name(map: &str) -> bool {
 pub fn open_path(path: &Path) -> Result<()> {
     crate::platform::util::open_external(
         path.as_os_str(),
-        &format!("Cannot open {}", path.display()),
+        &format!("Couldn't open {}", path.display()),
     )
 }
 
@@ -370,7 +522,7 @@ pub fn open_url(url: &str) -> Result<()> {
     if !url.starts_with("https://") || url.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
         anyhow::bail!("Refusing to open a non-HTTPS address");
     }
-    crate::platform::util::open_external(OsStr::new(url), &format!("Cannot open {url}"))
+    crate::platform::util::open_external(OsStr::new(url), &format!("Couldn't open {url}"))
 }
 
 /// Best-effort desktop notification for failures that happen outside the GUI
@@ -484,5 +636,14 @@ mod tests {
         assert_eq!(second.len, 6);
         assert_ne!(first, second);
         assert!(file_stamp(&dir.path().join("missing")).is_none());
+    }
+
+    #[test]
+    fn parallel_map_preserves_order_and_matches_serial() {
+        let items: Vec<u32> = (0..37).collect();
+        let out = parallel_map(&items, |value| value * value + 1);
+        let expected: Vec<u32> = items.iter().map(|value| value * value + 1).collect();
+        assert_eq!(out, expected);
+        assert!(parallel_map::<u32, u32, _>(&[], |value| *value).is_empty());
     }
 }

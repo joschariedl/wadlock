@@ -222,6 +222,486 @@ fn selecting_extracted_banner_updates_profile_and_auto_mode() {
 }
 
 #[test]
+fn background_artwork_is_decoupled_from_banner_and_custom_actions() {
+    use std::io::{Cursor, Write};
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let iwad_path = dir.path().join("doom2.wad");
+    write_minimal_wad(&iwad_path, b"IWAD");
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &iwad_path,
+        IwadSource::Imported,
+        Some("Doom II"),
+        None,
+    )
+    .unwrap();
+    let zip_path = dir.path().join("bg.pk3");
+    let file = std::fs::File::create(&zip_path).unwrap();
+    let mut writer = zip::ZipWriter::new(file);
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, color) in [
+        ("Graphics/TITLEPIC.png", [200, 30, 30, 255]),
+        ("Graphics/INTERPIC.png", [30, 60, 200, 255]),
+    ] {
+        let img = image::RgbaImage::from_pixel(160, 100, image::Rgba(color));
+        let mut png = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        writer.start_file(name, options).unwrap();
+        writer.write_all(png.get_ref()).unwrap();
+    }
+    // Include a WAD-style logo so the hero's transparent extracted loop is
+    // kept across background changes.
+    let logo = image::RgbaImage::from_pixel(64, 48, image::Rgba([250, 80, 210, 255]));
+    let mut logo_png = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(logo)
+        .write_to(&mut logo_png, image::ImageFormat::Png)
+        .unwrap();
+    writer.start_file("Graphics/M_DOOM.png", options).unwrap();
+    writer.write_all(logo_png.get_ref()).unwrap();
+    writer.finish().unwrap();
+
+    let profile = create_profile(
+        &mut state,
+        &paths,
+        Some("Background Test"),
+        None,
+        &iwad.id,
+        std::slice::from_ref(&zip_path),
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    let id = profile.id.clone();
+    let hero_path = crate::artwork::profile_hero_path(&paths, &id);
+    let initial = state.profile(&id).unwrap();
+    assert!(initial.banner.is_some());
+    assert!(initial.background.is_some());
+    assert!(initial.background_auto);
+    assert!(initial.artwork_auto);
+    assert!(crate::artwork::profile_logo_path(&paths, &id).is_file());
+    assert_eq!(initial.background_choices.len(), 2);
+    assert!(
+        initial
+            .background_choices
+            .iter()
+            .all(|choice| choice.label != "Logo")
+    );
+    let initial_background = initial.background.clone().unwrap();
+    let hero_before = fs::read(&hero_path).unwrap();
+
+    let inter_banner = initial
+        .banner_choices
+        .iter()
+        .find(|choice| choice.asset == "INTERPIC")
+        .unwrap()
+        .clone();
+    let inter_background = initial
+        .background_choices
+        .iter()
+        .find(|choice| choice.asset == "INTERPIC")
+        .unwrap()
+        .clone();
+
+    // Switching the banner leaves background artwork and hero untouched.
+    select_profile_banner(&mut state, &paths, &id, &inter_banner.id).unwrap();
+    let after_banner = state.profile(&id).unwrap();
+    assert_eq!(after_banner.banner, Some(inter_banner.path.clone()));
+    assert_eq!(after_banner.background, Some(initial_background.clone()));
+    assert_eq!(after_banner.selected_background, None);
+    assert_eq!(fs::read(&hero_path).unwrap(), hero_before);
+
+    // Switching the background updates background + hero and leaves the
+    // selected banner untouched.
+    select_profile_background(&mut state, &paths, &id, &inter_background.id).unwrap();
+    let after_background = state.profile(&id).unwrap();
+    assert_eq!(
+        after_background.background,
+        Some(inter_background.path.clone())
+    );
+    assert_eq!(
+        after_background.selected_background.as_deref(),
+        Some(inter_background.id.as_str())
+    );
+    assert!(after_background.background_auto);
+    assert_eq!(after_background.banner, Some(inter_banner.path.clone()));
+    assert_eq!(
+        after_background.selected_banner.as_deref(),
+        Some(inter_banner.id.as_str())
+    );
+    assert_ne!(fs::read(&hero_path).unwrap(), hero_before);
+    // Re-rendering the hero from the background keeps the extracted WAD logo
+    // artifact and draws it directly in the header panel (not the square icon
+    // fallback, which would be vignetted/darkened and contain far fewer exact
+    // logo pixels).
+    assert!(crate::artwork::profile_logo_path(&paths, &id).is_file());
+    let hero_img = image::open(&hero_path).unwrap().to_rgba8();
+    let logo_pixels = hero_img
+        .pixels()
+        .filter(|pixel| pixel.0 == [250, 80, 210, 255])
+        .count();
+    assert!(
+        logo_pixels > 1000,
+        "header hero should keep the extracted WAD logo, found {logo_pixels} logo pixels"
+    );
+
+    // Custom background is cropped to 16:9 and leaves banner/icon auto mode
+    // untouched.
+    let custom_source = dir.path().join("custom-background.png");
+    image::RgbaImage::from_pixel(320, 180, image::Rgba([220, 130, 30, 255]))
+        .save(&custom_source)
+        .unwrap();
+    let custom_background = prepare_custom_background(&paths, &id, &custom_source).unwrap();
+    let custom_img = image::open(&custom_background).unwrap();
+    assert_eq!(
+        (custom_img.width(), custom_img.height()),
+        (crate::artwork::BACKGROUND_W, crate::artwork::BACKGROUND_H)
+    );
+    apply_prepared_custom_background(&mut state, &paths, &id, custom_background.clone()).unwrap();
+    let custom_bg_profile = state.profile(&id).unwrap();
+    assert!(!custom_bg_profile.background_auto);
+    assert_eq!(
+        custom_bg_profile.background,
+        Some(custom_background.clone())
+    );
+    assert_eq!(custom_bg_profile.selected_background, None);
+    assert!(custom_bg_profile.artwork_auto);
+    assert_eq!(custom_bg_profile.banner, Some(inter_banner.path.clone()));
+    let hero_custom_bg = fs::read(&hero_path).unwrap();
+
+    // Applying a custom banner does not change custom background or header.
+    let custom_banner_source = dir.path().join("custom-banner.png");
+    image::RgbaImage::from_pixel(320, 200, image::Rgba([90, 40, 160, 255]))
+        .save(&custom_banner_source)
+        .unwrap();
+    apply_custom_art(&mut state, &paths, &id, Some(&custom_banner_source), None).unwrap();
+    let custom_banner_profile = state.profile(&id).unwrap();
+    assert!(!custom_banner_profile.artwork_auto);
+    assert!(!custom_banner_profile.background_auto);
+    assert_eq!(custom_banner_profile.background, Some(custom_background));
+    assert_eq!(fs::read(&hero_path).unwrap(), hero_custom_bg);
+    let custom_banner_path = custom_banner_profile.banner.clone();
+
+    // Resetting only the background re-enables automatic background artwork
+    // while preserving the custom banner/icon selection.
+    reset_profile_background(&mut state, &id).unwrap();
+    let reset = state.profile(&id).unwrap();
+    assert!(reset.background_auto);
+    assert_eq!(reset.selected_background, None);
+    assert!(!reset.artwork_auto);
+    let prepared =
+        prepare_profile_art(state.profile(&id).unwrap(), state.iwad(&iwad.id), &paths).unwrap();
+    let auto_background = prepared.background.clone();
+    apply_profile_art(state.profile_mut(&id).unwrap(), Ok(prepared)).unwrap();
+    let updated = state.profile(&id).unwrap();
+    assert_eq!(updated.background, Some(auto_background));
+    assert!(updated.background_auto);
+    assert_eq!(updated.banner, custom_banner_path);
+    assert!(!updated.artwork_auto);
+    let updated_background = updated.background.clone();
+
+    let copy = duplicate_profile(&mut state, &paths, &id).unwrap();
+    assert!(copy.background.as_ref().is_some_and(|path| path.is_file()));
+    assert_ne!(copy.background, updated_background);
+    assert!(copy.background_choices.is_empty());
+}
+
+#[test]
+fn map_playlist_add_all_maps_skips_existing_and_preserves_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = AppState::default();
+    let map_path = dir.path().join("campaign.wad");
+    write_map_wad(&map_path, &["E1M1", "E1M2", "E1M3"]);
+    let entry = prepare_mod_entry(&map_path).unwrap();
+    assert_eq!(entry.maps.len(), 3);
+    add_prepared_library_mod(&mut state, entry).unwrap();
+    let canonical = state.mod_library[0].path.clone();
+    let playlist_id = create_map_playlist(&mut state, "Campaign", "").unwrap();
+
+    assert_eq!(
+        map_playlist_add_all_maps(&mut state, &playlist_id, &canonical).unwrap(),
+        3
+    );
+    let playlist = &state.map_playlists[0];
+    assert_eq!(
+        playlist
+            .entries
+            .iter()
+            .map(|entry| entry.map.as_str())
+            .collect::<Vec<_>>(),
+        vec!["E1M1", "E1M2", "E1M3"]
+    );
+    assert_eq!(
+        map_playlist_add_all_maps(&mut state, &playlist_id, &canonical).unwrap(),
+        0
+    );
+    assert_eq!(state.map_playlists[0].entries.len(), 3);
+
+    map_playlist_remove_entry(&mut state, &playlist_id, 1).unwrap();
+    assert_eq!(
+        map_playlist_add_all_maps(&mut state, &playlist_id, &canonical).unwrap(),
+        1
+    );
+    let playlist = &state.map_playlists[0];
+    assert_eq!(
+        playlist
+            .entries
+            .iter()
+            .map(|entry| entry.map.as_str())
+            .collect::<Vec<_>>(),
+        vec!["E1M1", "E1M3", "E1M2"]
+    );
+
+    let unknown = dir.path().join("unknown.wad");
+    write_map_wad(&unknown, &["MAP01"]);
+    assert!(map_playlist_add_all_maps(&mut state, &playlist_id, &unknown).is_err());
+    assert!(map_playlist_add_all_maps(&mut state, "missing-playlist", &canonical).is_err());
+}
+
+#[test]
+fn profile_map_files_are_scanned_but_stay_out_of_visible_loadout() {
+    use crate::compat;
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let iwad_path = dir.path().join("doom2.wad");
+    write_minimal_wad(&iwad_path, b"IWAD");
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &iwad_path,
+        IwadSource::Imported,
+        Some("Doom II"),
+        None,
+    )
+    .unwrap();
+    let normal_path = dir.path().join("normal_mod.wad");
+    write_minimal_wad(&normal_path, b"PWAD");
+    let map_path = dir.path().join("hybrid_maps.pk3");
+    write_map_wad(&map_path, &["MAP01"]);
+    let mut map_entry = prepare_mod_entry(&map_path).unwrap();
+    map_entry.map_only = false;
+    add_prepared_library_mod(&mut state, map_entry).unwrap();
+    let canonical_map = state
+        .mod_library
+        .iter()
+        .find(|entry| entry.path.ends_with("hybrid_maps.pk3"))
+        .unwrap()
+        .path
+        .clone();
+    let profile = create_profile(
+        &mut state,
+        &paths,
+        Some("Maps only"),
+        None,
+        &iwad.id,
+        std::slice::from_ref(&normal_path),
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    let profile_id = profile.id.clone();
+
+    add_profile_map_file(&mut state, &profile_id, &canonical_map).unwrap();
+    let profile = state.profile(&profile_id).unwrap();
+    assert!(
+        !library_candidates_for_profile(&state, profile)
+            .iter()
+            .any(|entry| entry.path == canonical_map)
+    );
+    assert_eq!(profile.mods.len(), 1);
+    assert_eq!(profile.map_files.len(), 1);
+    assert_eq!(profile.map_files[0].path, canonical_map);
+    assert!(!profile.map_files[0].playlist_managed);
+    assert_eq!(
+        profile
+            .all_mods()
+            .map(|entry| entry.path.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            fs::canonicalize(&normal_path).unwrap(),
+            canonical_map.clone()
+        ]
+    );
+    let checked = compat::inspect_profile_reusing(profile, None, &HashSet::new());
+    assert_eq!(checked.len(), 2);
+    assert_eq!(checked[1].path, canonical_map);
+
+    set_profile_map_file_enabled(&mut state, &profile_id, 0, false).unwrap();
+    assert!(!state.profile(&profile_id).unwrap().map_files[0].enabled);
+    // Re-adding enables it again without touching the visible loadout.
+    add_profile_map_file(&mut state, &profile_id, &canonical_map).unwrap();
+    let profile = state.profile(&profile_id).unwrap();
+    assert!(profile.map_files[0].enabled);
+    assert_eq!(profile.mods.len(), 1);
+    assert_eq!(library_mod_usage(&state, &canonical_map), 1);
+    let outcome = forget_library_files(&mut state, std::slice::from_ref(&canonical_map)).unwrap();
+    assert_eq!(outcome.forgotten, vec![canonical_map.clone()]);
+    assert!(state.profile(&profile_id).unwrap().map_files.is_empty());
+    assert!(
+        state
+            .mod_library
+            .iter()
+            .all(|entry| entry.path != canonical_map)
+    );
+    assert!(map_path.is_file());
+}
+
+#[test]
+fn playlist_map_files_replace_playlist_entries_and_keep_manual_map_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let iwad_path = dir.path().join("doom.wad");
+    write_minimal_wad(&iwad_path, b"IWAD");
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &iwad_path,
+        IwadSource::Imported,
+        Some("Doom"),
+        None,
+    )
+    .unwrap();
+    let manual_path = dir.path().join("manual_map.wad");
+    write_map_wad(&manual_path, &["E1M1"]);
+    let first_path = dir.path().join("first.wad");
+    write_map_wad(&first_path, &["E1M2"]);
+    let second_path = dir.path().join("second.wad");
+    write_map_wad(&second_path, &["E1M3"]);
+    for path in [&manual_path, &first_path, &second_path] {
+        add_prepared_library_mod(&mut state, prepare_mod_entry(path).unwrap()).unwrap();
+    }
+    let lib_path = |state: &AppState, name: &str| {
+        state
+            .mod_library
+            .iter()
+            .find(|entry| entry.path.ends_with(name))
+            .unwrap()
+            .path
+            .clone()
+    };
+    let manual = lib_path(&state, "manual_map.wad");
+    let first = lib_path(&state, "first.wad");
+    let second = lib_path(&state, "second.wad");
+    let profile = create_profile(
+        &mut state,
+        &paths,
+        Some("Playlist separation"),
+        None,
+        &iwad.id,
+        &[],
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    let profile_id = profile.id.clone();
+    add_profile_map_file(&mut state, &profile_id, &manual).unwrap();
+    let playlist_id = create_map_playlist(&mut state, "Run", "").unwrap();
+    map_playlist_add_entry(&mut state, &playlist_id, &first, "E1M2").unwrap();
+    map_playlist_add_entry(&mut state, &playlist_id, &second, "E1M3").unwrap();
+
+    apply_map_playlist_to_profile(&mut state, &profile_id, Some(&playlist_id)).unwrap();
+    let profile = state.profile(&profile_id).unwrap();
+    assert!(profile.mods.is_empty());
+    assert_eq!(
+        profile
+            .map_files
+            .iter()
+            .map(|entry| (entry.path.clone(), entry.playlist_managed))
+            .collect::<Vec<_>>(),
+        vec![
+            (manual.clone(), false),
+            (first.clone(), true),
+            (second.clone(), true)
+        ]
+    );
+    assert!(profile.map_files.iter().all(|entry| entry.enabled));
+
+    // Re-applying after reordering replaces only playlist-managed files.
+    map_playlist_move_entry(&mut state, &playlist_id, 1, -1).unwrap();
+    apply_map_playlist_to_profile(&mut state, &profile_id, Some(&playlist_id)).unwrap();
+    let profile = state.profile(&profile_id).unwrap();
+    assert_eq!(
+        profile
+            .map_files
+            .iter()
+            .map(|entry| (entry.path.clone(), entry.playlist_managed))
+            .collect::<Vec<_>>(),
+        vec![
+            (manual.clone(), false),
+            (second.clone(), true),
+            (first.clone(), true)
+        ]
+    );
+    assert_eq!(profile.launch.map, "E1M3");
+
+    apply_map_playlist_to_profile(&mut state, &profile_id, None).unwrap();
+    let profile = state.profile(&profile_id).unwrap();
+    assert_eq!(profile.map_files.len(), 1);
+    assert_eq!(profile.map_files[0].path, manual);
+    assert!(!profile.map_files[0].playlist_managed);
+}
+
+#[test]
+fn map_pack_names_trim_persist_and_prune_with_last_map_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = AppState::default();
+    let pack_dir = dir.path().join("My Maps");
+    fs::create_dir_all(&pack_dir).unwrap();
+    let first = pack_dir.join("a.wad");
+    let second = pack_dir.join("b.wad");
+    write_map_wad(&first, &["MAP01"]);
+    write_map_wad(&second, &["MAP02"]);
+    for path in [&first, &second] {
+        let prepared = prepare_mod_entry(path).unwrap();
+        assert!(prepared.map_only);
+        add_prepared_library_mod(&mut state, prepared).unwrap();
+    }
+    let canonical_dir = fs::canonicalize(&pack_dir).unwrap();
+    assert_eq!(map_pack_name(&state, &canonical_dir), "My Maps");
+
+    assert!(set_map_pack_name(&mut state, &canonical_dir, "  ").is_ok());
+    assert!(state.map_pack_names.is_empty());
+    assert_eq!(map_pack_name(&state, &canonical_dir), "My Maps");
+
+    assert!(
+        set_map_pack_name(
+            &mut state,
+            &canonical_dir,
+            "  Chapter One\nsecond line ignored  "
+        )
+        .is_ok()
+    );
+    assert_eq!(map_pack_name(&state, &canonical_dir), "Chapter One");
+    assert_eq!(state.map_pack_names.len(), 1);
+
+    let long = "x".repeat(100);
+    set_map_pack_name(&mut state, &canonical_dir, &long).unwrap();
+    let stored = map_pack_name(&state, &canonical_dir);
+    assert_eq!(stored.chars().count(), 80);
+    assert!(stored.starts_with(&"x".repeat(70)));
+    let missing = dir.path().join("missing");
+    assert!(set_map_pack_name(&mut state, &missing, "Nope").is_err());
+
+    let canonical_first = fs::canonicalize(&first).unwrap();
+    let canonical_second = fs::canonicalize(&second).unwrap();
+    let outcome = forget_library_files(&mut state, std::slice::from_ref(&canonical_first)).unwrap();
+    assert_eq!(outcome.removed_map_pack_names, 0);
+    assert_eq!(map_pack_name(&state, &canonical_dir), stored);
+    let outcome =
+        forget_library_files(&mut state, std::slice::from_ref(&canonical_second)).unwrap();
+    assert_eq!(outcome.removed_map_pack_names, 1);
+    assert!(state.map_pack_names.is_empty());
+    assert_eq!(map_pack_name(&state, &canonical_dir), "My Maps");
+    assert!(set_map_pack_name(&mut state, &canonical_dir, "Gone").is_err());
+}
+
+#[test]
 fn iwad_cannot_be_added_as_mod() {
     let dir = tempfile::tempdir().unwrap();
     let mut state = AppState::default();
@@ -676,9 +1156,13 @@ fn mod_library_standalone_entries_refresh_and_forget_safely() {
         state.profile(&profile.id).unwrap().mods[0].note,
         "Favourite maps"
     );
-    let err = remove_library_mod(&mut state, &canonical).unwrap_err();
-    assert!(err.to_string().contains("still used by 1 profile"));
-    assert_eq!(state.mod_library.len(), 1);
+    let preview = preview_forget_library_files(&state, std::slice::from_ref(&canonical)).unwrap();
+    assert_eq!(preview.removed_loadout_entries, 1);
+    assert_eq!(
+        state.mod_library.len(),
+        1,
+        "preview must not mutate the library"
+    );
 
     // External edit: metadata refresh updates the library and every profile
     // sharing the path, and clears the changed-on-disk flag.
@@ -697,10 +1181,65 @@ fn mod_library_standalone_entries_refresh_and_forget_safely() {
     // then be forgotten explicitly without deleting the file on disk.
     remove_mod_without_art(&mut state, &paths, &profile.id, 0).unwrap();
     assert_eq!(state.mod_library.len(), 1);
-    remove_library_mod(&mut state, &canonical).unwrap();
+    let outcome = forget_library_files(&mut state, std::slice::from_ref(&canonical)).unwrap();
+    assert_eq!(outcome.forgotten, vec![canonical.clone()]);
     assert!(state.mod_library.is_empty());
     assert!(mod_path.is_file());
-    assert!(remove_library_mod(&mut state, &canonical).is_err());
+    assert!(forget_library_files(&mut state, std::slice::from_ref(&canonical)).is_err());
+}
+
+#[test]
+fn mod_pack_names_trim_persist_and_prune_with_last_mod_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = AppState::default();
+    let pack_dir = dir.path().join("My Mods");
+    fs::create_dir_all(&pack_dir).unwrap();
+    let first = pack_dir.join("a.wad");
+    let second = pack_dir.join("b.wad");
+    write_minimal_wad(&first, b"PWAD");
+    write_minimal_wad(&second, b"PWAD");
+    for path in [&first, &second] {
+        let prepared = prepare_mod_entry(path).unwrap();
+        assert!(!prepared.map_only);
+        add_prepared_library_mod(&mut state, prepared).unwrap();
+    }
+    let canonical_dir = fs::canonicalize(&pack_dir).unwrap();
+    assert_eq!(mod_pack_name(&state, &canonical_dir), "My Mods");
+
+    assert!(set_mod_pack_name(&mut state, &canonical_dir, "  ").is_ok());
+    assert!(state.mod_pack_names.is_empty());
+    assert_eq!(mod_pack_name(&state, &canonical_dir), "My Mods");
+
+    assert!(
+        set_mod_pack_name(
+            &mut state,
+            &canonical_dir,
+            "  Collection One\nsecond line ignored  "
+        )
+        .is_ok()
+    );
+    assert_eq!(mod_pack_name(&state, &canonical_dir), "Collection One");
+    assert_eq!(state.mod_pack_names.len(), 1);
+
+    let long = "x".repeat(100);
+    set_mod_pack_name(&mut state, &canonical_dir, &long).unwrap();
+    let stored = mod_pack_name(&state, &canonical_dir);
+    assert_eq!(stored.chars().count(), 80);
+    assert!(stored.starts_with(&"x".repeat(70)));
+    let missing = dir.path().join("missing");
+    assert!(set_mod_pack_name(&mut state, &missing, "Nope").is_err());
+
+    let canonical_first = fs::canonicalize(&first).unwrap();
+    let canonical_second = fs::canonicalize(&second).unwrap();
+    let outcome = forget_library_files(&mut state, std::slice::from_ref(&canonical_first)).unwrap();
+    assert_eq!(outcome.removed_mod_pack_names, 0);
+    assert_eq!(mod_pack_name(&state, &canonical_dir), stored);
+    let outcome =
+        forget_library_files(&mut state, std::slice::from_ref(&canonical_second)).unwrap();
+    assert_eq!(outcome.removed_mod_pack_names, 1);
+    assert!(state.mod_pack_names.is_empty());
+    assert_eq!(mod_pack_name(&state, &canonical_dir), "My Mods");
+    assert!(set_mod_pack_name(&mut state, &canonical_dir, "Gone").is_err());
 }
 
 #[test]
@@ -724,6 +1263,7 @@ fn map_library_and_playlists_apply_maps_to_profile() {
 
     let entry = prepare_mod_entry(&map_path).unwrap();
     assert_eq!(entry.maps, vec!["MAP01".to_string(), "MAP02".to_string()]);
+    assert!(entry.map_only);
     assert_eq!(entry.map_scan_version, MAP_SCAN_VERSION);
     assert!(!map_entry_needs_scan(&entry));
     add_prepared_library_mod(&mut state, entry.clone()).unwrap();
@@ -762,28 +1302,28 @@ fn map_library_and_playlists_apply_maps_to_profile() {
             profile.launch.map_playlist_id.as_deref(),
             Some(playlist_id.as_str())
         );
-        assert_eq!(profile.mods.len(), 1);
-        assert_eq!(profile.mods[0].path, canonical);
-        assert!(profile.mods[0].enabled);
+        assert!(profile.mods.is_empty());
+        assert_eq!(profile.map_files.len(), 1);
+        assert_eq!(profile.map_files[0].path, canonical);
+        assert!(profile.map_files[0].enabled);
+        assert!(profile.map_files[0].playlist_managed);
     }
     assert_eq!(map_playlist_usage(&state, &canonical), 1);
 
-    // Forgetting the map file is refused while used by profile or playlist.
-    assert!(remove_library_mod(&mut state, &canonical).is_err());
-    remove_mod_without_art(&mut state, &paths, &profile_id, 0).unwrap();
-    let err = remove_library_mod(&mut state, &canonical).unwrap_err();
-    assert!(err.to_string().contains("map playlist"), "{err}");
+    // Previewing forget reports the affected profile map file and playlist
+    // entries without mutating while the playlist is still selected.
+    let preview = preview_forget_library_files(&state, std::slice::from_ref(&canonical)).unwrap();
+    assert_eq!(preview.forgotten, vec![canonical.clone()]);
+    assert_eq!(preview.removed_profile_map_entries, 1);
+    assert_eq!(preview.removed_playlist_entries, 2);
+    assert_eq!(state.mod_library.len(), 1);
     apply_map_playlist_to_profile(&mut state, &profile_id, None).unwrap();
-    assert!(
-        state
-            .profile(&profile_id)
-            .unwrap()
-            .launch
-            .map_playlist_id
-            .is_none()
-    );
+    let profile = state.profile(&profile_id).unwrap();
+    assert!(profile.launch.map_playlist_id.is_none());
+    assert!(profile.map_files.is_empty(), "playlist maps are removed");
     remove_map_playlist(&mut state, &playlist_id).unwrap();
-    remove_library_mod(&mut state, &canonical).unwrap();
+    let outcome = forget_library_files(&mut state, std::slice::from_ref(&canonical)).unwrap();
+    assert_eq!(outcome.forgotten, vec![canonical.clone()]);
     assert!(map_library_entries(&state).is_empty());
     assert!(map_path.is_file());
 }
@@ -864,6 +1404,23 @@ fn map_playlist_edit_apply_and_delete_clears_profile_link() {
     assert_eq!(playlist.name, "Episode favourites");
     assert_eq!(playlist.description, "A short tour");
     assert_eq!(playlist.entries.len(), 2);
+    let staged = playlist.entries.clone();
+    apply_map_playlist_edit(
+        &mut state,
+        &playlist_id,
+        "Inline edited",
+        "Staged note",
+        &staged,
+    )
+    .unwrap();
+    let playlist = &state.map_playlists[0];
+    assert_eq!(playlist.name, "Inline edited");
+    assert_eq!(playlist.description, "Staged note");
+    assert_eq!(playlist.entries, staged);
+    let duplicate = vec![staged[0].clone(), staged[0].clone()];
+    assert!(apply_map_playlist_edit(&mut state, &playlist_id, "", "", &staged).is_err());
+    assert!(apply_map_playlist_edit(&mut state, &playlist_id, "Dup", "", &duplicate).is_err());
+    assert_eq!(state.map_playlists[0].entries, staged);
 
     apply_map_playlist_to_profile(&mut state, &profile_id, Some(&playlist_id)).unwrap();
     {
@@ -873,15 +1430,20 @@ fn map_playlist_edit_apply_and_delete_clears_profile_link() {
             profile.launch.map_playlist_id.as_deref(),
             Some(playlist_id.as_str())
         );
-        let order: Vec<PathBuf> = profile
+        let mod_order: Vec<PathBuf> = profile
             .mods
             .iter()
             .map(|entry| entry.path.clone())
             .collect();
-        assert_eq!(order[0], fs::canonicalize(&existing_path).unwrap());
-        assert_eq!(order[1], second);
-        assert_eq!(order[2], first);
-        assert!(profile.mods.iter().all(|entry| entry.enabled));
+        assert_eq!(mod_order, vec![fs::canonicalize(&existing_path).unwrap()]);
+        let map_order: Vec<PathBuf> = profile
+            .map_files
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
+        assert_eq!(map_order, vec![second.clone(), first.clone()]);
+        assert!(profile.map_files.iter().all(|entry| entry.enabled));
+        assert!(profile.map_files.iter().all(|entry| entry.playlist_managed));
     }
 
     // Reordering and removing entries affects the next application and start map.
@@ -891,12 +1453,13 @@ fn map_playlist_edit_apply_and_delete_clears_profile_link() {
     {
         let profile = state.profile(&profile_id).unwrap();
         assert_eq!(profile.launch.map, "E1M3");
-        let order: Vec<PathBuf> = profile
-            .mods
+        let map_order: Vec<PathBuf> = profile
+            .map_files
             .iter()
             .map(|entry| entry.path.clone())
             .collect();
-        assert_eq!(order.last(), Some(&second));
+        assert_eq!(map_order, vec![second.clone()]);
+        assert_eq!(profile.mods.len(), 1);
     }
 
     remove_map_playlist(&mut state, &playlist_id).unwrap();
@@ -909,10 +1472,17 @@ fn map_playlist_edit_apply_and_delete_clears_profile_link() {
             .map_playlist_id
             .is_none()
     );
-    // Map files stay in the profile, while the start map returns to Default (menu).
+    // Playlist-owned map files are removed, ordinary loadout mods stay, and the
+    // start map returns to Default (menu).
     let profile = state.profile(&profile_id).unwrap();
     assert!(profile.launch.map.is_empty());
-    assert!(profile.mods.iter().any(|entry| entry.path == second));
+    assert!(profile.map_files.is_empty());
+    assert!(
+        profile
+            .mods
+            .iter()
+            .any(|entry| entry.path == fs::canonicalize(&existing_path).unwrap())
+    );
     assert!(remove_map_playlist(&mut state, &playlist_id).is_err());
     assert!(apply_map_playlist_to_profile(&mut state, &profile_id, Some("missing")).is_err());
 }
@@ -996,6 +1566,334 @@ fn relink_missing_mod_updates_profiles_library_and_playlists() {
 
     assert_eq!(state.map_playlists[0].entries[0].path, canonical_new);
     assert!(!old_path.exists());
+}
+
+#[test]
+fn forget_library_pack_removes_profile_refs_playlist_entries_and_resets_affected_maps() {
+    use crate::model::{MapPackName, ModPackName};
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let iwad_path = dir.path().join("freedoom2.wad");
+    write_minimal_wad(&iwad_path, b"IWAD");
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &iwad_path,
+        IwadSource::Freedoom,
+        None,
+        None,
+    )
+    .unwrap();
+
+    let map_dir = dir.path().join("MapPack");
+    fs::create_dir_all(&map_dir).unwrap();
+    let map_a = map_dir.join("a.wad");
+    let map_b = map_dir.join("b.wad");
+    let keep_map = dir.path().join("keep.wad");
+    write_map_wad(&map_a, &["MAP01", "MAP02"]);
+    write_map_wad(&map_b, &["MAP03"]);
+    write_map_wad(&keep_map, &["MAP04"]);
+
+    let entry_a = prepare_mod_entry(&map_a).unwrap();
+    let entry_b = prepare_mod_entry(&map_b).unwrap();
+    let keep_entry = prepare_mod_entry(&keep_map).unwrap();
+    add_prepared_library_mod(&mut state, entry_a.clone()).unwrap();
+    add_prepared_library_mod(&mut state, entry_b.clone()).unwrap();
+    add_prepared_library_mod(&mut state, keep_entry.clone()).unwrap();
+    let path_a = entry_a.path.clone();
+    let path_b = entry_b.path.clone();
+    let keep_path = keep_entry.path.clone();
+
+    let map_playlist_id = create_map_playlist(&mut state, "Tour", "").unwrap();
+    map_playlist_add_entry(&mut state, &map_playlist_id, &path_a, "MAP01").unwrap();
+    map_playlist_add_entry(&mut state, &map_playlist_id, &path_b, "MAP03").unwrap();
+    map_playlist_add_entry(&mut state, &map_playlist_id, &keep_path, "MAP04").unwrap();
+    state.map_pack_names.push(MapPackName {
+        path: fs::canonicalize(&map_dir).unwrap(),
+        name: "Renamed Map Pack".into(),
+    });
+    state.mod_pack_names.push(ModPackName {
+        path: fs::canonicalize(&map_dir).unwrap(),
+        name: "Renamed Mod Pack".into(),
+    });
+
+    let affected = create_profile(
+        &mut state,
+        &paths,
+        Some("Affected"),
+        None,
+        &iwad.id,
+        &[],
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    {
+        let profile = state.profile_mut(&affected.id).unwrap();
+        profile.map_files.push(entry_a.clone());
+        profile.launch.map = "MAP01".into();
+    }
+    let playlist_profile = create_profile(
+        &mut state,
+        &paths,
+        Some("Playlist"),
+        None,
+        &iwad.id,
+        &[],
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    apply_map_playlist_to_profile(&mut state, &playlist_profile.id, Some(&map_playlist_id))
+        .unwrap();
+    let untouched = create_profile(
+        &mut state,
+        &paths,
+        Some("Untouched"),
+        None,
+        &iwad.id,
+        &[],
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    {
+        let profile = state.profile_mut(&untouched.id).unwrap();
+        profile.map_files.push(keep_entry.clone());
+        profile.launch.map = "MAP09".into();
+    }
+
+    // Preview is exact and mutates nothing.
+    let before_library = state.mod_library.len();
+    let preview = preview_forget_library_files(&state, std::slice::from_ref(&path_a)).unwrap();
+    assert_eq!(preview.forgotten, vec![path_a.clone()]);
+    assert_eq!(state.mod_library.len(), before_library);
+    assert_eq!(
+        state.profile(&affected.id).unwrap().map_files.len(),
+        1,
+        "preview must not mutate profiles"
+    );
+
+    let outcome = forget_library_files(&mut state, std::slice::from_ref(&path_a)).unwrap();
+    assert_eq!(outcome, preview);
+    assert_eq!(outcome.hybrid_files, 0);
+    assert_eq!(outcome.removed_playlist_entries, 1);
+    assert_eq!(outcome.changed_playlists, vec![map_playlist_id.clone()]);
+    assert_eq!(
+        outcome.removed_map_pack_names, 0,
+        "map_b still in the folder"
+    );
+    assert_eq!(outcome.removed_mod_pack_names, 0);
+    let mut reset = outcome.reset_profile_maps.clone();
+    reset.sort();
+    let mut expected_reset = vec![affected.id.clone(), playlist_profile.id.clone()];
+    expected_reset.sort();
+    assert_eq!(reset, expected_reset);
+    assert_eq!(outcome.removed_profile_map_entries, 4);
+
+    // The affected manual-map profile loses the file and returns to menu start.
+    {
+        let profile = state.profile(&affected.id).unwrap();
+        assert!(profile.map_files.is_empty());
+        assert!(profile.launch.map.is_empty());
+        assert!(profile.launch.map_playlist_id.is_none());
+    }
+    // The playlist profile loses all playlist-managed files and selection.
+    {
+        let profile = state.profile(&playlist_profile.id).unwrap();
+        assert!(profile.map_files.is_empty());
+        assert!(profile.launch.map.is_empty());
+        assert!(profile.launch.map_playlist_id.is_none());
+    }
+    // The unaffected profile keeps its map file and custom start map.
+    {
+        let profile = state.profile(&untouched.id).unwrap();
+        assert_eq!(profile.map_files.len(), 1);
+        assert_eq!(profile.launch.map, "MAP09");
+    }
+    // The playlist stays and keeps its other entries.
+    let playlist = state
+        .map_playlists
+        .iter()
+        .find(|playlist| playlist.id == map_playlist_id)
+        .unwrap();
+    assert_eq!(
+        playlist
+            .entries
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect::<Vec<_>>(),
+        vec![path_b.clone(), keep_path.clone()]
+    );
+
+    // Forgetting the remaining pack file clears the custom Map Pack name.
+    let outcome = forget_library_files(&mut state, std::slice::from_ref(&path_b)).unwrap();
+    assert_eq!(outcome.removed_map_pack_names, 1);
+    assert!(state.map_pack_names.is_empty());
+    // The unrelated Mod Pack name was not touched by forgetting a map-only file.
+    assert_eq!(state.mod_pack_names.len(), 1);
+    assert!(state.profile(&untouched.id).unwrap().launch.map == "MAP09");
+}
+
+#[test]
+fn forget_library_files_counts_hybrid_files_and_resets_map_selection() {
+    use crate::model::{MapPackName, ModPackName};
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let iwad_path = dir.path().join("doom.wad");
+    write_minimal_wad(&iwad_path, b"IWAD");
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &iwad_path,
+        IwadSource::Imported,
+        Some("DOOM"),
+        None,
+    )
+    .unwrap();
+    let pack_dir = dir.path().join("HybridPack");
+    fs::create_dir_all(&pack_dir).unwrap();
+    let hybrid_path = pack_dir.join("hybrid.pk3");
+    let mod_path = pack_dir.join("plain.pk3");
+    fs::write(&hybrid_path, b"hybrid").unwrap();
+    fs::write(&mod_path, b"mod").unwrap();
+    let canonical_hybrid = fs::canonicalize(&hybrid_path).unwrap();
+    let canonical_mod = fs::canonicalize(&mod_path).unwrap();
+    let canonical_dir = fs::canonicalize(&pack_dir).unwrap();
+    let hybrid = ModEntry {
+        path: canonical_hybrid.clone(),
+        enabled: true,
+        kind: ModKind::Archive,
+        maps: vec!["E1M1".into()],
+        map_only: false,
+        map_scan_version: MAP_SCAN_VERSION,
+        ..Default::default()
+    };
+    let plain = ModEntry {
+        path: canonical_mod.clone(),
+        enabled: true,
+        kind: ModKind::Archive,
+        map_only: false,
+        map_scan_version: MAP_SCAN_VERSION,
+        ..Default::default()
+    };
+    state.mod_library = vec![hybrid.clone(), plain.clone()];
+    state.map_pack_names.push(MapPackName {
+        path: canonical_dir.clone(),
+        name: "Hybrid Maps".into(),
+    });
+    state.mod_pack_names.push(ModPackName {
+        path: canonical_dir,
+        name: "Hybrid Mods".into(),
+    });
+    let profile = create_profile(
+        &mut state,
+        &paths,
+        Some("Hybrid"),
+        None,
+        &iwad.id,
+        &[],
+        ProfileSource::Custom,
+    )
+    .unwrap();
+    {
+        let profile = state.profile_mut(&profile.id).unwrap();
+        profile.mods.push(hybrid.clone());
+        profile.launch.map = "E1M1".into();
+    }
+
+    let outcome = forget_library_files(&mut state, &[canonical_hybrid, canonical_mod]).unwrap();
+    assert_eq!(outcome.forgotten.len(), 2);
+    assert_eq!(outcome.hybrid_files, 1);
+    assert_eq!(outcome.removed_loadout_entries, 1);
+    assert_eq!(outcome.removed_map_pack_names, 1);
+    assert_eq!(outcome.removed_mod_pack_names, 1);
+    assert_eq!(outcome.reset_profile_maps, vec![profile.id.clone()]);
+    assert!(state.mod_library.is_empty());
+    assert!(state.map_pack_names.is_empty());
+    assert!(state.mod_pack_names.is_empty());
+    let profile = state.profile(&profile.id).unwrap();
+    assert!(profile.mods.is_empty());
+    assert!(profile.launch.map.is_empty());
+    assert!(profile.launch.map_playlist_id.is_none());
+}
+
+#[test]
+fn relink_rejects_replacement_missing_a_playlist_map_slot() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let old_raw = dir.path().join("old.wad");
+    write_map_wad(&old_raw, &["MAP01", "MAP02"]);
+    let old = prepare_mod_entry(&old_raw).unwrap();
+    add_prepared_library_mod(&mut state, old.clone()).unwrap();
+    let old_path = old.path.clone();
+    state.map_playlists.push(MapPlaylist {
+        id: "pl".into(),
+        name: "Campaign".into(),
+        description: String::new(),
+        entries: vec![
+            MapPlaylistEntry {
+                path: old_path.clone(),
+                map: "MAP01".into(),
+            },
+            MapPlaylistEntry {
+                path: old_path.clone(),
+                map: "MAP02".into(),
+            },
+        ],
+    });
+    fs::remove_file(&old_raw).unwrap();
+    let new_raw = dir.path().join("new.wad");
+    write_map_wad(&new_raw, &["MAP01"]);
+    let prepared = prepare_mod_entry(&new_raw).unwrap();
+    let err = apply_relink_mod(&mut state, &old_path, prepared, true).unwrap_err();
+    assert!(err.to_string().contains("MAP02"), "unexpected error: {err}");
+    assert_eq!(state.mod_library.len(), 1);
+    assert_eq!(state.mod_library[0].path, old_path);
+    assert!(
+        state.map_playlists[0]
+            .entries
+            .iter()
+            .all(|e| e.path == old_path)
+    );
+    let _ = paths;
+}
+
+#[test]
+fn relink_folder_matches_recursively_and_reports_ambiguity() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("moved");
+    fs::create_dir_all(folder.join("nested/deeper")).unwrap();
+    fs::write(folder.join("a.wad"), b"a").unwrap();
+    fs::write(folder.join("nested/b.pk3"), b"b").unwrap();
+    fs::write(folder.join("nested/deeper/dup.wad"), b"dup1").unwrap();
+    fs::write(folder.join("dup.wad"), b"dup2").unwrap();
+    fs::write(folder.join("wrong.deh"), b"wrong").unwrap();
+    fs::write(folder.join(".hidden.wad"), b"hidden").unwrap();
+    let old_paths = vec![
+        PathBuf::from("/missing/a.wad"),
+        PathBuf::from("/missing/b.PK3"),
+        PathBuf::from("/missing/dup.wad"),
+        PathBuf::from("/missing/wrong.wad"),
+        PathBuf::from("/missing/none.wad"),
+        PathBuf::from("/missing/.hidden.wad"),
+    ];
+    let matches = find_relink_folder_matches(&old_paths, RelinkFileKind::Map, &folder).unwrap();
+    assert_eq!(matches.len(), old_paths.len());
+    assert_eq!(
+        matches[0].candidates,
+        vec![fs::canonicalize(folder.join("a.wad")).unwrap()]
+    );
+    assert_eq!(
+        matches[1].candidates,
+        vec![fs::canonicalize(folder.join("nested/b.pk3")).unwrap()]
+    );
+    assert_eq!(matches[2].candidates.len(), 2);
+    assert!(matches[3].candidates.is_empty());
+    assert!(matches[4].candidates.is_empty());
+    assert!(matches[5].candidates.is_empty());
 }
 
 #[test]
@@ -1118,5 +2016,48 @@ fn finds_matching_relink_candidates_in_library_roots() {
     assert!(
         find_relink_candidates(&state, &iwad_old, RelinkFileKind::Mod)
             .contains(&fs::canonicalize(&wrong_ext).unwrap())
+    );
+}
+
+#[test]
+fn standalone_ipk3_iwad_uses_iwadinfo_name_and_artwork() {
+    use std::io::Write;
+
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    let mut state = AppState::default();
+    let archive_path = dir.path().join("standalone.ipk3");
+    let file = std::fs::File::create(&archive_path).unwrap();
+    let mut writer = zip::ZipWriter::new(file);
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    writer.start_file("iwadinfo.txt", options).unwrap();
+    writer
+        .write_all(
+            b"IWad {\n Name = \"My Standalone Game\"\n AutoName = \"MyStandalone\"\n Game = \"Doom\"\n Config = \"MyStandalone\"\n}\n",
+        )
+        .unwrap();
+    writer.finish().unwrap();
+
+    let iwad = add_iwad(
+        &mut state,
+        &paths,
+        &archive_path,
+        IwadSource::Imported,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(iwad.standalone);
+    assert_eq!(iwad.name, "My Standalone Game");
+    assert_eq!(iwad.game, GameFamily::Doom2);
+    assert!(iwad.banner.as_ref().unwrap().exists());
+    assert!(iwad.icon.as_ref().unwrap().exists());
+
+    // Loading it as a mod is rejected with a pointer to the IWAD slot.
+    let err = prepare_mod_entry(&archive_path).unwrap_err().to_string();
+    assert!(
+        err.contains("standalone game IWAD"),
+        "unexpected error: {err}"
     );
 }

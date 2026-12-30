@@ -13,12 +13,12 @@ use std::process::{Child, Command, Stdio};
 use anyhow::{Context, Result, bail};
 
 use crate::engine::{ResolvedEngine, flatpak_apply_overrides, resolve_engine};
-use crate::model::{AppState, EngineKind, GameSettings, ModKind, Profile};
+use crate::model::{AppImageSandbox, AppState, EngineKind, GameSettings, ModKind, Profile};
 use crate::paths::AppPaths;
 use crate::settings::to_cvar_args;
 use crate::sync;
 use crate::util::{ensure_dir, now_unix, valid_id, valid_map_name};
-use crate::wad::{WadKind, inspect_iwad, read_wad_info};
+use crate::wad::{WadKind, read_wad_info, validate_iwad};
 
 #[derive(Debug, Clone)]
 pub struct LaunchPlan {
@@ -31,6 +31,8 @@ pub struct LaunchPlan {
     pub config_path: PathBuf,
     pub saves_dir: PathBuf,
     pub log_path: PathBuf,
+    /// Generated playlist campaign wrapper loaded for this launch, if any.
+    pub playlist_campaign: Option<PathBuf>,
 }
 
 impl LaunchPlan {
@@ -52,6 +54,23 @@ impl LaunchPlan {
 }
 
 pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Result<LaunchPlan> {
+    build_plan_with_campaign(state, profile, paths, true)
+}
+
+/// Build the same launch plan for the UI's command preview without
+/// materializing (or rewriting) a generated playlist campaign wrapper. The
+/// wrapper path and virtual start map are predicted from current state; only
+/// an actual launch builds the cache on its own lane.
+pub fn preview_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Result<LaunchPlan> {
+    build_plan_with_campaign(state, profile, paths, false)
+}
+
+fn build_plan_with_campaign(
+    state: &AppState,
+    profile: &Profile,
+    paths: &AppPaths,
+    materialize_campaign: bool,
+) -> Result<LaunchPlan> {
     paths.ensure()?;
 
     if !valid_id(&profile.id) {
@@ -61,27 +80,27 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
     let iwad_id = profile
         .iwad_id
         .as_deref()
-        .context("This profile has no IWAD selected.")?;
+        .context("This profile has no game IWAD selected.")?;
     let iwad = state.iwad(iwad_id).with_context(|| {
-        format!("The IWAD for this profile is no longer registered ({iwad_id}).")
+        format!("The game IWAD for this profile is no longer registered ({iwad_id}).")
     })?;
     if !iwad.path.is_file() {
-        bail!("The IWAD is missing: {}", iwad.path.display());
+        bail!("The game IWAD is missing: {}", iwad.path.display());
     }
-    inspect_iwad(&iwad.path)
-        .with_context(|| format!("The IWAD is not usable: {}", iwad.path.display()))?;
+    validate_iwad(&iwad.path)
+        .with_context(|| format!("The game IWAD isn't usable: {}", iwad.path.display()))?;
 
     let mut files: Vec<PathBuf> = Vec::new();
     let mut dehacked: Vec<PathBuf> = Vec::new();
     let mut all_mods: Vec<PathBuf> = Vec::new();
 
-    for entry in &profile.mods {
+    for entry in profile.all_mods() {
         if !entry.enabled {
             continue;
         }
         if !entry.path.is_file() {
             bail!(
-                "Enabled mod file is missing: {} (disable or remove it first).",
+                "An enabled mod file is missing: {} (disable or remove it first).",
                 entry.path.display()
             );
         }
@@ -91,13 +110,28 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
                     .with_context(|| format!("Mod WAD is unreadable: {}", entry.path.display()))?;
                 if info.header == WadKind::Iwad {
                     bail!(
-                        "An IWAD cannot be loaded as a mod: {}. Move it to the IWAD slot.",
+                        "A game IWAD can't be loaded as a mod: {}. Move it to the game IWAD slot.",
                         entry.path.display()
                     );
                 }
                 files.push(entry.path.clone());
             }
-            ModKind::Archive | ModKind::Pk7 => files.push(entry.path.clone()),
+            ModKind::Archive | ModKind::Pk7 => {
+                if matches!(
+                    crate::wad::path_extension_value(&entry.path).as_str(),
+                    "ipk3" | "iwad"
+                ) && crate::wad::archive_iwad_info(&entry.path)
+                    .ok()
+                    .flatten()
+                    .is_some()
+                {
+                    bail!(
+                        "{} is a standalone game IWAD, not a mod. Move it to the game IWAD slot.",
+                        entry.path.display()
+                    );
+                }
+                files.push(entry.path.clone());
+            }
             ModKind::Dehacked => dehacked.push(entry.path.clone()),
             ModKind::Other => {
                 bail!(
@@ -107,6 +141,24 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
             }
         }
         all_mods.push(entry.path.clone());
+    }
+
+    let playlist_campaign = if materialize_campaign {
+        crate::playlist::prepare_playlist_campaign(state, profile, paths, iwad)?
+    } else {
+        crate::playlist::planned_playlist_campaign(state, profile, paths, iwad)?
+    };
+    let campaign_start_map = playlist_campaign
+        .as_ref()
+        .map(|campaign| campaign.start_map.clone());
+    let campaign_archive = playlist_campaign
+        .as_ref()
+        .map(|campaign| campaign.archive_path.clone());
+    if let Some(archive) = &campaign_archive {
+        // Loaded last so its virtual map definitions and cloned map WADs win
+        // over the original files while keeping their resources available.
+        files.push(archive.clone());
+        all_mods.push(archive.clone());
     }
 
     let profile_dir = paths.profile_dir(&profile.id);
@@ -211,10 +263,12 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
         dynamic_cvars.insert("snd_sfxvolume".into(), "0".into());
     }
 
-    let map = profile.launch.map.trim();
+    let map = campaign_start_map
+        .as_deref()
+        .unwrap_or_else(|| profile.launch.map.trim());
     if !map.is_empty() {
         if !valid_map_name(map) {
-            bail!("Map name '{map}' is not valid. Use a lump name such as MAP01 or E1M1.");
+            bail!("Map name '{map}' isn't valid. Use a name such as MAP01 or E1M1.");
         }
         args.push("+map".into());
         args.push(map.to_ascii_uppercase().into());
@@ -260,23 +314,210 @@ pub fn build_plan(state: &AppState, profile: &Profile, paths: &AppPaths) -> Resu
             &read_write,
             &paths.flatpak_overrides_file(),
         )
-        .context("Could not prepare Flatpak sandbox access for this launch")?;
+        .context("Couldn't prepare Flatpak sandbox access for this launch")?;
     }
 
-    let mut full_args: Vec<OsString> = resolved.prefix_args;
+    let mut program = resolved.program.clone();
+    let mut full_args: Vec<OsString> = resolved.prefix_args.clone();
     full_args.extend(args);
+
+    if state.appimage_sandbox == AppImageSandbox::Bubblewrap
+        && is_appimage_program(&resolved.program)
+    {
+        let bwrap = crate::engine::find_in_path("bwrap").context(
+            "Bubblewrap AppImage sandboxing is enabled, but `bwrap` wasn't found in PATH. Install bubblewrap or turn off AppImage sandboxing in WADlock Settings.",
+        )?;
+        if !env.iter().any(|(key, _)| key == "APPIMAGE_EXTRACT_AND_RUN") {
+            env.push(("APPIMAGE_EXTRACT_AND_RUN".into(), "1".into()));
+        }
+        let sandbox_home = profile_dir.join("sandbox-home");
+        ensure_dir(&sandbox_home)?;
+        ensure_dir(&sandbox_home.join(".config"))?;
+        ensure_dir(&sandbox_home.join(".cache"))?;
+        ensure_dir(&sandbox_home.join(".local").join("share"))?;
+        let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|path| path.is_dir());
+        let x11_dir = Path::new("/tmp/.X11-unix")
+            .is_dir()
+            .then(|| PathBuf::from("/tmp/.X11-unix"));
+        let xauthority = std::env::var_os("XAUTHORITY")
+            .map(PathBuf::from)
+            .filter(|path| path.is_file())
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(|home| PathBuf::from(home).join(".Xauthority"))
+                    .filter(|path| path.is_file())
+            });
+        let bwrap_args = bubblewrap_args(BubblewrapLaunch {
+            program: &resolved.program,
+            inner_args: &full_args,
+            profile_dir: &profile_dir,
+            sandbox_home: &sandbox_home,
+            iwad_path: &iwad.path,
+            mod_paths: &all_mods,
+            runtime_dir: runtime_dir.as_deref(),
+            x11_dir: x11_dir.as_deref(),
+            xauthority: xauthority.as_deref(),
+        });
+        program = bwrap;
+        full_args = bwrap_args;
+    }
 
     Ok(LaunchPlan {
         profile_id: profile.id.clone(),
         engine_kind: resolved.kind,
-        program: resolved.program,
+        program,
         args: full_args,
         env,
         cwd: profile_dir,
         config_path,
         saves_dir,
         log_path: paths.log_file.clone(),
+        playlist_campaign: campaign_archive,
     })
+}
+
+/// Reconcile WADlock's managed Flatpak filesystem entries with the current
+/// library after profiles, loadouts or IWADs change, so removed profiles and
+/// disabled mods do not leave stale sandbox grants behind. Only entries
+/// WADlock previously wrote are touched; unrelated user overrides stay as-is.
+pub fn reconcile_flatpak_overrides(state: &AppState, paths: &AppPaths) -> Result<usize> {
+    #[cfg(target_os = "linux")]
+    {
+        let mut read_only: Vec<PathBuf> = Vec::new();
+        for iwad in &state.iwads {
+            read_only.push(iwad.path.clone());
+        }
+        for profile in &state.profiles {
+            for entry in profile.all_mods() {
+                if entry.enabled {
+                    read_only.push(entry.path.clone());
+                }
+            }
+        }
+        let mut read_write: Vec<PathBuf> = Vec::new();
+        for profile in &state.profiles {
+            read_write.push(paths.profile_dir(&profile.id));
+            read_write.push(paths.profile_saves(&profile.id));
+        }
+        let id = if state.engine.flatpak_id.trim().is_empty() {
+            crate::model::FLATPAK_APP_ID
+        } else {
+            state.engine.flatpak_id.as_str()
+        };
+        crate::engine::flatpak_reconcile_managed_overrides(
+            id,
+            &read_only,
+            &read_write,
+            &paths.flatpak_overrides_file(),
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (state, paths);
+        Ok(0)
+    }
+}
+
+fn is_appimage_program(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.to_ascii_lowercase().ends_with(".appimage"))
+}
+
+fn bubblewrap_push_bind(args: &mut Vec<OsString>, option: &str, source: &Path, dest: &Path) {
+    args.push(OsString::from(option));
+    args.push(source.as_os_str().to_owned());
+    args.push(dest.as_os_str().to_owned());
+}
+
+/// Build the Bubblewrap argument vector for a filesystem-sandboxed AppImage
+/// launch. System libraries/configuration are mounted read-only; only the
+/// profile folder (including saves/runtime config and a sandbox HOME) is
+/// writable, while the AppImage, IWAD and enabled mod files are exposed
+/// read-only. The host network and display/audio runtime sockets stay usable.
+struct BubblewrapLaunch<'a> {
+    program: &'a Path,
+    inner_args: &'a [OsString],
+    profile_dir: &'a Path,
+    sandbox_home: &'a Path,
+    iwad_path: &'a Path,
+    mod_paths: &'a [PathBuf],
+    runtime_dir: Option<&'a Path>,
+    x11_dir: Option<&'a Path>,
+    xauthority: Option<&'a Path>,
+}
+
+fn bubblewrap_args(launch: BubblewrapLaunch<'_>) -> Vec<OsString> {
+    let BubblewrapLaunch {
+        program,
+        inner_args,
+        profile_dir,
+        sandbox_home,
+        iwad_path,
+        mod_paths,
+        runtime_dir,
+        x11_dir,
+        xauthority,
+    } = launch;
+    let mut args: Vec<OsString> = Vec::new();
+    for option in ["--die-with-parent", "--unshare-all", "--share-net"] {
+        args.push(OsString::from(option));
+    }
+    for dir in [
+        "/usr", "/etc", "/bin", "/sbin", "/lib", "/lib64", "/lib32", "/libx32",
+    ] {
+        let source = Path::new(dir);
+        if source.exists() {
+            bubblewrap_push_bind(&mut args, "--ro-bind", source, source);
+        }
+    }
+    if Path::new("/sys").exists() {
+        bubblewrap_push_bind(&mut args, "--ro-bind", Path::new("/sys"), Path::new("/sys"));
+    }
+    args.push(OsString::from("--proc"));
+    args.push(OsString::from("/proc"));
+    bubblewrap_push_bind(
+        &mut args,
+        "--dev-bind",
+        Path::new("/dev"),
+        Path::new("/dev"),
+    );
+    args.push(OsString::from("--tmpfs"));
+    args.push(OsString::from("/tmp"));
+    if let Some(dir) = x11_dir {
+        bubblewrap_push_bind(&mut args, "--bind", dir, dir);
+    }
+    if let Some(dir) = runtime_dir {
+        bubblewrap_push_bind(&mut args, "--bind", dir, dir);
+    }
+    if let Some(file) = xauthority {
+        bubblewrap_push_bind(&mut args, "--ro-bind", file, file);
+    }
+    for path in std::iter::once(program)
+        .chain(std::iter::once(iwad_path))
+        .chain(mod_paths.iter().map(PathBuf::as_path))
+    {
+        bubblewrap_push_bind(&mut args, "--ro-bind", path, path);
+    }
+    bubblewrap_push_bind(&mut args, "--bind", profile_dir, profile_dir);
+    args.push(OsString::from("--chdir"));
+    args.push(profile_dir.as_os_str().to_owned());
+    for (key, value) in [
+        ("HOME", sandbox_home.to_path_buf()),
+        ("XDG_CONFIG_HOME", sandbox_home.join(".config")),
+        ("XDG_CACHE_HOME", sandbox_home.join(".cache")),
+        ("XDG_DATA_HOME", sandbox_home.join(".local").join("share")),
+    ] {
+        args.push(OsString::from("--setenv"));
+        args.push(OsString::from(key));
+        args.push(value.into_os_string());
+    }
+    args.push(OsString::from("--"));
+    args.push(program.as_os_str().to_owned());
+    args.extend(inner_args.iter().cloned());
+    args
 }
 
 /// Extra `+cvar value` launch arguments that keep UZDoom's SDL window aligned
@@ -552,7 +793,7 @@ fn parse_extra_args(input: &str) -> Result<Vec<OsString>> {
             bail!("An extra argument is longer than 4096 bytes.");
         }
         if part.contains('\0') {
-            bail!("Extra arguments cannot contain NUL bytes.");
+            bail!("Extra arguments can't contain NUL bytes.");
         }
         out.push(part.into());
     }
@@ -569,7 +810,7 @@ pub fn spawn_plan(plan: &LaunchPlan) -> Result<Child> {
         .create(true)
         .append(true)
         .open(&plan.log_path)
-        .with_context(|| format!("Cannot open log file {}", plan.log_path.display()))?;
+        .with_context(|| format!("Couldn't open the log file {}", plan.log_path.display()))?;
     writeln!(
         log,
         "\n[{}] launch profile={} engine={:?}",
@@ -580,8 +821,8 @@ pub fn spawn_plan(plan: &LaunchPlan) -> Result<Child> {
     writeln!(log, "$ {}", plan.display_command())?;
     log.flush().ok();
 
-    let stdout = log.try_clone().context("Cannot duplicate log handle")?;
-    let stderr = log.try_clone().context("Cannot duplicate log handle")?;
+    let stdout = log.try_clone().context("Couldn't duplicate log handle")?;
+    let stderr = log.try_clone().context("Couldn't duplicate log handle")?;
 
     let mut command = Command::new(&plan.program);
     command
@@ -594,7 +835,7 @@ pub fn spawn_plan(plan: &LaunchPlan) -> Result<Child> {
 
     command.spawn().with_context(|| {
         format!(
-            "Cannot start {} ({})",
+            "Couldn't start {} ({})",
             plan.program.display(),
             plan.display_command()
         )
@@ -667,6 +908,7 @@ mod tests {
             name: "Test IWAD".into(),
             path: iwad_path,
             game: crate::model::GameFamily::Doom2,
+            standalone: false,
             source: IwadSource::Imported,
             version: None,
             size: 12,
@@ -681,6 +923,7 @@ mod tests {
             title: "Test".into(),
             description: String::new(),
             iwad_id: Some("iwad1".into()),
+            map_files: Vec::new(),
             mods: vec![
                 ModEntry {
                     path: mod_path,
@@ -696,7 +939,10 @@ mod tests {
                     maps: Vec::new(),
 
                     map_family: Default::default(),
+
+                    map_only: false,
                     map_scan_version: 1,
+                    playlist_managed: false,
                 },
                 ModEntry {
                     path: deh_path,
@@ -712,14 +958,21 @@ mod tests {
                     maps: Vec::new(),
 
                     map_family: Default::default(),
+
+                    map_only: false,
                     map_scan_version: 1,
+                    playlist_managed: false,
                 },
             ],
             banner: None,
             icon: None,
+            background: None,
             artwork_auto: true,
+            background_auto: true,
             banner_choices: Vec::new(),
             selected_banner: None,
+            background_choices: Vec::new(),
+            selected_background: None,
             banner_choices_scanned: false,
             artwork_version: 0,
             inherit_global_settings: true,
@@ -962,6 +1215,130 @@ mod tests {
         assert_eq!(x11_env.as_deref(), Some("x11"));
         #[cfg(not(target_os = "linux"))]
         assert_eq!(x11_env, None);
+    }
+
+    fn write_test_map_wad(path: &Path, map: &str) {
+        let mut data = Vec::new();
+        data.extend_from_slice(b"PWAD");
+        data.extend_from_slice(&2i32.to_le_bytes());
+        data.extend_from_slice(&12i32.to_le_bytes());
+        data.extend_from_slice(b"THINGS");
+        let dir_offset = data.len() as i32;
+        data[8..12].copy_from_slice(&dir_offset.to_le_bytes());
+        for (name, offset, size) in [(map, 12i32, 0i32), ("THINGS", 12, 4)] {
+            data.extend_from_slice(&offset.to_le_bytes());
+            data.extend_from_slice(&size.to_le_bytes());
+            let mut padded = [0u8; 8];
+            padded[..name.len()].copy_from_slice(name.as_bytes());
+            data.extend_from_slice(&padded);
+        }
+        fs::write(path, data).unwrap();
+    }
+
+    #[test]
+    fn plan_uses_generated_playlist_campaign_wrapper_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, mut state, mut profile) = state_with_profile(dir.path());
+        let map_path = dir.path().join("playlist_map.wad");
+        write_test_map_wad(&map_path, "MAP01");
+        state.map_playlists.push(crate::model::MapPlaylist {
+            id: "pl1".into(),
+            name: "Campaign".into(),
+            description: String::new(),
+            entries: vec![crate::model::MapPlaylistEntry {
+                path: map_path.clone(),
+                map: "MAP01".into(),
+            }],
+        });
+        profile.launch.map = "MAP01".into();
+        profile.launch.map_playlist_id = Some("pl1".into());
+        profile.map_files.push(ModEntry {
+            path: map_path.clone(),
+            enabled: true,
+            kind: ModKind::Wad,
+            maps: vec!["MAP01".into()],
+            map_only: true,
+            ..Default::default()
+        });
+        let plan = build_plan(&state, &profile, &paths).unwrap();
+        let campaign = plan.playlist_campaign.clone().unwrap();
+        assert!(campaign.is_file());
+        let args = args_strings(&plan);
+        let mod_pos = args.iter().position(|a| a.ends_with("mod.wad")).unwrap();
+        let map_pos = args
+            .iter()
+            .position(|a| a.ends_with("playlist_map.wad"))
+            .unwrap();
+        let wrapper_pos = args
+            .iter()
+            .position(|a| a == &campaign.to_string_lossy())
+            .unwrap();
+        assert!(mod_pos < map_pos && map_pos < wrapper_pos);
+        let map_arg = args.iter().position(|a| a == "+map").unwrap();
+        assert_eq!(args[map_arg + 1], "WLP00001");
+        assert_eq!(plan.playlist_campaign, Some(campaign));
+    }
+
+    #[test]
+    fn preview_plan_predicts_campaign_wrapper_without_building_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, mut state, mut profile) = state_with_profile(dir.path());
+        let map_path = dir.path().join("playlist_map.wad");
+        write_test_map_wad(&map_path, "MAP01");
+        state.map_playlists.push(crate::model::MapPlaylist {
+            id: "pl1".into(),
+            name: "Campaign".into(),
+            description: String::new(),
+            entries: vec![crate::model::MapPlaylistEntry {
+                path: map_path,
+                map: "MAP01".into(),
+            }],
+        });
+        profile.launch.map_playlist_id = Some("pl1".into());
+
+        let preview = preview_plan(&state, &profile, &paths).unwrap();
+        let campaign = preview.playlist_campaign.clone().unwrap();
+        assert!(
+            !campaign.exists(),
+            "preview must not materialize the campaign wrapper"
+        );
+        let args = args_strings(&preview);
+        assert!(args.iter().any(|a| a == &campaign.to_string_lossy()));
+        let map_arg = args.iter().position(|a| a == "+map").unwrap();
+        assert_eq!(args[map_arg + 1], "WLP00001");
+
+        let plan = build_plan(&state, &profile, &paths).unwrap();
+        assert!(campaign.is_file());
+        assert_eq!(preview.display_command(), plan.display_command());
+    }
+
+    #[test]
+    fn plan_loads_profile_map_files_after_visible_mods() {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, state, mut profile) = state_with_profile(dir.path());
+        let map_a = dir.path().join("map_a.wad");
+        let map_b = dir.path().join("map_b.wad");
+        write_minimal_wad(&map_a, b"PWAD");
+        write_minimal_wad(&map_b, b"PWAD");
+        profile.map_files.push(ModEntry {
+            path: map_a.clone(),
+            enabled: true,
+            kind: ModKind::Wad,
+            ..Default::default()
+        });
+        profile.map_files.push(ModEntry {
+            path: map_b.clone(),
+            enabled: false,
+            kind: ModKind::Wad,
+            ..Default::default()
+        });
+        let plan = build_plan(&state, &profile, &paths).unwrap();
+        let args = args_strings(&plan);
+        let mod_pos = args.iter().position(|a| a.ends_with("mod.wad")).unwrap();
+        let map_a_pos = args.iter().position(|a| a.ends_with("map_a.wad")).unwrap();
+        let map_b_pos = args.iter().position(|a| a.ends_with("map_b.wad"));
+        assert!(mod_pos < map_a_pos);
+        assert!(map_b_pos.is_none(), "disabled map files are not loaded");
     }
 
     #[cfg(target_os = "linux")]
@@ -1211,5 +1588,125 @@ mod tests {
         });
         assert_eq!(calls, 2);
         assert_eq!(after[0].name, "Second");
+    }
+    #[test]
+    fn bubblewrap_args_bind_only_needed_paths_and_profile_writable() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("profiles/p1");
+        let sandbox_home = profile.join("sandbox-home");
+        let appimage = dir.path().join("UZDoom.AppImage");
+        let iwad = dir.path().join("doom2.wad");
+        let mod_file = dir.path().join("mod.pk3");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(&appimage, b"appimage").unwrap();
+        std::fs::write(&iwad, b"iwad").unwrap();
+        std::fs::write(&mod_file, b"mod").unwrap();
+        let runtime = dir.path().join("runtime");
+        std::fs::create_dir_all(&runtime).unwrap();
+        let inner = vec![OsString::from("-iwad"), OsString::from("x.wad")];
+        let args = bubblewrap_args(BubblewrapLaunch {
+            program: &appimage,
+            inner_args: &inner,
+            profile_dir: &profile,
+            sandbox_home: &sandbox_home,
+            iwad_path: &iwad,
+            mod_paths: std::slice::from_ref(&mod_file),
+            runtime_dir: Some(&runtime),
+            x11_dir: None,
+            xauthority: None,
+        });
+        let text: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(text.contains(&"--unshare-all".to_string()));
+        assert!(text.contains(&"--share-net".to_string()));
+        assert!(text.contains(&"--ro-bind".to_string()));
+        assert!(text.contains(&appimage.to_string_lossy().into_owned()));
+        assert!(text.contains(&iwad.to_string_lossy().into_owned()));
+        assert!(text.contains(&mod_file.to_string_lossy().into_owned()));
+        assert!(text.contains(&"--bind".to_string()));
+        assert!(text.contains(&profile.to_string_lossy().into_owned()));
+        assert!(text.contains(&runtime.to_string_lossy().into_owned()));
+        assert!(
+            text.windows(2)
+                .any(|pair| pair == ["--chdir", &profile.to_string_lossy()])
+        );
+        assert!(text.windows(3).any(|triple| {
+            triple[0] == "--setenv"
+                && triple[1] == "HOME"
+                && triple[2] == sandbox_home.to_string_lossy()
+        }));
+        let separator = text.iter().position(|arg| arg == "--").unwrap();
+        assert_eq!(text[separator + 1], appimage.to_string_lossy());
+        assert_eq!(
+            &text[separator + 2..],
+            &["-iwad".to_string(), "x.wad".to_string()]
+        );
+        assert_eq!(text.last().map(String::as_str), Some("x.wad"));
+    }
+
+    #[test]
+    fn build_plan_launches_standalone_ipk3_as_iwad_and_rejects_it_as_mod() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (paths, mut state, mut profile) = state_with_profile(root);
+        let ipk3_path = root.join("standalone.ipk3");
+        let file = fs::File::create(&ipk3_path).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("iwadinfo.txt", options).unwrap();
+        writer
+            .write_all(b"IWad { Name = \"Standalone\" AutoName = \"Standalone\" Game = \"Doom\" }")
+            .unwrap();
+        writer.finish().unwrap();
+        let iwad_path = root.join("standalone-iwad.ipk3");
+        fs::copy(&ipk3_path, &iwad_path).unwrap();
+        state.iwads.push(Iwad {
+            id: "standalone1".into(),
+            name: "Standalone".into(),
+            path: iwad_path,
+            game: crate::model::GameFamily::Doom2,
+            standalone: true,
+            source: IwadSource::Imported,
+            version: None,
+            size: fs::metadata(&ipk3_path).unwrap().len(),
+            sha256: None,
+            banner: None,
+            icon: None,
+            artwork_version: 0,
+            added_at: 0,
+        });
+        profile.iwad_id = Some("standalone1".into());
+        profile.mods.clear();
+        let plan = build_plan(&state, &profile, &paths).unwrap();
+        let args: Vec<String> = plan
+            .args
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let iwad_pos = args.iter().position(|arg| arg == "-iwad").unwrap();
+        assert_eq!(
+            fs::canonicalize(&args[iwad_pos + 1]).unwrap(),
+            fs::canonicalize(root.join("standalone-iwad.ipk3")).unwrap()
+        );
+        assert!(!args.iter().any(|arg| arg == "-file"));
+
+        profile.mods.push(ModEntry {
+            path: ipk3_path,
+            enabled: true,
+            kind: ModKind::Archive,
+            ..Default::default()
+        });
+        let err = build_plan(&state, &profile, &paths)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("standalone game IWAD"),
+            "unexpected error: {err}"
+        );
     }
 }

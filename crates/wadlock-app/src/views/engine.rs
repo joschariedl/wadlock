@@ -42,7 +42,7 @@ impl WadlockApp {
                 ui.add_space(-2.0);
                 ui.label(
                     RichText::new(
-                        "UZDoom runs your games. Game IWADs are the core game files each profile loads.",
+                        "Choose how WADlock runs UZDoom and manage the game IWADs your profiles start from.",
                     )
                     .font(theme::body(13.5))
                     .color(TEXT_FAINT),
@@ -51,11 +51,11 @@ impl WadlockApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add(Btn::new("Re-detect").icon(Icon::Refresh).height(36.0))
-                    .on_hover_text("Probe for installed engines again")
+                    .on_hover_text("Look for installed engines again")
                     .clicked()
                 {
                     self.refresh_engine();
-                    self.toast_info("Engine detection refreshed.");
+                    self.toast_info("Engine status refreshed.");
                 }
             });
         });
@@ -150,67 +150,154 @@ impl WadlockApp {
                     );
                     ui.add_space(4.0);
                     let text_w = (ui.available_width() - 82.0).max(140.0);
-                    ui.allocate_ui_with_layout(
-                        vec2(text_w, 0.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_width(text_w);
-                            ui.label(
-                                RichText::new("ACTIVE ENGINE")
-                                    .font(theme::semibold(10.5))
-                                    .color(TEXT_FAINT),
-                            );
-                            match &resolved {
-                                Ok(eng) => {
-                                    ui.add(
-                                        Label::new(
-                                            RichText::new(&eng.description)
-                                                .font(theme::semibold(16.0))
-                                                .color(TEXT),
-                                        )
-                                        .wrap(),
-                                    );
-                                    ui.add(
-                                        Label::new(
-                                            RichText::new(format!(
-                                                "Strategy: {strategy}  ·  Profiles launched with Play use this engine."
-                                            ))
-                                            .font(theme::body(12.5))
-                                            .color(TEXT_FAINT),
-                                        )
-                                        .wrap(),
-                                    );
+                    let spacing = ui.spacing().item_spacing.y;
+                    let detail_font = theme::body(12.5);
+                    let measure = |title: &str, title_font: egui::FontId, detail: &str| -> f32 {
+                        let kicker = ui.painter().layout(
+                            "ACTIVE ENGINE".to_owned(),
+                            theme::semibold(10.5),
+                            TEXT_FAINT,
+                            text_w,
+                        );
+                        let title_galley = ui.painter().layout(
+                            title.to_owned(),
+                            title_font,
+                            TEXT,
+                            text_w,
+                        );
+                        let detail_galley = ui.painter().layout(
+                            detail.to_owned(),
+                            detail_font.clone(),
+                            TEXT_MUTED,
+                            text_w,
+                        );
+                        kicker.size().y
+                            + spacing
+                            + title_galley.size().y
+                            + spacing
+                            + detail_galley.size().y
+                    };
+                    let (title_text, title_font, detail_text, detail_color) = match &resolved {
+                        Ok(eng) => (
+                            eng.description.clone(),
+                            theme::semibold(16.0),
+                            format!(
+                                "Strategy: {strategy}  ·  Profiles launched from WADlock use this engine."
+                            ),
+                            TEXT_FAINT,
+                        ),
+                        Err(err) => (
+                            if probing {
+                                "Checking installed engines…".to_owned()
+                            } else {
+                                "No usable UZDoom engine yet".to_owned()
+                            },
+                            theme::semibold(17.0),
+                            if probing {
+                                if cfg!(windows) {
+                                    "Looking for the official Windows build and system UZDoom…"
+                                        .to_owned()
+                                } else {
+                                    "Looking for Flatpak, AppImage and system UZDoom…".to_owned()
                                 }
-                                Err(err) => {
-                                    ui.label(
-                                        RichText::new(if probing {
-                                            "Checking installed engines…"
-                                        } else {
-                                            "No usable UZDoom engine yet"
-                                        })
-                                        .font(theme::semibold(17.0))
-                                        .color(TEXT),
-                                    );
-                                    ui.add(
-                                        Label::new(
-                                            RichText::new(if probing {
-                                                if cfg!(windows) {
-                                                    "Looking for the official Windows build and system UZDoom…"
-                                                } else {
-                                                    "Looking for Flatpak, AppImage and system UZDoom…"
-                                                }
-                                                    .to_string()
-                                            } else {
-                                                err.clone()
-                                            })
-                                            .font(theme::body(12.5))
-                                            .color(TEXT_MUTED),
-                                        )
-                                        .wrap(),
-                                    );
-                                }
-                            }
+                            } else {
+                                err.clone()
+                            },
+                            TEXT_MUTED,
+                        ),
+                    };
+                    // Reserve the tallest possible body across configured engines,
+                    // error messages and probing states so the active-engine card
+                    // never changes height or shifts the masonry below it.
+                    let strategy_detail = format!(
+                        "Strategy: {strategy}  ·  Profiles launched from WADlock use this engine."
+                    );
+                    let mut resolved_title_samples = vec![format!(
+                        "UZDoom AppImage {}",
+                        self.paths
+                            .engines_dir
+                            .join("UZDoom-5.0.5-x86_64.AppImage")
+                            .display()
+                    )];
+                    if let Ok(eng) = &resolved {
+                        resolved_title_samples.push(eng.description.clone());
+                    }
+                    let resolved_height = resolved_title_samples
+                        .iter()
+                        .map(|title| measure(title, theme::semibold(16.0), &strategy_detail))
+                        .fold(0.0, f32::max);
+                    let mut error_details = vec![if cfg!(windows) {
+                        "No uzdoom.exe was found in PATH. Locate it below or download the official Windows build.".to_owned()
+                    } else {
+                        "No system UZDoom executable was found in PATH. Locate it below or use Flatpak or the official AppImage.".to_owned()
+                    }];
+                    if probing {
+                        error_details.push(if cfg!(windows) {
+                            "Looking for the official Windows build and system UZDoom…"
+                                .to_owned()
+                        } else {
+                            "Looking for Flatpak, AppImage and system UZDoom…".to_owned()
+                        });
+                    }
+                    if let Err(err) = &resolved {
+                        error_details.push(err.clone());
+                    }
+                    let error_height = error_details
+                        .iter()
+                        .map(|detail| {
+                            measure(
+                                "No usable UZDoom engine yet",
+                                theme::semibold(17.0),
+                                detail,
+                            )
+                        })
+                        .fold(0.0, f32::max);
+                    let probing_height = measure(
+                        "Checking installed engines…",
+                        theme::semibold(17.0),
+                        if cfg!(windows) {
+                            "Looking for the official Windows build and system UZDoom…"
+                        } else {
+                            "Looking for Flatpak, AppImage and system UZDoom…"
                         },
+                    );
+                    let text_block_h = resolved_height.max(error_height).max(probing_height);
+                    let (text_rect, _) =
+                        ui.allocate_exact_size(vec2(text_w, text_block_h), Sense::hover());
+                    let painter = ui.painter();
+                    let mut y = text_rect.min.y;
+                    let kicker = painter.layout(
+                        "ACTIVE ENGINE".to_owned(),
+                        theme::semibold(10.5),
+                        TEXT_FAINT,
+                        text_w,
+                    );
+                    let kicker_h = kicker.size().y;
+                    painter.galley(
+                        egui::pos2(text_rect.min.x, y),
+                        kicker,
+                        TEXT_FAINT,
+                    );
+                    y += kicker_h + spacing;
+                    let title_galley = painter.layout(
+                        title_text,
+                        title_font,
+                        TEXT,
+                        text_w,
+                    );
+                    let title_h = title_galley.size().y;
+                    painter.galley(egui::pos2(text_rect.min.x, y), title_galley, TEXT);
+                    y += title_h + spacing;
+                    let detail_galley = painter.layout(
+                        detail_text,
+                        detail_font,
+                        detail_color,
+                        text_w,
+                    );
+                    painter.galley(
+                        egui::pos2(text_rect.min.x, y),
+                        detail_galley,
+                        detail_color,
                     );
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                         status_badge(
@@ -243,9 +330,9 @@ impl WadlockApp {
             ]
         };
         let description = if windows {
-            "Auto picks the first available engine: System UZDoom → official Windows build. Pin one below to force a specific engine."
+            "Auto tries engines in this order: System UZDoom, then the official Windows build. Choose a button below to pin a specific engine."
         } else {
-            "Auto picks the first available engine: System → AppImage → Flatpak. Pin one below to force a specific engine."
+            "Auto tries engines in this order: System, then AppImage, then Flatpak. Choose a button below to pin a specific engine."
         };
         let button_width = if windows { 142.0 } else { 118.0 };
         let mut chosen: Option<EngineKind> = None;
@@ -284,22 +371,25 @@ impl WadlockApp {
                         chosen = Some(kind);
                     }
                 }
-                ui.add_space(4.0);
-                let note = match current {
-                    EngineKind::Auto if windows => "tries System → official Windows build",
-                    EngineKind::Auto => "tries System → AppImage → Flatpak",
-                    EngineKind::Flatpak => "always uses the Flatpak from Flathub",
-                    EngineKind::AppImage => "always uses WADlock's official AppImage",
-                    EngineKind::WindowsZip => "always uses WADlock's official Windows build",
-                    EngineKind::System if windows => "always uses the uzdoom.exe you point at",
-                    EngineKind::System => "always uses the uzdoom binary you point at",
-                };
-                ui.label(
+            });
+            ui.add_space(8.0);
+            let note = match current {
+                EngineKind::Auto if windows => "tries System → official Windows build",
+                EngineKind::Auto => "tries System → AppImage → Flatpak",
+                EngineKind::Flatpak => "always uses the Flatpak from Flathub",
+                EngineKind::AppImage => "always uses WADlock's official AppImage",
+                EngineKind::WindowsZip => "always uses WADlock's official Windows build",
+                EngineKind::System if windows => "always uses the uzdoom.exe you chose",
+                EngineKind::System => "always uses the UZDoom executable you chose",
+            };
+            ui.add(
+                Label::new(
                     RichText::new(note)
                         .font(theme::body(12.5))
                         .color(TEXT_FAINT),
-                );
-            });
+                )
+                .wrap(),
+            );
         });
         if let Some(kind) = chosen {
             self.state.engine.kind = kind;
@@ -398,7 +488,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Installs per-user from Flathub — no root password needed. At launch, the sandbox gets read-only access to the needed game files and read-write access only to this profile's config and saves; WADlock replaces its managed paths on each launch so access doesn't pile up across profiles, and unrelated overrides you added by hand are kept. The Flathub remote is added if missing.",
+                        "Installs for your user from Flathub — no root password needed. At launch, UZDoom can read only the game files it needs and write only to this profile's config and saves. WADlock refreshes its own sandbox entries on every launch and keeps any overrides you added by hand. The Flathub remote is added if missing.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -437,7 +527,7 @@ impl WadlockApp {
                                 .height(34.0),
                         )
                         .on_hover_text(
-                            "Remove all user Flatpak filesystem overrides for UZDoom; the next launch grants only what it needs",
+                            "Clear all sandbox access rules for UZDoom; the next launch grants only the paths it needs",
                         )
                         .clicked()
                     {
@@ -485,7 +575,7 @@ impl WadlockApp {
             self.refresh_engine();
             self.dirty();
             self.save_now();
-            self.toast_success("Flatpak is now the selected engine.");
+            self.toast_success("UZDoom Flatpak is now the selected engine.");
         }
         if reset_access {
             self.ui.modal = Some(ModalState::ResetFlatpakOverrides {
@@ -557,7 +647,7 @@ impl WadlockApp {
                 );
             } else {
                 ui.label(
-                    RichText::new("Not downloaded yet. WADlock stores it in its own data folder.")
+                    RichText::new("Not downloaded yet — WADlock will store it in its data folder.")
                         .font(theme::body(13.0))
                         .color(TEXT_MUTED),
                 );
@@ -620,7 +710,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Downloads UZDoom's official AppImage from GitHub, verifies GitHub's published SHA-256 digest, marks it executable and selects it. Portable and independent of Flatpak.",
+                        "Downloads UZDoom's official AppImage from GitHub, verifies its SHA-256 digest, makes it executable and selects it. It is portable and independent of Flatpak.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -634,7 +724,7 @@ impl WadlockApp {
                     if ui
                         .add_enabled(
                             !busy,
-                            Btn::new("Reinstall / update AppImage")
+                            Btn::new("Reinstall or update AppImage")
                                 .icon(Icon::Download)
                                 .height(34.0),
                         )
@@ -687,7 +777,7 @@ impl WadlockApp {
             self.refresh_engine();
             self.dirty();
             self.save_now();
-            self.toast_success("The official AppImage is now the selected engine.");
+            self.toast_success("Official AppImage is now the selected engine.");
         }
         if retry {
             self.start_release_check(ctx);
@@ -761,7 +851,7 @@ impl WadlockApp {
                 );
             } else {
                 ui.label(
-                    RichText::new("Not downloaded yet. WADlock stores it in its own data folder.")
+                    RichText::new("Not downloaded yet — WADlock will store it in its data folder.")
                         .font(theme::body(13.0))
                         .color(TEXT_MUTED),
                 );
@@ -825,7 +915,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Downloads UZDoom's official Windows x86_64 zip from GitHub, verifies GitHub's published SHA-256 digest, extracts it safely into WADlock's engines folder and selects it.",
+                        "Downloads UZDoom's official Windows x86_64 build from GitHub, verifies its SHA-256 digest, extracts it safely into WADlock's engines folder and selects it.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -839,7 +929,7 @@ impl WadlockApp {
                     if ui
                         .add_enabled(
                             !busy,
-                            Btn::new("Reinstall / update Windows build")
+                            Btn::new("Reinstall or update Windows build")
                                 .icon(Icon::Download)
                                 .height(34.0),
                         )
@@ -892,7 +982,7 @@ impl WadlockApp {
             self.refresh_engine();
             self.dirty();
             self.save_now();
-            self.toast_success("The official Windows build is now the selected engine.");
+            self.toast_success("Official Windows build is now the selected engine.");
         }
         if retry {
             self.start_release_check(ctx);
@@ -935,7 +1025,7 @@ impl WadlockApp {
                         RichText::new(if cfg!(windows) {
                             "Use an existing uzdoom.exe on this machine"
                         } else {
-                            "Use an existing uzdoom binary on this machine"
+                            "Use an existing UZDoom executable on this machine"
                         })
                         .font(theme::body(12.5))
                         .color(TEXT_FAINT),
@@ -954,7 +1044,7 @@ impl WadlockApp {
                         let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
                         status_dot(ui.painter(), r.center(), SUCCESS);
                         ui.label(
-                            RichText::new("Found an executable:")
+                            RichText::new("Found UZDoom:")
                                 .font(theme::medium(13.5))
                                 .color(TEXT),
                         );
@@ -971,9 +1061,9 @@ impl WadlockApp {
                 None => {
                     ui.label(
                         RichText::new(if cfg!(windows) {
-                            "No uzdoom.exe found in PATH. Locate one manually if it lives elsewhere."
+                            "No uzdoom.exe found in PATH. If it lives elsewhere, locate it manually."
                         } else {
-                            "No uzdoom executable found in PATH. Locate one manually if it lives elsewhere."
+                            "No UZDoom executable found in PATH. If it lives elsewhere, locate it manually."
                         })
                         .font(theme::body(13.0))
                         .color(TEXT_MUTED),
@@ -1057,7 +1147,7 @@ impl WadlockApp {
 
     fn apply_system_engine_choice(&mut self, file: PathBuf) {
         if !file.is_file() {
-            self.toast_error("That path is not a file.");
+            self.toast_error("That path isn't a file.");
             return;
         }
         if !util::is_executable(&file) {
@@ -1065,7 +1155,7 @@ impl WadlockApp {
                 "Pick the UZDoom executable (uzdoom.exe) itself.".to_string()
             } else {
                 format!(
-                    "Make it executable first (for example: chmod +x \"{}\") or pick the UZDoom binary itself.",
+                    "Make it executable first (for example: chmod +x \"{}\") or pick the UZDoom executable itself.",
                     file.display()
                 )
             };
@@ -1080,7 +1170,7 @@ impl WadlockApp {
         self.refresh_engine();
         self.dirty();
         self.save_now();
-        self.toast_success("System UZDoom selected.");
+        self.toast_success("System UZDoom is now the selected engine.");
     }
 
     // ── Game IWADs ──────────────────────────────────────────────────────────
@@ -1096,7 +1186,7 @@ impl WadlockApp {
                 ui.add_space(-1.0);
                 ui.label(
                     RichText::new(
-                        "The core game files your profiles load. Freedoom is free and open source, or import games you already own.",
+                        "A game IWAD is the core file each profile starts from. Download Freedoom for free, or import games you own — including standalone .ipk3/.iwad games like Blade of Agony or Hedon.",
                     )
                     .font(theme::body(13.5))
                     .color(TEXT_FAINT),
@@ -1109,7 +1199,9 @@ impl WadlockApp {
                             .icon(Icon::Folder)
                             .height(36.0),
                     )
-                    .on_hover_text("Register game IWADs from anywhere on this computer")
+                    .on_hover_text(
+                        "Register game IWADs or standalone .ipk3/.iwad games from anywhere on this computer",
+                    )
                     .clicked()
                 {
                     self.import_iwads_dialog(false);
@@ -1151,7 +1243,7 @@ impl WadlockApp {
         ui.add_space(2.0);
         ui.label(
             RichText::new(
-                "Freedoom is a complete, free Doom-compatible game. Pick Phase 2 for most Doom 2 mods, Phase 1 for Doom 1 / Ultimate Doom episodes, or FreeDM for deathmatch. Each download is unpacked in memory; only the verified IWAD is written to WADlock's IWAD folder.",
+                "Freedoom is a complete, free Doom-compatible game. Pick Phase 2 for most Doom 2 mods, Phase 1 for Doom 1 / Ultimate Doom episodes, or FreeDM for deathmatch. WADlock verifies each download with SHA-256 and saves only the game IWAD to its IWAD folder.",
             )
             .font(theme::body(12.5))
             .color(TEXT_FAINT),
@@ -1161,7 +1253,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(format!(
-                        "Live catalogue refresh failed — showing the bundled known-good list ({})",
+                        "Couldn't refresh the Freedoom catalogue — showing the built-in list ({})",
                         util::truncate_chars(err, 100)
                     ))
                     .font(theme::body(12.0))
@@ -1189,7 +1281,7 @@ impl WadlockApp {
                     ui.add(
                         Label::new(
                             RichText::new(
-                                "No game IWADs registered yet. Install Freedoom below, or import your own doom2.wad / doom.wad / heretic.wad / hexen.wad.",
+                                "No game IWADs yet. Download Freedoom below, import your own doom2.wad, heretic.wad or hexen.wad, or add a standalone .ipk3/.iwad game.",
                             )
                             .font(theme::body(13.5))
                             .color(TEXT_MUTED),
@@ -1312,7 +1404,11 @@ impl WadlockApp {
                                     );
                                     let mut meta = format!(
                                         "{}  ·  {}",
-                                        iwad.game.label(),
+                                        if iwad.standalone {
+                                            "Standalone game"
+                                        } else {
+                                            iwad.game.label()
+                                        },
                                         iwad.source.label()
                                     );
                                     if let Some(version) = &iwad.version {
@@ -1342,9 +1438,9 @@ impl WadlockApp {
                                 .add(
                                     IconBtn::ghost(Icon::Refresh)
                                         .size(32.0)
-                                        .label("Regenerate artwork from this WAD"),
+                                        .label("Regenerate artwork from this game"),
                                 )
-                                .on_hover_text("Regenerate artwork from this WAD")
+                                .on_hover_text("Re-extract artwork from this game's files")
                                 .clicked()
                             {
                                 regenerate = true;
@@ -1354,9 +1450,9 @@ impl WadlockApp {
                                     .add(
                                         IconBtn::ghost(Icon::Link)
                                             .size(32.0)
-                                            .label("Relink missing IWAD"),
+                                            .label("Relink missing game IWAD"),
                                     )
-                                    .on_hover_text("Locate the moved or renamed IWAD file…")
+                                    .on_hover_text("Locate the moved or renamed game IWAD…")
                                     .clicked()
                             {
                                 relink_iwad = Some((iwad.id.clone(), iwad.path.clone()));
@@ -1379,7 +1475,7 @@ impl WadlockApp {
                                         .label("Remove game IWAD"),
                                 )
                                 .on_hover_text(if downloaded {
-                                    "Delete the downloaded IWAD from disk and unregister it"
+                                    "Delete the downloaded game IWAD from disk and unregister it"
                                 } else {
                                     "Remove from WADlock (the file stays on disk)"
                                 })
@@ -1441,7 +1537,7 @@ impl WadlockApp {
                 }
                 self.dirty();
                 self.save_now();
-                self.toast_success("Artwork regenerated from the WAD.");
+                self.toast_success("Artwork regenerated from the game files.");
             }
             Err(err) => self.toast_error(format!("Couldn't regenerate artwork: {err:#}")),
         }
@@ -1582,7 +1678,7 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.label(
                 RichText::new(
-                    "WADlock never downloads games from third-party sites. Here are more ways to play beyond Freedoom — freely or with games you own.",
+                    "WADlock never downloads games from third-party sites. Here are more ways to play beyond Freedoom — for free or with games you already own.",
                 )
                 .font(theme::body(13.0))
                 .color(TEXT_FAINT),
@@ -1591,7 +1687,7 @@ impl WadlockApp {
             bullet(
                 ui,
                 Icon::Check,
-                "Own the game already? Import doom.wad, doom2.wad, TNT.WAD, PLUTONIA.WAD, heretic.wad, hexen.wad, strife1.wad or chex.wad from a GOG, Steam or CD install. Import IWADs only registers files already on this computer.",
+                "Own the game already? Import doom.wad, doom2.wad, TNT.WAD, PLUTONIA.WAD, heretic.wad, hexen.wad, strife1.wad or chex.wad from a GOG, Steam or CD install. You can also import standalone .ipk3/.iwad games with an IWADINFO lump, like Blade of Agony or Hedon. Import IWADs only registers files already on this computer.",
             );
             bullet(
                 ui,
@@ -1601,7 +1697,7 @@ impl WadlockApp {
             bullet(
                 ui,
                 Icon::Info,
-                "Blasphemer is a free, Heretic-compatible IWAD from its own community on GitHub. Download it there and import it here like any other IWAD.",
+                "Blasphemer is a free, Heretic-compatible game IWAD maintained by its own community on GitHub. Download it there, then import it here like any other game IWAD.",
             );
             bullet(
                 ui,

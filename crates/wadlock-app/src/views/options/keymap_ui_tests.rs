@@ -21,6 +21,8 @@ fn keymap_scope(global: Option<GameSettings>) -> OptionsScope {
         mod_keybinds_loading: false,
         mod_options: Arc::new(Vec::new()),
         mod_options_loading: false,
+        validation_errors: Arc::new(Vec::new()),
+        derived: OptionsDerivedCache::default(),
     }
 }
 
@@ -267,12 +269,22 @@ fn keymap_actions_include_mod_keyconf_actions() {
     Arc::make_mut(&mut s.mod_keybinds).push(ModKeybindSource {
         mod_name: "Cool Mod".into(),
         mod_path: std::path::PathBuf::from("/tmp/cool.pk3"),
-        actions: vec![wadlock_core::keymap::ModKeybindAction {
-            label: "Kick".into(),
-            command: "+kick".into(),
-            group: "Cool Controls".into(),
-            default_key: Some("q".into()),
-        }],
+        actions: vec![
+            wadlock_core::keymap::ModKeybindAction {
+                label: "Kick".into(),
+                command: "+kick".into(),
+                group: "Cool Controls".into(),
+                default_key: Some("q".into()),
+                automap: false,
+            },
+            wadlock_core::keymap::ModKeybindAction {
+                label: "Map zoom".into(),
+                command: "+mapzoom".into(),
+                group: "Cool Controls".into(),
+                default_key: None,
+                automap: true,
+            },
+        ],
     });
     let actions = keymap_actions(&s);
     let kick = actions
@@ -280,8 +292,15 @@ fn keymap_actions_include_mod_keyconf_actions() {
         .find(|row| row.command == "+kick")
         .expect("kick action");
     assert_eq!(kick.label, "Kick");
+    assert_eq!(kick.kind, BindingKind::Game);
     assert_eq!(kick.group, "Cool Mod · Cool Controls");
     assert_eq!(kick.mod_default_key.as_deref(), Some("q"));
+    let zoom = actions
+        .iter()
+        .find(|row| row.command == "+mapzoom")
+        .expect("automap control action");
+    assert_eq!(zoom.kind, BindingKind::Automap);
+    assert_eq!(zoom.label, "Map zoom");
 }
 
 #[test]
@@ -315,6 +334,8 @@ fn keymap_conflict_warnings_detect_overwrites_and_mod_defaults() {
             command: "+kick".into(),
             group: String::new(),
             default_key: Some(key.clone()),
+
+            automap: false,
         }],
     });
     let effective = keymap_effective(&s, &baseline);
@@ -425,6 +446,8 @@ fn keymap_conflict_resolution_frees_keys_undoes_and_tracks_live_state() {
             command: "+kick".into(),
             group: String::new(),
             default_key: Some(key_b.clone()),
+
+            automap: false,
         }],
     });
     let actions = keymap_actions(&s);

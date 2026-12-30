@@ -42,7 +42,7 @@ impl WadlockApp {
                         if ui
                             .add(Btn::ghost("Skip setup").small().height(30.0))
                             .on_hover_text(
-                                "Go straight to the library. Engine and game IWADs can be added later.",
+                                "Go straight to the Library. Engine and game IWADs can be added later.",
                             )
                             .clicked()
                         {
@@ -195,7 +195,7 @@ impl WadlockApp {
                 paint_logo(ui.painter(), logo_rect);
                 ui.add_space(10.0);
                 ui.label(
-                    RichText::new("Your Doom library,")
+                    RichText::new("Your game library,")
                         .font(theme::display_bold(40.0))
                         .color(TEXT),
                 );
@@ -208,7 +208,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "WADlock turns UZDoom games, mods and settings into tidy, self-contained profiles — then launches them with one click, from here or from a shortcut.",
+                            "WADlock turns UZDoom games, mods and settings into tidy, self-contained profiles, then launches each with one click from WADlock or a shortcut.",
                         )
                         .font(theme::body(14.5))
                         .color(TEXT_MUTED),
@@ -228,29 +228,29 @@ impl WadlockApp {
                     feature_row(
                         ui,
                         Icon::Lock,
-                        "Profiles keep saves, settings and keybinds separate",
-                        "Each profile gets its own saves folder, settings layer and keymaps, plus optional shortcuts. Share Global defaults when you want them.",
+                        "Profiles keep saves, settings and key bindings separate",
+                        "Each profile gets its own saves folder, settings and key bindings, plus optional shortcuts. Share Global defaults when you want them.",
                     );
                     feature_row(
                         ui,
                         Icon::Picture,
-                        "Automatic banners and icons from your WADs",
-                        "TITLEPIC and M_DOOM are read straight from your files and rendered into a clean 8:5 banner and launcher icon — no image hunting.",
+                        "Automatic artwork from your game files",
+                        "WADlock pulls title screens and logos from your game and mod files, then crops them into a banner, background and launcher icon.",
                     );
                     feature_row(
                         ui,
                         Icon::Desktop,
-                        "One-click shortcuts to the game",
-                        "Create a validated shortcut that launches this exact loadout — mods, settings and saves included.",
+                        "One-click shortcuts",
+                        "Add a shortcut to your app launcher or desktop that opens this exact profile with its mods, settings and saves.",
                     );
                     feature_row(
                         ui,
                         Icon::Check,
                         "Free engine and game, or bring your own",
                         if cfg!(windows) {
-                            "WADlock can download the official UZDoom Windows build and Freedoom, all verified. Already own Doom, Heretic or Hexen? Import those files instead."
+                            "WADlock can download the official UZDoom Windows build and Freedoom, both verified. Already own Doom, Heretic, Hexen or another game? Import it instead."
                         } else {
-                            "WADlock can install the UZDoom Flatpak or official AppImage and download Freedoom, all verified. Already own Doom, Heretic or Hexen? Import those files instead."
+                            "WADlock can install the UZDoom Flatpak or official AppImage and download Freedoom, both verified. Already own Doom, Heretic, Hexen or another game? Import it instead."
                         },
                     );
                 });
@@ -307,6 +307,7 @@ impl WadlockApp {
     // ── Step 2: Engine ─────────────────────────────────────────────────────
 
     fn onboarding_engine(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        self.maybe_check_release(ctx);
         ui.label(
             RichText::new("Choose your UZDoom engine")
                 .font(theme::display_bold(30.0))
@@ -351,7 +352,7 @@ impl WadlockApp {
                             } else if ready {
                                 "UZDoom is ready to play"
                             } else {
-                                "No engine selected yet"
+                                "No engine set up yet"
                             })
                             .font(theme::semibold(15.5))
                             .color(TEXT),
@@ -429,7 +430,7 @@ impl WadlockApp {
                         if installed.is_some() {
                             ui.label(
                             RichText::new(
-                                "Already installed for your user. WADlock grants the sandbox read-only access to the game files it needs and read-write access only to the profile config and saves.",
+                                "Installed for your user. At launch, WADlock grants UZDoom access to only the game files and profile folder it needs.",
                             )
                             .font(theme::body(13.0))
                             .color(TEXT_MUTED),
@@ -449,9 +450,9 @@ impl WadlockApp {
                             ui.add(
                             Label::new(
                                 RichText::new(if flatpak_bin {
-                                    "Installs UZDoom per-user from Flathub — no root password needed. Adds the Flathub remote if missing; needs an internet connection."
+                                    "Installs UZDoom for your user from Flathub without a root password. Needs an internet connection and adds the Flathub remote if missing."
                                 } else {
-                                    "Flatpak is not installed on this system, so this option is unavailable. Install Flatpak first, or use the official AppImage below."
+                                    "Flatpak isn't installed on this system, so this option is unavailable. Install Flatpak first, or use the official AppImage below."
                                 })
                                 .font(theme::body(13.0))
                                 .color(if flatpak_bin { TEXT_MUTED } else { WARNING }),
@@ -538,7 +539,7 @@ impl WadlockApp {
                             ui.add(
                             Label::new(
                                 RichText::new(
-                                    "Downloads the latest Linux x86_64 release from UZDoom's GitHub repository, verifies GitHub's published SHA-256 digest, marks it executable and stores it in WADlock's data folder.",
+                                    "Downloads the latest Linux x86_64 AppImage from UZDoom on GitHub, verifies its SHA-256 digest, makes it executable and stores it in WADlock's data folder.",
                                 )
                                 .font(theme::body(13.0))
                                 .color(TEXT_MUTED),
@@ -626,7 +627,7 @@ impl WadlockApp {
                         ui.add(
                             Label::new(
                                 RichText::new(
-                                    "Downloads the latest Windows x86_64 release from UZDoom's GitHub repository, verifies GitHub's published SHA-256 digest, extracts it safely into WADlock's data folder and selects it.",
+                                    "Downloads the latest Windows x86_64 build from UZDoom on GitHub, verifies its SHA-256 digest, extracts it safely into WADlock's data folder and selects it.",
                                 )
                                 .font(theme::body(13.0))
                                 .color(TEXT_MUTED),
@@ -678,9 +679,9 @@ impl WadlockApp {
                 Icon::Desktop,
                 "Existing installation",
                 if cfg!(windows) {
-                    "Point at a uzdoom.exe already on this computer"
+                    "Use a uzdoom.exe already on this computer"
                 } else {
-                    "Point at a UZDoom binary already on this computer"
+                    "Use a UZDoom executable already on this computer"
                 },
                 badge,
                 |ui| {
@@ -703,9 +704,9 @@ impl WadlockApp {
                         None => {
                             ui.label(
                                 RichText::new(if cfg!(windows) {
-                                    "No uzdoom.exe was found in PATH. If you keep one elsewhere, locate it yourself."
+                                    "No uzdoom.exe was found in PATH. If it's somewhere else, locate it yourself."
                                 } else {
-                                    "No uzdoom executable was found in PATH. If you keep one elsewhere, locate it yourself."
+                                    "No UZDoom executable was found in PATH. If it's somewhere else, locate it yourself."
                                 })
                                 .font(theme::body(13.0))
                                 .color(TEXT_MUTED),
@@ -769,11 +770,11 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(if ready {
-                        "UZDoom is set up. Next you'll pick a game."
+                        "UZDoom is set up. Next, choose a game."
                     } else if busy {
-                        "A task is running — watch the progress card in the corner. You can also skip ahead; setup will finish in the background."
+                        "A task is running — watch the progress card in the corner. You can move on; setup will finish in the background."
                     } else {
-                        "You can skip ahead and set up an engine later from Engine & IWADs."
+                        "You can move on and set up an engine later in Engine & IWADs."
                     })
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -807,7 +808,7 @@ impl WadlockApp {
         ui.add_space(2.0);
         ui.label(
             RichText::new(
-                "Pick which monitor UZDoom should open on. WADlock detects the available displays and remembers this choice for every launch; you can change it later in WADlock Settings.",
+                "Pick which monitor UZDoom should open on. WADlock detects available displays and uses this choice for every launch. You can change it later in WADlock Settings.",
             )
             .font(theme::body(14.0))
             .color(TEXT_FAINT),
@@ -844,11 +845,9 @@ impl WadlockApp {
             ui.add_space(1.0);
             ui.label(
                 RichText::new(if displays.is_empty() {
-                    "No monitors were reported by the system. You can pick one later in WADlock Settings."
-                } else if displays.len() == 1 {
-                    "1 monitor detected"
+                    "No monitors were reported by the system. You can pick one later in WADlock Settings.".to_string()
                 } else {
-                    "Detected monitors"
+                    format!("Detected {} monitors", displays.len())
                 })
                 .font(theme::body(12.5))
                 .color(TEXT_FAINT),
@@ -922,7 +921,7 @@ impl WadlockApp {
         ui.add_space(2.0);
         ui.label(
             RichText::new(
-                "A game IWAD is the core game file of every profile. Freedoom is free, open source and works with most Doom mods — download it below or bring a game you already own.",
+                "Every profile starts from a game IWAD, the core game file. Freedoom is free, open source and works with most Doom mods. Download it below, or import a game you already own.",
             )
             .font(theme::body(14.0))
             .color(TEXT_FAINT),
@@ -1090,7 +1089,7 @@ impl WadlockApp {
                                             .width(150.0),
                                     )
                                     .on_hover_text(
-                                        "Download, verify and add this game IWAD, then continue",
+                                        "Download, verify and add this game, then continue",
                                     )
                                     .clicked()
                                 {
@@ -1127,7 +1126,9 @@ impl WadlockApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
                     .add(Btn::ghost("I'll add a game later").height(38.0))
-                    .on_hover_text("Skip to an empty library; Engine & IWADs stays available")
+                    .on_hover_text(
+                        "Skip to the Library. You can add a game IWAD later in Engine & IWADs.",
+                    )
                     .clicked()
                 {
                     self.skip_onboarding();
@@ -1135,11 +1136,13 @@ impl WadlockApp {
                 ui.add_space(4.0);
                 if ui
                     .add(
-                        Btn::new("Import your own IWAD…")
+                        Btn::new("Import your own game…")
                             .icon(Icon::Folder)
                             .height(38.0),
                     )
-                    .on_hover_text("Register doom2.wad, doom.wad, heretic.wad, hexen.wad or another game you own")
+                    .on_hover_text(
+                        "Register a Doom-engine game you own, such as doom2.wad, heretic.wad or hexen.wad, or a standalone .ipk3/.iwad game",
+                    )
                     .clicked()
                 {
                     self.import_iwads_dialog(true);
@@ -1149,7 +1152,7 @@ impl WadlockApp {
         ui.add_space(6.0);
         ui.label(
             RichText::new(
-                "WADlock never downloads games from third-party sites. Imports only register files that are already on this computer. For a free Heretic-style game, look up the Blasphemer project separately on GitHub.",
+                "WADlock never downloads games from third-party sites — importing only registers files already on this computer. For a free Heretic-style game, see the Blasphemer project on GitHub.",
             )
             .font(theme::body(11.5))
             .color(TEXT_FAINT),
@@ -1167,7 +1170,7 @@ impl WadlockApp {
         ui.add_space(2.0);
         ui.label(
             RichText::new(
-                "This is your first profile. Its banner and icon are generated automatically from the game artwork, and everything can be changed later.",
+                "This is your first profile. Its banner, background and icon are generated automatically from the game and mod art, and can be changed later.",
             )
             .font(theme::body(14.0))
             .color(TEXT_FAINT),
@@ -1178,7 +1181,7 @@ impl WadlockApp {
             card_frame().show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(
-                    RichText::new("There's no game IWAD to build a profile from yet.")
+                    RichText::new("There's no game IWAD for a profile yet.")
                         .font(theme::semibold(16.0))
                         .color(TEXT),
                 );

@@ -2,7 +2,7 @@
 //! inspected, exported, tested and later shared with the Windows front end.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +48,26 @@ impl SdlVideoDriver {
     }
 }
 
+/// Optional bubblewrap filesystem sandbox for AppImage engine launches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AppImageSandbox {
+    #[default]
+    Off,
+    Bubblewrap,
+}
+
+impl AppImageSandbox {
+    pub const ALL: [AppImageSandbox; 2] = [AppImageSandbox::Off, AppImageSandbox::Bubblewrap];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off (default)",
+            Self::Bubblewrap => "Bubblewrap (bwrap)",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppState {
     pub version: u32,
@@ -67,6 +87,16 @@ pub struct AppState {
     /// Named ordered map playlists managed from the Map Library.
     #[serde(default)]
     pub map_playlists: Vec<MapPlaylist>,
+    /// Custom display names for folder-based Map Packs (keyed by parent path).
+    #[serde(default)]
+    pub map_pack_names: Vec<MapPackName>,
+    /// Custom display names for folder-based Mod Packs (keyed by parent path).
+    #[serde(default)]
+    pub mod_pack_names: Vec<ModPackName>,
+    /// One-time migration marker moving legacy playlist map files out of the
+    /// visible profile loadout into `Profile::map_files`.
+    #[serde(default)]
+    pub map_files_migrated: bool,
     /// One-time migration marker from the legacy shared global.ini model to
     /// per-profile layered runtime configs.
     #[serde(default)]
@@ -81,6 +111,9 @@ pub struct AppState {
     /// (`SDL_VIDEODRIVER=wayland|x11`); Auto leaves SDL's choice untouched.
     #[serde(default)]
     pub sdl_video_driver: SdlVideoDriver,
+    /// Optional bubblewrap filesystem sandbox for AppImage launches.
+    #[serde(default)]
+    pub appimage_sandbox: AppImageSandbox,
     /// Automatically save a timestamped zip of a profile's saves before its
     /// loadout (mods/IWAD) changes. Manual save backup/restore is always available.
     #[serde(default = "default_true")]
@@ -113,9 +146,13 @@ impl Default for AppState {
             library_roots: Vec::new(),
             first_run_complete: false,
             map_playlists: Vec::new(),
+            map_pack_names: Vec::new(),
+            mod_pack_names: Vec::new(),
+            map_files_migrated: false,
             layered_configs_migrated: false,
             wayland_window_fix: true,
             sdl_video_driver: SdlVideoDriver::Auto,
+            appimage_sandbox: AppImageSandbox::Off,
             auto_save_snapshots: true,
             auto_refresh_library: false,
             mod_library: Vec::new(),
@@ -232,6 +269,9 @@ pub struct Iwad {
     pub path: PathBuf,
     #[serde(default)]
     pub game: GameFamily,
+    /// True for standalone `.ipk3`/`.iwad` games recognized through IWADINFO.
+    #[serde(default)]
+    pub standalone: bool,
     #[serde(default)]
     pub source: IwadSource,
     #[serde(default)]
@@ -367,23 +407,44 @@ pub struct Profile {
     pub iwad_id: Option<String>,
     #[serde(default)]
     pub mods: Vec<ModEntry>,
-    /// Active banner PNG. Kept up to date with auto-art or custom art.
+    /// Map files selected through the profile Maps tab or applied by a map
+    /// playlist. They load after the visible loadout mods but are not shown in
+    /// the Loadout listing.
+    #[serde(default)]
+    pub map_files: Vec<ModEntry>,
+    /// Active banner PNG (8:5) shown on cards and in the spotlight artwork card.
+    /// Kept up to date with auto-art or custom art.
     #[serde(default)]
     pub banner: Option<PathBuf>,
     /// Active icon PNG, also used for the .desktop entry.
     #[serde(default)]
     pub icon: Option<PathBuf>,
-    /// If true, auto-generated artwork is refreshed when the loadout changes.
+    /// Active wide background PNG (16:9) behind profile headers, the Library
+    /// spotlight backdrop and page backdrops. Decoupled from `banner`.
+    #[serde(default)]
+    pub background: Option<PathBuf>,
+    /// If true, auto-generated banner/icon artwork is refreshed when the
+    /// loadout changes.
     #[serde(default = "default_true")]
     pub artwork_auto: bool,
+    /// If true, automatic background artwork is refreshed when the loadout
+    /// changes (independent from `artwork_auto`).
+    #[serde(default = "default_true")]
+    pub background_auto: bool,
     /// Banner options extracted from the enabled mods and IWAD.
     #[serde(default)]
     pub banner_choices: Vec<BannerChoice>,
     /// Explicitly selected extracted banner option (None = automatic best).
     #[serde(default)]
     pub selected_banner: Option<String>,
-    /// Whether `banner_choices` has been scanned at least once (legacy
-    /// profiles are lazily scanned when their Artwork tab is opened).
+    /// Background options extracted from the enabled mods and IWAD.
+    #[serde(default)]
+    pub background_choices: Vec<BannerChoice>,
+    /// Explicitly selected extracted background option (None = automatic best).
+    #[serde(default)]
+    pub selected_background: Option<String>,
+    /// Whether `banner_choices`/`background_choices` have been scanned at least
+    /// once (legacy profiles are lazily scanned when Artwork is opened).
     #[serde(default)]
     pub banner_choices_scanned: bool,
     /// Version of the rendered banner/icon output (see `artwork::ARTWORK_VERSION`).
@@ -434,12 +495,55 @@ fn default_true() -> bool {
 }
 
 impl Profile {
+    /// Visible loadout mods followed by profile map files in effective load order.
+    pub fn all_mods(&self) -> impl Iterator<Item = &ModEntry> {
+        self.mods.iter().chain(self.map_files.iter())
+    }
+
+    pub fn all_mods_mut(&mut self) -> impl Iterator<Item = &mut ModEntry> {
+        self.mods.iter_mut().chain(self.map_files.iter_mut())
+    }
+
+    pub fn all_mods_len(&self) -> usize {
+        self.mods.len() + self.map_files.len()
+    }
+
+    pub fn all_mod_at(&self, index: usize) -> Option<&ModEntry> {
+        if index < self.mods.len() {
+            self.mods.get(index)
+        } else {
+            self.map_files.get(index - self.mods.len())
+        }
+    }
+
+    pub fn all_mod_at_mut(&mut self, index: usize) -> Option<&mut ModEntry> {
+        if index < self.mods.len() {
+            self.mods.get_mut(index)
+        } else {
+            self.map_files.get_mut(index - self.mods.len())
+        }
+    }
+
+    pub fn contains_mod_path(&self, path: &Path) -> bool {
+        self.mods
+            .iter()
+            .chain(self.map_files.iter())
+            .any(|entry| entry.path == path)
+    }
+
+    /// Drop map files that were applied implicitly by a playlist, keeping
+    /// manually selected profile map files intact.
+    pub fn clear_playlist_map_files(&mut self) {
+        self.map_files.retain(|entry| !entry.playlist_managed);
+    }
+
     pub fn touch(&mut self) {
         self.updated_at = now_unix();
     }
 }
 
-/// One WAD/mod artwork candidate rendered to a clean 1280×800 (8:5) banner image.
+/// One WAD/mod artwork candidate rendered to a clean banner (8:5) or
+/// background (16:9) image. Used by both choice lists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BannerChoice {
     /// Stable content-derived id used to remember the selection.
@@ -471,9 +575,25 @@ pub struct MapPlaylistEntry {
     pub map: String,
 }
 
+/// Custom display name for one folder-based Map Pack. The path is the exact
+/// parent folder key used by the Map Library grouping; empty names are not stored.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct MapPackName {
+    pub path: PathBuf,
+    pub name: String,
+}
+
+/// Custom display name for one folder-based Mod Pack. The path is the exact
+/// parent folder key used by the Mod Library grouping; empty names are not stored.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct ModPackName {
+    pub path: PathBuf,
+    pub name: String,
+}
+
 /// A named ordered map playlist stored in the Map Library and selectable on
-/// profiles. Applying one enables its map files in order and sets the start map
-/// to the first entry's map slot.
+/// profiles. Applying one loads its map files with the profile in order (outside
+/// the visible Loadout) and sets the start map to the first entry's map slot.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct MapPlaylist {
     pub id: String,
@@ -484,7 +604,7 @@ pub struct MapPlaylist {
     pub entries: Vec<MapPlaylistEntry>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ModEntry {
     pub path: PathBuf,
     #[serde(default = "default_true")]
@@ -511,15 +631,27 @@ pub struct ModEntry {
     /// Game family inferred from the detected maps / file metadata.
     #[serde(default)]
     pub map_family: GameFamily,
+    /// True when the file contains maps without gameplay/mod behaviour content
+    /// (scripts, actors, DEHACKED, menu/options declarations, KEYCONF, etc.).
+    /// Embedded map resources such as skies, textures and flats are still map
+    /// content. Map-only files live in the Map Library and are hidden from Mod
+    /// Library.
+    #[serde(default)]
+    pub map_only: bool,
     /// Version of map-slot scanning applied to this entry. Entries saved
     /// before the Map Library or before PK7 map discovery have version 0 and
     /// are lazily rescanned.
     #[serde(default)]
     pub map_scan_version: u8,
+    /// True when this profile map entry was added implicitly by the currently
+    /// applied map playlist. Playlist-managed entries are removed when the
+    /// playlist changes or is cleared.
+    #[serde(default)]
+    pub playlist_managed: bool,
 }
 
 /// Current map-slot inspection version stored on [`ModEntry`].
-pub const MAP_SCAN_VERSION: u8 = 1;
+pub const MAP_SCAN_VERSION: u8 = 2;
 
 impl ModEntry {
     pub fn display_name(&self) -> String {
@@ -757,6 +889,10 @@ pub struct UiPrefs {
     /// Columns stretch to fill each row; the slider adjusts this target.
     #[serde(default = "default_card_width")]
     pub card_width: f32,
+    /// Whether the main sidebar is expanded to the full navigation layout.
+    /// New and older state files default to expanded.
+    #[serde(default = "default_true")]
+    pub sidebar_expanded: bool,
     /// Last folder used by each kind of missing-file relink browser. Separate
     /// per file type so mod, map and IWAD relinks each reopen where the user
     /// last found a replacement.
@@ -774,6 +910,7 @@ impl Default for UiPrefs {
             sort: LibrarySort::RecentlyPlayed,
             selected_profile: None,
             card_width: default_card_width(),
+            sidebar_expanded: true,
             relink_mod_dir: None,
             relink_map_dir: None,
             relink_iwad_dir: None,

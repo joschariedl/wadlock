@@ -1143,7 +1143,7 @@ pub fn extract_profile_changes(profile: &mut Profile, paths: &AppPaths) -> Resul
         return Ok(false);
     }
     let text = fs::read_to_string(&runtime_path)
-        .with_context(|| format!("Cannot read {}", runtime_path.display()))?;
+        .with_context(|| format!("Couldn't read {}", runtime_path.display()))?;
     let final_map = effective_values(&text, &snapshot.prefix);
     let mut changes: BTreeMap<String, Option<String>> = BTreeMap::new();
     for (key, final_val) in &final_map {
@@ -1480,11 +1480,16 @@ mod tests {
             description: String::new(),
             iwad_id: Some("iwad".into()),
             mods: Vec::new(),
+            map_files: Vec::new(),
             banner: None,
             icon: None,
+            background: None,
             artwork_auto: true,
+            background_auto: true,
             banner_choices: Vec::new(),
             selected_banner: None,
+            background_choices: Vec::new(),
+            selected_background: None,
             banner_choices_scanned: false,
             artwork_version: 0,
             inherit_global_settings: true,
@@ -1514,6 +1519,7 @@ mod tests {
             name: "Test".into(),
             path: PathBuf::from("/tmp/iwad.wad"),
             game: GameFamily::Doom2,
+            standalone: false,
             source: IwadSource::Imported,
             version: None,
             size: 12,

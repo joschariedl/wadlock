@@ -8,5 +8,10 @@ mod library;
 mod maps;
 mod mods;
 mod onboarding;
-mod options;
+pub(crate) mod options;
+pub(crate) use library::LibraryViewSnapshot;
+pub(crate) use maps::{
+    MapLibraryRowHeights, MapLibrarySnapshot, ProfileMapsCacheKey, ProfileMapsDerived,
+};
+pub(crate) use mods::ModsViewSnapshot;
 mod settings;

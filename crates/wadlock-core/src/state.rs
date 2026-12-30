@@ -29,7 +29,7 @@ pub fn load_state(paths: &AppPaths) -> Result<LoadedState> {
     }
 
     let bytes = fs::read(&paths.state_file)
-        .with_context(|| format!("Cannot read {}", paths.state_file.display()))?;
+        .with_context(|| format!("Couldn't read {}", paths.state_file.display()))?;
     let mut state: AppState = match serde_json::from_slice(&bytes) {
         Ok(state) => state,
         Err(err) => {
@@ -84,23 +84,42 @@ pub fn load_state(paths: &AppPaths) -> Result<LoadedState> {
     })
 }
 
+/// Normalize an imported library state (legacy fields, duplicate warnings,
+/// playlist link validation). The caller has already checked the state
+/// version, so this only applies the current data model normalisation.
+pub fn normalize_imported_state(state: &mut AppState) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if state.version < STATE_VERSION {
+        state.version = STATE_VERSION;
+    }
+    normalize(state, &mut warnings);
+    warnings
+}
+
 pub fn save_state(paths: &AppPaths, state: &mut AppState) -> Result<()> {
-    paths.ensure()?;
     state.updated_at = now_unix();
+    save_state_snapshot(paths, state)
+}
+
+/// Write an immutable state snapshot without touching its timestamp. Used by
+/// the background state writer so it can serialize a shared Arc snapshot
+/// without cloning the whole library on the UI thread.
+pub fn save_state_snapshot(paths: &AppPaths, state: &AppState) -> Result<()> {
+    paths.ensure()?;
     atomic_write_json(&paths.state_file, state)?;
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&paths.state_file, fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("Cannot protect {}", paths.state_file.display()))?;
+            .with_context(|| format!("Couldn't protect {}", paths.state_file.display()))?;
     }
 
     Ok(())
 }
 
 fn normalize(state: &mut AppState, warnings: &mut Vec<String>) {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
 
     let mut profile_ids = HashSet::new();
     for profile in &state.profiles {
@@ -129,12 +148,72 @@ fn normalize(state: &mut AppState, warnings: &mut Vec<String>) {
         state.created_at = now_unix();
     }
     migrate_legacy_cvars(&mut state.global_settings);
-    crate::library::populate_mod_library(state);
     let playlist_ids: HashSet<String> = state
         .map_playlists
         .iter()
         .map(|playlist| playlist.id.clone())
         .collect();
+    let playlist_map_paths: HashMap<String, HashSet<std::path::PathBuf>> = state
+        .map_playlists
+        .iter()
+        .map(|playlist| {
+            (
+                playlist.id.clone(),
+                playlist
+                    .entries
+                    .iter()
+                    .map(|entry| entry.path.clone())
+                    .collect(),
+            )
+        })
+        .collect();
+    if !state.map_files_migrated {
+        // Older builds inserted playlist and profile-map files directly into
+        // the visible loadout. Move those implicit map files into
+        // `Profile::map_files` once so they stay out of Loadout while still
+        // loading with the profile.
+        for profile in &mut state.profiles {
+            let active_paths = profile
+                .launch
+                .map_playlist_id
+                .as_deref()
+                .and_then(|id| playlist_map_paths.get(id))
+                .cloned()
+                .unwrap_or_default();
+            let mut kept = Vec::with_capacity(profile.mods.len());
+            for mut entry in profile.mods.drain(..) {
+                let playlist_file = active_paths.contains(&entry.path);
+                if playlist_file || entry.map_only {
+                    entry.playlist_managed = playlist_file;
+                    if let Some(existing) = profile
+                        .map_files
+                        .iter_mut()
+                        .find(|existing| existing.path == entry.path)
+                    {
+                        existing.enabled |= entry.enabled;
+                        existing.playlist_managed |= entry.playlist_managed;
+                    } else {
+                        profile.map_files.push(entry);
+                    }
+                } else {
+                    kept.push(entry);
+                }
+            }
+            profile.mods = kept;
+        }
+        state.map_files_migrated = true;
+    }
+    crate::library::populate_mod_library(state);
+    let mut pack_paths = HashSet::new();
+    state.map_pack_names.retain_mut(|pack| {
+        pack.name = crate::util::single_line(&pack.name, 80);
+        !pack.name.is_empty() && pack_paths.insert(pack.path.clone())
+    });
+    let mut mod_pack_paths = HashSet::new();
+    state.mod_pack_names.retain_mut(|pack| {
+        pack.name = crate::util::single_line(&pack.name, 80);
+        !pack.name.is_empty() && mod_pack_paths.insert(pack.path.clone())
+    });
     for profile in &mut state.profiles {
         migrate_legacy_cvars(&mut profile.settings);
         if profile.created_at == 0 {
@@ -150,6 +229,7 @@ fn normalize(state: &mut AppState, warnings: &mut Vec<String>) {
             .is_some_and(|id| !playlist_ids.contains(id))
         {
             profile.launch.map_playlist_id = None;
+            profile.clear_playlist_map_files();
         }
     }
 }
@@ -194,11 +274,16 @@ mod tests {
             description: String::new(),
             iwad_id: None,
             mods: vec![],
+            map_files: Vec::new(),
             banner: None,
             icon: None,
+            background: None,
             artwork_auto: true,
+            background_auto: true,
             banner_choices: Vec::new(),
             selected_banner: None,
+            background_choices: Vec::new(),
+            selected_background: None,
             banner_choices_scanned: false,
             artwork_version: 0,
             inherit_global_settings: true,
@@ -216,10 +301,90 @@ mod tests {
             ingame_cvars: Default::default(),
             ingame_bindings: Default::default(),
         });
+        state.map_pack_names.push(crate::model::MapPackName {
+            path: std::path::PathBuf::from("/maps/favourites"),
+            name: "Favourites".into(),
+        });
+        state.mod_pack_names.push(crate::model::ModPackName {
+            path: std::path::PathBuf::from("/mods/collection"),
+            name: "Collection".into(),
+        });
         save_state(&paths, &mut state).unwrap();
         let loaded = load_state(&paths).unwrap();
         assert_eq!(loaded.state.profiles.len(), 1);
         assert_eq!(loaded.state.profiles[0].title, "Test");
+        assert_eq!(loaded.state.map_pack_names.len(), 1);
+        assert_eq!(loaded.state.map_pack_names[0].name, "Favourites");
+        assert_eq!(loaded.state.mod_pack_names.len(), 1);
+        assert_eq!(loaded.state.mod_pack_names[0].name, "Collection");
+    }
+
+    #[test]
+    fn legacy_loadout_map_files_move_to_profile_map_files_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        let legacy = serde_json::json!({
+            "version": 2,
+            "map_playlists": [{
+                "id": "pl1",
+                "name": "Run",
+                "entries": [{"path": "/maps/playlist.wad", "map": "MAP01"}]
+            }],
+            "profiles": [{
+                "id": "p1",
+                "title": "Legacy maps",
+                "launch": {"map": "MAP01", "map_playlist_id": "pl1"},
+                "mods": [
+                    {"path": "/mods/normal.pk3"},
+                    {"path": "/maps/pure.wad", "map_only": true, "maps": ["MAP02"], "map_scan_version": 2},
+                    {"path": "/maps/playlist.wad", "map_only": false, "maps": ["MAP01"], "map_scan_version": 2}
+                ],
+                "created_at": 1,
+                "updated_at": 1
+            }],
+            "created_at": 1,
+            "updated_at": 1
+        });
+        fs::write(&paths.state_file, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let loaded = load_state(&paths).unwrap();
+        assert!(loaded.state.map_files_migrated);
+        let profile = loaded.state.profile("p1").unwrap();
+        assert_eq!(profile.mods.len(), 1);
+        assert_eq!(
+            profile.mods[0].path,
+            std::path::PathBuf::from("/mods/normal.pk3")
+        );
+        let map_files: Vec<(&std::path::Path, bool)> = profile
+            .map_files
+            .iter()
+            .map(|entry| (entry.path.as_path(), entry.playlist_managed))
+            .collect();
+        assert_eq!(
+            map_files,
+            vec![
+                (std::path::Path::new("/maps/pure.wad"), false),
+                (std::path::Path::new("/maps/playlist.wad"), true)
+            ]
+        );
+
+        // After the one-time migration, map-only files manually placed in the
+        // visible loadout stay there for the user to manage.
+        let mut state = loaded.state;
+        state.profile_mut("p1").unwrap().mods.push(
+            serde_json::from_value(serde_json::json!({
+                "path": "/maps/manual.wad", "map_only": true
+            }))
+            .unwrap(),
+        );
+        save_state(&paths, &mut state).unwrap();
+        let reloaded = load_state(&paths).unwrap();
+        let profile = reloaded.state.profile("p1").unwrap();
+        assert_eq!(profile.mods.len(), 2);
+        assert_eq!(
+            profile.mods[1].path,
+            std::path::PathBuf::from("/maps/manual.wad")
+        );
     }
 
     #[test]
@@ -314,6 +479,24 @@ mod tests {
         let loaded = load_state(&paths).unwrap();
         assert_eq!(loaded.state.ui.card_width, 272.0);
         assert_eq!(loaded.state.ui.sort, crate::model::LibrarySort::Title);
+        assert!(loaded.state.ui.sidebar_expanded);
+    }
+
+    #[test]
+    fn sidebar_expanded_preference_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        let mut state = AppState::default();
+        assert!(state.ui.sidebar_expanded);
+        save_state(&paths, &mut state).unwrap();
+        let mut loaded = load_state(&paths).unwrap().state;
+        assert!(loaded.ui.sidebar_expanded);
+
+        loaded.ui.sidebar_expanded = false;
+        save_state(&paths, &mut loaded).unwrap();
+        let reloaded = load_state(&paths).unwrap().state;
+        assert!(!reloaded.ui.sidebar_expanded);
     }
 
     #[test]
