@@ -808,12 +808,14 @@ pub fn auto_art_for_profile(
     mods: &[ArtSource],
     preferred_banner: Option<&str>,
 ) -> Result<ProfileArtwork> {
-    auto_art_for_profile_with_background(paths, id, iwad, mods, preferred_banner, None, None)
+    auto_art_for_profile_with_background(paths, id, iwad, mods, preferred_banner, None, None, None)
 }
 
-/// Like [`auto_art_for_profile`] with a separate preferred background option
-/// and an optional custom-background override used to keep a custom header
-/// background consistent while auto banner/icon artwork refreshes.
+/// Like [`auto_art_for_profile`] with a separate preferred background option,
+/// an optional custom-background override, and an optional custom-icon
+/// override used to keep custom header art consistent while automatic
+/// banner/background artwork refreshes.
+#[allow(clippy::too_many_arguments)]
 pub fn auto_art_for_profile_with_background(
     paths: &AppPaths,
     id: &str,
@@ -822,6 +824,7 @@ pub fn auto_art_for_profile_with_background(
     preferred_banner: Option<&str>,
     preferred_background: Option<&str>,
     background_override: Option<&Path>,
+    icon_override: Option<&Path>,
 ) -> Result<ProfileArtwork> {
     let timing_start = std::time::Instant::now();
     let result = auto_art_for_profile_inner(
@@ -832,6 +835,7 @@ pub fn auto_art_for_profile_with_background(
         preferred_banner,
         preferred_background,
         background_override,
+        icon_override,
     );
     if result.is_ok() {
         log_timing(&format!("artwork profile {id}"), timing_start);
@@ -839,6 +843,7 @@ pub fn auto_art_for_profile_with_background(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 fn auto_art_for_profile_inner(
     paths: &AppPaths,
     id: &str,
@@ -847,6 +852,7 @@ fn auto_art_for_profile_inner(
     preferred_banner: Option<&str>,
     preferred_background: Option<&str>,
     background_override: Option<&Path>,
+    icon_override: Option<&Path>,
 ) -> Result<ProfileArtwork> {
     let mut seen = HashSet::new();
     let mut mod_candidates: Vec<CandidateImage> = Vec::new();
@@ -1019,12 +1025,17 @@ fn auto_art_for_profile_inner(
             hero_background_path.display()
         )
     })?;
-    let (hero, hero_strip) = render_hero_composite(
-        &hero_background,
-        logo_candidate.map(|c| c.image.as_ref()),
-        &icon_image,
-        &hero_background,
-    );
+    // A custom profile icon deliberately replaces the extracted logo emblem
+    // on the hero while automatic banner/background artwork refreshes.
+    let custom_icon_image = icon_override.and_then(|path| load_image(path).ok());
+    let hero_logo = if custom_icon_image.is_some() {
+        None
+    } else {
+        logo_candidate.map(|c| c.image.as_ref())
+    };
+    let hero_icon = custom_icon_image.as_ref().unwrap_or(&icon_image);
+    let (hero, hero_strip) =
+        render_hero_composite(&hero_background, hero_logo, hero_icon, &hero_background);
     write_png(&profile_hero_path(paths, id), &hero)?;
     write_profile_hero_palette(paths, id, &hero_strip)?;
 

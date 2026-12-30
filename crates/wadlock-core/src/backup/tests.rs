@@ -18,6 +18,7 @@ fn test_profile(id: &str, title: &str) -> Profile {
         icon: None,
         background: None,
         artwork_auto: true,
+        icon_auto: true,
         background_auto: true,
         banner_choices: Vec::new(),
         selected_banner: None,

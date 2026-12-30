@@ -300,6 +300,7 @@ fn profile_bundle_and_settings_backup_reject_garbage_without_panicking() {
         icon: None,
         background: None,
         artwork_auto: true,
+        icon_auto: true,
         background_auto: true,
         banner_choices: Vec::new(),
         selected_banner: None,

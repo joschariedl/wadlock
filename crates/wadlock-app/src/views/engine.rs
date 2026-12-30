@@ -1542,7 +1542,11 @@ impl WadlockApp {
             Ok(()) => {
                 if let Some(iwad) = self.state.iwad(iwad_id).cloned() {
                     for profile in self.state.profiles.iter_mut() {
-                        if profile.iwad_id.as_deref() == Some(iwad_id) && profile.artwork_auto {
+                        if profile.iwad_id.as_deref() == Some(iwad_id)
+                            && (profile.artwork_auto
+                                || profile.icon_auto
+                                || profile.background_auto)
+                        {
                             library::refresh_auto_art(profile, &iwad, &self.paths);
                         }
                     }

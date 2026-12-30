@@ -423,12 +423,17 @@ pub struct Profile {
     /// spotlight backdrop and page backdrops. Decoupled from `banner`.
     #[serde(default)]
     pub background: Option<PathBuf>,
-    /// If true, auto-generated banner/icon artwork is refreshed when the
-    /// loadout changes.
+    /// If true, auto-generated banner artwork is refreshed when the loadout
+    /// changes.
     #[serde(default = "default_true")]
     pub artwork_auto: bool,
+    /// If true, automatic icon artwork is refreshed when the loadout changes
+    /// (independent from `artwork_auto`, so a custom icon survives banner
+    /// changes and automatic banner refreshes).
+    #[serde(default = "default_true")]
+    pub icon_auto: bool,
     /// If true, automatic background artwork is refreshed when the loadout
-    /// changes (independent from `artwork_auto`).
+    /// changes (independent from `artwork_auto` and `icon_auto`).
     #[serde(default = "default_true")]
     pub background_auto: bool,
     /// Banner options extracted from the enabled mods and IWAD.

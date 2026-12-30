@@ -3788,6 +3788,9 @@ impl WadlockApp {
         profile.id.hash(&mut hasher);
         profile.selected_banner.hash(&mut hasher);
         profile.selected_background.hash(&mut hasher);
+        profile.artwork_auto.hash(&mut hasher);
+        profile.icon_auto.hash(&mut hasher);
+        profile.icon.hash(&mut hasher);
         profile.background_auto.hash(&mut hasher);
         profile.background.hash(&mut hasher);
         profile.iwad_id.hash(&mut hasher);
@@ -3808,11 +3811,9 @@ impl WadlockApp {
     }
 
     pub(crate) fn schedule_artwork_refresh(&mut self, profile_id: &str, announce: bool) {
-        if self
-            .state
-            .profile(profile_id)
-            .is_none_or(|profile| !profile.artwork_auto && !profile.background_auto)
-        {
+        if self.state.profile(profile_id).is_none_or(|profile| {
+            !profile.artwork_auto && !profile.icon_auto && !profile.background_auto
+        }) {
             return;
         }
         let entry = self
@@ -3844,7 +3845,7 @@ impl WadlockApp {
         let Some(profile) = self.state.profile(&id).cloned() else {
             return;
         };
-        if !profile.artwork_auto && !profile.background_auto {
+        if !profile.artwork_auto && !profile.icon_auto && !profile.background_auto {
             return;
         }
         let iwad = profile
@@ -3915,7 +3916,7 @@ impl WadlockApp {
         let Some(profile) = self.state.profile(&job.profile_id) else {
             return;
         };
-        if !profile.artwork_auto && !profile.background_auto {
+        if !profile.artwork_auto && !profile.icon_auto && !profile.background_auto {
             return;
         }
         self.finish_artwork_result(job.profile_id, job.key, job.announce, received);
@@ -3931,7 +3932,9 @@ impl WadlockApp {
         let Some(profile) = self.state.profile(&profile_id) else {
             return;
         };
-        if self.artwork_key(profile) != key || (!profile.artwork_auto && !profile.background_auto) {
+        if self.artwork_key(profile) != key
+            || (!profile.artwork_auto && !profile.icon_auto && !profile.background_auto)
+        {
             return;
         }
         let outcome = match result {
@@ -4049,6 +4052,7 @@ impl WadlockApp {
             current.icon = updated.icon;
             current.background = updated.background;
             current.artwork_auto = updated.artwork_auto;
+            current.icon_auto = updated.icon_auto;
             current.background_auto = updated.background_auto;
             current.banner_choices = updated.banner_choices;
             current.selected_banner = updated.selected_banner;
@@ -5884,6 +5888,8 @@ impl WadlockApp {
                     profile.banner = updated.banner;
                     profile.icon = updated.icon;
                     profile.background = updated.background;
+                    profile.artwork_auto = updated.artwork_auto;
+                    profile.icon_auto = updated.icon_auto;
                     profile.background_auto = updated.background_auto;
                     profile.banner_choices = updated.banner_choices;
                     profile.selected_banner = updated.selected_banner;
@@ -8181,6 +8187,14 @@ impl WadlockApp {
                     }
                     if profile.background != updated.background {
                         profile.background = updated.background.take();
+                        merged = true;
+                    }
+                    if profile.artwork_auto != updated.artwork_auto {
+                        profile.artwork_auto = updated.artwork_auto;
+                        merged = true;
+                    }
+                    if profile.icon_auto != updated.icon_auto {
+                        profile.icon_auto = updated.icon_auto;
                         merged = true;
                     }
                     if profile.background_auto != updated.background_auto {

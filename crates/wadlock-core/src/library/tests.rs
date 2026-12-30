@@ -170,13 +170,62 @@ fn selecting_extracted_banner_updates_profile_and_auto_mode() {
     assert_eq!(updated.selected_banner.as_deref(), Some(chosen.id.as_str()));
     assert_eq!(updated.banner.as_ref(), Some(&chosen.path));
     assert!(updated.artwork_auto);
+    assert!(updated.icon_auto);
     assert!(select_profile_banner(&mut state, &paths, &profile.id, "missing").is_err());
 
-    // Picking an extracted banner while custom artwork is active returns
-    // the profile to automatic mode and restores the automatic icon.
+    // A custom icon survives picking an extracted banner from the gallery and
+    // later automatic banner refreshes.
+    let icon_source = dir.path().join("custom-icon.png");
+    image::RgbaImage::from_pixel(64, 64, image::Rgba([240, 20, 200, 255]))
+        .save(&icon_source)
+        .unwrap();
+    apply_custom_art(&mut state, &paths, &profile.id, None, Some(&icon_source)).unwrap();
+    let with_icon = state.profile(&profile.id).unwrap();
+    let custom_icon = with_icon.icon.clone().unwrap();
+    assert!(
+        custom_icon
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with("-icon-custom.png"))
+    );
+    assert!(custom_icon.is_file());
+    assert!(!with_icon.icon_auto);
+    assert!(with_icon.artwork_auto);
+
+    let title_choice = with_icon.banner_choices[0].clone();
+    select_profile_banner(&mut state, &paths, &profile.id, &title_choice.id).unwrap();
+    let switched = state.profile(&profile.id).unwrap();
+    assert_eq!(
+        switched.selected_banner.as_deref(),
+        Some(title_choice.id.as_str())
+    );
+    assert_eq!(switched.banner.as_ref(), Some(&title_choice.path));
+    assert_eq!(switched.icon.as_ref(), Some(&custom_icon));
+    assert!(custom_icon.is_file());
+    assert!(!switched.icon_auto);
+    assert!(switched.artwork_auto);
+
+    let refresh_iwad = state.iwad(&iwad.id).unwrap().clone();
+    refresh_auto_art(
+        state.profile_mut(&profile.id).unwrap(),
+        &refresh_iwad,
+        &paths,
+    );
+    let refreshed_icon = state.profile(&profile.id).unwrap();
+    assert_eq!(refreshed_icon.icon.as_ref(), Some(&custom_icon));
+    assert!(custom_icon.is_file());
+    assert!(!refreshed_icon.icon_auto);
+
+    // Picking an extracted banner while only the banner is custom returns the
+    // banner to automatic mode and restores the automatic icon.
+    let auto_icon = paths
+        .artwork_dir
+        .join(format!("profile-{}-icon-auto.png", profile.id));
     {
         let current = state.profile_mut(&profile.id).unwrap();
         current.artwork_auto = false;
+        current.icon_auto = true;
+        current.icon = Some(auto_icon.clone());
         current.banner = Some(dir.path().join("custom-banner.png"));
     }
     select_profile_banner(&mut state, &paths, &profile.id, &chosen.id).unwrap();
@@ -187,19 +236,14 @@ fn selecting_extracted_banner_updates_profile_and_auto_mode() {
         Some(chosen.id.as_str())
     );
     assert_eq!(restored.banner.as_ref(), Some(&chosen.path));
-    assert_eq!(
-        restored.icon,
-        Some(
-            paths
-                .artwork_dir
-                .join(format!("profile-{}-icon-auto.png", profile.id))
-        )
-    );
+    assert_eq!(restored.icon, Some(auto_icon));
+    assert!(restored.icon_auto);
 
     // Explicit regeneration returns to the automatic default banner.
     regenerate_art(&mut state, &paths, &profile.id).unwrap();
     let regenerated = state.profile(&profile.id).unwrap();
     assert_eq!(regenerated.selected_banner, None);
+    assert!(regenerated.icon_auto);
     assert_eq!(
         regenerated.banner.as_ref(),
         Some(&regenerated.banner_choices[0].path)

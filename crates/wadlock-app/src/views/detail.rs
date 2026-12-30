@@ -3150,6 +3150,7 @@ impl WadlockApp {
             .images
             .icon_sized(&ctx, profile.icon.as_deref(), &profile.id, 132.0);
         let banner_auto = profile.artwork_auto;
+        let icon_auto = profile.icon_auto;
 
         let mut actions = ArtworkIconActions::default();
         let mut choose_extracted_banner: Option<String> = None;
@@ -3159,11 +3160,11 @@ impl WadlockApp {
         let card_gap = 14.0;
         let avail = ui.available_width();
         if avail < 980.0 {
-            self.artwork_banner_card(ui, profile, &banner_tex, banner_auto);
+            self.artwork_banner_card(ui, profile, &banner_tex, banner_auto, &mut actions);
             ui.add_space(card_gap);
             self.artwork_background_card(ui, profile, &background_tex, &mut actions);
             ui.add_space(card_gap);
-            self.artwork_icon_card(ui, profile, &icon_tex, banner_auto, &mut actions);
+            self.artwork_icon_card(ui, profile, &icon_tex, icon_auto, &mut actions);
             ui.add_space(card_gap);
             choose_extracted_banner = self.banner_choices_card(ui, profile);
             ui.add_space(card_gap);
@@ -3180,11 +3181,17 @@ impl WadlockApp {
                     Layout::top_down(Align::Min),
                     |ui| {
                         ui.set_width(preview_w);
-                        self.artwork_banner_card(ui, profile, &banner_tex, banner_auto);
+                        self.artwork_banner_card(
+                            ui,
+                            profile,
+                            &banner_tex,
+                            banner_auto,
+                            &mut actions,
+                        );
                         ui.add_space(card_gap);
                         self.artwork_background_card(ui, profile, &background_tex, &mut actions);
                         ui.add_space(card_gap);
-                        self.artwork_icon_card(ui, profile, &icon_tex, banner_auto, &mut actions);
+                        self.artwork_icon_card(ui, profile, &icon_tex, icon_auto, &mut actions);
                     },
                 );
                 ui.allocate_ui_with_layout(
@@ -3229,6 +3236,7 @@ impl WadlockApp {
         profile: &Profile,
         banner_tex: &egui::TextureHandle,
         auto: bool,
+        actions: &mut ArtworkIconActions,
     ) {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -3291,6 +3299,44 @@ impl WadlockApp {
                     );
                 }
             }
+            ui.add_space(10.0);
+            if ui
+                .add(
+                    Btn::new("Choose banner image…")
+                        .icon(Icon::Picture)
+                        .height(34.0)
+                        .fill_width(),
+                )
+                .clicked()
+            {
+                actions.choose_banner = true;
+            }
+            ui.add_space(6.0);
+            if ui
+                .add(
+                    Btn::primary("Regenerate artwork")
+                        .icon(Icon::Refresh)
+                        .height(34.0)
+                        .fill_width(),
+                )
+                .on_hover_text(
+                    "Rebuild the banner, background and icon from enabled mods and the game IWAD, then turn automatic artwork back on",
+                )
+                .clicked()
+            {
+                actions.regenerate = true;
+            }
+            ui.add_space(8.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Custom banner images: PNG, JPG or WebP up to 64 MB, centre-cropped to 8:5 and stored as PNG in WADlock's artwork folder.",
+                    )
+                    .font(theme::body(11.5))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
         });
     }
 
@@ -3376,11 +3422,9 @@ impl WadlockApp {
                 actions.choose_background = true;
             }
             ui.add_space(6.0);
-            let can_reset = !profile.background_auto || profile.selected_background.is_some();
             if ui
-                .add_enabled(
-                    can_reset,
-                    Btn::new("Use automatic background")
+                .add(
+                    Btn::new("Regenerate background artwork")
                         .icon(Icon::Refresh)
                         .height(34.0)
                         .fill_width(),
@@ -3416,11 +3460,20 @@ impl WadlockApp {
     ) {
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new("Icon & sources")
-                    .font(theme::display(21.0))
-                    .color(TEXT),
-            );
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Icon & sources")
+                        .font(theme::display(21.0))
+                        .color(TEXT),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if auto {
+                        status_badge(ui, "Automatic", SUCCESS);
+                    } else {
+                        status_badge(ui, "Custom", HIGHLIGHT);
+                    }
+                });
+            });
             ui.add_space(1.0);
             ui.label(
                 RichText::new(
@@ -3482,7 +3535,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "Custom banner, background or icon artwork is active. Regenerating replaces all three with automatic artwork.",
+                            "Custom icon artwork is active. Picking an extracted banner or background keeps this icon; Regenerate artwork under Banner replaces it with automatic artwork.",
                         )
                         .font(theme::body(12.5))
                         .color(HIGHLIGHT),
@@ -3491,33 +3544,6 @@ impl WadlockApp {
                 );
                 ui.add_space(6.0);
             }
-            if ui
-                .add(
-                    Btn::primary("Regenerate artwork")
-                        .icon(Icon::Refresh)
-                        .height(34.0)
-                        .fill_width(),
-                )
-                .on_hover_text(
-                    "Rebuild the banner, background and icon from enabled mods and the game IWAD, then turn automatic artwork back on",
-                )
-                .clicked()
-            {
-                actions.regenerate = true;
-            }
-            ui.add_space(6.0);
-            if ui
-                .add(
-                    Btn::new("Choose banner image…")
-                        .icon(Icon::Picture)
-                        .height(34.0)
-                        .fill_width(),
-                )
-                .clicked()
-            {
-                actions.choose_banner = true;
-            }
-            ui.add_space(6.0);
             if ui
                 .add(
                     Btn::new("Choose icon image…")
@@ -3533,7 +3559,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Custom banner and icon images: PNG, JPG or WebP up to 64 MB, centre-cropped to 8:5 (banner) or 1:1 (icon) and stored as PNG in WADlock's artwork folder.",
+                        "Custom icon images: PNG, JPG or WebP up to 64 MB, centre-cropped to 1:1 and stored as PNG in WADlock's artwork folder.",
                     )
                     .font(theme::body(11.5))
                     .color(TEXT_FAINT),
@@ -3547,18 +3573,27 @@ impl WadlockApp {
     fn banner_choices_card(&mut self, ui: &mut Ui, profile: &Profile) -> Option<String> {
         let scanning = self.artwork_choices_scanning(&profile.id);
         let choices = profile.banner_choices.clone();
-        let banner_is_custom = profile.banner.is_some()
-            && !choices
-                .iter()
-                .any(|choice| profile.banner.as_deref() == Some(choice.path.as_path()));
-        let custom_art_active = !profile.artwork_auto;
-        let custom_note = custom_art_active.then(|| {
-            if banner_is_custom {
-                "A custom banner image is active. Picking an extracted banner below switches back to automatic banner and icon artwork.".to_string()
-            } else {
-                "A custom icon is active. Picking an extracted banner below restores automatic banner and icon artwork.".to_string()
-            }
-        });
+        let banner_is_custom = !profile.artwork_auto;
+        let icon_is_custom = !profile.icon_auto;
+        let custom_art_active = banner_is_custom || icon_is_custom;
+        let custom_note = if banner_is_custom && icon_is_custom {
+            Some(
+                "A custom banner and icon are active. Picking an extracted banner below switches only the banner and keeps your custom icon."
+                    .to_string(),
+            )
+        } else if banner_is_custom {
+            Some(
+                "A custom banner image is active. Picking an extracted banner below switches the banner back to automatic artwork; your background and icon stay as they are."
+                    .to_string(),
+            )
+        } else if icon_is_custom {
+            Some(
+                "A custom icon is active. Picking an extracted banner below switches only the banner and keeps your custom icon."
+                    .to_string(),
+            )
+        } else {
+            None
+        };
         self.artwork_choices_card(
             ui,
             "Banner options",
