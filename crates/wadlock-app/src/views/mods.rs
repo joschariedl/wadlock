@@ -470,7 +470,7 @@ fn mod_pack_header(
             popup_id,
             "Mod pack actions",
             26.0,
-            310.0,
+            widgets::OVERFLOW_MENU_WIDTH,
             |ui| {
                 let detail = if missing > 0 {
                     "Match missing files in a folder or one by one"
@@ -895,98 +895,122 @@ impl WadlockApp {
             let editing = self.ui.mod_edit.is_some() || self.ui.mod_pack_edit.is_some();
             let edit_path = self.ui.mod_edit.as_ref().map(|draft| draft.path.clone());
             let items = group_mod_entries(entries, indices.as_slice(), &snapshot.folder_counts);
+            let mut pack_items: Vec<(PathBuf, Vec<usize>)> = Vec::new();
+            let mut single_items: Vec<usize> = Vec::new();
             for item in items {
                 match item {
-                    ModLibraryListItem::Single(index) => {
-                        self.mods_list_row(ui, &snapshot, &entries[index], usage_by_path, editing);
-                    }
-                    ModLibraryListItem::Pack { dir, indices } => {
-                        let editing_inside = edit_path.as_ref().is_some_and(|path| {
-                            indices.iter().any(|&index| &entries[index].path == path)
-                        });
-                        let pack_editing = self
-                            .ui
-                            .mod_pack_edit
-                            .as_ref()
-                            .is_some_and(|draft| draft.dir == dir);
-                        let force_expanded = filtering || editing_inside || pack_editing;
-                        let stored_expanded = self.ui.expanded_mod_packs.contains(&dir);
-                        let expanded = force_expanded || stored_expanded;
-                        let pack_name = snapshot.pack_name(&dir);
-                        let pack_paths: Vec<PathBuf> = entries
-                            .iter()
-                            .filter(|entry| entry.path.parent() == Some(dir.as_path()))
-                            .map(|entry| entry.path.clone())
-                            .collect();
-                        let missing_paths: Vec<PathBuf> = pack_paths
-                            .iter()
-                            .filter(|path| !self.file_check(path).present())
-                            .cloned()
-                            .collect();
-                        if pack_editing {
-                            self.mod_pack_edit_header(ui, &dir, &indices, entries, expanded);
-                        } else {
-                            match mod_pack_header(
-                                ui,
-                                &dir,
-                                &pack_name,
-                                &indices,
-                                entries,
-                                expanded,
-                                true,
-                                missing_paths.len(),
-                            ) {
-                                ModPackHeaderAction::Toggle if !force_expanded => {
-                                    if stored_expanded {
-                                        self.ui.expanded_mod_packs.remove(&dir);
-                                    } else {
-                                        self.ui.expanded_mod_packs.insert(dir.clone());
-                                    }
-                                }
-                                ModPackHeaderAction::Edit => {
-                                    self.ui.mod_pack_edit = Some(ModPackEditDraft {
-                                        dir: dir.clone(),
-                                        name: pack_name,
-                                        focus: true,
-                                    });
-                                }
-                                ModPackHeaderAction::Relink => {
-                                    self.start_bulk_relink(
-                                        BulkRelinkKind::ModPack,
-                                        pack_name,
-                                        missing_paths
-                                            .into_iter()
-                                            .map(|path| (path, Vec::new()))
-                                            .collect(),
-                                    );
-                                }
-                                ModPackHeaderAction::Forget => {
-                                    self.open_forget_pack_dialog(
-                                        LibraryPackKind::Mod,
-                                        pack_name,
-                                        pack_paths,
-                                    );
-                                }
-                                _ => {}
+                    ModLibraryListItem::Pack { dir, indices } => pack_items.push((dir, indices)),
+                    ModLibraryListItem::Single(index) => single_items.push(index),
+                }
+            }
+            let had_packs = !pack_items.is_empty();
+            if had_packs {
+                widgets::section_intro(
+                    ui,
+                    "Mod packs",
+                    "Mods in the same folder are grouped into a Mod Pack. Expand a pack to see its files, or use the \u{22ef} menu to relink missing files or forget the pack. Files stay on disk.",
+                );
+                ui.add_space(8.0);
+            }
+            for (dir, indices) in pack_items {
+                let editing_inside = edit_path
+                    .as_ref()
+                    .is_some_and(|path| indices.iter().any(|&index| &entries[index].path == path));
+                let pack_editing = self
+                    .ui
+                    .mod_pack_edit
+                    .as_ref()
+                    .is_some_and(|draft| draft.dir == dir);
+                let force_expanded = filtering || editing_inside || pack_editing;
+                let stored_expanded = self.ui.expanded_mod_packs.contains(&dir);
+                let expanded = force_expanded || stored_expanded;
+                let pack_name = snapshot.pack_name(&dir);
+                let pack_paths: Vec<PathBuf> = entries
+                    .iter()
+                    .filter(|entry| entry.path.parent() == Some(dir.as_path()))
+                    .map(|entry| entry.path.clone())
+                    .collect();
+                let missing_paths: Vec<PathBuf> = pack_paths
+                    .iter()
+                    .filter(|path| !self.file_check(path).present())
+                    .cloned()
+                    .collect();
+                if pack_editing {
+                    self.mod_pack_edit_header(ui, &dir, &indices, entries, expanded);
+                } else {
+                    match mod_pack_header(
+                        ui,
+                        &dir,
+                        &pack_name,
+                        &indices,
+                        entries,
+                        expanded,
+                        true,
+                        missing_paths.len(),
+                    ) {
+                        ModPackHeaderAction::Toggle if !force_expanded => {
+                            if stored_expanded {
+                                self.ui.expanded_mod_packs.remove(&dir);
+                            } else {
+                                self.ui.expanded_mod_packs.insert(dir.clone());
                             }
                         }
-                        if expanded {
-                            ui.add_space(6.0);
-                            ui.indent(("mod-pack-children", &dir), |ui| {
-                                for &index in &indices {
-                                    self.mods_list_row(
-                                        ui,
-                                        &snapshot,
-                                        &entries[index],
-                                        usage_by_path,
-                                        editing,
-                                    );
-                                }
+                        ModPackHeaderAction::Edit => {
+                            self.ui.mod_pack_edit = Some(ModPackEditDraft {
+                                dir: dir.clone(),
+                                name: pack_name,
+                                focus: true,
                             });
-                        } else {
-                            ui.add_space(8.0);
                         }
+                        ModPackHeaderAction::Relink => {
+                            self.start_bulk_relink(
+                                BulkRelinkKind::ModPack,
+                                pack_name,
+                                missing_paths
+                                    .into_iter()
+                                    .map(|path| (path, Vec::new()))
+                                    .collect(),
+                            );
+                        }
+                        ModPackHeaderAction::Forget => {
+                            self.open_forget_pack_dialog(
+                                LibraryPackKind::Mod,
+                                pack_name,
+                                pack_paths,
+                            );
+                        }
+                        _ => {}
                     }
+                }
+                if expanded {
+                    ui.add_space(6.0);
+                    ui.indent(("mod-pack-children", &dir), |ui| {
+                        for &index in &indices {
+                            self.mods_list_row(
+                                ui,
+                                &snapshot,
+                                &entries[index],
+                                usage_by_path,
+                                editing,
+                            );
+                        }
+                    });
+                } else {
+                    ui.add_space(8.0);
+                }
+            }
+            if !single_items.is_empty() {
+                if had_packs {
+                    ui.add_space(2.0);
+                    ui.label(
+                        RichText::new("INDIVIDUAL MODS")
+                            .font(theme::semibold(10.5))
+                            .color(TEXT_FAINT),
+                    );
+                    ui.add_space(4.0);
+                }
+                for index in single_items {
+                    self.mods_list_row(ui, &snapshot, &entries[index], usage_by_path, editing);
                 }
             }
         });

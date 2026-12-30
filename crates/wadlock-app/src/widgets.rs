@@ -1000,6 +1000,24 @@ pub fn card_frame() -> egui::Frame {
         .inner_margin(Margin::same(18))
 }
 
+/// Card-styled section introduction with a display heading and wrapped
+/// description, matching the Map playlists card header.
+pub fn section_intro(ui: &mut Ui, title: &str, description: &str) {
+    card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(title).font(theme::display(21.0)).color(TEXT));
+        ui.add_space(2.0);
+        ui.add(
+            Label::new(
+                RichText::new(description)
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
+            )
+            .wrap(),
+        );
+    });
+}
+
 pub fn inset_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(INPUT)
@@ -1483,6 +1501,10 @@ pub fn dropdown_menu<R>(
     );
     (trigger, inner)
 }
+
+/// Shared width for pack/playlist overflow menus so their full descriptions
+/// (especially the map pack forget note) fit without ellipsis.
+pub const OVERFLOW_MENU_WIDTH: f32 = 380.0;
 
 /// Compact square icon-only overflow menu used by pack headers and cards.
 /// Opens on pointer-down like [`dropdown_menu`], paints a three-dot glyph and
@@ -2267,6 +2289,29 @@ mod tests {
         assert!(state.clicked);
         run(Vec::new(), &mut state);
         assert!(!egui::Popup::is_id_open(&ctx, popup_id));
+    }
+
+    #[test]
+    fn overflow_menu_width_fits_forget_map_pack_description() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let width = ui
+                .painter()
+                .layout_no_wrap(
+                    "Remove from library, profiles and playlists; files stay on disk".into(),
+                    theme::body(11.5),
+                    TEXT,
+                )
+                .size()
+                .x;
+            let max_text_w = OVERFLOW_MENU_WIDTH - 50.0 - 10.0;
+            assert!(
+                width <= max_text_w,
+                "description measures {width}px but menu allows {max_text_w}px"
+            );
+        });
+        output.textures_delta.clear();
     }
 
     struct SelectTestState {
