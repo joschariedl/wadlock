@@ -3729,6 +3729,8 @@ defaultbind P +pk7special
             maps: Vec::new(),
 
             map_family: Default::default(),
+
+            map_only: false,
             map_scan_version: 1,
         }];
         let (options, keybinds) = discover_mod_configuration(&mods);
@@ -3781,6 +3783,8 @@ defaultbind P +pk7special
             maps: Vec::new(),
 
             map_family: Default::default(),
+
+            map_only: false,
             map_scan_version: 1,
         }];
         let discovered = discover_mod_options(&mods);
@@ -3836,6 +3840,8 @@ defaultbind P +pk7special
             maps: Vec::new(),
 
             map_family: Default::default(),
+
+            map_only: false,
             map_scan_version: 1,
         }];
         let (_options, keybinds) = discover_mod_configuration(&mods);
@@ -3937,6 +3943,7 @@ OptionValue "MyChoices" {
             note: String::new(),
             maps: Vec::new(),
             map_family: Default::default(),
+            map_only: false,
             map_scan_version: 1,
         }];
         let discovered = discover_mod_options(&mods);
@@ -4164,6 +4171,7 @@ class PB_DynamicMenu : OptionMenu {
             note: String::new(),
             maps: Vec::new(),
             map_family: Default::default(),
+            map_only: false,
             map_scan_version: 1,
         }];
         let (sources, keybinds) = discover_mod_configuration(&mods);
@@ -4291,6 +4299,7 @@ OptionMenu \"ComboMenu\" { Title \"Combo\"; Option \"Combo Toggle\", \"combo_tog
                 note: String::new(),
                 maps: Vec::new(),
                 map_family: Default::default(),
+                map_only: false,
                 map_scan_version: 1,
             };
             let context = ModMenuContext::default();

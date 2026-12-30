@@ -555,6 +555,13 @@ pub struct ModEntry {
     /// Game family inferred from the detected maps / file metadata.
     #[serde(default)]
     pub map_family: GameFamily,
+    /// True when the file contains maps without gameplay/mod behaviour content
+    /// (scripts, actors, DEHACKED, menu/options declarations, KEYCONF, etc.).
+    /// Embedded map resources such as skies, textures and flats are still map
+    /// content. Map-only files live in the Map Library and are hidden from Mod
+    /// Library.
+    #[serde(default)]
+    pub map_only: bool,
     /// Version of map-slot scanning applied to this entry. Entries saved
     /// before the Map Library or before PK7 map discovery have version 0 and
     /// are lazily rescanned.
@@ -563,7 +570,7 @@ pub struct ModEntry {
 }
 
 /// Current map-slot inspection version stored on [`ModEntry`].
-pub const MAP_SCAN_VERSION: u8 = 1;
+pub const MAP_SCAN_VERSION: u8 = 2;
 
 impl ModEntry {
     pub fn display_name(&self) -> String {

@@ -562,6 +562,7 @@ pub fn scan_profile_with_mod_options_cached(
                 file_ctime: pending.stamp.changed,
                 maps: info_ref.map(|info| info.maps.clone()).unwrap_or_default(),
                 map_family: info_ref.map(ModInfo::map_family).unwrap_or_default(),
+                map_only: info_ref.is_some_and(ModInfo::is_map_only),
                 map_scan_version: MAP_SCAN_VERSION,
                 content_changed,
             }
@@ -585,6 +586,7 @@ pub fn scan_profile_with_mod_options_cached(
             entry.file_ctime = update.file_ctime;
             entry.maps = update.maps.clone();
             entry.map_family = update.map_family;
+            entry.map_only = update.map_only;
             entry.map_scan_version = update.map_scan_version;
             metadata_updates.push(update.clone());
         }
@@ -1067,6 +1069,8 @@ mod tests {
             maps: Vec::new(),
 
             map_family: Default::default(),
+
+            map_only: false,
             map_scan_version: 1,
         }]);
         let checked = vec![CheckedMod {
@@ -1145,6 +1149,7 @@ mod tests {
             note: String::new(),
             maps: Vec::new(),
             map_family: Default::default(),
+            map_only: false,
             map_scan_version: 1,
         }]);
         let previous = vec![CheckedMod {
@@ -1192,6 +1197,7 @@ mod tests {
             note: String::new(),
             maps: Vec::new(),
             map_family: Default::default(),
+            map_only: false,
             map_scan_version: 1,
         }]);
         let mut preinspected = HashMap::new();
@@ -1425,6 +1431,7 @@ mod tests {
             note: String::new(),
             maps: Vec::new(),
             map_family: Default::default(),
+            map_only: false,
             map_scan_version: 0,
         }]);
         let context = ModMenuContext::default();
@@ -1544,6 +1551,7 @@ mod tests {
             note: String::new(),
             maps: Vec::new(),
             map_family: Default::default(),
+            map_only: false,
             map_scan_version: 1,
         }]);
         let previous = vec![CheckedMod {

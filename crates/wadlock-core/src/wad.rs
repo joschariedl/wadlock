@@ -135,6 +135,24 @@ impl ModInfo {
         family_from_maps(&self.maps)
     }
 
+    /// True when the file contains maps but no gameplay/mod behaviour content
+    /// (scripts, actors, DEHACKED, menu/option declarations, KEYCONF, etc.).
+    /// Embedded map resources such as skies, textures, flats and patches are
+    /// still treated as map content so map packs stay out of the Mod Library.
+    pub fn is_map_only(&self) -> bool {
+        if self.maps.is_empty() || !self.actors.is_empty() {
+            return false;
+        }
+        match self.kind {
+            ModKind::Wad => self.lumps.iter().all(|lump| !wad_mod_behaviour_lump(lump)),
+            ModKind::Archive | ModKind::Pk7 => self
+                .lumps
+                .iter()
+                .all(|entry| !archive_mod_behaviour_entry(entry)),
+            ModKind::Dehacked | ModKind::Other => false,
+        }
+    }
+
     pub fn lump_set(&self) -> BTreeSet<&str> {
         self.lumps.iter().map(String::as_str).collect()
     }
@@ -1473,6 +1491,68 @@ pub fn decode_picture(data: &[u8], palette: &[[u8; 3]; 256]) -> Result<RgbaImage
     Ok(image)
 }
 
+fn wad_mod_behaviour_lump(name: &str) -> bool {
+    matches!(
+        name.trim_end_matches(".wad").to_ascii_uppercase().as_str(),
+        "DECORATE"
+            | "ZSCRIPT"
+            | "SCRIPTS"
+            | "LOADACS"
+            | "GAMEINFO"
+            | "IWADINFO"
+            | "DEHACKED"
+            | "KEYCONF"
+            | "MENUDEF"
+            | "CVARINFO"
+            | "LANGUAGE"
+            | "SNDINFO"
+            | "SNDSEQ"
+            | "ANIMDEFS"
+            | "MODELDEF"
+            | "GLDEFS"
+            | "SBARINFO"
+    )
+}
+
+fn archive_mod_behaviour_entry(name: &str) -> bool {
+    let lower = name.replace('\\', "/").to_ascii_lowercase();
+    let trimmed = lower.trim_matches('/');
+    if trimmed.is_empty() || lower.ends_with('/') {
+        return false;
+    }
+    if trimmed
+        .split('/')
+        .any(|segment| matches!(segment, "zscript" | "decorate" | "scripts"))
+    {
+        return true;
+    }
+    let base = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    if base.ends_with(".zs") || base.ends_with(".zc") || base.ends_with(".decorate") {
+        return true;
+    }
+    let stem = base.split('.').next().unwrap_or(base);
+    matches!(
+        stem,
+        "decorate"
+            | "zscript"
+            | "scripts"
+            | "loadacs"
+            | "gameinfo"
+            | "iwadinfo"
+            | "dehacked"
+            | "keyconf"
+            | "menudef"
+            | "cvarinfo"
+            | "language"
+            | "sndinfo"
+            | "sndseq"
+            | "animdefs"
+            | "modeldef"
+            | "gldefs"
+            | "sbarinfo"
+    )
+}
+
 pub fn find_maps(names: &[String]) -> Vec<String> {
     let mut maps = Vec::new();
     for name in names {
@@ -1911,5 +1991,85 @@ mod tests {
         let no_info = dir.path().join("no-info.ipk3");
         write_zip(&no_info, &[("readme.txt", b"not a standalone game")]);
         assert!(validate_iwad(&no_info).is_err());
+    }
+}
+
+#[cfg(test)]
+mod map_only_tests {
+    use super::*;
+
+    fn info(kind: ModKind, lumps: &[&str], maps: &[&str]) -> ModInfo {
+        ModInfo {
+            kind,
+            lumps: lumps.iter().map(|s| s.to_string()).collect(),
+            maps: maps.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn map_only_classifies_pure_maps_but_keeps_gameplay_mods() {
+        assert!(
+            info(
+                ModKind::Wad,
+                &[
+                    "MAP01", "THINGS", "LINEDEFS", "SIDEDEFS", "VERTEXES", "SEGS", "SSECTORS",
+                    "NODES", "SECTORS", "REJECT", "BLOCKMAP", "MAPINFO",
+                ],
+                &["MAP01"],
+            )
+            .is_map_only()
+        );
+        assert!(
+            info(
+                ModKind::Wad,
+                &["MAP01", "THINGS", "TEXTMAP", "ZNODES", "ENDMAP", "UMAPINFO"],
+                &["MAP01"],
+            )
+            .is_map_only()
+        );
+        // Map-local sky/texture/patched textures stay map content.
+        assert!(
+            info(
+                ModKind::Wad,
+                &[
+                    "MAP01", "THINGS", "TEXTURE1", "PNAMES", "RSKY1", "PP_START", "PP_END",
+                ],
+                &["MAP01"],
+            )
+            .is_map_only()
+        );
+        assert!(!info(ModKind::Wad, &["MAP01", "THINGS", "DECORATE"], &["MAP01"],).is_map_only());
+        assert!(!info(ModKind::Wad, &["TEXTURE1"], &[]).is_map_only());
+        assert!(
+            info(
+                ModKind::Archive,
+                &[
+                    "maps/map01/things",
+                    "maps/map01/linedefs",
+                    "maps/map01.wad",
+                    "mapinfo.txt",
+                ],
+                &["MAP01"],
+            )
+            .is_map_only()
+        );
+        assert!(
+            !info(
+                ModKind::Archive,
+                &["maps/map01/things", "zscript/monsters.zs"],
+                &["MAP01"],
+            )
+            .is_map_only()
+        );
+        assert!(
+            !info(
+                ModKind::Archive,
+                &["maps/map01/things", "gameinfo.txt"],
+                &["MAP01"],
+            )
+            .is_map_only()
+        );
+        assert!(!info(ModKind::Dehacked, &[], &["MAP01"]).is_map_only());
     }
 }

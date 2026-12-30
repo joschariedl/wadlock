@@ -966,6 +966,7 @@ fn map_library_and_playlists_apply_maps_to_profile() {
 
     let entry = prepare_mod_entry(&map_path).unwrap();
     assert_eq!(entry.maps, vec!["MAP01".to_string(), "MAP02".to_string()]);
+    assert!(entry.map_only);
     assert_eq!(entry.map_scan_version, MAP_SCAN_VERSION);
     assert!(!map_entry_needs_scan(&entry));
     add_prepared_library_mod(&mut state, entry.clone()).unwrap();

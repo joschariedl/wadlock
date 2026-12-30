@@ -207,6 +207,7 @@ pub fn prepare_mod_entry(path: &Path) -> Result<ModEntry> {
         note: String::new(),
         maps: info.maps.clone(),
         map_family: info.map_family(),
+        map_only: info.is_map_only(),
         map_scan_version: MAP_SCAN_VERSION,
     })
 }
@@ -222,6 +223,7 @@ pub struct ModMetadataUpdate {
     pub file_ctime: Option<u64>,
     pub maps: Vec<String>,
     pub map_family: GameFamily,
+    pub map_only: bool,
     pub map_scan_version: u8,
     /// True when the rehashed file's SHA-256 differs from the stored one (or
     /// no prior hash existed); false for timestamp-only changes/backfill.
@@ -247,6 +249,7 @@ fn apply_prepared_mod_fields(target: &mut ModEntry, prepared: &ModEntry) {
     target.file_ctime = prepared.file_ctime;
     target.maps = prepared.maps.clone();
     target.map_family = prepared.map_family;
+    target.map_only = prepared.map_only;
     target.map_scan_version = prepared.map_scan_version;
 }
 
@@ -534,6 +537,7 @@ pub fn refresh_changed_mod_metadata_with_info(profile: &mut Profile) -> Vec<Refr
             file_ctime: pending.stamp.changed,
             maps: info.maps.clone(),
             map_family: info.map_family(),
+            map_only: info.is_map_only(),
             map_scan_version: MAP_SCAN_VERSION,
             content_changed,
         };
@@ -547,6 +551,7 @@ pub fn refresh_changed_mod_metadata_with_info(profile: &mut Profile) -> Vec<Refr
         entry.file_ctime = refreshed.update.file_ctime;
         entry.maps = refreshed.update.maps.clone();
         entry.map_family = refreshed.update.map_family;
+        entry.map_only = refreshed.update.map_only;
         entry.map_scan_version = refreshed.update.map_scan_version;
     }
     refreshed
@@ -595,6 +600,7 @@ pub fn populate_mod_library(state: &mut AppState) {
                 if existing.map_scan_version < entry.map_scan_version {
                     existing.maps = entry.maps.clone();
                     existing.map_family = entry.map_family;
+                    existing.map_only = entry.map_only;
                     existing.map_scan_version = entry.map_scan_version;
                 }
             } else {
@@ -628,6 +634,7 @@ pub fn library_candidates_for_profile(state: &AppState, profile: &Profile) -> Ve
         .iter()
         .filter(|entry| {
             entry.path.is_file()
+                && !entry.map_only
                 && !profile
                     .mods
                     .iter()
@@ -717,6 +724,7 @@ pub fn apply_mod_metadata_updates(
                 || existing.file_ctime != update.file_ctime
                 || existing.maps != update.maps
                 || existing.map_family != update.map_family
+                || existing.map_only != update.map_only
                 || existing.map_scan_version != update.map_scan_version)
         {
             existing.sha256 = update.sha256.clone();
@@ -725,6 +733,7 @@ pub fn apply_mod_metadata_updates(
             existing.file_ctime = update.file_ctime;
             existing.maps = update.maps.clone();
             existing.map_family = update.map_family;
+            existing.map_only = update.map_only;
             existing.map_scan_version = update.map_scan_version;
         }
         for profile in &mut state.profiles {
@@ -737,6 +746,7 @@ pub fn apply_mod_metadata_updates(
                         || entry.file_ctime != update.file_ctime
                         || entry.maps != update.maps
                         || entry.map_family != update.map_family
+                        || entry.map_only != update.map_only
                         || entry.map_scan_version != update.map_scan_version)
                 {
                     entry.sha256 = update.sha256.clone();
@@ -745,6 +755,7 @@ pub fn apply_mod_metadata_updates(
                     entry.file_ctime = update.file_ctime;
                     entry.maps = update.maps.clone();
                     entry.map_family = update.map_family;
+                    entry.map_only = update.map_only;
                     entry.map_scan_version = update.map_scan_version;
                     changed = true;
                 }
@@ -856,6 +867,7 @@ pub fn refresh_library_mod_metadata(entry: &ModEntry) -> Result<ModMetadataUpdat
         file_ctime: stamp.changed,
         maps: info.maps.clone(),
         map_family: info.map_family(),
+        map_only: info.is_map_only(),
         map_scan_version: MAP_SCAN_VERSION,
         content_changed: entry.sha256 != sha256,
     })
@@ -2694,6 +2706,7 @@ pub fn apply_map_playlist_to_profile(
         entry.enabled = true;
         entry.maps = lib_entry.maps.clone();
         entry.map_family = lib_entry.map_family;
+        entry.map_only = lib_entry.map_only;
         entry.map_scan_version = lib_entry.map_scan_version;
         appended.push(entry);
     }

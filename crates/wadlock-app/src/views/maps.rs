@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use eframe::egui::{
     self, Align, Align2, CornerRadius, Label, Layout, RichText, ScrollArea, Sense, Stroke,
-    StrokeKind, TextEdit, Ui, Vec2, vec2,
+    StrokeKind, TextEdit, Ui, UiBuilder, Vec2, vec2,
 };
 use wadlock_core::compat::CompatibilityReport;
 use wadlock_core::library;
@@ -30,6 +30,9 @@ pub(crate) struct MapLibrarySnapshot {
     /// Cached profile/playlist usage counts per map path, recomputed only
     /// when usage inputs change instead of scanning state per card/frame.
     pub usage_by_path: Arc<HashMap<PathBuf, (usize, usize)>>,
+    /// Number of map files in each source folder; folders with 2+ files are
+    /// shown as collapsible Map Packs in the Map Library.
+    folder_counts: Arc<HashMap<PathBuf, usize>>,
     entries_fingerprint: u64,
     playlists_fingerprint: u64,
     usage_fingerprint: u64,
@@ -295,6 +298,249 @@ fn map_usage_by_path(state: &AppState, entries: &[ModEntry]) -> HashMap<PathBuf,
         .collect()
 }
 
+fn map_entry_parent_dir(path: &Path) -> PathBuf {
+    path.parent().unwrap_or_else(|| Path::new("")).to_path_buf()
+}
+
+fn map_folder_counts(entries: &[ModEntry]) -> HashMap<PathBuf, usize> {
+    let mut counts = HashMap::new();
+    for entry in entries {
+        *counts.entry(map_entry_parent_dir(&entry.path)).or_default() += 1;
+    }
+    counts
+}
+
+enum MapLibraryListItem {
+    Single(usize),
+    Pack { dir: PathBuf, indices: Vec<usize> },
+}
+
+/// Group filtered map-file indices by source folder while preserving the
+/// library's sort order. Folders with 2+ map files become Map Packs; a lone
+/// file in its folder stays a normal map card.
+fn group_map_entries(
+    entries: &[ModEntry],
+    indices: &[usize],
+    folder_counts: &HashMap<PathBuf, usize>,
+) -> Vec<MapLibraryListItem> {
+    let mut order = Vec::new();
+    let mut packs: HashMap<PathBuf, Vec<usize>> = HashMap::new();
+    for &index in indices {
+        let Some(entry) = entries.get(index) else {
+            continue;
+        };
+        let dir = map_entry_parent_dir(&entry.path);
+        if folder_counts.get(&dir).copied().unwrap_or(0) >= 2 {
+            if !packs.contains_key(&dir) {
+                order.push(MapLibraryListItem::Pack {
+                    dir: dir.clone(),
+                    indices: Vec::new(),
+                });
+            }
+            packs.entry(dir).or_default().push(index);
+        } else {
+            order.push(MapLibraryListItem::Single(index));
+        }
+    }
+    order
+        .into_iter()
+        .map(|item| match item {
+            MapLibraryListItem::Pack { dir, .. } => MapLibraryListItem::Pack {
+                indices: packs.remove(&dir).unwrap_or_default(),
+                dir,
+            },
+            MapLibraryListItem::Single(index) => MapLibraryListItem::Single(index),
+        })
+        .collect()
+}
+
+fn map_pack_display_name(dir: &Path) -> String {
+    dir.file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            let pretty = pretty_path(dir);
+            if pretty.trim().is_empty() {
+                "Map files".to_string()
+            } else {
+                pretty
+            }
+        })
+}
+
+fn paint_map_pack_chevron(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    expanded: bool,
+    color: egui::Color32,
+) {
+    let s = rect.width().min(rect.height()).max(4.0);
+    let rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(s));
+    let p = |x: f32, y: f32| egui::pos2(rect.min.x + x * s, rect.min.y + y * s);
+    let stroke = Stroke::new((s * 0.13).clamp(1.7, 2.4), color);
+    let points = if expanded {
+        vec![p(0.25, 0.38), p(0.50, 0.65), p(0.75, 0.38)]
+    } else {
+        vec![p(0.38, 0.25), p(0.65, 0.50), p(0.38, 0.75)]
+    };
+    painter.add(egui::Shape::line(points, stroke));
+}
+
+fn map_pack_header(
+    ui: &mut Ui,
+    dir: &Path,
+    indices: &[usize],
+    entries: &[ModEntry],
+    expanded: bool,
+) -> bool {
+    let file_count = indices.len();
+    let map_count: usize = indices
+        .iter()
+        .filter_map(|&index| entries.get(index))
+        .map(|entry| entry.maps.len())
+        .sum();
+    let total_size: u64 = indices
+        .iter()
+        .filter_map(|&index| entries.get(index))
+        .map(|entry| entry.size)
+        .sum();
+    let name = map_pack_display_name(dir);
+    let width = ui.available_width().max(160.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 72.0), Sense::click());
+    let hovered = response.hovered() || response.has_focus();
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let fill = if hovered { CARD_HOVER } else { CARD };
+    let stroke = if expanded || hovered {
+        alpha(ACCENT, 120)
+    } else {
+        alpha(BORDER, 220)
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(14), fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(14),
+        Stroke::new(1.0, stroke),
+        StrokeKind::Inside,
+    );
+    if response.has_focus() {
+        widgets::paint_focus_ring(painter, rect, 14);
+    }
+
+    let inner = rect.shrink2(vec2(14.0, 10.0));
+    let mut row_ui = ui.new_child(
+        UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    row_ui.set_width(inner.width());
+    row_ui.set_height(inner.height());
+    row_ui.spacing_mut().item_spacing.x = 10.0;
+
+    let (tile, _) = row_ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+    row_ui
+        .painter()
+        .rect_filled(tile, CornerRadius::same(10), alpha(ACCENT, 20));
+    row_ui.painter().rect_stroke(
+        tile,
+        CornerRadius::same(10),
+        Stroke::new(1.0, alpha(ACCENT, 40)),
+        StrokeKind::Inside,
+    );
+    paint_icon(
+        row_ui.painter(),
+        egui::Rect::from_center_size(tile.center(), Vec2::splat(21.0)),
+        Icon::Folder,
+        ACCENT_HOVER,
+    );
+
+    let chevron_w = 24.0;
+    let text_w = (row_ui.available_width() - chevron_w - 10.0).max(120.0);
+    let file_text = format!(
+        "{file_count} file{}",
+        if file_count == 1 { "" } else { "s" }
+    );
+    let map_text = format!("{map_count} map{}", if map_count == 1 { "" } else { "s" });
+    let pack_text = "Map pack";
+    row_ui.allocate_ui_with_layout(vec2(text_w, 48.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_width(text_w);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let pill_font = theme::semibold(11.0);
+            let pill_w = |text: &str| {
+                ui.painter()
+                    .layout_no_wrap(text.to_uppercase(), pill_font.clone(), TEXT)
+                    .size()
+                    .x
+                    + 16.0
+            };
+            let pills_w = pill_w(pack_text) + pill_w(&file_text) + pill_w(&map_text) + 12.0;
+            let name_w = (text_w - pills_w - 6.0).max(60.0);
+            let shown_name =
+                widgets::truncate_to_width(ui.painter(), &name, theme::semibold(16.0), name_w);
+            ui.add(
+                Label::new(
+                    RichText::new(shown_name)
+                        .font(theme::semibold(16.0))
+                        .color(TEXT),
+                )
+                .truncate(),
+            )
+            .on_hover_text(&name);
+            pill(ui, pack_text, HIGHLIGHT, alpha(ACCENT, 32));
+            pill(ui, &file_text, ACCENT_HOVER, alpha(ACCENT, 22));
+            pill(ui, &map_text, TEXT_MUTED, alpha(TEXT, 16));
+        });
+        let path_text = format!("{}  ·  {}", pretty_path(dir), util::human_size(total_size));
+        ui.add(
+            Label::new(
+                RichText::new(path_text.clone())
+                    .font(theme::mono(11.5))
+                    .color(TEXT_FAINT),
+            )
+            .truncate(),
+        )
+        .on_hover_text(format!(
+            "{}\n{} file{} · {} map{} · click to {}",
+            dir.display(),
+            file_count,
+            if file_count == 1 { "" } else { "s" },
+            map_count,
+            if map_count == 1 { "" } else { "s" },
+            if expanded { "collapse" } else { "expand" }
+        ));
+    });
+    let (chevron_rect, _) = row_ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+    paint_map_pack_chevron(
+        row_ui.painter(),
+        chevron_rect,
+        expanded,
+        if hovered { ACCENT_HOVER } else { ACCENT },
+    );
+
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            true,
+            format!("Map pack {name}: {file_count} files, {map_count} maps"),
+        )
+    });
+    let clicked = response.clicked()
+        || (response.has_focus()
+            && ui.input(|input| {
+                input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space)
+            }));
+    let _ = response.on_hover_text(format!(
+        "Map pack \u{201c}{name}\u{201d} · click to {}",
+        if expanded { "collapse" } else { "expand" }
+    ));
+    clicked
+}
+
 fn map_layout_fingerprint(entries: &[ModEntry], playlists: &[MapPlaylist]) -> u64 {
     let mut hasher = DefaultHasher::new();
     for entry in entries {
@@ -377,12 +623,14 @@ impl WadlockApp {
         } else {
             map_layout_fingerprint(&entries, &playlists)
         };
+        let folder_counts = std::sync::Arc::new(map_folder_counts(&entries));
         self.map_view_heights.prepare_layout(layout_fingerprint);
         let snapshot = std::sync::Arc::new(MapLibrarySnapshot {
             entries,
             map_names,
             playlists,
             usage_by_path,
+            folder_counts,
             entries_fingerprint,
             playlists_fingerprint,
             usage_fingerprint,
@@ -412,6 +660,11 @@ impl WadlockApp {
             let entries = snapshot.entries.as_slice();
             let playlist_count = snapshot.playlists.len();
             let total_slots: usize = entries.iter().map(|entry| entry.maps.len()).sum();
+            let pack_count = snapshot
+                .folder_counts
+                .values()
+                .filter(|&&count| count >= 2)
+                .count();
 
             let stats = {
                 let mut parts = vec![
@@ -425,12 +678,19 @@ impl WadlockApp {
                         total_slots,
                         if total_slots == 1 { "" } else { "s" }
                     ),
-                    format!(
-                        "{} playlist{}",
-                        playlist_count,
-                        if playlist_count == 1 { "" } else { "s" }
-                    ),
                 ];
+                if pack_count > 0 {
+                    parts.push(format!(
+                        "{} map pack{}",
+                        pack_count,
+                        if pack_count == 1 { "" } else { "s" }
+                    ));
+                }
+                parts.push(format!(
+                    "{} playlist{}",
+                    playlist_count,
+                    if playlist_count == 1 { "" } else { "s" }
+                ));
                 if changed_on_disk > 0 {
                     parts.push(format!("{changed_on_disk} changed on disk"));
                 }
@@ -619,7 +879,7 @@ impl WadlockApp {
                                         )
                                     } else {
                                         format!(
-                                            "{} file{} in the Mod Library haven't been scanned for maps yet. The automatic scan didn't finish. Scanning only reads the files, so they stay where they are.",
+                                            "{} map file{} haven't been scanned for maps yet. The automatic scan didn't finish. Scanning only reads the files, so they stay where they are.",
                                             unscanned,
                                             if unscanned == 1 { "" } else { "s" },
                                         )
@@ -722,75 +982,142 @@ impl WadlockApp {
                 return;
             }
             let mut refresh_path: Option<PathBuf> = None;
-            let mut heights = row_heights
-                .entry_heights
-                .lock()
-                .unwrap_or_else(|err| err.into_inner());
-            let clip = ui.clip_rect();
-            let width_bucket = ui.available_width().max(1.0).round() as u32;
-            for &index in indices.iter() {
-                let entry = &entries[index];
-                let editing = self
-                    .ui
-                    .mod_edit
-                    .as_ref()
-                    .is_some_and(|draft| draft.path == entry.path);
-                let key = (entry.path.clone(), width_bucket);
-                let row_top = ui.cursor().min.y;
-                if !editing
-                    && let Some(&advance) = heights.get(&key)
-                    && (row_top > clip.max.y + 80.0 || row_top + advance < clip.min.y - 80.0)
-                {
-                    ui.add_space(advance);
-                    continue;
-                }
-                let before = ui.cursor().min.y;
-                let usage = snapshot
-                    .usage_by_path
-                    .get(&entry.path)
-                    .copied()
-                    .unwrap_or((0, 0));
-                let action = self.map_entry_card(ui, entry, usage);
-                match action {
-                    MapEntryAction::None => {}
-                    MapEntryAction::Open => {
-                        if let Some(parent) = entry.path.parent() {
-                            self.open_path_or_toast(parent);
+            {
+                let mut heights = row_heights
+                    .entry_heights
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner());
+                let clip = ui.clip_rect();
+                let items = group_map_entries(entries, indices.as_slice(), &snapshot.folder_counts);
+                let edit_path = self.ui.mod_edit.as_ref().map(|draft| draft.path.clone());
+                let search_active = !query.is_empty();
+                for item in items {
+                    match item {
+                        MapLibraryListItem::Single(index) => {
+                            let entry = &entries[index];
+                            let usage = snapshot
+                                .usage_by_path
+                                .get(&entry.path)
+                                .copied()
+                                .unwrap_or((0, 0));
+                            self.map_library_entry_row(
+                                ui,
+                                entry,
+                                usage,
+                                &mut heights,
+                                clip,
+                                &mut refresh_path,
+                            );
+                        }
+                        MapLibraryListItem::Pack { dir, indices } => {
+                            let editing_inside = edit_path.as_ref().is_some_and(|path| {
+                                indices.iter().any(|&index| &entries[index].path == path)
+                            });
+                            let force_expanded = search_active || editing_inside;
+                            let stored_expanded = self.ui.expanded_map_packs.contains(&dir);
+                            let expanded = force_expanded || stored_expanded;
+                            if map_pack_header(ui, &dir, &indices, entries, expanded)
+                                && !force_expanded
+                            {
+                                if stored_expanded {
+                                    self.ui.expanded_map_packs.remove(&dir);
+                                } else {
+                                    self.ui.expanded_map_packs.insert(dir.clone());
+                                }
+                            }
+                            if expanded {
+                                ui.add_space(6.0);
+                                ui.indent(("map-pack-children", &dir), |ui| {
+                                    for &index in &indices {
+                                        let entry = &entries[index];
+                                        let usage = snapshot
+                                            .usage_by_path
+                                            .get(&entry.path)
+                                            .copied()
+                                            .unwrap_or((0, 0));
+                                        self.map_library_entry_row(
+                                            ui,
+                                            entry,
+                                            usage,
+                                            &mut heights,
+                                            clip,
+                                            &mut refresh_path,
+                                        );
+                                    }
+                                });
+                                ui.add_space(2.0);
+                            }
                         }
                     }
-                    MapEntryAction::Relink => {
-                        self.start_relink_mod_dialog(entry.path.clone(), true);
-                    }
-                    MapEntryAction::Refresh => refresh_path = Some(entry.path.clone()),
-                    MapEntryAction::Edit => {
-                        self.ui.mod_edit = Some(crate::app::ModEditDraft {
-                            path: entry.path.clone(),
-                            title: entry.title.clone().unwrap_or_default(),
-                            note: entry.note.clone(),
-                        });
-                    }
-                    MapEntryAction::Forget => {
-                        self.ui.modal = Some(ModalState::ForgetLibraryMod {
-                            path: entry.path.clone(),
-                            name: entry.display_name(),
-                        });
-                    }
                 }
-                if self
-                    .ui
-                    .mod_edit
-                    .as_ref()
-                    .is_some_and(|draft| draft.path == entry.path)
-                {
-                    self.mods_row_edit(ui, entry);
-                }
-                ui.add_space(12.0);
-                heights.insert(key, ui.cursor().min.y - before);
             }
             if let Some(path) = refresh_path {
                 self.start_library_refresh(Some(path));
             }
         });
+    }
+
+    fn map_library_entry_row(
+        &mut self,
+        ui: &mut Ui,
+        entry: &ModEntry,
+        usage: (usize, usize),
+        heights: &mut HashMap<(PathBuf, u32), f32>,
+        clip: egui::Rect,
+        refresh_path: &mut Option<PathBuf>,
+    ) {
+        let width_bucket = ui.available_width().max(1.0).round() as u32;
+        let editing = self
+            .ui
+            .mod_edit
+            .as_ref()
+            .is_some_and(|draft| draft.path == entry.path);
+        let key = (entry.path.clone(), width_bucket);
+        let row_top = ui.cursor().min.y;
+        if !editing
+            && let Some(&advance) = heights.get(&key)
+            && (row_top > clip.max.y + 80.0 || row_top + advance < clip.min.y - 80.0)
+        {
+            ui.add_space(advance);
+            return;
+        }
+        let before = ui.cursor().min.y;
+        let action = self.map_entry_card(ui, entry, usage);
+        match action {
+            MapEntryAction::None => {}
+            MapEntryAction::Open => {
+                if let Some(parent) = entry.path.parent() {
+                    self.open_path_or_toast(parent);
+                }
+            }
+            MapEntryAction::Relink => {
+                self.start_relink_mod_dialog(entry.path.clone(), true);
+            }
+            MapEntryAction::Refresh => *refresh_path = Some(entry.path.clone()),
+            MapEntryAction::Edit => {
+                self.ui.mod_edit = Some(crate::app::ModEditDraft {
+                    path: entry.path.clone(),
+                    title: entry.title.clone().unwrap_or_default(),
+                    note: entry.note.clone(),
+                });
+            }
+            MapEntryAction::Forget => {
+                self.ui.modal = Some(ModalState::ForgetLibraryMod {
+                    path: entry.path.clone(),
+                    name: entry.display_name(),
+                });
+            }
+        }
+        if self
+            .ui
+            .mod_edit
+            .as_ref()
+            .is_some_and(|draft| draft.path == entry.path)
+        {
+            self.mods_row_edit(ui, entry);
+        }
+        ui.add_space(12.0);
+        heights.insert(key, ui.cursor().min.y - before);
     }
 
     fn map_entry_card(
@@ -2707,4 +3034,98 @@ enum MapEntryAction {
     Edit,
     Forget,
     Relink,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(path: &str, maps: &[&str]) -> ModEntry {
+        ModEntry {
+            path: PathBuf::from(path),
+            maps: maps.iter().map(|m| m.to_string()).collect(),
+            map_only: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn groups_same_folder_maps_into_packs_and_keeps_single_files_plain() {
+        let entries = vec![
+            entry("/maps/pack/a.wad", &["MAP01"]),
+            entry("/maps/single.wad", &["MAP02"]),
+            entry("/maps/pack/b.wad", &["MAP03", "MAP04"]),
+            entry("/other/c.wad", &["MAP05"]),
+        ];
+        let counts = map_folder_counts(&entries);
+        let items = group_map_entries(&entries, &[0, 1, 2, 3], &counts);
+        assert_eq!(items.len(), 3);
+        match &items[0] {
+            MapLibraryListItem::Pack { dir, indices } => {
+                assert_eq!(dir, &PathBuf::from("/maps/pack"));
+                assert_eq!(indices, &vec![0, 2]);
+            }
+            _ => panic!("first item should be the /maps/pack pack"),
+        }
+        assert!(matches!(items[1], MapLibraryListItem::Single(1)));
+        assert!(matches!(items[2], MapLibraryListItem::Single(3)));
+
+        // Filtered search indices only include matching files but keep their
+        // parent pack grouping.
+        let filtered = group_map_entries(&entries, &[2], &counts);
+        match &filtered[0] {
+            MapLibraryListItem::Pack { dir, indices } => {
+                assert_eq!(dir, &PathBuf::from("/maps/pack"));
+                assert_eq!(indices, &vec![2]);
+            }
+            _ => panic!("filtered pack file should stay in its pack"),
+        }
+    }
+
+    #[test]
+    fn map_pack_header_click_reports_toggle() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let entries = vec![
+            entry("/maps/pack/a.wad", &["MAP01"]),
+            entry("/maps/pack/b.wad", &["MAP02"]),
+        ];
+        let indices = [0usize, 1usize];
+        let run = |events: Vec<egui::Event>| -> (bool, egui::Rect) {
+            let mut clicked = false;
+            let mut header_rect = egui::Rect::NOTHING;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    vec2(900.0, 200.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let before = ui.cursor().min;
+                let width = ui.available_width();
+                clicked = map_pack_header(ui, Path::new("/maps/pack"), &indices, &entries, false);
+                header_rect = egui::Rect::from_min_size(before, vec2(width, 72.0));
+            });
+            output.textures_delta.clear();
+            (clicked, header_rect)
+        };
+        let (_, header_rect) = run(Vec::new());
+        let center = header_rect.center();
+        run(vec![egui::Event::PointerMoved(center)]);
+        run(vec![egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        let (clicked, _) = run(vec![egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert!(clicked, "clicking the pack header should toggle it");
+    }
 }

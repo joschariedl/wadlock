@@ -898,6 +898,8 @@ mod tests {
                     maps: Vec::new(),
 
                     map_family: Default::default(),
+
+                    map_only: false,
                     map_scan_version: 1,
                 },
                 ModEntry {
@@ -914,6 +916,8 @@ mod tests {
                     maps: Vec::new(),
 
                     map_family: Default::default(),
+
+                    map_only: false,
                     map_scan_version: 1,
                 },
             ],

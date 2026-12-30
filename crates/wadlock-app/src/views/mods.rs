@@ -192,6 +192,7 @@ fn mods_entries_fingerprint(entries: &[ModEntry]) -> u64 {
         entry.kind.label().hash(&mut hasher);
         entry.size.hash(&mut hasher);
         entry.sha256.hash(&mut hasher);
+        entry.map_only.hash(&mut hasher);
     }
     hasher.finish()
 }
@@ -240,7 +241,13 @@ impl WadlockApp {
             })
             .unwrap_or((None, None));
         let entries = reuse_entries.unwrap_or_else(|| {
-            let mut entries = self.state.mod_library.clone();
+            let mut entries: Vec<ModEntry> = self
+                .state
+                .mod_library
+                .iter()
+                .filter(|entry| !entry.map_only)
+                .cloned()
+                .collect();
             entries.sort_by_cached_key(|entry| {
                 (entry.display_name().to_lowercase(), entry.path.clone())
             });
@@ -281,6 +288,19 @@ impl WadlockApp {
     }
 
     pub(crate) fn mods_view(&mut self, ui: &mut Ui) {
+        // Upgrade older libraries once: map-only classification hides pure map
+        // files from the Mod Library without needing a manual refresh first.
+        if !self.ui.map_library_auto_scan_attempted
+            && !self.jobs.lane_active(crate::jobs::JobLane::Library)
+            && self
+                .state
+                .mod_library
+                .iter()
+                .any(library::map_entry_needs_scan)
+        {
+            self.ui.map_library_auto_scan_attempted = true;
+            self.start_library_refresh(None);
+        }
         page_scroll(ui, "mods-scroll", |ui| {
             let snapshot = self.mods_snapshot();
             let entries = snapshot.entries.as_slice();
@@ -1051,7 +1071,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "The Mod Library keeps track of the WAD, PK3/ZIP, PK7 and DeHackEd files you use: where they are, their size and their SHA-256 checksum. Add mods here, drop files or folders onto this page, or add them from a profile loadout. WADlock skips files that haven't changed.",
+                            "The Mod Library keeps track of the WAD, PK3/ZIP, PK7 and DeHackEd mods you use: where they are, their size and their SHA-256 checksum. Map-only files live in the Map Library instead. Add mods here, drop files or folders onto this page, or add them from a profile loadout. WADlock skips files that haven't changed.",
                         )
                         .font(theme::body(13.5))
                         .color(TEXT_MUTED),
@@ -1100,6 +1120,8 @@ mod tests {
             maps: Vec::new(),
 
             map_family: Default::default(),
+
+            map_only: false,
             map_scan_version: 1,
         };
         assert!(mod_matches_search(&entry, ""));

@@ -518,6 +518,8 @@ pub struct UiState {
     pub mod_edit: Option<ModEditDraft>,
     /// Search text for the Map Library view.
     pub maps_search: String,
+    /// Folders the user has expanded as Map Packs in the Map Library.
+    pub expanded_map_packs: std::collections::HashSet<PathBuf>,
     /// Set after the first Map Library open has triggered the automatic
     /// legacy map-scan pass for this session.
     pub map_library_auto_scan_attempted: bool,
@@ -565,6 +567,7 @@ impl Default for UiState {
             mods_search: String::new(),
             mod_edit: None,
             maps_search: String::new(),
+            expanded_map_packs: std::collections::HashSet::new(),
             map_library_auto_scan_attempted: false,
             map_playlist_edit: None,
             map_playlist_add_path: None,
@@ -2624,6 +2627,9 @@ impl WadlockApp {
         let now = Instant::now();
         let mut count = 0usize;
         for entry in &self.state.mod_library {
+            if entry.map_only {
+                continue;
+            }
             let check = resolve_file_check(
                 &mut self.file_checks,
                 &self.file_check_worker,
