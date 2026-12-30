@@ -10,7 +10,7 @@ use log::warn;
 use uuid::Uuid;
 
 use crate::artwork::{
-    ARTWORK_VERSION, ArtSource, ProfileArtwork, auto_art_for_iwad,
+    ARTWORK_VERSION, ArtSource, ProfileArtwork, ProfileArtworkChoices, auto_art_for_iwad,
     auto_art_for_profile_with_background, save_custom_background, save_custom_banner,
     save_custom_icon,
 };
@@ -1586,6 +1586,99 @@ pub fn prepare_profile_art(
         icon_override.as_deref(),
         header_uses_icon_background,
     )
+}
+
+/// Scan enabled mods and the game IWAD for artwork options without replacing
+/// the profile's currently active banner, background, icon or hero.
+pub fn prepare_profile_art_choices(
+    profile: &Profile,
+    iwad: Option<&Iwad>,
+    paths: &AppPaths,
+) -> Result<ProfileArtworkChoices> {
+    let mods = enabled_art_sources(profile);
+    let iwad_source = iwad.map(|iwad| ArtSource {
+        name: iwad.name.clone(),
+        path: iwad.path.clone(),
+    });
+    crate::artwork::scan_profile_art_choices(paths, &profile.id, iwad_source.as_ref(), &mods)
+}
+
+/// Apply refreshed artwork option galleries while preserving the profile's
+/// currently set artwork paths. Only if a current file has disappeared do we
+/// fall back to the matching selected option or the first available choice.
+pub fn apply_profile_art_choices(
+    profile: &mut Profile,
+    result: Result<ProfileArtworkChoices>,
+) -> Result<()> {
+    match result {
+        Ok(art) => {
+            let previous_banner = profile.banner.clone();
+            let previous_background = profile.background.clone();
+            profile.banner_choices = art.banner_choices;
+            profile.background_choices = art.background_choices;
+            profile.selected_banner = profile
+                .selected_banner
+                .take()
+                .filter(|id| profile.banner_choices.iter().any(|choice| &choice.id == id));
+            profile.selected_background = profile.selected_background.take().filter(|id| {
+                profile
+                    .background_choices
+                    .iter()
+                    .any(|choice| &choice.id == id)
+            });
+            if !previous_banner.as_ref().is_some_and(|path| path.is_file()) {
+                let fallback = profile
+                    .selected_banner
+                    .as_ref()
+                    .and_then(|id| {
+                        profile
+                            .banner_choices
+                            .iter()
+                            .find(|choice| &choice.id == id)
+                    })
+                    .or_else(|| profile.banner_choices.first())
+                    .map(|choice| choice.path.clone());
+                if let Some(path) = fallback {
+                    profile.banner = Some(path);
+                } else {
+                    profile.banner = previous_banner;
+                }
+            }
+            if !previous_background
+                .as_ref()
+                .is_some_and(|path| path.is_file())
+            {
+                let fallback = profile
+                    .selected_background
+                    .as_ref()
+                    .and_then(|id| {
+                        profile
+                            .background_choices
+                            .iter()
+                            .find(|choice| &choice.id == id)
+                    })
+                    .or_else(|| profile.background_choices.first())
+                    .map(|choice| choice.path.clone());
+                if let Some(path) = fallback {
+                    profile.background = Some(path);
+                } else {
+                    profile.background = previous_background;
+                }
+            }
+            profile.banner_choices_scanned = true;
+            profile.artwork_version = ARTWORK_VERSION;
+            Ok(())
+        }
+        Err(err) => {
+            profile.banner_choices_scanned = true;
+            profile.artwork_version = ARTWORK_VERSION;
+            warn!(
+                "Couldn't scan artwork options for profile '{}': {err:#}",
+                profile.title
+            );
+            Err(err)
+        }
+    }
 }
 
 /// Apply artwork produced by [`prepare_profile_art`]. On failure the previous

@@ -188,6 +188,14 @@ pub struct ProfileArtwork {
     pub selected_background: Option<String>,
 }
 
+/// Artwork options extracted for the Artwork tab without regenerating or
+/// replacing the profile's currently active banner, background, icon or hero.
+#[derive(Debug, Clone)]
+pub struct ProfileArtworkChoices {
+    pub banner_choices: Vec<BannerChoice>,
+    pub background_choices: Vec<BannerChoice>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum BannerCategory {
     Title,
@@ -891,18 +899,11 @@ pub fn auto_art_for_profile_with_background(
     result
 }
 
-#[allow(clippy::too_many_arguments)]
-fn auto_art_for_profile_inner(
+fn collect_profile_candidates(
     paths: &AppPaths,
-    id: &str,
     iwad: Option<&ArtSource>,
     mods: &[ArtSource],
-    preferred_banner: Option<&str>,
-    preferred_background: Option<&str>,
-    background_override: Option<&Path>,
-    icon_override: Option<&Path>,
-    header_uses_icon_background: bool,
-) -> Result<ProfileArtwork> {
+) -> (Vec<CandidateImage>, Vec<CandidateImage>) {
     let mut seen = HashSet::new();
     let mut mod_candidates: Vec<CandidateImage> = Vec::new();
     let mods_rev: Vec<&ArtSource> = mods.iter().rev().collect();
@@ -934,7 +935,70 @@ fn auto_art_for_profile_inner(
             }
         }
     }
+    (mod_candidates, iwad_candidates)
+}
 
+fn render_profile_choice_sets(
+    paths: &AppPaths,
+    id: &str,
+    mod_candidates: &[CandidateImage],
+    iwad_candidates: &[CandidateImage],
+) -> Result<(Vec<BannerChoice>, Vec<BannerChoice>)> {
+    let all_candidates: Vec<&CandidateImage> = mod_candidates
+        .iter()
+        .chain(iwad_candidates.iter())
+        .collect();
+    let choices = render_choice_set(
+        &paths.artwork_dir.join(format!("profile-{id}-banners")),
+        &all_candidates,
+        render_candidate_banner,
+    )?;
+    let background_candidates: Vec<&CandidateImage> = all_candidates
+        .iter()
+        .copied()
+        .filter(|candidate| candidate.category != BannerCategory::Logo)
+        .collect();
+    let background_choices = render_choice_set(
+        &paths.artwork_dir.join(format!("profile-{id}-backgrounds")),
+        &background_candidates,
+        |candidate| render_background(&candidate.image),
+    )?;
+    Ok((choices, background_choices))
+}
+
+/// Scan enabled mods and the game IWAD and refresh only the extracted banner
+/// and background option galleries. Existing active artwork files (banner,
+/// background, icon, logo and hero PNGs) stay untouched.
+pub fn scan_profile_art_choices(
+    paths: &AppPaths,
+    id: &str,
+    iwad: Option<&ArtSource>,
+    mods: &[ArtSource],
+) -> Result<ProfileArtworkChoices> {
+    let timing_start = std::time::Instant::now();
+    let (mod_candidates, iwad_candidates) = collect_profile_candidates(paths, iwad, mods);
+    let (banner_choices, background_choices) =
+        render_profile_choice_sets(paths, id, &mod_candidates, &iwad_candidates)?;
+    log_timing(&format!("artwork choices {id}"), timing_start);
+    Ok(ProfileArtworkChoices {
+        banner_choices,
+        background_choices,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn auto_art_for_profile_inner(
+    paths: &AppPaths,
+    id: &str,
+    iwad: Option<&ArtSource>,
+    mods: &[ArtSource],
+    preferred_banner: Option<&str>,
+    preferred_background: Option<&str>,
+    background_override: Option<&Path>,
+    icon_override: Option<&Path>,
+    header_uses_icon_background: bool,
+) -> Result<ProfileArtwork> {
+    let (mod_candidates, iwad_candidates) = collect_profile_candidates(paths, iwad, mods);
     let mod_title = mod_candidates
         .iter()
         .find(|c| c.category == BannerCategory::Title);
@@ -964,21 +1028,13 @@ fn auto_art_for_profile_inner(
         .iter()
         .chain(iwad_candidates.iter())
         .collect();
-    let choices = render_choice_set(
-        &paths.artwork_dir.join(format!("profile-{id}-banners")),
-        &all_candidates,
-        render_candidate_banner,
-    )?;
     let background_candidates: Vec<&CandidateImage> = all_candidates
         .iter()
         .copied()
         .filter(|candidate| candidate.category != BannerCategory::Logo)
         .collect();
-    let background_choices = render_choice_set(
-        &paths.artwork_dir.join(format!("profile-{id}-backgrounds")),
-        &background_candidates,
-        |candidate| render_background(&candidate.image),
-    )?;
+    let (choices, background_choices) =
+        render_profile_choice_sets(paths, id, &mod_candidates, &iwad_candidates)?;
 
     let selected_banner = preferred_banner
         .filter(|wanted| choices.iter().any(|choice| choice.id == *wanted))

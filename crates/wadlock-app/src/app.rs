@@ -16,7 +16,7 @@ use eframe::egui::{
     self, Align, Align2, Area, Color32, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin,
     Order, Panel, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
-use wadlock_core::artwork::ProfileArtwork;
+use wadlock_core::artwork::{ProfileArtwork, ProfileArtworkChoices};
 use wadlock_core::backup::{self, SettingsBackup};
 use wadlock_core::catalog::{IniValues, WadCvar};
 use wadlock_core::compat::{self, CompatibilityReport};
@@ -1409,11 +1409,34 @@ fn spawn_game_waiter(
 
 /// A background artwork regeneration. `key` captures the artwork inputs so a
 /// stale render is discarded if the loadout changed while it was running.
+enum ArtworkJobResult {
+    Full(Result<ProfileArtwork, String>),
+    Choices(Result<ProfileArtworkChoices, String>),
+}
+
+fn run_artwork_refresh(
+    profile: &Profile,
+    iwad: Option<&Iwad>,
+    paths: &AppPaths,
+    scan_only: bool,
+) -> ArtworkJobResult {
+    if scan_only {
+        ArtworkJobResult::Choices(
+            library::prepare_profile_art_choices(profile, iwad, paths)
+                .map_err(|err| format!("{err:#}")),
+        )
+    } else {
+        ArtworkJobResult::Full(
+            library::prepare_profile_art(profile, iwad, paths).map_err(|err| format!("{err:#}")),
+        )
+    }
+}
+
 struct ArtworkJob {
     profile_id: String,
     key: u64,
     announce: bool,
-    receiver: mpsc::Receiver<Result<ProfileArtwork, String>>,
+    receiver: mpsc::Receiver<ArtworkJobResult>,
 }
 
 type RuntimeSyncChange = (
@@ -3852,6 +3875,18 @@ impl WadlockApp {
         let key = self.artwork_key(&profile);
         let paths = self.paths.clone();
         let ctx = self.ctx.clone();
+        // Normal loadout/content refresh only rescans the option galleries and
+        // keeps the currently set artwork. Explicit Regenerate, stale artwork
+        // migrations or profiles missing active files still do a full refresh.
+        let scan_only = !announce
+            && profile.banner_choices_scanned
+            && profile.artwork_version >= wadlock_core::artwork::ARTWORK_VERSION
+            && profile.banner.as_ref().is_some_and(|path| path.is_file())
+            && profile
+                .background
+                .as_ref()
+                .is_some_and(|path| path.is_file())
+            && profile.icon.as_ref().is_some_and(|path| path.is_file());
         let (sender, receiver) = mpsc::channel();
         let (worker_profile, worker_iwad, worker_paths) =
             (profile.clone(), iwad.clone(), paths.clone());
@@ -3859,12 +3894,12 @@ impl WadlockApp {
             .name("wadlock-artwork".into())
             .spawn(move || {
                 let artwork_started = Instant::now();
-                let result = library::prepare_profile_art(
+                let result = run_artwork_refresh(
                     &worker_profile,
                     worker_iwad.as_ref(),
                     &worker_paths,
-                )
-                .map_err(|err| format!("{err:#}"));
+                    scan_only,
+                );
                 wadlock_core::util::log_timing(
                     &format!("artwork refresh {}", worker_profile.id),
                     artwork_started,
@@ -3880,8 +3915,7 @@ impl WadlockApp {
                 receiver,
             });
         } else {
-            let result = library::prepare_profile_art(&profile, iwad.as_ref(), &paths)
-                .map_err(|err| format!("{err:#}"));
+            let result = run_artwork_refresh(&profile, iwad.as_ref(), &paths, scan_only);
             self.finish_artwork_result(id, key, announce, result);
         }
         if self.pending_artwork.is_empty() {
@@ -3897,7 +3931,7 @@ impl WadlockApp {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => {
-                Err("The artwork worker stopped unexpectedly.".to_string())
+                ArtworkJobResult::Full(Err("The artwork worker stopped unexpectedly.".to_string()))
             }
         };
         let job = self.artwork_job.take().expect("checked above");
@@ -3922,7 +3956,7 @@ impl WadlockApp {
         profile_id: String,
         key: u64,
         announce: bool,
-        result: Result<ProfileArtwork, String>,
+        result: ArtworkJobResult,
     ) {
         let Some(profile) = self.state.profile(&profile_id) else {
             return;
@@ -3933,11 +3967,19 @@ impl WadlockApp {
             return;
         }
         let outcome = match result {
-            Ok(art) => library::apply_profile_art(
+            ArtworkJobResult::Full(Ok(art)) => library::apply_profile_art(
                 self.state.profile_mut(&profile_id).expect("checked above"),
                 Ok(art),
             ),
-            Err(err) => library::apply_profile_art(
+            ArtworkJobResult::Full(Err(err)) => library::apply_profile_art(
+                self.state.profile_mut(&profile_id).expect("checked above"),
+                Err(anyhow::anyhow!(err)),
+            ),
+            ArtworkJobResult::Choices(Ok(choices)) => library::apply_profile_art_choices(
+                self.state.profile_mut(&profile_id).expect("checked above"),
+                Ok(choices),
+            ),
+            ArtworkJobResult::Choices(Err(err)) => library::apply_profile_art_choices(
                 self.state.profile_mut(&profile_id).expect("checked above"),
                 Err(anyhow::anyhow!(err)),
             ),

@@ -377,6 +377,48 @@ fn selecting_extracted_banner_updates_profile_and_auto_mode() {
                 .join(format!("profile-{}-banner-auto.png", profile.id))
         )
     );
+
+    // Adding another mod scans its graphics into the option galleries but
+    // keeps the currently set banner, background, icon and hero untouched.
+    let extra_art_path = dir.path().join("extra-art.pk3");
+    let extra_file = std::fs::File::create(&extra_art_path).unwrap();
+    let mut extra_writer = zip::ZipWriter::new(extra_file);
+    let extra_options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let extra_img = image::RgbaImage::from_pixel(160, 100, image::Rgba([30, 190, 220, 255]));
+    let mut extra_png = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(extra_img)
+        .write_to(&mut extra_png, image::ImageFormat::Png)
+        .unwrap();
+    extra_writer
+        .start_file("Graphics/TITLEPIC.png", extra_options)
+        .unwrap();
+    extra_writer.write_all(extra_png.get_ref()).unwrap();
+    extra_writer.finish().unwrap();
+    let mut extra_entry = prepare_mod_entry(&extra_art_path).unwrap();
+    extra_entry.enabled = true;
+    add_prepared_mod_without_art(&mut state, &profile.id, extra_entry).unwrap();
+    let before = state.profile(&profile.id).unwrap().clone();
+    let hero_path = crate::artwork::profile_hero_path(&paths, &profile.id);
+    let hero_before = fs::read(&hero_path).unwrap();
+    let choices = prepare_profile_art_choices(
+        state.profile(&profile.id).unwrap(),
+        state.iwad(&iwad.id),
+        &paths,
+    )
+    .unwrap();
+    assert_eq!(choices.banner_choices.len(), 1);
+    assert_eq!(choices.banner_choices[0].asset, "TITLEPIC");
+    assert_eq!(choices.background_choices.len(), 1);
+    apply_profile_art_choices(state.profile_mut(&profile.id).unwrap(), Ok(choices)).unwrap();
+    let after = state.profile(&profile.id).unwrap();
+    assert_eq!(after.banner, before.banner);
+    assert_eq!(after.background, before.background);
+    assert_eq!(after.icon, before.icon);
+    assert_eq!(fs::read(&hero_path).unwrap(), hero_before);
+    assert_eq!(after.banner_choices.len(), 1);
+    assert_eq!(after.banner_choices[0].asset, "TITLEPIC");
+    assert_eq!(after.background_choices.len(), 1);
 }
 
 #[test]
