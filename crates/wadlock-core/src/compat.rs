@@ -170,7 +170,7 @@ impl CompatibilityReport {
 
 /// Version of the on-disk compatibility/mod-options cache. Bump when the
 /// inspection or option-discovery format/logic changes so old caches refetch.
-pub const REPORT_CACHE_VERSION: u32 = 10;
+pub const REPORT_CACHE_VERSION: u32 = 11;
 pub const MAX_LUMP_OVERLAPS: usize = 300;
 
 /// One lump name contained in multiple enabled mods; the last mod in load
@@ -635,7 +635,7 @@ pub fn scan_profile_with_mod_options_cached(
 }
 
 pub fn check_profile(
-    _profile: &Profile,
+    profile: &Profile,
     iwad: Option<&Iwad>,
     iwad_info: Option<&ModInfo>,
     checked: &[CheckedMod],
@@ -893,6 +893,15 @@ pub fn check_profile(
     ]
     .into_iter()
     .collect();
+    // Profile map files (manual maps and playlist-managed mapsets) are
+    // intentionally selected content, not competing gameplay mods. Their
+    // shared lump names should not raise a heavy-resource-overlap warning or
+    // flip the profile status to "Check loadout".
+    let is_map_content = |m: &CheckedMod| {
+        profile.all_mod_at(m.index).is_some_and(|entry| {
+            entry.map_only || entry.playlist_managed || m.index >= profile.mods.len()
+        })
+    };
     let candidates: Vec<&CheckedMod> = enabled
         .iter()
         .copied()
@@ -902,6 +911,7 @@ pub fn check_profile(
                 .map(|i| !i.lumps.is_empty() && i.kind != ModKind::Dehacked)
                 .unwrap_or(false)
         })
+        .filter(|m| !is_map_content(m))
         .collect();
     for i in 0..candidates.len() {
         for j in i + 1..candidates.len() {
@@ -1406,19 +1416,59 @@ mod tests {
                 vec!["imp"],
                 shared.clone(),
             ),
-            make(1, "/tmp/b.pk7", ModKind::Pk7, vec!["imp"], shared),
+            make(1, "/tmp/b.pk7", ModKind::Pk7, vec!["imp"], shared.clone()),
         ];
         let mut iw = iwad(GameFamily::Doom2);
         iw.path = iwad_path;
-        let report = check_profile(
-            &profile(vec![]),
-            Some(&iw),
-            Some(&ModInfo::default()),
-            &checked,
-        );
+        let iw_info = ModInfo {
+            kind: ModKind::Wad,
+            header: Some(crate::wad::WadKind::Iwad),
+            ..Default::default()
+        };
+        let report = check_profile(&profile(vec![]), Some(&iw), Some(&iw_info), &checked);
         assert!(!report.issues.iter().any(|i| i.code == "pk7-uninspected"));
         assert!(report.issues.iter().any(|i| i.code == "actor-collision"));
         assert!(report.issues.iter().any(|i| i.code == "resource-overlap"));
+
+        // Playlist/manual profile map files do not trigger the heavy resource
+        // overlap warning against the active mod, so the status stays Ready
+        // when no other warning exists.
+        let map_profile = Profile {
+            mods: vec![ModEntry {
+                path: PathBuf::from("/tmp/a.pk3"),
+                enabled: true,
+                ..Default::default()
+            }],
+            map_files: vec![ModEntry {
+                path: PathBuf::from("/tmp/b.pk7"),
+                enabled: true,
+                map_only: true,
+                playlist_managed: true,
+                ..Default::default()
+            }],
+            ..profile(vec![])
+        };
+        let checked_without_actors = vec![
+            make(0, "/tmp/a.pk3", ModKind::Archive, vec![], shared.clone()),
+            make(1, "/tmp/b.pk7", ModKind::Pk7, vec![], {
+                let mut lumps = shared;
+                lumps.push("MAP01");
+                lumps
+            }),
+        ];
+        let map_report = check_profile(
+            &map_profile,
+            Some(&iw),
+            Some(&iw_info),
+            &checked_without_actors,
+        );
+        assert!(
+            !map_report
+                .issues
+                .iter()
+                .any(|i| i.code == "resource-overlap")
+        );
+        assert_eq!(map_report.status(), LaunchStatus::Ready);
     }
 
     #[test]
