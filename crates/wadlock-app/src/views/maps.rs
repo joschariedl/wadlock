@@ -1025,11 +1025,16 @@ impl WadlockApp {
             {
                 self.ui.map_playlist_edit = None;
             }
-            let new_playlist_draft = self
+            let new_playlist_draft = if self
                 .ui
                 .map_playlist_edit
-                .clone()
-                .filter(|draft| draft.id.is_none());
+                .as_ref()
+                .is_some_and(|draft| draft.id.is_none())
+            {
+                self.ui.map_playlist_edit.take()
+            } else {
+                None
+            };
             if let Some(draft) = new_playlist_draft {
                 self.map_playlist_edit_form(ui, draft);
                 ui.add_space(8.0);
@@ -1366,7 +1371,7 @@ impl WadlockApp {
         map_names: &BTreeMap<PathBuf, String>,
         playlist_entry_heights: &std::sync::Mutex<HashMap<(String, u32), f32>>,
     ) {
-        let Some(mut draft) = self.ui.map_playlist_edit.clone() else {
+        let Some(mut draft) = self.ui.map_playlist_edit.take() else {
             return;
         };
         let filename_by_path = |path: &std::path::Path| {

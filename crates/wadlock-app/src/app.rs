@@ -474,7 +474,7 @@ pub struct OptionsUiState {
     pub keymap_warning: Option<KeymapBindNotice>,
     /// Measured option-row advances (cvar + width bucket) used to cull
     /// off-screen rows in long options lists after their first layout.
-    pub(crate) option_row_heights: std::collections::HashMap<(String, u32), f32>,
+    pub(crate) option_row_heights: std::collections::HashMap<(u64, u32), f32>,
 }
 
 impl Default for OptionsUiState {

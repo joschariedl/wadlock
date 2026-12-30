@@ -157,7 +157,7 @@ pub fn file_mtime_nanos(path: &Path) -> Option<u64> {
 /// Filesystem change stamp for a readable file. `modified` and, on Unix,
 /// `changed` (ctime) are nanoseconds since the Unix epoch; `len` is bytes.
 /// Used to detect external edits and refresh stored mod hashes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileStamp {
     pub len: u64,
     pub modified: Option<u64>,

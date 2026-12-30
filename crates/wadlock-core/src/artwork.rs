@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{Context, Result, bail};
 use image::{ImageFormat, Rgba, RgbaImage, imageops};
@@ -336,7 +337,7 @@ struct CandidateImage {
     asset: String,
     source: String,
     category: BannerCategory,
-    image: RgbaImage,
+    image: Arc<RgbaImage>,
 }
 
 fn candidate_id(bytes: &[u8]) -> String {
@@ -377,7 +378,7 @@ fn candidate_from_bytes(
         asset,
         source: source.name.clone(),
         category: asset_def.category,
-        image,
+        image: Arc::new(image),
     })
 }
 
@@ -413,6 +414,75 @@ fn art_candidates_cache_dir(cache_dir: &Path, path: &Path, palette_path: &Path) 
     cache_dir
         .join("artwork-candidates")
         .join(sha256_bytes(key.as_bytes()))
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CandidateMemoryKey {
+    path: PathBuf,
+    stamp: FileStamp,
+    palette_path: PathBuf,
+    palette_stamp: Option<FileStamp>,
+    source_name: String,
+}
+
+struct CandidateMemoryEntry {
+    key: CandidateMemoryKey,
+    candidates: Arc<Vec<CandidateImage>>,
+    bytes: usize,
+}
+
+const MAX_MEMORY_CANDIDATE_ENTRIES: usize = 24;
+const MAX_MEMORY_CANDIDATE_BYTES: usize = 96 * 1024 * 1024;
+
+fn candidate_memory_cache() -> &'static Mutex<Vec<CandidateMemoryEntry>> {
+    static CACHE: OnceLock<Mutex<Vec<CandidateMemoryEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn load_memory_candidates(key: &CandidateMemoryKey) -> Option<Arc<Vec<CandidateImage>>> {
+    let mut cache = candidate_memory_cache()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    let index = cache.iter().position(|entry| &entry.key == key)?;
+    let entry = cache.remove(index);
+    let candidates = Arc::clone(&entry.candidates);
+    cache.push(entry);
+    Some(candidates)
+}
+
+fn remember_memory_candidates(key: CandidateMemoryKey, candidates: &[CandidateImage]) {
+    let bytes: usize = candidates
+        .iter()
+        .map(|candidate| candidate.image.as_raw().len())
+        .sum();
+    if bytes > MAX_MEMORY_CANDIDATE_BYTES {
+        return;
+    }
+    let new_entry = CandidateMemoryEntry {
+        key,
+        candidates: Arc::new(candidates.to_vec()),
+        bytes,
+    };
+    let mut cache = candidate_memory_cache()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner());
+    if let Some(index) = cache.iter().position(|entry| entry.key == new_entry.key) {
+        cache.remove(index);
+    }
+    cache.push(new_entry);
+    let mut total: usize = cache.iter().map(|entry| entry.bytes).sum();
+    while cache.len() > MAX_MEMORY_CANDIDATE_ENTRIES || total > MAX_MEMORY_CANDIDATE_BYTES {
+        let removed = cache.remove(0);
+        total = total.saturating_sub(removed.bytes);
+    }
+}
+
+#[cfg(test)]
+fn clear_memory_candidates() {
+    candidate_memory_cache()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clear();
 }
 
 fn load_cached_candidates(
@@ -462,7 +532,7 @@ fn load_cached_candidates(
             asset: entry.asset,
             source: source.name.clone(),
             category: entry.category,
-            image,
+            image: Arc::new(image),
         });
     }
     Some(candidates)
@@ -538,24 +608,37 @@ fn candidates_from_source(
         return extract_candidates_from_source(source, palette_path);
     };
     let palette_stamp = file_stamp(palette_path);
-    if let Some(cached) = load_cached_candidates(
+    let memory_key = CandidateMemoryKey {
+        path: source.path.clone(),
+        stamp: source_stamp,
+        palette_path: palette_path.to_path_buf(),
+        palette_stamp,
+        source_name: source.name.clone(),
+    };
+    if let Some(cached) = load_memory_candidates(&memory_key) {
+        return cached.as_ref().clone();
+    }
+    let candidates = if let Some(cached) = load_cached_candidates(
         &paths.cache_dir,
         source,
         palette_path,
         source_stamp,
         palette_stamp,
     ) {
-        return cached;
-    }
-    let candidates = extract_candidates_from_source(source, palette_path);
-    store_cached_candidates(
-        &paths.cache_dir,
-        &source.path,
-        palette_path,
-        source_stamp,
-        palette_stamp,
-        &candidates,
-    );
+        cached
+    } else {
+        let extracted = extract_candidates_from_source(source, palette_path);
+        store_cached_candidates(
+            &paths.cache_dir,
+            &source.path,
+            palette_path,
+            source_stamp,
+            palette_stamp,
+            &extracted,
+        );
+        extracted
+    };
+    remember_memory_candidates(memory_key, &candidates);
     candidates
 }
 
@@ -938,7 +1021,7 @@ fn auto_art_for_profile_inner(
     })?;
     let (hero, hero_strip) = render_hero_composite(
         &hero_background,
-        logo_candidate.map(|c| &c.image),
+        logo_candidate.map(|c| c.image.as_ref()),
         &icon_image,
         &hero_background,
     );
@@ -2180,11 +2263,16 @@ mod tests {
         assert!(manifest_path.is_file());
         assert!(cache_dir.join("0.png").is_file());
 
-        // Prove the second call loads the cache by changing the stored id.
+        // The first repeat hits the in-memory cache, even after the disk
+        // manifest changes; clearing memory then loads the disk entry, proving
+        // both cache layers work without re-reading the archive.
         let mut manifest: CachedCandidatesManifest =
             serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
         manifest.candidates[0].id = "cached-id".into();
         fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let memory_hit = candidates_from_source(&paths, &source, &archive);
+        assert_eq!(memory_hit[0].id, original_id);
+        clear_memory_candidates();
         let cached = candidates_from_source(&paths, &source, &archive);
         assert_eq!(cached.len(), 1);
         assert_eq!(cached[0].id, "cached-id");

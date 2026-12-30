@@ -779,13 +779,17 @@ fn derived_option_row_caches_reuse_and_follow_filters() {
         only.groups
             .iter()
             .flat_map(|(_, rows)| rows)
-            .any(|&idx| { cat.options[idx].cvar == "fov" })
+            .any(|row| cat.options[row.option_index].cvar == "fov")
     );
     assert!(
         only.groups
             .iter()
             .flat_map(|(_, rows)| rows)
-            .all(|&idx| { option_modified(&s, &cat.options[idx].cvar, Some(&cat.options[idx])) })
+            .all(|row| option_modified(
+                &s,
+                &cat.options[row.option_index].cvar,
+                Some(&cat.options[row.option_index])
+            ))
     );
 
     let categories = s.cached_category_entries();
@@ -797,4 +801,16 @@ fn derived_option_row_caches_reuse_and_follow_filters() {
     let wad = s.cached_wad_rows(false);
     assert!(Arc::ptr_eq(&wad, &s.cached_wad_rows(false)));
     assert!(!Arc::ptr_eq(&wad, &s.cached_wad_rows(true)));
+
+    let search = s.cached_search_results("fov", false);
+    assert!(Arc::ptr_eq(&search, &s.cached_search_results("fov", false)));
+    assert!(search.total_matches >= 1);
+    let filtered_search = s.cached_search_results("fov", true);
+    assert!(!Arc::ptr_eq(&search, &filtered_search));
+    assert!(Arc::ptr_eq(
+        &filtered_search,
+        &s.cached_search_results("fov", true)
+    ));
+    let other_search = s.cached_search_results("vsync", false);
+    assert!(!Arc::ptr_eq(&search, &other_search));
 }
