@@ -36,7 +36,7 @@ pub const BACKGROUND_H: u32 = 900;
 const ICON_SIZE: u32 = 512;
 /// Bump when rendered banner/icon/background output changes so existing
 /// profiles are refreshed once on the next app start.
-pub const ARTWORK_VERSION: u32 = 7;
+pub const ARTWORK_VERSION: u32 = 8;
 /// Dedicated wide profile hero artwork dimensions (matches the ~3.72:1
 /// hero viewport at the default window width).
 pub const HERO_W: u32 = 1440;
@@ -1092,13 +1092,16 @@ fn auto_art_for_profile_inner(
     } else {
         overridden_icon.as_ref().map(trim_transparent)
     };
+    let extracted_logo_image = if header_uses_icon_background {
+        None
+    } else {
+        logo_candidate.map(|c| trim_transparent(c.image.as_ref()))
+    };
     let (hero_logo, hero_icon): (Option<&RgbaImage>, &RgbaImage) = if header_uses_icon_background {
         (None, overridden_icon.as_ref().unwrap_or(&icon_image))
     } else {
         (
-            custom_logo_image
-                .as_ref()
-                .or_else(|| logo_candidate.map(|c| c.image.as_ref())),
+            custom_logo_image.as_ref().or(extracted_logo_image.as_ref()),
             &icon_image,
         )
     };
@@ -1199,7 +1202,12 @@ pub fn refresh_profile_hero(
     let icon_image = icon
         .and_then(|path| load_image(path).ok())
         .unwrap_or_else(|| placeholder_icon(&format!("{profile_id}:hero")));
-    let logo_image = logo.and_then(|path| load_image(path).ok());
+    // Transparent logo artifacts include safe padding for square icons; trim
+    // it on the hero so custom logos are fitted by their visible artwork and
+    // stay at least as large as extracted WAD logos.
+    let logo_image = logo
+        .and_then(|path| load_image(path).ok())
+        .map(|image| trim_transparent(&image));
     let (hero, hero_strip) =
         render_hero_composite(&panorama, logo_image.as_ref(), &icon_image, &panorama);
     write_png(&profile_hero_path(paths, profile_id), &hero)?;

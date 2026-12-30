@@ -2352,7 +2352,6 @@ impl WadlockApp {
                 wadlock_core::playlist::remove_cached_playlist_campaign(&self.paths, id);
                 for profile_id in &linked_profiles {
                     self.report_key_cache.remove(profile_id);
-                    self.schedule_artwork_refresh(profile_id, false);
                 }
                 self.dirty();
                 self.save_now();

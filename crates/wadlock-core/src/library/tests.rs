@@ -324,6 +324,11 @@ fn selecting_extracted_banner_updates_profile_and_auto_mode() {
     assert_eq!(refreshed_icon.icon.as_ref(), Some(&custom_icon));
     assert!(custom_icon.is_file());
     assert!(!refreshed_icon.icon_auto);
+    assert_eq!(
+        fs::read(&hero_path).unwrap(),
+        hero_transparent,
+        "automatic refresh and explicit hero refresh must trim custom logo padding identically"
+    );
 
     // Picking an extracted banner while only the banner is custom returns the
     // banner to automatic mode and restores the automatic icon.
