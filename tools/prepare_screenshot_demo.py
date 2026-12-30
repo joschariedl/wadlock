@@ -14,6 +14,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -173,6 +174,16 @@ def update_metadata(state: dict, root: Path) -> None:
                 entry.update(stats[entry["path"]])
 
 
+def source_artwork_version() -> int | None:
+    """Read ARTWORK_VERSION from the checkout when available so a stale demo
+    fixture fails loudly instead of silently regenerating placeholder art."""
+    source = Path(__file__).resolve().parent.parent / "crates/wadlock-core/src/artwork.rs"
+    if not source.is_file():
+        return None
+    match = re.search(r"pub const ARTWORK_VERSION: u32 = (\d+);", source.read_text())
+    return int(match.group(1)) if match else None
+
+
 def build(dest: Path) -> None:
     dest = dest.resolve()
     if dest.exists():
@@ -204,6 +215,19 @@ def build(dest: Path) -> None:
     template = json.loads(
         (FIXTURE_DIR / "state.json").read_text().replace("@ROOT@", str(dest))
     )
+    expected_version = source_artwork_version()
+    if expected_version is not None:
+        stale = [
+            item.get("title") or item.get("name") or item.get("id")
+            for item in template.get("profiles", []) + template.get("iwads", [])
+            if item.get("artwork_version") != expected_version
+        ]
+        if stale:
+            raise SystemExit(
+                "Screenshot demo artwork fixture is stale for ARTWORK_VERSION "
+                f"{expected_version} ({', '.join(map(str, stale))}); refresh "
+                "tools/screenshot-demo/artwork and state.json before capturing."
+            )
     for iwad in template["iwads"]:
         family = iwad.get("game", "doom2")
         path = Path(iwad["path"])
