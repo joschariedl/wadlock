@@ -6,7 +6,6 @@
 
 use std::borrow::Cow;
 
-use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Label, Margin, Mesh, Painter, Pos2, Rect, Response,
     RichText, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2,
@@ -1219,33 +1218,6 @@ pub fn callout(ui: &mut Ui, color: Color32, icon: Icon, title: &str, body: &str)
                 );
             }
         });
-}
-
-/// A wrapped paragraph with a semibold lead-in followed by muted body text.
-/// Used to highlight the key term of a note without splitting it into a
-/// separate heading line.
-pub fn lead_note(ui: &mut Ui, lead: &str, body: &str) -> Response {
-    let mut job = LayoutJob::default();
-    job.wrap.max_width = ui.available_width().max(80.0);
-    job.append(
-        &format!("{lead}  "),
-        0.0,
-        TextFormat {
-            font_id: theme::semibold(12.5),
-            color: TEXT,
-            ..Default::default()
-        },
-    );
-    job.append(
-        body,
-        0.0,
-        TextFormat {
-            font_id: theme::body(13.0),
-            color: TEXT_MUTED,
-            ..Default::default()
-        },
-    );
-    ui.add(Label::new(job))
 }
 
 /// A painted switch. The caller flips its bool when the response is clicked.

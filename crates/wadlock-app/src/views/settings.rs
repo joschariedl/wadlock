@@ -43,8 +43,9 @@ impl WadlockApp {
     }
 
     /// Two-column masonry matching the Engine & IWADs upper section: the left
-    /// column stacks Compatibility and Storage & logs; the right column holds
-    /// Backup & restore and About. Below 980 px it falls back to one column.
+    /// column stacks Display, Compatibility and Storage & logs; the right
+    /// column holds Full library backup, Global defaults backup and About.
+    /// Below 980 px it falls back to one column.
     fn settings_cards(&mut self, ui: &mut Ui) {
         if ui.available_width() < 980.0 {
             self.display_card(ui);
@@ -53,9 +54,9 @@ impl WadlockApp {
             ui.add_space(14.0);
             self.storage_logs_card(ui);
             ui.add_space(14.0);
-            self.backup_restore_card(ui);
-            ui.add_space(14.0);
             self.library_backup_card(ui);
+            ui.add_space(14.0);
+            self.backup_restore_card(ui);
             ui.add_space(14.0);
             self.about_card(ui);
             return;
@@ -74,9 +75,9 @@ impl WadlockApp {
             });
             ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(col_w);
-                self.backup_restore_card(ui);
-                ui.add_space(14.0);
                 self.library_backup_card(ui);
+                ui.add_space(14.0);
+                self.backup_restore_card(ui);
                 ui.add_space(14.0);
                 self.about_card(ui);
             });
@@ -536,113 +537,141 @@ impl WadlockApp {
         let mut copy_clicked = false;
         let mut save_clicked = false;
         let mut open_wadsmoosh = false;
-        // ── About ─────────────────────────────────────────────────
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(46.0), Sense::hover());
-                paint_logo(ui.painter(), rect);
-                ui.add_space(6.0);
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("WADlock")
-                            .font(theme::display_bold(25.0))
-                            .color(TEXT),
-                    );
-                    ui.label(
-                        RichText::new(format!(
-                            "version {}  ·  native Rust & egui  ·  MIT license",
-                            env!("CARGO_PKG_VERSION")
-                        ))
-                        .font(theme::body(12.5))
-                        .color(TEXT_FAINT),
-                    );
-                    ui.add_space(2.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
-                        ui.label(
-                            RichText::new(
-                                "Playlist campaigns are native Rust wrapping inspired by WadSmoosh by JP LeBreton (MIT) ·",
-                            )
-                            .font(theme::body(11.8))
-                            .color(TEXT_FAINT),
-                        );
-                        let link = ui.add(
-                            Label::new(
-                                RichText::new("WadSmoosh project ↗")
-                                    .font(theme::semibold(11.8))
-                                    .color(ACCENT_HOVER)
-                                    .underline(),
-                            )
-                            .sense(Sense::click()),
-                        );
-                        if link.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        if link
-                            .on_hover_text("Open the WadSmoosh project page by JP LeBreton")
-                            .clicked()
-                        {
-                            open_wadsmoosh = true;
-                        }
-                    });
-                });
-            });
-            ui.add_space(10.0);
+            ui.label(RichText::new("About").font(theme::display(21.0)).color(TEXT));
+            ui.add_space(1.0);
             ui.add(
                 Label::new(
                     RichText::new(
                         "WADlock is a local-first library and launcher for UZDoom: engines, game IWADs, mods, per-profile settings, artwork and shortcuts in one native window — no account, telemetry or web view.",
                     )
-                    .font(theme::body(13.5))
-                    .color(TEXT_MUTED),
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
                 )
                 .wrap(),
             );
-            ui.add_space(8.0);
-            about_bullet(
-                ui,
-                "Verified downloads",
-                if cfg!(windows) {
-                    "The official Windows UZDoom build is verified against GitHub's published SHA-256 digest; Freedoom IWADs are verified against the Freedoom project's published hashes."
-                } else {
-                    "The UZDoom AppImage is verified against GitHub's published SHA-256 digest; Freedoom IWADs are verified against the Freedoom project's published hashes."
-                },
-            );
-            about_bullet(
-                ui,
-                "No shell at launch",
-                if cfg!(windows) {
-                    "WADlock passes engine and game arguments directly to the program, never through a shell. Shortcuts only run wadlock.exe --launch <profile-id>."
-                } else {
-                    "WADlock passes engine and game arguments directly to the program, never through a shell. Desktop entries only run wadlock --launch <profile-id>."
-                },
-            );
-            about_bullet(
-                ui,
-                "Typography",
-                "Barlow and Barlow Condensed (SIL OFL 1.1). Other icons and fallback artwork are painted or generated locally.",
-            );
-            about_bullet(
-                ui,
-                "Branding",
-                "The WADlock icon is original pixel art — a cyan W on a deep-teal tile inspired by UZDoom's palette. WADlock is an independent project, not affiliated with or endorsed by the UZDoom Team.",
-            );
+            ui.add_space(12.0);
+            widgets::inset_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::hover());
+                    paint_logo(ui.painter(), rect);
+                    ui.vertical(|ui| {
+                        ui.add_space(1.0);
+                        ui.label(
+                            RichText::new("WADlock")
+                                .font(theme::display_bold(23.0))
+                                .color(TEXT),
+                        );
+                        ui.add_space(-1.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "version {}  ·  native Rust & egui  ·  MIT license",
+                                env!("CARGO_PKG_VERSION")
+                            ))
+                            .font(theme::body(12.0))
+                            .color(TEXT_MUTED),
+                        );
+                        ui.label(
+                            RichText::new("Created and maintained by Joscha Riedl")
+                                .font(theme::semibold(11.8))
+                                .color(TEXT_FAINT),
+                        );
+                    });
+                });
+            });
             ui.add_space(10.0);
-            let (divider, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-            ui.painter().rect_filled(divider, 0, alpha(BORDER, 170));
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("Created and maintained by Joscha Riedl")
-                    .font(theme::semibold(12.5))
-                    .color(TEXT_MUTED),
-            );
-            ui.add_space(10.0);
-            let (divider, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-            ui.painter().rect_filled(divider, 0, alpha(BORDER, 170));
-            ui.add_space(8.0);
+            widgets::inset_frame().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    RichText::new("PROJECT & TRUST")
+                        .font(theme::semibold(10.5))
+                        .color(TEXT_FAINT),
+                );
+                ui.add_space(6.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                    paint_icon(ui.painter(), rect, Icon::Link, ACCENT_HOVER);
+                    let width = ui.available_width().max(120.0);
+                    ui.allocate_ui_with_layout(
+                        vec2(width, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(width);
+                            ui.label(
+                                RichText::new("Playlist campaigns")
+                                    .font(theme::semibold(12.2))
+                                    .color(HIGHLIGHT),
+                            );
+                            ui.add(
+                                Label::new(
+                                    RichText::new(
+                                        "Native Rust wrapping inspired by WadSmoosh by JP LeBreton (MIT).",
+                                    )
+                                    .font(theme::body(12.0))
+                                    .color(TEXT_MUTED),
+                                )
+                                .wrap(),
+                            );
+                            let link = ui.add(
+                                Label::new(
+                                    RichText::new("WadSmoosh project ↗")
+                                        .font(theme::semibold(12.0))
+                                        .color(ACCENT_HOVER)
+                                        .underline(),
+                                )
+                                .sense(Sense::click()),
+                            );
+                            if link.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if link
+                                .on_hover_text("Open the WadSmoosh project page by JP LeBreton")
+                                .clicked()
+                            {
+                                open_wadsmoosh = true;
+                            }
+                        },
+                    );
+                });
+                ui.add_space(7.0);
+                about_fact_row(
+                    ui,
+                    "Verified downloads",
+                    if cfg!(windows) {
+                        "The official Windows UZDoom build is verified against GitHub's published SHA-256 digest; Freedoom IWADs are verified against the Freedoom project's published hashes."
+                    } else {
+                        "The UZDoom AppImage is verified against GitHub's published SHA-256 digest; Freedoom IWADs are verified against the Freedoom project's published hashes."
+                    },
+                );
+                ui.add_space(7.0);
+                about_fact_row(
+                    ui,
+                    "No shell at launch",
+                    if cfg!(windows) {
+                        "WADlock passes engine and game arguments directly to the program, never through a shell. Shortcuts only run wadlock.exe --launch <profile-id>."
+                    } else {
+                        "WADlock passes engine and game arguments directly to the program, never through a shell. Desktop entries only run wadlock --launch <profile-id>."
+                    },
+                );
+                ui.add_space(7.0);
+                about_fact_row(
+                    ui,
+                    "Typography",
+                    "Barlow and Barlow Condensed (SIL OFL 1.1). Other icons and fallback artwork are painted or generated locally.",
+                );
+                ui.add_space(7.0);
+                about_fact_row(
+                    ui,
+                    "Branding",
+                    "The WADlock icon is original pixel art — a cyan W on a deep-teal tile inspired by UZDoom's palette. WADlock is an independent project, not affiliated with or endorsed by the UZDoom Team.",
+                );
+            });
+            row_divider(ui);
+            ui.add_space(2.0);
             ui.label(
                 RichText::new("DIAGNOSTICS")
                     .font(theme::semibold(10.5))
@@ -654,7 +683,7 @@ impl WadlockApp {
                     RichText::new(
                         "Includes the app version, platform, engine and path status, library counts, recent profiles and the end of WADlock's log. Your home folder is shown as ~; review profile titles and paths before sharing.",
                     )
-                    .font(theme::body(11.8))
+                    .font(theme::body(12.5))
                     .color(TEXT_FAINT),
                 )
                 .wrap(),
@@ -1042,18 +1071,27 @@ fn storage_row(
     ui.add_space(8.0);
 }
 
-fn about_bullet(ui: &mut Ui, lead: &str, body: &str) {
+fn about_fact_row(ui: &mut Ui, title: &str, body: &str) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-        let icon_rect =
-            egui::Rect::from_min_size(egui::pos2(rect.min.x, rect.min.y + 2.0), Vec2::splat(15.0));
-        paint_icon(ui.painter(), icon_rect, Icon::Check, SUCCESS);
-        let w = ui.available_width().max(80.0);
-        ui.allocate_ui_with_layout(vec2(w, 0.0), Layout::top_down(Align::Min), |ui| {
-            ui.set_width(w);
-            widgets::lead_note(ui, lead, body);
+        let (rect, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+        paint_icon(ui.painter(), rect, Icon::Check, SUCCESS);
+        let width = ui.available_width().max(120.0);
+        ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(width);
+            ui.label(
+                RichText::new(title)
+                    .font(theme::semibold(12.2))
+                    .color(HIGHLIGHT),
+            );
+            ui.add(
+                Label::new(
+                    RichText::new(body)
+                        .font(theme::body(12.0))
+                        .color(TEXT_MUTED),
+                )
+                .wrap(),
+            );
         });
     });
-    ui.add_space(5.0);
 }
