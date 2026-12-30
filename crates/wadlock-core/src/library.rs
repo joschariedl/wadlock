@@ -1,7 +1,7 @@
 //! Library mutations: adding IWADs, building profiles, managing load order
 //! and keeping automatic artwork in sync.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -627,9 +627,16 @@ pub fn populate_mod_library(state: &mut AppState) {
     for entry in &mut library {
         entry.enabled = true;
     }
+    // Index the library once so loading many profiles does not rescan it for
+    // every loadout entry.
+    let mut index: HashMap<PathBuf, usize> = HashMap::with_capacity(library.len());
+    for (position, entry) in library.iter().enumerate() {
+        index.entry(entry.path.clone()).or_insert(position);
+    }
     for profile in &state.profiles {
         for entry in profile.all_mods() {
-            if let Some(existing) = library.iter_mut().find(|m| m.path == entry.path) {
+            if let Some(&position) = index.get(&entry.path) {
+                let existing = &mut library[position];
                 if existing.sha256.is_none() && entry.sha256.is_some() {
                     existing.sha256 = entry.sha256.clone();
                 }
@@ -660,6 +667,8 @@ pub fn populate_mod_library(state: &mut AppState) {
                 let mut copy = entry.clone();
                 copy.enabled = true;
                 copy.playlist_managed = false;
+                let position = library.len();
+                index.insert(copy.path.clone(), position);
                 library.push(copy);
             }
         }
@@ -684,11 +693,15 @@ fn upsert_library_entry(state: &mut AppState, entry: &ModEntry) {
 
 /// Library mods not yet in this profile and still present on disk.
 pub fn library_candidates_for_profile(state: &AppState, profile: &Profile) -> Vec<ModEntry> {
+    let profile_paths: HashSet<&Path> = profile
+        .all_mods()
+        .map(|entry| entry.path.as_path())
+        .collect();
     let mut out: Vec<ModEntry> = state
         .mod_library
         .iter()
         .filter(|entry| {
-            entry.path.is_file() && !entry.map_only && !profile.contains_mod_path(&entry.path)
+            entry.path.is_file() && !entry.map_only && !profile_paths.contains(entry.path.as_path())
         })
         .cloned()
         .map(|mut entry| {
@@ -696,12 +709,7 @@ pub fn library_candidates_for_profile(state: &AppState, profile: &Profile) -> Ve
             entry
         })
         .collect();
-    out.sort_by(|a, b| {
-        a.display_name()
-            .to_lowercase()
-            .cmp(&b.display_name().to_lowercase())
-            .then_with(|| a.path.cmp(&b.path))
-    });
+    out.sort_by_cached_key(|entry| (entry.display_name().to_lowercase(), entry.path.clone()));
     out
 }
 
@@ -814,69 +822,65 @@ pub fn set_profile_map_file_enabled(
 
 /// Apply externally refreshed mod metadata across the shared mod library and
 /// every profile that uses the same path. Returns the touched profile ids.
+fn apply_mod_metadata_fields(target: &mut ModEntry, update: &ModMetadataUpdate) -> bool {
+    if target.sha256 == update.sha256
+        && target.size == update.size
+        && target.file_mtime == update.file_mtime
+        && target.file_ctime == update.file_ctime
+        && target.maps == update.maps
+        && target.map_family == update.map_family
+        && target.map_only == update.map_only
+        && target.map_scan_version == update.map_scan_version
+    {
+        return false;
+    }
+    target.sha256 = update.sha256.clone();
+    target.size = update.size;
+    target.file_mtime = update.file_mtime;
+    target.file_ctime = update.file_ctime;
+    target.maps = update.maps.clone();
+    target.map_family = update.map_family;
+    target.map_only = update.map_only;
+    target.map_scan_version = update.map_scan_version;
+    true
+}
+
 pub fn apply_mod_metadata_updates(
     state: &mut AppState,
     updates: &[ModMetadataUpdate],
 ) -> Vec<String> {
-    let mut changed_profiles = Vec::new();
+    if updates.is_empty() {
+        return Vec::new();
+    }
+    let update_by_path: HashMap<&Path, &ModMetadataUpdate> = updates
+        .iter()
+        .map(|update| (update.path.as_path(), update))
+        .collect();
+    let mut library_index: HashMap<PathBuf, usize> =
+        HashMap::with_capacity(state.mod_library.len());
+    for (position, entry) in state.mod_library.iter().enumerate() {
+        library_index.entry(entry.path.clone()).or_insert(position);
+    }
     for update in updates {
-        if let Some(existing) = state
-            .mod_library
-            .iter_mut()
-            .find(|entry| entry.path == update.path)
-            && (existing.sha256 != update.sha256
-                || existing.size != update.size
-                || existing.file_mtime != update.file_mtime
-                || existing.file_ctime != update.file_ctime
-                || existing.maps != update.maps
-                || existing.map_family != update.map_family
-                || existing.map_only != update.map_only
-                || existing.map_scan_version != update.map_scan_version)
-        {
-            existing.sha256 = update.sha256.clone();
-            existing.size = update.size;
-            existing.file_mtime = update.file_mtime;
-            existing.file_ctime = update.file_ctime;
-            existing.maps = update.maps.clone();
-            existing.map_family = update.map_family;
-            existing.map_only = update.map_only;
-            existing.map_scan_version = update.map_scan_version;
+        if let Some(&position) = library_index.get(&update.path) {
+            apply_mod_metadata_fields(&mut state.mod_library[position], update);
         }
-        for profile in &mut state.profiles {
-            let mut changed = false;
-            for entry in profile.all_mods_mut() {
-                if entry.path == update.path
-                    && (entry.sha256 != update.sha256
-                        || entry.size != update.size
-                        || entry.file_mtime != update.file_mtime
-                        || entry.file_ctime != update.file_ctime
-                        || entry.maps != update.maps
-                        || entry.map_family != update.map_family
-                        || entry.map_only != update.map_only
-                        || entry.map_scan_version != update.map_scan_version)
-                {
-                    entry.sha256 = update.sha256.clone();
-                    entry.size = update.size;
-                    entry.file_mtime = update.file_mtime;
-                    entry.file_ctime = update.file_ctime;
-                    entry.maps = update.maps.clone();
-                    entry.map_family = update.map_family;
-                    entry.map_only = update.map_only;
-                    entry.map_scan_version = update.map_scan_version;
-                    changed = true;
-                }
+    }
+    let mut changed_profiles = Vec::new();
+    for profile in &mut state.profiles {
+        let mut changed = false;
+        for entry in profile.all_mods_mut() {
+            if let Some(update) = update_by_path.get(entry.path.as_path()) {
+                changed |= apply_mod_metadata_fields(entry, update);
             }
-            if changed {
-                profile.touch();
-                if !changed_profiles.contains(&profile.id) {
-                    changed_profiles.push(profile.id.clone());
-                }
-            }
+        }
+        if changed {
+            profile.touch();
+            changed_profiles.push(profile.id.clone());
         }
     }
     changed_profiles
 }
-
 /// True when the file's current size/timestamps no longer match the metadata
 /// stored for this mod entry (the next background scan refreshes it).
 pub fn mod_changed_on_disk(entry: &ModEntry) -> bool {

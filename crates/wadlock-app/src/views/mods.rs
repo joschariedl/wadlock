@@ -37,17 +37,35 @@ pub(crate) struct ModsViewSnapshot {
     pub entries: Arc<Vec<ModEntry>>,
     pub usage_by_path: Arc<HashMap<PathBuf, Vec<(String, bool)>>>,
     pub folder_counts: Arc<HashMap<PathBuf, usize>>,
+    /// Full member paths for each exact source folder, cached once per
+    /// snapshot so pack actions and missing counts never rescan every entry.
+    folder_paths: Arc<HashMap<PathBuf, Arc<[PathBuf]>>>,
     pub used_total: usize,
     pub total_bytes: u64,
     entries_fingerprint: u64,
     usage_fingerprint: u64,
     pack_names: Arc<HashMap<PathBuf, String>>,
     pack_names_fingerprint: u64,
-    /// Cached filtered index list for the current search query so repaints and
-    /// scrolling never re-run lowercase path/note/hash matching over every mod.
-    filter_cache: Mutex<Option<(String, Arc<Vec<usize>>)>>,
+    /// Cached filtered indices and pack grouping for the active search query.
+    query_cache: Mutex<Option<ModsQueryCache>>,
     /// Cached text/font measurements keyed by exact content width + row flags.
     sizing_cache: Mutex<HashMap<(u32, bool, bool), ModRowSizing>>,
+}
+
+struct ModsQueryCache {
+    query: String,
+    indices: Arc<Vec<usize>>,
+    layout: Arc<ModsGroupedLayout>,
+}
+
+struct ModsGroupedLayout {
+    packs: Vec<ModPackGroup>,
+    singles: Vec<usize>,
+}
+
+struct ModPackGroup {
+    dir: PathBuf,
+    indices: Vec<usize>,
 }
 
 impl ModsViewSnapshot {
@@ -82,15 +100,15 @@ impl ModsViewSnapshot {
         sizing
     }
 
-    fn filtered_indices(&self, query: String) -> Arc<Vec<usize>> {
-        if let Some((cached, indices)) = self
-            .filter_cache
+    fn grouped(&self, query: &str) -> (Arc<Vec<usize>>, Arc<ModsGroupedLayout>) {
+        if let Some(cache) = self
+            .query_cache
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .as_ref()
-            && *cached == query
+            && cache.query == query
         {
-            return Arc::clone(indices);
+            return (Arc::clone(&cache.indices), Arc::clone(&cache.layout));
         }
         let indices: Vec<usize> = self
             .entries
@@ -101,16 +119,25 @@ impl ModsViewSnapshot {
                     .pack_names
                     .get(&mod_entry_parent_dir(&entry.path))
                     .map(String::as_str);
-                mod_matches_search(entry, &query, pack_name)
+                mod_matches_search(entry, query, pack_name)
             })
             .map(|(index, _)| index)
             .collect();
         let indices = Arc::new(indices);
+        let layout = Arc::new(build_mod_layout(
+            &self.entries,
+            indices.as_slice(),
+            &self.folder_counts,
+        ));
         *self
-            .filter_cache
+            .query_cache
             .lock()
-            .unwrap_or_else(|err| err.into_inner()) = Some((query, Arc::clone(&indices)));
-        indices
+            .unwrap_or_else(|err| err.into_inner()) = Some(ModsQueryCache {
+            query: query.to_owned(),
+            indices: Arc::clone(&indices),
+            layout: Arc::clone(&layout),
+        });
+        (indices, layout)
     }
 }
 
@@ -272,6 +299,36 @@ fn group_mod_entries(
             ModLibraryListItem::Single(index) => ModLibraryListItem::Single(index),
         })
         .collect()
+}
+
+fn mod_folder_paths(entries: &[ModEntry]) -> HashMap<PathBuf, Arc<[PathBuf]>> {
+    let mut grouped: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+    for entry in entries {
+        grouped
+            .entry(mod_entry_parent_dir(&entry.path))
+            .or_default()
+            .push(entry.path.clone());
+    }
+    grouped
+        .into_iter()
+        .map(|(dir, paths)| (dir, Arc::from(paths)))
+        .collect()
+}
+
+fn build_mod_layout(
+    entries: &[ModEntry],
+    indices: &[usize],
+    folder_counts: &HashMap<PathBuf, usize>,
+) -> ModsGroupedLayout {
+    let mut packs = Vec::new();
+    let mut singles = Vec::new();
+    for item in group_mod_entries(entries, indices, folder_counts) {
+        match item {
+            ModLibraryListItem::Pack { dir, indices } => packs.push(ModPackGroup { dir, indices }),
+            ModLibraryListItem::Single(index) => singles.push(index),
+        }
+    }
+    ModsGroupedLayout { packs, singles }
 }
 
 fn mod_pack_names_fingerprint(state: &AppState) -> u64 {
@@ -589,52 +646,59 @@ impl WadlockApp {
                 Some((self.state_revision, std::sync::Arc::clone(&snapshot)));
             return snapshot;
         }
-        let (reuse_entries, reuse_usage) = self
+        let previous = self
             .mods_snapshot_cache
             .as_ref()
-            .map(|(_, previous)| {
-                (
-                    (previous.entries_fingerprint == entries_fingerprint)
-                        .then(|| std::sync::Arc::clone(&previous.entries)),
-                    (previous.usage_fingerprint == usage_fingerprint)
-                        .then(|| std::sync::Arc::clone(&previous.usage_by_path)),
-                )
-            })
-            .unwrap_or((None, None));
-        let entries = reuse_entries.unwrap_or_else(|| {
-            let mut entries: Vec<ModEntry> = self
-                .state
-                .mod_library
-                .iter()
-                .filter(|entry| !entry.map_only)
-                .cloned()
-                .collect();
-            entries.sort_by_cached_key(|entry| {
-                (entry.display_name().to_lowercase(), entry.path.clone())
+            .map(|(_, snapshot)| std::sync::Arc::clone(snapshot));
+        let reuse_entries = previous
+            .as_ref()
+            .filter(|previous| previous.entries_fingerprint == entries_fingerprint);
+        let reuse_usage = previous
+            .as_ref()
+            .filter(|previous| previous.usage_fingerprint == usage_fingerprint);
+        let entries = reuse_entries
+            .map(|previous| std::sync::Arc::clone(&previous.entries))
+            .unwrap_or_else(|| {
+                let mut entries: Vec<ModEntry> = self
+                    .state
+                    .mod_library
+                    .iter()
+                    .filter(|entry| !entry.map_only)
+                    .cloned()
+                    .collect();
+                entries.sort_by_cached_key(|entry| {
+                    (entry.display_name().to_lowercase(), entry.path.clone())
+                });
+                std::sync::Arc::new(entries)
             });
-            std::sync::Arc::new(entries)
-        });
-        let usage_by_path = reuse_usage.unwrap_or_else(|| {
-            let mut usage_by_path: HashMap<PathBuf, Vec<(String, bool)>> = HashMap::new();
-            for profile in &self.state.profiles {
-                let mut seen = HashSet::new();
-                for used in profile.all_mods() {
-                    if seen.insert(used.path.clone()) {
-                        usage_by_path
-                            .entry(used.path.clone())
-                            .or_default()
-                            .push((profile.title.clone(), used.enabled));
+        let usage_by_path = reuse_usage
+            .map(|previous| std::sync::Arc::clone(&previous.usage_by_path))
+            .unwrap_or_else(|| {
+                let mut usage_by_path: HashMap<PathBuf, Vec<(String, bool)>> = HashMap::new();
+                for profile in &self.state.profiles {
+                    let mut seen = HashSet::new();
+                    for used in profile.all_mods() {
+                        if seen.insert(used.path.clone()) {
+                            usage_by_path
+                                .entry(used.path.clone())
+                                .or_default()
+                                .push((profile.title.clone(), used.enabled));
+                        }
                     }
                 }
-            }
-            std::sync::Arc::new(usage_by_path)
-        });
+                std::sync::Arc::new(usage_by_path)
+            });
         let used_total = entries
             .iter()
             .filter(|entry| usage_by_path.contains_key(&entry.path))
             .count();
         let total_bytes: u64 = entries.iter().map(|entry| entry.size).sum();
-        let folder_counts = std::sync::Arc::new(mod_folder_counts(&entries));
+        let folder_counts = reuse_entries
+            .map(|previous| std::sync::Arc::clone(&previous.folder_counts))
+            .unwrap_or_else(|| std::sync::Arc::new(mod_folder_counts(&entries)));
+        let folder_paths = reuse_entries
+            .map(|previous| std::sync::Arc::clone(&previous.folder_paths))
+            .unwrap_or_else(|| std::sync::Arc::new(mod_folder_paths(&entries)));
         let pack_names = std::sync::Arc::new(
             self.state
                 .mod_pack_names
@@ -646,13 +710,14 @@ impl WadlockApp {
             entries,
             usage_by_path,
             folder_counts,
+            folder_paths,
             used_total,
             total_bytes,
             entries_fingerprint,
             usage_fingerprint,
             pack_names,
             pack_names_fingerprint,
-            filter_cache: Mutex::new(None),
+            query_cache: Mutex::new(None),
             sizing_cache: Mutex::new(HashMap::new()),
         });
         self.mods_snapshot_cache = Some((self.state_revision, std::sync::Arc::clone(&snapshot)));
@@ -847,7 +912,7 @@ impl WadlockApp {
 
             let query = self.ui.mods_search.trim().to_lowercase();
             let filtering = !query.is_empty();
-            let indices = snapshot.filtered_indices(query);
+            let (indices, layout) = snapshot.grouped(&query);
             if filtering {
                 ui.horizontal(|ui| {
                     ui.label(
@@ -894,16 +959,7 @@ impl WadlockApp {
             }
             let editing = self.ui.mod_edit.is_some() || self.ui.mod_pack_edit.is_some();
             let edit_path = self.ui.mod_edit.as_ref().map(|draft| draft.path.clone());
-            let items = group_mod_entries(entries, indices.as_slice(), &snapshot.folder_counts);
-            let mut pack_items: Vec<(PathBuf, Vec<usize>)> = Vec::new();
-            let mut single_items: Vec<usize> = Vec::new();
-            for item in items {
-                match item {
-                    ModLibraryListItem::Pack { dir, indices } => pack_items.push((dir, indices)),
-                    ModLibraryListItem::Single(index) => single_items.push(index),
-                }
-            }
-            let had_packs = !pack_items.is_empty();
+            let had_packs = !layout.packs.is_empty();
             if had_packs {
                 widgets::section_intro(
                     ui,
@@ -912,7 +968,9 @@ impl WadlockApp {
                 );
                 ui.add_space(8.0);
             }
-            for (dir, indices) in pack_items {
+            for pack in &layout.packs {
+                let dir = &pack.dir;
+                let indices = &pack.indices;
                 let editing_inside = edit_path
                     .as_ref()
                     .is_some_and(|path| indices.iter().any(|&index| &entries[index].path == path));
@@ -920,37 +978,36 @@ impl WadlockApp {
                     .ui
                     .mod_pack_edit
                     .as_ref()
-                    .is_some_and(|draft| draft.dir == dir);
+                    .is_some_and(|draft| &draft.dir == dir);
                 let force_expanded = filtering || editing_inside || pack_editing;
-                let stored_expanded = self.ui.expanded_mod_packs.contains(&dir);
+                let stored_expanded = self.ui.expanded_mod_packs.contains(dir);
                 let expanded = force_expanded || stored_expanded;
-                let pack_name = snapshot.pack_name(&dir);
-                let pack_paths: Vec<PathBuf> = entries
-                    .iter()
-                    .filter(|entry| entry.path.parent() == Some(dir.as_path()))
-                    .map(|entry| entry.path.clone())
-                    .collect();
-                let missing_paths: Vec<PathBuf> = pack_paths
+                let pack_name = snapshot.pack_name(dir);
+                let pack_paths: &[PathBuf] = snapshot
+                    .folder_paths
+                    .get(dir)
+                    .map(|paths| paths.as_ref())
+                    .unwrap_or(&[]);
+                let missing_count = pack_paths
                     .iter()
                     .filter(|path| !self.file_check(path).present())
-                    .cloned()
-                    .collect();
+                    .count();
                 if pack_editing {
-                    self.mod_pack_edit_header(ui, &dir, &indices, entries, expanded);
+                    self.mod_pack_edit_header(ui, dir, indices, entries, expanded);
                 } else {
                     match mod_pack_header(
                         ui,
-                        &dir,
+                        dir,
                         &pack_name,
-                        &indices,
+                        indices,
                         entries,
                         expanded,
                         true,
-                        missing_paths.len(),
+                        missing_count,
                     ) {
                         ModPackHeaderAction::Toggle if !force_expanded => {
                             if stored_expanded {
-                                self.ui.expanded_mod_packs.remove(&dir);
+                                self.ui.expanded_mod_packs.remove(dir);
                             } else {
                                 self.ui.expanded_mod_packs.insert(dir.clone());
                             }
@@ -963,20 +1020,19 @@ impl WadlockApp {
                             });
                         }
                         ModPackHeaderAction::Relink => {
-                            self.start_bulk_relink(
-                                BulkRelinkKind::ModPack,
-                                pack_name,
-                                missing_paths
-                                    .into_iter()
-                                    .map(|path| (path, Vec::new()))
-                                    .collect(),
-                            );
+                            let missing = pack_paths
+                                .iter()
+                                .filter(|path| !self.file_check(path).present())
+                                .cloned()
+                                .map(|path| (path, Vec::new()))
+                                .collect();
+                            self.start_bulk_relink(BulkRelinkKind::ModPack, pack_name, missing);
                         }
                         ModPackHeaderAction::Forget => {
                             self.open_forget_dialog(
                                 LibraryItemKind::ModPack,
                                 pack_name,
-                                pack_paths,
+                                pack_paths.to_vec(),
                             );
                         }
                         _ => {}
@@ -984,8 +1040,8 @@ impl WadlockApp {
                 }
                 if expanded {
                     ui.add_space(6.0);
-                    ui.indent(("mod-pack-children", &dir), |ui| {
-                        for &index in &indices {
+                    ui.indent(("mod-pack-children", dir), |ui| {
+                        for &index in indices {
                             self.mods_list_row(
                                 ui,
                                 &snapshot,
@@ -999,7 +1055,7 @@ impl WadlockApp {
                     ui.add_space(8.0);
                 }
             }
-            if !single_items.is_empty() {
+            if !layout.singles.is_empty() {
                 if had_packs {
                     ui.add_space(2.0);
                     ui.label(
@@ -1009,7 +1065,7 @@ impl WadlockApp {
                     );
                     ui.add_space(4.0);
                 }
-                for index in single_items {
+                for &index in &layout.singles {
                     self.mods_list_row(ui, &snapshot, &entries[index], usage_by_path, editing);
                 }
             }
@@ -1814,6 +1870,54 @@ mod tests {
             }
             _ => panic!("filtered pack file should stay in its pack"),
         }
+    }
+
+    #[test]
+    fn snapshot_grouped_layout_cache_reuses_query_and_caches_pack_paths() {
+        let entries = vec![
+            pack_entry("/mods/pack/a.pk3"),
+            pack_entry("/mods/single.pk3"),
+            pack_entry("/mods/pack/b.pk3"),
+            pack_entry("/other/c.pk3"),
+        ];
+        let counts = mod_folder_counts(&entries);
+        let folder_paths = mod_folder_paths(&entries);
+        assert_eq!(
+            folder_paths[Path::new("/mods/pack")].as_ref(),
+            &[
+                PathBuf::from("/mods/pack/a.pk3"),
+                PathBuf::from("/mods/pack/b.pk3"),
+            ]
+        );
+        let snapshot = ModsViewSnapshot {
+            entries: Arc::new(entries),
+            usage_by_path: Arc::new(HashMap::new()),
+            folder_counts: Arc::new(counts),
+            folder_paths: Arc::new(folder_paths),
+            used_total: 0,
+            total_bytes: 0,
+            entries_fingerprint: 0,
+            usage_fingerprint: 0,
+            pack_names: Arc::new(HashMap::new()),
+            pack_names_fingerprint: 0,
+            query_cache: Mutex::new(None),
+            sizing_cache: Mutex::new(HashMap::new()),
+        };
+        let (indices, layout) = snapshot.grouped("");
+        assert_eq!(indices.as_slice(), &[0, 1, 2, 3]);
+        assert_eq!(layout.packs.len(), 1);
+        assert_eq!(layout.packs[0].dir, PathBuf::from("/mods/pack"));
+        assert_eq!(layout.packs[0].indices, vec![0, 2]);
+        assert_eq!(layout.singles, vec![1, 3]);
+
+        let (cached_indices, cached_layout) = snapshot.grouped("");
+        assert!(Arc::ptr_eq(&indices, &cached_indices));
+        assert!(Arc::ptr_eq(&layout, &cached_layout));
+
+        let (filtered, filtered_layout) = snapshot.grouped("single");
+        assert_eq!(filtered.as_slice(), &[1]);
+        assert!(filtered_layout.packs.is_empty());
+        assert_eq!(filtered_layout.singles, vec![1]);
     }
 
     #[test]

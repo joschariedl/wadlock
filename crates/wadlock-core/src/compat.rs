@@ -7,6 +7,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -75,7 +76,7 @@ pub struct CheckedMod {
     pub name: String,
     pub enabled: bool,
     pub missing: bool,
-    pub info: Option<ModInfo>,
+    pub info: Option<Arc<ModInfo>>,
     pub sha256: Option<String>,
 }
 
@@ -351,7 +352,7 @@ pub fn inspect_profile_reusing_with_info(
     profile: &Profile,
     previous: Option<&[CheckedMod]>,
     changed_paths: &HashSet<PathBuf>,
-    preinspected: &HashMap<PathBuf, ModInfo>,
+    preinspected: &HashMap<PathBuf, Arc<ModInfo>>,
 ) -> Vec<CheckedMod> {
     let known: HashMap<&PathBuf, &CheckedMod> = previous
         .unwrap_or(&[])
@@ -368,13 +369,13 @@ pub fn inspect_profile_reusing_with_info(
         let info = if missing {
             None
         } else if let Some(info) = preinspected.get(&entry.path) {
-            Some(info.clone())
+            Some(Arc::clone(info))
         } else if !changed_paths.contains(&entry.path)
             && let Some(checked) = known.get(&entry.path)
         {
             checked.info.clone()
         } else {
-            Some(inspect_mod(&entry.path))
+            Some(Arc::new(inspect_mod(&entry.path)))
         };
         CheckedMod {
             index,
@@ -405,7 +406,7 @@ struct PendingMetadata {
 }
 
 struct ModScanOutcome {
-    info: Option<ModInfo>,
+    info: Option<Arc<ModInfo>>,
     config: Option<ScannedModConfig>,
     update: Option<ModMetadataUpdate>,
 }
@@ -501,7 +502,9 @@ pub fn scan_profile_with_mod_options_cached(
         };
         let (info, config) = if let Some((options, actions, keybinds)) = cached_config {
             let info = if need_info {
-                scan_mod_configuration(entry, context, true, false).info
+                scan_mod_configuration(entry, context, true, false)
+                    .info
+                    .map(Arc::new)
             } else {
                 reused_info
             };
@@ -519,7 +522,7 @@ pub fn scan_profile_with_mod_options_cached(
         } else if need_info || need_texts {
             let mut config = scan_mod_configuration(entry, context, need_info, need_texts);
             let info = if need_info {
-                config.info.take()
+                config.info.take().map(Arc::new)
             } else {
                 reused_info
             };
@@ -554,7 +557,7 @@ pub fn scan_profile_with_mod_options_cached(
                 entry.sha256.clone()
             };
             let content_changed = pending.hash_needed && sha256 != entry.sha256;
-            let info_ref = info.as_ref();
+            let info_ref = info.as_deref();
             ModMetadataUpdate {
                 path: entry.path.clone(),
                 size: pending.stamp.len,
@@ -1086,12 +1089,12 @@ mod tests {
             name: "maps.wad".into(),
             enabled: true,
             missing: false,
-            info: Some(ModInfo {
+            info: Some(Arc::new(ModInfo {
                 kind: ModKind::Wad,
                 maps: vec!["MAP01".into()],
                 game: GameFamily::Doom2,
                 ..Default::default()
-            }),
+            })),
             sha256: None,
         }];
         let info = ModInfo {
@@ -1118,10 +1121,10 @@ mod tests {
                 name: "actor".into(),
                 enabled: true,
                 missing: false,
-                info: Some(ModInfo {
+                info: Some(Arc::new(ModInfo {
                     actors: vec!["imp".into()],
                     ..Default::default()
-                }),
+                })),
                 sha256: None,
             },
             CheckedMod {
@@ -1130,10 +1133,10 @@ mod tests {
                 name: "maps".into(),
                 enabled: true,
                 missing: false,
-                info: Some(ModInfo {
+                info: Some(Arc::new(ModInfo {
                     maps: vec!["MAP01".into()],
                     ..Default::default()
-                }),
+                })),
                 sha256: None,
             },
         ];
@@ -1166,11 +1169,11 @@ mod tests {
             name: "Old name".into(),
             enabled: true,
             missing: false,
-            info: Some(ModInfo {
+            info: Some(Arc::new(ModInfo {
                 kind: ModKind::Wad,
                 lumps: vec!["REUSED".into()],
                 ..Default::default()
-            }),
+            })),
             sha256: None,
         }];
 
@@ -1212,11 +1215,11 @@ mod tests {
         let mut preinspected = HashMap::new();
         preinspected.insert(
             path.clone(),
-            ModInfo {
+            Arc::new(ModInfo {
                 kind: ModKind::Wad,
                 lumps: vec!["PREINSPECTED".into()],
                 ..Default::default()
-            },
+            }),
         );
         let changed = HashSet::from([path]);
         let checked = inspect_profile_reusing_with_info(&p, None, &changed, &preinspected);
@@ -1233,8 +1236,20 @@ mod tests {
         paths.ensure().unwrap();
         let report = CompatibilityReport {
             issues: vec![Issue::new(Severity::Warning, "test", "Title", "Detail")],
-            checked: Vec::new(),
-            enabled_count: 0,
+            checked: vec![CheckedMod {
+                index: 0,
+                path: PathBuf::from("/tmp/a.pk3"),
+                name: "a.pk3".into(),
+                enabled: true,
+                missing: false,
+                info: Some(Arc::new(ModInfo {
+                    maps: vec!["MAP01".into()],
+                    lumps: vec!["MAPINFO".into()],
+                    ..Default::default()
+                })),
+                sha256: None,
+            }],
+            enabled_count: 1,
             maps: vec!["MAP01".into()],
 
             iwad_maps: Vec::new(),
@@ -1253,6 +1268,14 @@ mod tests {
         let loaded = load_cached_report(&paths, "profile1", 42).unwrap();
         assert_eq!(loaded.report.maps, vec!["MAP01".to_string()]);
         assert_eq!(loaded.report.issues[0].code, "test");
+        assert_eq!(
+            loaded.report.checked[0].info.as_ref().unwrap().maps,
+            vec!["MAP01".to_string()]
+        );
+        assert_eq!(
+            loaded.report.checked[0].info.as_ref().unwrap().lumps,
+            vec!["MAPINFO".to_string()]
+        );
         assert!(load_cached_report(&paths, "profile1", 43).is_none());
         assert!(load_cached_report(&paths, "other", 42).is_none());
         remove_cached_report(&paths, "profile1");
@@ -1268,7 +1291,7 @@ mod tests {
                 name: "A".into(),
                 enabled: true,
                 missing: false,
-                info: Some(ModInfo {
+                info: Some(Arc::new(ModInfo {
                     kind: ModKind::Archive,
                     lumps: vec![
                         "MAP01".into(),
@@ -1277,7 +1300,7 @@ mod tests {
                         "MAP01".into(),
                     ],
                     ..Default::default()
-                }),
+                })),
                 sha256: None,
             },
             CheckedMod {
@@ -1286,11 +1309,11 @@ mod tests {
                 name: "Disabled".into(),
                 enabled: false,
                 missing: false,
-                info: Some(ModInfo {
+                info: Some(Arc::new(ModInfo {
                     kind: ModKind::Archive,
                     lumps: vec!["lumps/a.txt".into(), "scripts/thing.zs".into()],
                     ..Default::default()
-                }),
+                })),
                 sha256: None,
             },
             CheckedMod {
@@ -1299,7 +1322,7 @@ mod tests {
                 name: "B".into(),
                 enabled: true,
                 missing: false,
-                info: Some(ModInfo {
+                info: Some(Arc::new(ModInfo {
                     kind: ModKind::Wad,
                     lumps: vec![
                         "map01".into(),
@@ -1307,7 +1330,7 @@ mod tests {
                         "Scripts/Thing.zs".into(),
                     ],
                     ..Default::default()
-                }),
+                })),
                 sha256: None,
             },
         ];
@@ -1342,13 +1365,13 @@ mod tests {
                     name: path.rsplit('/').next().unwrap().to_string(),
                     enabled: true,
                     missing: false,
-                    info: Some(ModInfo {
+                    info: Some(Arc::new(ModInfo {
                         kind,
                         actors: actors.into_iter().map(str::to_string).collect(),
                         lumps: lumps.into_iter().map(str::to_string).collect(),
                         game: GameFamily::Doom2,
                         ..Default::default()
-                    }),
+                    })),
                     sha256: None,
                 }
             };
@@ -1512,7 +1535,7 @@ mod tests {
             name: "standalone.ipk3".into(),
             enabled: true,
             missing: false,
-            info: Some(info.clone()),
+            info: Some(Arc::new(info.clone())),
             sha256: None,
         }];
         let report = check_profile(&p, Some(&iw), Some(&info), &checked);
@@ -1571,10 +1594,10 @@ mod tests {
             name: "Cached Mod".into(),
             enabled: true,
             missing: false,
-            info: Some(ModInfo {
+            info: Some(Arc::new(ModInfo {
                 kind: ModKind::Archive,
                 ..Default::default()
-            }),
+            })),
             sha256: Some("cached-hash".into()),
         }];
         let result = scan_profile_with_mod_options_cached(

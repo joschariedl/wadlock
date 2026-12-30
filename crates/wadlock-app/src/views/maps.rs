@@ -34,6 +34,9 @@ pub(crate) struct MapLibrarySnapshot {
     /// Number of map files in each source folder; folders with 2+ files are
     /// shown as collapsible Map Packs in the Map Library.
     folder_counts: Arc<HashMap<PathBuf, usize>>,
+    /// Full member paths for each exact source folder, cached once per
+    /// snapshot so pack actions and missing counts never rescan every entry.
+    folder_paths: Arc<HashMap<PathBuf, Arc<[PathBuf]>>>,
     /// Custom Map Pack names keyed by parent folder (empty → folder name).
     pack_names: Arc<HashMap<PathBuf, String>>,
     pack_names_fingerprint: u64,
@@ -41,8 +44,24 @@ pub(crate) struct MapLibrarySnapshot {
     playlists_fingerprint: u64,
     usage_fingerprint: u64,
     layout_fingerprint: u64,
-    /// Cached filtered index list for the current map search query.
-    search_cache: Mutex<Option<(String, Arc<Vec<usize>>)>>,
+    /// Cached filtered indices and pack grouping for the active search query.
+    query_cache: Mutex<Option<MapQueryCache>>,
+}
+
+struct MapQueryCache {
+    query: String,
+    indices: Arc<Vec<usize>>,
+    layout: Arc<MapGroupedLayout>,
+}
+
+struct MapGroupedLayout {
+    packs: Vec<MapPackGroup>,
+    singles: Vec<usize>,
+}
+
+struct MapPackGroup {
+    dir: PathBuf,
+    indices: Vec<usize>,
 }
 
 impl MapLibrarySnapshot {
@@ -53,15 +72,15 @@ impl MapLibrarySnapshot {
             .unwrap_or_else(|| map_pack_display_name(dir))
     }
 
-    fn filtered_indices(&self, query: String) -> Arc<Vec<usize>> {
-        if let Some((cached, indices)) = self
-            .search_cache
+    fn grouped(&self, query: &str) -> (Arc<Vec<usize>>, Arc<MapGroupedLayout>) {
+        if let Some(cache) = self
+            .query_cache
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .as_ref()
-            && *cached == query
+            && cache.query == query
         {
-            return Arc::clone(indices);
+            return (Arc::clone(&cache.indices), Arc::clone(&cache.layout));
         }
         let indices: Vec<usize> = self
             .entries
@@ -72,16 +91,25 @@ impl MapLibrarySnapshot {
                     .pack_names
                     .get(&map_entry_parent_dir(&entry.path))
                     .map(String::as_str);
-                map_matches_search(entry, &query, pack_name)
+                map_matches_search(entry, query, pack_name)
             })
             .map(|(index, _)| index)
             .collect();
         let indices = Arc::new(indices);
+        let layout = Arc::new(build_map_layout(
+            &self.entries,
+            indices.as_slice(),
+            &self.folder_counts,
+        ));
         *self
-            .search_cache
+            .query_cache
             .lock()
-            .unwrap_or_else(|err| err.into_inner()) = Some((query, Arc::clone(&indices)));
-        indices
+            .unwrap_or_else(|err| err.into_inner()) = Some(MapQueryCache {
+            query: query.to_owned(),
+            indices: Arc::clone(&indices),
+            layout: Arc::clone(&layout),
+        });
+        (indices, layout)
     }
 }
 
@@ -382,6 +410,36 @@ fn group_map_entries(
             MapLibraryListItem::Single(index) => MapLibraryListItem::Single(index),
         })
         .collect()
+}
+
+fn map_folder_paths(entries: &[ModEntry]) -> HashMap<PathBuf, Arc<[PathBuf]>> {
+    let mut grouped: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+    for entry in entries {
+        grouped
+            .entry(map_entry_parent_dir(&entry.path))
+            .or_default()
+            .push(entry.path.clone());
+    }
+    grouped
+        .into_iter()
+        .map(|(dir, paths)| (dir, Arc::from(paths)))
+        .collect()
+}
+
+fn build_map_layout(
+    entries: &[ModEntry],
+    indices: &[usize],
+    folder_counts: &HashMap<PathBuf, usize>,
+) -> MapGroupedLayout {
+    let mut packs = Vec::new();
+    let mut singles = Vec::new();
+    for item in group_map_entries(entries, indices, folder_counts) {
+        match item {
+            MapLibraryListItem::Pack { dir, indices } => packs.push(MapPackGroup { dir, indices }),
+            MapLibraryListItem::Single(index) => singles.push(index),
+        }
+    }
+    MapGroupedLayout { packs, singles }
 }
 
 fn map_pack_display_name(dir: &Path) -> String {
@@ -944,7 +1002,15 @@ impl WadlockApp {
         } else {
             map_layout_fingerprint(&entries, &playlists)
         };
-        let folder_counts = std::sync::Arc::new(map_folder_counts(&entries));
+        let reuse_entries = previous
+            .as_ref()
+            .filter(|previous| previous.entries_fingerprint == entries_fingerprint);
+        let folder_counts = reuse_entries
+            .map(|previous| std::sync::Arc::clone(&previous.folder_counts))
+            .unwrap_or_else(|| std::sync::Arc::new(map_folder_counts(&entries)));
+        let folder_paths = reuse_entries
+            .map(|previous| std::sync::Arc::clone(&previous.folder_paths))
+            .unwrap_or_else(|| std::sync::Arc::new(map_folder_paths(&entries)));
         let pack_names = std::sync::Arc::new(
             self.state
                 .map_pack_names
@@ -959,13 +1025,14 @@ impl WadlockApp {
             playlists,
             usage_by_path,
             folder_counts,
+            folder_paths,
             pack_names,
             pack_names_fingerprint,
             entries_fingerprint,
             playlists_fingerprint,
             usage_fingerprint,
             layout_fingerprint,
-            search_cache: Mutex::new(None),
+            query_cache: Mutex::new(None),
         });
         self.map_library_snapshot_cache =
             Some((self.state_revision, std::sync::Arc::clone(&snapshot)));
@@ -1278,7 +1345,7 @@ impl WadlockApp {
             }
 
             let query = self.ui.maps_search.trim().to_lowercase();
-            let indices = snapshot.filtered_indices(query.clone());
+            let (indices, layout) = snapshot.grouped(&query);
             if !query.is_empty() {
                 ui.horizontal(|ui| {
                     ui.label(
@@ -1320,20 +1387,9 @@ impl WadlockApp {
                     .lock()
                     .unwrap_or_else(|err| err.into_inner());
                 let clip = ui.clip_rect();
-                let items = group_map_entries(entries, indices.as_slice(), &snapshot.folder_counts);
                 let edit_path = self.ui.mod_edit.as_ref().map(|draft| draft.path.clone());
                 let search_active = !query.is_empty();
-                let mut pack_items: Vec<(PathBuf, Vec<usize>)> = Vec::new();
-                let mut single_items: Vec<usize> = Vec::new();
-                for item in items {
-                    match item {
-                        MapLibraryListItem::Pack { dir, indices } => {
-                            pack_items.push((dir, indices))
-                        }
-                        MapLibraryListItem::Single(index) => single_items.push(index),
-                    }
-                }
-                let had_packs = !pack_items.is_empty();
+                let had_packs = !layout.packs.is_empty();
                 if had_packs {
                     widgets::section_intro(
                         ui,
@@ -1342,7 +1398,9 @@ impl WadlockApp {
                     );
                     ui.add_space(8.0);
                 }
-                for (dir, indices) in pack_items {
+                for pack in &layout.packs {
+                    let dir = &pack.dir;
+                    let indices = &pack.indices;
                     let editing_inside = edit_path.as_ref().is_some_and(|path| {
                         indices.iter().any(|&index| &entries[index].path == path)
                     });
@@ -1350,37 +1408,36 @@ impl WadlockApp {
                         .ui
                         .map_pack_edit
                         .as_ref()
-                        .is_some_and(|draft| draft.dir == dir);
+                        .is_some_and(|draft| &draft.dir == dir);
                     let force_expanded = search_active || editing_inside || pack_editing;
-                    let stored_expanded = self.ui.expanded_map_packs.contains(&dir);
+                    let stored_expanded = self.ui.expanded_map_packs.contains(dir);
                     let expanded = force_expanded || stored_expanded;
-                    let pack_name = snapshot.pack_name(&dir);
-                    let pack_paths: Vec<PathBuf> = entries
-                        .iter()
-                        .filter(|entry| entry.path.parent() == Some(dir.as_path()))
-                        .map(|entry| entry.path.clone())
-                        .collect();
-                    let missing_paths: Vec<PathBuf> = pack_paths
+                    let pack_name = snapshot.pack_name(dir);
+                    let pack_paths: &[PathBuf] = snapshot
+                        .folder_paths
+                        .get(dir)
+                        .map(|paths| paths.as_ref())
+                        .unwrap_or(&[]);
+                    let missing_count = pack_paths
                         .iter()
                         .filter(|path| !self.file_check(path).present())
-                        .cloned()
-                        .collect();
+                        .count();
                     if pack_editing {
-                        self.map_pack_edit_header(ui, &dir, &indices, entries, expanded);
+                        self.map_pack_edit_header(ui, dir, indices, entries, expanded);
                     } else {
                         match map_pack_header(
                             ui,
-                            &dir,
+                            dir,
                             &pack_name,
-                            &indices,
+                            indices,
                             entries,
                             expanded,
                             true,
-                            missing_paths.len(),
+                            missing_count,
                         ) {
                             MapPackHeaderAction::Toggle if !force_expanded => {
                                 if stored_expanded {
-                                    self.ui.expanded_map_packs.remove(&dir);
+                                    self.ui.expanded_map_packs.remove(dir);
                                 } else {
                                     self.ui.expanded_map_packs.insert(dir.clone());
                                 }
@@ -1393,20 +1450,19 @@ impl WadlockApp {
                                 });
                             }
                             MapPackHeaderAction::Relink => {
-                                self.start_bulk_relink(
-                                    BulkRelinkKind::MapPack,
-                                    pack_name,
-                                    missing_paths
-                                        .into_iter()
-                                        .map(|path| (path, Vec::new()))
-                                        .collect(),
-                                );
+                                let missing = pack_paths
+                                    .iter()
+                                    .filter(|path| !self.file_check(path).present())
+                                    .cloned()
+                                    .map(|path| (path, Vec::new()))
+                                    .collect();
+                                self.start_bulk_relink(BulkRelinkKind::MapPack, pack_name, missing);
                             }
                             MapPackHeaderAction::Forget => {
                                 self.open_forget_dialog(
                                     LibraryItemKind::MapPack,
                                     pack_name,
-                                    pack_paths,
+                                    pack_paths.to_vec(),
                                 );
                             }
                             _ => {}
@@ -1414,8 +1470,8 @@ impl WadlockApp {
                     }
                     if expanded {
                         ui.add_space(6.0);
-                        ui.indent(("map-pack-children", &dir), |ui| {
-                            for &index in &indices {
+                        ui.indent(("map-pack-children", dir), |ui| {
+                            for &index in indices {
                                 let entry = &entries[index];
                                 let usage = snapshot
                                     .usage_by_path
@@ -1435,7 +1491,7 @@ impl WadlockApp {
                         ui.add_space(2.0);
                     }
                 }
-                if !single_items.is_empty() {
+                if !layout.singles.is_empty() {
                     if had_packs {
                         ui.add_space(2.0);
                         ui.label(
@@ -1445,7 +1501,7 @@ impl WadlockApp {
                         );
                         ui.add_space(4.0);
                     }
-                    for index in single_items {
+                    for &index in &layout.singles {
                         let entry = &entries[index];
                         let usage = snapshot
                             .usage_by_path
@@ -3738,7 +3794,7 @@ impl WadlockApp {
                     ui.add_space(6.0);
                     let query = self.ui.profile_map_add_search.trim().to_lowercase();
                     let search_active = !query.is_empty();
-                    let visible_indices = snapshot.filtered_indices(query);
+                    let (visible_indices, layout) = snapshot.grouped(&query);
                     if visible_indices.is_empty() {
                         ui.label(
                             RichText::new("No Map Library files match this filter.")
@@ -3755,72 +3811,63 @@ impl WadlockApp {
                                     .lock()
                                     .unwrap_or_else(|err| err.into_inner());
                                 let clip = ui.clip_rect();
-                                let items = group_map_entries(
-                                    map_entries,
-                                    visible_indices.as_slice(),
-                                    &snapshot.folder_counts,
-                                );
-                                for item in items {
-                                    match item {
-                                        MapLibraryListItem::Single(index) => {
-                                            let entry = &map_entries[index];
-                                            let in_profile =
-                                                derived.profile_mod_state.get(&entry.path).copied();
-                                            profile_map_picker_row(
-                                                ui,
-                                                entry,
-                                                in_profile,
-                                                &mut heights,
-                                                clip,
-                                                &mut map_action,
-                                            );
-                                        }
-                                        MapLibraryListItem::Pack { dir, indices } => {
-                                            let stored_expanded =
-                                                self.ui.expanded_map_packs.contains(&dir);
-                                            let expanded = search_active || stored_expanded;
-                                            let action = map_pack_header(
-                                                ui,
-                                                &dir,
-                                                &snapshot.pack_name(&dir),
-                                                &indices,
-                                                map_entries,
-                                                expanded,
-                                                false,
-                                                0,
-                                            );
-                                            if action == MapPackHeaderAction::Toggle
-                                                && !search_active
-                                            {
-                                                if stored_expanded {
-                                                    self.ui.expanded_map_packs.remove(&dir);
-                                                } else {
-                                                    self.ui.expanded_map_packs.insert(dir.clone());
-                                                }
-                                            }
-                                            if expanded {
-                                                ui.add_space(4.0);
-                                                ui.indent(("profile-map-pack", &dir), |ui| {
-                                                    for &index in &indices {
-                                                        let entry = &map_entries[index];
-                                                        let in_profile = derived
-                                                            .profile_mod_state
-                                                            .get(&entry.path)
-                                                            .copied();
-                                                        profile_map_picker_row(
-                                                            ui,
-                                                            entry,
-                                                            in_profile,
-                                                            &mut heights,
-                                                            clip,
-                                                            &mut map_action,
-                                                        );
-                                                    }
-                                                });
-                                                ui.add_space(2.0);
-                                            }
+                                for pack in &layout.packs {
+                                    let dir = &pack.dir;
+                                    let indices = &pack.indices;
+                                    let stored_expanded =
+                                        self.ui.expanded_map_packs.contains(dir);
+                                    let expanded = search_active || stored_expanded;
+                                    let action = map_pack_header(
+                                        ui,
+                                        dir,
+                                        &snapshot.pack_name(dir),
+                                        indices,
+                                        map_entries,
+                                        expanded,
+                                        false,
+                                        0,
+                                    );
+                                    if action == MapPackHeaderAction::Toggle && !search_active {
+                                        if stored_expanded {
+                                            self.ui.expanded_map_packs.remove(dir);
+                                        } else {
+                                            self.ui.expanded_map_packs.insert(dir.clone());
                                         }
                                     }
+                                    if expanded {
+                                        ui.add_space(4.0);
+                                        ui.indent(("profile-map-pack", dir), |ui| {
+                                            for &index in indices {
+                                                let entry = &map_entries[index];
+                                                let in_profile = derived
+                                                    .profile_mod_state
+                                                    .get(&entry.path)
+                                                    .copied();
+                                                profile_map_picker_row(
+                                                    ui,
+                                                    entry,
+                                                    in_profile,
+                                                    &mut heights,
+                                                    clip,
+                                                    &mut map_action,
+                                                );
+                                            }
+                                        });
+                                        ui.add_space(2.0);
+                                    }
+                                }
+                                for &index in &layout.singles {
+                                    let entry = &map_entries[index];
+                                    let in_profile =
+                                        derived.profile_mod_state.get(&entry.path).copied();
+                                    profile_map_picker_row(
+                                        ui,
+                                        entry,
+                                        in_profile,
+                                        &mut heights,
+                                        clip,
+                                        &mut map_action,
+                                    );
                                 }
                             });
                     }
@@ -3941,6 +3988,55 @@ mod tests {
             }
             _ => panic!("filtered pack file should stay in its pack"),
         }
+    }
+
+    #[test]
+    fn snapshot_grouped_layout_cache_reuses_query_and_caches_pack_paths() {
+        let entries = vec![
+            entry("/maps/pack/a.wad", &["MAP01"]),
+            entry("/maps/single.wad", &["MAP02"]),
+            entry("/maps/pack/b.wad", &["MAP03"]),
+            entry("/other/c.wad", &["MAP04"]),
+        ];
+        let counts = map_folder_counts(&entries);
+        let folder_paths = map_folder_paths(&entries);
+        assert_eq!(
+            folder_paths[Path::new("/maps/pack")].as_ref(),
+            &[
+                PathBuf::from("/maps/pack/a.wad"),
+                PathBuf::from("/maps/pack/b.wad"),
+            ]
+        );
+        let snapshot = MapLibrarySnapshot {
+            entries: Arc::new(entries),
+            map_names: Arc::new(BTreeMap::new()),
+            playlists: Arc::new(Vec::new()),
+            usage_by_path: Arc::new(HashMap::new()),
+            folder_counts: Arc::new(counts),
+            folder_paths: Arc::new(folder_paths),
+            pack_names: Arc::new(HashMap::new()),
+            pack_names_fingerprint: 0,
+            entries_fingerprint: 0,
+            playlists_fingerprint: 0,
+            usage_fingerprint: 0,
+            layout_fingerprint: 0,
+            query_cache: Mutex::new(None),
+        };
+        let (indices, layout) = snapshot.grouped("");
+        assert_eq!(indices.as_slice(), &[0, 1, 2, 3]);
+        assert_eq!(layout.packs.len(), 1);
+        assert_eq!(layout.packs[0].dir, PathBuf::from("/maps/pack"));
+        assert_eq!(layout.packs[0].indices, vec![0, 2]);
+        assert_eq!(layout.singles, vec![1, 3]);
+
+        let (cached_indices, cached_layout) = snapshot.grouped("");
+        assert!(Arc::ptr_eq(&indices, &cached_indices));
+        assert!(Arc::ptr_eq(&layout, &cached_layout));
+
+        let (filtered, filtered_layout) = snapshot.grouped("single");
+        assert_eq!(filtered.as_slice(), &[1]);
+        assert!(filtered_layout.packs.is_empty());
+        assert_eq!(filtered_layout.singles, vec![1]);
     }
 
     #[test]
