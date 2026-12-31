@@ -36,7 +36,7 @@ pub const BACKGROUND_H: u32 = 900;
 const ICON_SIZE: u32 = 512;
 /// Bump when rendered banner/icon/background output changes so existing
 /// profiles are refreshed once on the next app start.
-pub const ARTWORK_VERSION: u32 = 6;
+pub const ARTWORK_VERSION: u32 = 11;
 /// Dedicated wide profile hero artwork dimensions (matches the ~3.72:1
 /// hero viewport at the default window width).
 pub const HERO_W: u32 = 1440;
@@ -71,6 +71,42 @@ pub fn profile_logo_path(paths: &AppPaths, id: &str) -> PathBuf {
     paths
         .artwork_dir
         .join(format!("profile-{id}-logo-auto.png"))
+}
+
+/// Deterministic path of an uploaded custom icon's transparent logo artifact
+/// used by the profile header/hero. The regular custom icon keeps its square
+/// generated background for quick-launch and desktop shortcuts.
+pub fn profile_custom_logo_path(paths: &AppPaths, id: &str) -> PathBuf {
+    paths
+        .artwork_dir
+        .join(format!("profile-{id}-logo-custom.png"))
+}
+
+/// Deterministic path of the transparent square icon variant (safe padded
+/// logo on a 512×512 transparent canvas) used when a context opts out of the
+/// generated icon background.
+pub fn profile_clear_icon_path(paths: &AppPaths, id: &str) -> PathBuf {
+    paths
+        .artwork_dir
+        .join(format!("profile-{id}-icon-clear.png"))
+}
+
+/// Lazily create the transparent square icon variant for profiles created
+/// before `icon-clear` existed. Returns `None` when the source logo is missing
+/// or unreadable so callers can fall back to the normal icon.
+pub fn ensure_profile_clear_icon(
+    paths: &AppPaths,
+    id: &str,
+    source_logo: &Path,
+) -> Option<PathBuf> {
+    let clear = profile_clear_icon_path(paths, id);
+    if clear.is_file() {
+        return Some(clear);
+    }
+    let image = load_image(source_logo).ok()?;
+    let rendered = render_clear_icon(&image);
+    write_png(&clear, &rendered).ok()?;
+    Some(clear)
 }
 
 fn profile_hero_palette_path(paths: &AppPaths, id: &str) -> PathBuf {
@@ -150,6 +186,14 @@ pub struct ProfileArtwork {
     pub selected_banner: Option<String>,
     pub background_choices: Vec<BannerChoice>,
     pub selected_background: Option<String>,
+}
+
+/// Artwork options extracted for the Artwork tab without regenerating or
+/// replacing the profile's currently active banner, background, icon or hero.
+#[derive(Debug, Clone)]
+pub struct ProfileArtworkChoices {
+    pub banner_choices: Vec<BannerChoice>,
+    pub background_choices: Vec<BannerChoice>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -808,12 +852,24 @@ pub fn auto_art_for_profile(
     mods: &[ArtSource],
     preferred_banner: Option<&str>,
 ) -> Result<ProfileArtwork> {
-    auto_art_for_profile_with_background(paths, id, iwad, mods, preferred_banner, None, None)
+    auto_art_for_profile_with_background(
+        paths,
+        id,
+        iwad,
+        mods,
+        preferred_banner,
+        None,
+        None,
+        None,
+        false,
+    )
 }
 
-/// Like [`auto_art_for_profile`] with a separate preferred background option
-/// and an optional custom-background override used to keep a custom header
-/// background consistent while auto banner/icon artwork refreshes.
+/// Like [`auto_art_for_profile`] with a separate preferred background option,
+/// an optional custom-background override, and an optional custom-icon
+/// override used to keep custom header art consistent while automatic
+/// banner/background artwork refreshes.
+#[allow(clippy::too_many_arguments)]
 pub fn auto_art_for_profile_with_background(
     paths: &AppPaths,
     id: &str,
@@ -822,6 +878,8 @@ pub fn auto_art_for_profile_with_background(
     preferred_banner: Option<&str>,
     preferred_background: Option<&str>,
     background_override: Option<&Path>,
+    icon_override: Option<&Path>,
+    header_uses_icon_background: bool,
 ) -> Result<ProfileArtwork> {
     let timing_start = std::time::Instant::now();
     let result = auto_art_for_profile_inner(
@@ -832,6 +890,8 @@ pub fn auto_art_for_profile_with_background(
         preferred_banner,
         preferred_background,
         background_override,
+        icon_override,
+        header_uses_icon_background,
     );
     if result.is_ok() {
         log_timing(&format!("artwork profile {id}"), timing_start);
@@ -839,15 +899,11 @@ pub fn auto_art_for_profile_with_background(
     result
 }
 
-fn auto_art_for_profile_inner(
+fn collect_profile_candidates(
     paths: &AppPaths,
-    id: &str,
     iwad: Option<&ArtSource>,
     mods: &[ArtSource],
-    preferred_banner: Option<&str>,
-    preferred_background: Option<&str>,
-    background_override: Option<&Path>,
-) -> Result<ProfileArtwork> {
+) -> (Vec<CandidateImage>, Vec<CandidateImage>) {
     let mut seen = HashSet::new();
     let mut mod_candidates: Vec<CandidateImage> = Vec::new();
     let mods_rev: Vec<&ArtSource> = mods.iter().rev().collect();
@@ -879,7 +935,70 @@ fn auto_art_for_profile_inner(
             }
         }
     }
+    (mod_candidates, iwad_candidates)
+}
 
+fn render_profile_choice_sets(
+    paths: &AppPaths,
+    id: &str,
+    mod_candidates: &[CandidateImage],
+    iwad_candidates: &[CandidateImage],
+) -> Result<(Vec<BannerChoice>, Vec<BannerChoice>)> {
+    let all_candidates: Vec<&CandidateImage> = mod_candidates
+        .iter()
+        .chain(iwad_candidates.iter())
+        .collect();
+    let choices = render_choice_set(
+        &paths.artwork_dir.join(format!("profile-{id}-banners")),
+        &all_candidates,
+        render_candidate_banner,
+    )?;
+    let background_candidates: Vec<&CandidateImage> = all_candidates
+        .iter()
+        .copied()
+        .filter(|candidate| candidate.category != BannerCategory::Logo)
+        .collect();
+    let background_choices = render_choice_set(
+        &paths.artwork_dir.join(format!("profile-{id}-backgrounds")),
+        &background_candidates,
+        |candidate| render_background(&candidate.image),
+    )?;
+    Ok((choices, background_choices))
+}
+
+/// Scan enabled mods and the game IWAD and refresh only the extracted banner
+/// and background option galleries. Existing active artwork files (banner,
+/// background, icon, logo and hero PNGs) stay untouched.
+pub fn scan_profile_art_choices(
+    paths: &AppPaths,
+    id: &str,
+    iwad: Option<&ArtSource>,
+    mods: &[ArtSource],
+) -> Result<ProfileArtworkChoices> {
+    let timing_start = std::time::Instant::now();
+    let (mod_candidates, iwad_candidates) = collect_profile_candidates(paths, iwad, mods);
+    let (banner_choices, background_choices) =
+        render_profile_choice_sets(paths, id, &mod_candidates, &iwad_candidates)?;
+    log_timing(&format!("artwork choices {id}"), timing_start);
+    Ok(ProfileArtworkChoices {
+        banner_choices,
+        background_choices,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn auto_art_for_profile_inner(
+    paths: &AppPaths,
+    id: &str,
+    iwad: Option<&ArtSource>,
+    mods: &[ArtSource],
+    preferred_banner: Option<&str>,
+    preferred_background: Option<&str>,
+    background_override: Option<&Path>,
+    icon_override: Option<&Path>,
+    header_uses_icon_background: bool,
+) -> Result<ProfileArtwork> {
+    let (mod_candidates, iwad_candidates) = collect_profile_candidates(paths, iwad, mods);
     let mod_title = mod_candidates
         .iter()
         .find(|c| c.category == BannerCategory::Title);
@@ -909,21 +1028,13 @@ fn auto_art_for_profile_inner(
         .iter()
         .chain(iwad_candidates.iter())
         .collect();
-    let choices = render_choice_set(
-        &paths.artwork_dir.join(format!("profile-{id}-banners")),
-        &all_candidates,
-        render_candidate_banner,
-    )?;
     let background_candidates: Vec<&CandidateImage> = all_candidates
         .iter()
         .copied()
         .filter(|candidate| candidate.category != BannerCategory::Logo)
         .collect();
-    let background_choices = render_choice_set(
-        &paths.artwork_dir.join(format!("profile-{id}-backgrounds")),
-        &background_candidates,
-        |candidate| render_background(&candidate.image),
-    )?;
+    let (choices, background_choices) =
+        render_profile_choice_sets(paths, id, &mod_candidates, &iwad_candidates)?;
 
     let selected_banner = preferred_banner
         .filter(|wanted| choices.iter().any(|choice| choice.id == *wanted))
@@ -990,6 +1101,13 @@ fn auto_art_for_profile_inner(
         .artwork_dir
         .join(format!("profile-{id}-icon-auto.png"));
     write_png(&icon_path, &icon_image)?;
+    let clear_icon_path = profile_clear_icon_path(paths, id);
+    if let Some(candidate) = icon_candidate {
+        let clear_icon = render_clear_icon(&candidate.image);
+        write_png(&clear_icon_path, &clear_icon)?;
+    } else {
+        let _ = fs::remove_file(&clear_icon_path);
+    }
 
     // Dedicated hero composite: dominant-colour spectrum background, the
     // extracted mod/game logo on a palette-lit left panel, and the chosen
@@ -1019,12 +1137,32 @@ fn auto_art_for_profile_inner(
             hero_background_path.display()
         )
     })?;
-    let (hero, hero_strip) = render_hero_composite(
-        &hero_background,
-        logo_candidate.map(|c| c.image.as_ref()),
-        &icon_image,
-        &hero_background,
-    );
+    // By default a custom profile icon is treated like an extracted WAD logo
+    // on the hero: fitted cleanly with its own transparency, without an added
+    // tile background, rings or rounded mask. If the profile opts into a
+    // header icon background, the generated-background icon is used as the
+    // rounded icon fallback instead.
+    let overridden_icon = icon_override.and_then(|path| load_image(path).ok());
+    let custom_logo_image = if header_uses_icon_background {
+        None
+    } else {
+        overridden_icon.as_ref().map(trim_transparent)
+    };
+    let extracted_logo_image = if header_uses_icon_background {
+        None
+    } else {
+        logo_candidate.map(|c| trim_transparent(c.image.as_ref()))
+    };
+    let (hero_logo, hero_icon): (Option<&RgbaImage>, &RgbaImage) = if header_uses_icon_background {
+        (None, overridden_icon.as_ref().unwrap_or(&icon_image))
+    } else {
+        (
+            custom_logo_image.as_ref().or(extracted_logo_image.as_ref()),
+            &icon_image,
+        )
+    };
+    let (hero, hero_strip) =
+        render_hero_composite(&hero_background, hero_logo, hero_icon, &hero_background);
     write_png(&profile_hero_path(paths, id), &hero)?;
     write_profile_hero_palette(paths, id, &hero_strip)?;
 
@@ -1056,6 +1194,9 @@ pub fn save_custom_icon(paths: &AppPaths, id: &str, source: &Path) -> Result<Pat
         .artwork_dir
         .join(format!("profile-{id}-icon-custom.png"));
     write_png(&path, &rendered)?;
+    let logo = render_custom_logo(&image);
+    write_png(&profile_custom_logo_path(paths, id), &logo)?;
+    write_png(&profile_clear_icon_path(paths, id), &logo)?;
     Ok(path)
 }
 
@@ -1117,7 +1258,12 @@ pub fn refresh_profile_hero(
     let icon_image = icon
         .and_then(|path| load_image(path).ok())
         .unwrap_or_else(|| placeholder_icon(&format!("{profile_id}:hero")));
-    let logo_image = logo.and_then(|path| load_image(path).ok());
+    // Transparent logo artifacts include safe padding for square icons; trim
+    // it on the hero so custom logos are fitted by their visible artwork and
+    // stay at least as large as extracted WAD logos.
+    let logo_image = logo
+        .and_then(|path| load_image(path).ok())
+        .map(|image| trim_transparent(&image));
     let (hero, hero_strip) =
         render_hero_composite(&panorama, logo_image.as_ref(), &icon_image, &panorama);
     write_png(&profile_hero_path(paths, profile_id), &hero)?;
@@ -1342,6 +1488,13 @@ fn apply_rounded_mask(image: &mut RgbaImage, radius: u32) {
     }
 }
 
+/// Calm the hero backdrop: slightly darker and mixed toward deep teal while
+/// leaving the logo foreground untouched.
+fn faint_hero_background(color: [u8; 3]) -> [u8; 3] {
+    let dimmed = scale_rgb(color, 0.80);
+    mix_rgb(dimmed, [8, 15, 20], 0.08)
+}
+
 fn hero_strip_colors(pal: &HeroPalette) -> [[u8; 3]; 5] {
     [
         pal.light,
@@ -1433,6 +1586,7 @@ fn render_hero_composite(
             if y % 4 == 0 {
                 color = scale_rgb(color, 0.985);
             }
+            color = faint_hero_background(color);
             canvas.put_pixel(x, y, Rgba([color[0], color[1], color[2], 255]));
         }
     }
@@ -1460,26 +1614,10 @@ fn render_hero_composite(
             if y % 4 == 0 {
                 color = scale_rgb(color, 0.985);
             }
+            color = faint_hero_background(color);
             panel.put_pixel(x, y, Rgba([color[0], color[1], color[2], 255]));
         }
     }
-    let ring_a = mix_rgb(pal.light, [168, 248, 255], 0.45);
-    draw_circle_outline(
-        &mut panel,
-        cx as i32,
-        cy as i32,
-        (h as f32 * 0.44) as i32,
-        3,
-        Rgba([ring_a[0], ring_a[1], ring_a[2], 48]),
-    );
-    draw_circle_outline(
-        &mut panel,
-        cx as i32,
-        cy as i32,
-        (h as f32 * 0.34) as i32,
-        2,
-        Rgba([ring_a[0], ring_a[1], ring_a[2], 30]),
-    );
     let logo_fg = match logo {
         Some(image) => fit_into(
             image,
@@ -1520,19 +1658,10 @@ fn render_hero_composite(
         }
     }
 
-    // Compact palette strip in the lower-right corner.
+    // The palette strip is rendered live by the app overlay so it stays
+    // anchored to the visible hero corner (and never appears baked mid-header
+    // when an ultrawide card extends the hero panorama).
     let strip = hero_strip_colors(&pal);
-    let bar_w = 32i32;
-    let bar_h = 8i32;
-    let gap = 8i32;
-    let total = bar_w * strip.len() as i32 + gap * (strip.len() as i32 - 1);
-    let strip_x = w as i32 - 24 - total;
-    let strip_y = h as i32 - 24 - bar_h;
-    for (index, color) in strip.iter().enumerate() {
-        let x = strip_x + index as i32 * (bar_w + gap);
-        let rgba = Rgba([color[0], color[1], color[2], 255]);
-        fill_rounded_rect(&mut canvas, x, strip_y, bar_w, bar_h, 4, rgba, rgba, 1);
-    }
 
     (canvas, strip)
 }
@@ -1756,6 +1885,53 @@ fn render_icon(source: &RgbaImage) -> RgbaImage {
         imageops::overlay(&mut canvas, &cover, 0, 0);
     }
     canvas
+}
+
+/// Render a transparent square icon variant: alpha artwork is fitted into the
+/// same safe content area as the generated-background icon (360 px inside a
+/// 512 px transparent canvas, scale capped like `render_icon`) so the logo
+/// never looks oversized or gets clipped by rounded icon frames. Opaque
+/// artwork is centre-cropped without adding a background or vignette.
+fn render_clear_icon(source: &RgbaImage) -> RgbaImage {
+    if has_alpha(source) {
+        let mut canvas = RgbaImage::new(ICON_SIZE, ICON_SIZE);
+        let fg = fit_into(source, 360, 360, 4.0);
+        let x = (ICON_SIZE as i32 - fg.width() as i32) / 2;
+        let y = (ICON_SIZE as i32 - fg.height() as i32) / 2;
+        imageops::overlay(&mut canvas, &fg, x.max(0) as i64, y.max(0) as i64);
+        canvas
+    } else {
+        cover_crop(source, ICON_SIZE, ICON_SIZE)
+    }
+}
+
+/// Transparent logo artifact for an uploaded custom icon, used by the profile
+/// header/hero and transparent icon contexts.
+fn render_custom_logo(source: &RgbaImage) -> RgbaImage {
+    render_clear_icon(source)
+}
+
+/// Crop fully transparent padding around an image so custom logos are sized on
+/// the hero by their visible emblem, matching extracted WAD logos.
+fn trim_transparent(source: &RgbaImage) -> RgbaImage {
+    let mut min_x = source.width();
+    let mut min_y = source.height();
+    let mut max_x = 0;
+    let mut max_y = 0;
+    let mut found = false;
+    for (x, y, pixel) in source.enumerate_pixels() {
+        if pixel.0[3] > 0 {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+            found = true;
+        }
+    }
+    if !found {
+        return source.clone();
+    }
+    imageops::crop_imm(source, min_x, min_y, max_x - min_x + 1, max_y - min_y + 1).to_image()
 }
 
 fn icon_background() -> RgbaImage {

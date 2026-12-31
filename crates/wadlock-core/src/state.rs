@@ -216,6 +216,18 @@ fn normalize(state: &mut AppState, warnings: &mut Vec<String>) {
     });
     for profile in &mut state.profiles {
         migrate_legacy_cvars(&mut profile.settings);
+        // Profiles written before `icon_auto` existed defaulted the new field
+        // to true; recover custom icons from their deterministic filename.
+        if profile.icon_auto
+            && profile
+                .icon
+                .as_ref()
+                .and_then(|path| path.file_name())
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with("-icon-custom.png"))
+        {
+            profile.icon_auto = false;
+        }
         if profile.created_at == 0 {
             profile.created_at = now_unix();
         }
@@ -279,6 +291,11 @@ mod tests {
             icon: None,
             background: None,
             artwork_auto: true,
+            icon_auto: true,
+            icon_bg_shortcut: true,
+            icon_bg_header: false,
+            icon_bg_quick_launch: true,
+            icon_bg_profile_card: true,
             background_auto: true,
             banner_choices: Vec::new(),
             selected_banner: None,
@@ -334,6 +351,7 @@ mod tests {
             "profiles": [{
                 "id": "p1",
                 "title": "Legacy maps",
+                "icon": "/artwork/profile-p1-icon-custom.png",
                 "launch": {"map": "MAP01", "map_playlist_id": "pl1"},
                 "mods": [
                     {"path": "/mods/normal.pk3"},
@@ -350,6 +368,7 @@ mod tests {
         let loaded = load_state(&paths).unwrap();
         assert!(loaded.state.map_files_migrated);
         let profile = loaded.state.profile("p1").unwrap();
+        assert!(!profile.icon_auto);
         assert_eq!(profile.mods.len(), 1);
         assert_eq!(
             profile.mods[0].path,

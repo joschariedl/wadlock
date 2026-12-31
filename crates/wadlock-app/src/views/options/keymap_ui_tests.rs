@@ -23,6 +23,7 @@ fn keymap_scope(global: Option<GameSettings>) -> OptionsScope {
         mod_options_loading: false,
         validation_errors: Arc::new(Vec::new()),
         derived: OptionsDerivedCache::default(),
+        pending_toast: None,
     }
 }
 
@@ -471,4 +472,159 @@ fn keymap_conflict_resolution_frees_keys_undoes_and_tracks_live_state() {
             .iter()
             .all(|conflict| conflict.row.command != "+kick")
     );
+}
+
+#[test]
+fn promote_keymap_action_copies_added_binding_to_global_and_clears_profile() {
+    let mut s = keymap_scope(Some(GameSettings::default()));
+    let baseline = keymap_baseline(&s);
+    assert!(keymap_bind_key(
+        &mut s,
+        &baseline,
+        BindingKind::Game,
+        "q",
+        "+use"
+    ));
+    s.ingame_bindings
+        .insert(keymap::binding_marker(BindingKind::Game, "q"));
+    assert!(keymap_row_modified(
+        &keymap_actions(&s)
+            .into_iter()
+            .find(|row| row.kind == BindingKind::Game && row.command == "+use")
+            .unwrap(),
+        &baseline,
+        &keymap_effective(&s, &baseline)
+    ));
+    assert!(promote_keymap_action(
+        &mut s,
+        BindingKind::Game,
+        "+use",
+        "Use"
+    ));
+    let global = s.global.as_ref().unwrap();
+    assert_eq!(global.keymap.get(BindingKind::Game, "q"), Some("+use"));
+    assert_eq!(s.edit.keymap.get(BindingKind::Game, "q"), None);
+    assert!(
+        !s.ingame_bindings
+            .contains(&keymap::binding_marker(BindingKind::Game, "q"))
+    );
+    let baseline = keymap_baseline(&s);
+    let effective = keymap_effective(&s, &baseline);
+    assert_eq!(
+        baseline.keys_for_command(BindingKind::Game, "+use"),
+        effective.keys_for_command(BindingKind::Game, "+use")
+    );
+    assert!(s.pending_toast.as_deref().unwrap().contains("Use"));
+}
+
+#[test]
+fn promote_keymap_action_tombstones_removed_vanilla_binding_in_global() {
+    let mut s = keymap_scope(Some(GameSettings::default()));
+    let baseline = keymap_baseline(&s);
+    assert!(keymap_unbind_key(
+        &mut s,
+        &baseline,
+        BindingKind::Game,
+        "e",
+        "+use"
+    ));
+    assert_eq!(s.edit.keymap.get(BindingKind::Game, "e"), Some(""));
+    assert!(promote_keymap_action(
+        &mut s,
+        BindingKind::Game,
+        "+use",
+        "Use"
+    ));
+    assert_eq!(
+        s.global
+            .as_ref()
+            .unwrap()
+            .keymap
+            .get(BindingKind::Game, "e"),
+        Some("")
+    );
+    // The profile tombstone is redundant once Global owns the unbind.
+    assert_eq!(s.edit.keymap.get(BindingKind::Game, "e"), None);
+    let baseline = keymap_baseline(&s);
+    let effective = keymap_effective(&s, &baseline);
+    assert!(
+        !baseline
+            .keys_for_command(BindingKind::Game, "+use")
+            .contains(&"e".to_string())
+    );
+    assert_eq!(
+        baseline.keys_for_command(BindingKind::Game, "+use"),
+        effective.keys_for_command(BindingKind::Game, "+use")
+    );
+}
+
+#[test]
+fn promote_keymap_action_does_not_remove_another_actions_profile_binding() {
+    let mut s = keymap_scope(Some(GameSettings::default()));
+    let baseline = keymap_baseline(&s);
+    // Profile moves e from +use to +forward.
+    assert!(keymap_bind_key(
+        &mut s,
+        &baseline,
+        BindingKind::Game,
+        "e",
+        "+forward"
+    ));
+    assert!(promote_keymap_action(
+        &mut s,
+        BindingKind::Game,
+        "+use",
+        "Use"
+    ));
+    // Global now defaults +use to unbound on e; the profile still owns e for
+    // +forward so that override must remain.
+    assert_eq!(
+        s.global
+            .as_ref()
+            .unwrap()
+            .keymap
+            .get(BindingKind::Game, "e"),
+        Some("")
+    );
+    assert_eq!(s.edit.keymap.get(BindingKind::Game, "e"), Some("+forward"));
+    let baseline = keymap_baseline(&s);
+    let effective = keymap_effective(&s, &baseline);
+    assert_eq!(
+        baseline.keys_for_command(BindingKind::Game, "+use"),
+        effective.keys_for_command(BindingKind::Game, "+use")
+    );
+    assert_ne!(
+        baseline.keys_for_command(BindingKind::Game, "+forward"),
+        effective.keys_for_command(BindingKind::Game, "+forward")
+    );
+}
+
+#[test]
+fn promote_keymap_action_keeps_standalone_profile_bindings() {
+    let mut s = keymap_scope(Some(GameSettings::default()));
+    s.inherit_global = false;
+    let baseline = keymap_baseline(&s);
+    assert!(keymap_bind_key(
+        &mut s,
+        &baseline,
+        BindingKind::Game,
+        "q",
+        "+use"
+    ));
+    assert!(promote_keymap_action(
+        &mut s,
+        BindingKind::Game,
+        "+use",
+        "Use"
+    ));
+    assert_eq!(
+        s.global
+            .as_ref()
+            .unwrap()
+            .keymap
+            .get(BindingKind::Game, "q"),
+        Some("+use")
+    );
+    assert_eq!(s.edit.keymap.get(BindingKind::Game, "q"), Some("+use"));
+    assert!(!s.inherit_global);
 }

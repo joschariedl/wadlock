@@ -1339,12 +1339,14 @@ impl WadlockApp {
                     // scrim and bottom gradient, and no extra outline/frame
                     // around the thumbnail. The text column is vertically
                     // centred like the action buttons.
-                    const ROW_H: f32 = 110.0;
+                    const ROW_H: f32 = IWAD_CARD_ROW_H;
+                    let row_w = ui.available_width();
                     ui.allocate_ui_with_layout(
-                        vec2(ui.available_width(), ROW_H),
+                        vec2(row_w, ROW_H),
                         Layout::left_to_right(Align::Center),
                         |ui| {
-                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.set_width(row_w);
+                            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                             let thumb_w = ROW_H * 8.0 / 5.0;
                             let (thumb, _) =
                                 ui.allocate_exact_size(vec2(thumb_w, ROW_H), Sense::hover());
@@ -1356,8 +1358,8 @@ impl WadlockApp {
                                 0.38,
                                 130,
                             );
-                            ui.add_space(4.0);
-                            let text_w = (ui.available_width() - 32.0 * 3.0 - 8.0 * 4.0).max(150.0);
+                            ui.add_space(IWAD_CARD_COL_GAP);
+                            let text_w = iwad_card_text_width(row_w, missing);
                             let name_font = theme::semibold(16.0);
                             let meta_font = theme::body(12.5);
                             let path_font = theme::mono(11.0);
@@ -1434,55 +1436,65 @@ impl WadlockApp {
                                     );
                                 },
                             );
-                            if ui
-                                .add(
-                                    IconBtn::ghost(Icon::Refresh)
-                                        .size(32.0)
-                                        .label("Regenerate artwork from this game"),
-                                )
-                                .on_hover_text("Re-extract artwork from this game's files")
-                                .clicked()
-                            {
-                                regenerate = true;
-                            }
-                            if missing
-                                && ui
-                                    .add(
-                                        IconBtn::ghost(Icon::Link)
-                                            .size(32.0)
-                                            .label("Relink missing game IWAD"),
-                                    )
-                                    .on_hover_text("Locate the moved or renamed game IWAD…")
-                                    .clicked()
-                            {
-                                relink_iwad = Some((iwad.id.clone(), iwad.path.clone()));
-                            }
-                            if ui
-                                .add(
-                                    IconBtn::ghost(Icon::Folder)
-                                        .size(32.0)
-                                        .label("Open containing folder"),
-                                )
-                                .on_hover_text("Open containing folder")
-                                .clicked()
-                            {
-                                open_folder = true;
-                            }
-                            if ui
-                                .add(
-                                    IconBtn::ghost(Icon::Trash)
-                                        .size(32.0)
-                                        .label("Remove game IWAD"),
-                                )
-                                .on_hover_text(if downloaded {
-                                    "Delete the downloaded game IWAD from disk and unregister it"
-                                } else {
-                                    "Remove from WADlock (the file stays on disk)"
-                                })
-                                .clicked()
-                            {
-                                ask_remove = true;
-                            }
+                            ui.add_space(IWAD_CARD_TEXT_ACTION_GAP);
+                            let actions_w = iwad_card_actions_width(missing);
+                            ui.allocate_ui_with_layout(
+                                vec2(actions_w, ROW_H),
+                                Layout::right_to_left(Align::Center),
+                                |ui| {
+                                    ui.set_width(actions_w);
+                                    ui.spacing_mut().item_spacing.x = IWAD_CARD_ACTION_GAP;
+                                    if ui
+                                        .add(
+                                            IconBtn::ghost(Icon::Trash)
+                                                .size(IWAD_CARD_ACTION_BTN)
+                                                .label("Remove game IWAD"),
+                                        )
+                                        .on_hover_text(if downloaded {
+                                            "Delete the downloaded game IWAD from disk and unregister it"
+                                        } else {
+                                            "Remove from WADlock (the file stays on disk)"
+                                        })
+                                        .clicked()
+                                    {
+                                        ask_remove = true;
+                                    }
+                                    if ui
+                                        .add(
+                                            IconBtn::ghost(Icon::Folder)
+                                                .size(IWAD_CARD_ACTION_BTN)
+                                                .label("Open containing folder"),
+                                        )
+                                        .on_hover_text("Open containing folder")
+                                        .clicked()
+                                    {
+                                        open_folder = true;
+                                    }
+                                    if missing
+                                        && ui
+                                            .add(
+                                                IconBtn::ghost(Icon::Link)
+                                                    .size(IWAD_CARD_ACTION_BTN)
+                                                    .label("Relink missing game IWAD"),
+                                            )
+                                            .on_hover_text("Locate the moved or renamed game IWAD…")
+                                            .clicked()
+                                    {
+                                        relink_iwad = Some((iwad.id.clone(), iwad.path.clone()));
+                                    }
+                                    if ui
+                                        .add(
+                                            IconBtn::ghost(Icon::Refresh)
+                                                .size(IWAD_CARD_ACTION_BTN)
+                                                .label("Regenerate artwork from this game"),
+                                        )
+                                        .on_hover_text("Re-extract artwork from this game's files")
+                                        .clicked()
+                                    {
+                                        regenerate = true;
+                                    }
+                                },
+                            );
                         },
                     );
                 });
@@ -1530,7 +1542,11 @@ impl WadlockApp {
             Ok(()) => {
                 if let Some(iwad) = self.state.iwad(iwad_id).cloned() {
                     for profile in self.state.profiles.iter_mut() {
-                        if profile.iwad_id.as_deref() == Some(iwad_id) && profile.artwork_auto {
+                        if profile.iwad_id.as_deref() == Some(iwad_id)
+                            && (profile.artwork_auto
+                                || profile.icon_auto
+                                || profile.background_auto)
+                        {
                             library::refresh_auto_art(profile, &iwad, &self.paths);
                         }
                     }
@@ -1708,6 +1724,27 @@ impl WadlockApp {
     }
 }
 
+const IWAD_CARD_ROW_H: f32 = 110.0;
+const IWAD_CARD_ACTION_BTN: f32 = 32.0;
+const IWAD_CARD_ACTION_GAP: f32 = 6.0;
+const IWAD_CARD_COL_GAP: f32 = 12.0;
+const IWAD_CARD_TEXT_ACTION_GAP: f32 = 8.0;
+
+fn iwad_card_actions_width(missing: bool) -> f32 {
+    let count = if missing { 4.0 } else { 3.0 };
+    count * IWAD_CARD_ACTION_BTN + (count - 1.0) * IWAD_CARD_ACTION_GAP
+}
+
+fn iwad_card_text_width(row_w: f32, missing: bool) -> f32 {
+    let thumb_w = IWAD_CARD_ROW_H * 8.0 / 5.0;
+    (row_w
+        - thumb_w
+        - IWAD_CARD_COL_GAP
+        - IWAD_CARD_TEXT_ACTION_GAP
+        - iwad_card_actions_width(missing))
+    .max(120.0)
+}
+
 // Local helper (kept here to avoid re-importing the widgets module alias).
 fn bullet(ui: &mut Ui, icon: Icon, text: &str) {
     ui.horizontal_top(|ui| {
@@ -1730,4 +1767,30 @@ fn bullet(ui: &mut Ui, icon: Icon, text: &str) {
         });
     });
     ui.add_space(5.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn iwad_card_layout_stays_inside_row_with_relink_button() {
+        for row_w in [720.0_f32, 900.0, 1400.0] {
+            for missing in [false, true] {
+                let thumb_w = IWAD_CARD_ROW_H * 8.0 / 5.0;
+                let text_w = iwad_card_text_width(row_w, missing);
+                let used = thumb_w
+                    + IWAD_CARD_COL_GAP
+                    + text_w
+                    + IWAD_CARD_TEXT_ACTION_GAP
+                    + iwad_card_actions_width(missing);
+                assert!(
+                    used <= row_w + 0.01,
+                    "row {row_w}, missing={missing}, used={used}"
+                );
+                assert!(!missing || used == row_w);
+            }
+        }
+        assert!(iwad_card_actions_width(true) > iwad_card_actions_width(false));
+    }
 }

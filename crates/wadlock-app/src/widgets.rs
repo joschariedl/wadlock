@@ -6,7 +6,6 @@
 
 use std::borrow::Cow;
 
-use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Label, Margin, Mesh, Painter, Pos2, Rect, Response,
     RichText, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2,
@@ -597,6 +596,7 @@ pub fn paint_focus_ring(painter: &Painter, rect: Rect, corner: u8) {
 pub enum BtnKind {
     Primary,
     Secondary,
+    Accent,
     Ghost,
     Danger,
     DangerSolid,
@@ -632,6 +632,15 @@ impl BtnKind {
                 hover_fg: TEXT,
                 stroke: BORDER,
                 hover_stroke: BORDER_STRONG,
+            },
+            Self::Accent => BtnPalette {
+                fill: alpha(ACCENT, 22),
+                hover: alpha(ACCENT, 48),
+                active: alpha(ACCENT, 70),
+                fg: ACCENT_HOVER,
+                hover_fg: HIGHLIGHT,
+                stroke: alpha(ACCENT, 90),
+                hover_stroke: alpha(ACCENT, 180),
             },
             Self::Ghost => BtnPalette {
                 fill: Color32::TRANSPARENT,
@@ -826,6 +835,10 @@ impl Widget for Btn<'_> {
                     fg = alpha(TEXT, 190);
                 }
                 BtnKind::Danger | BtnKind::DangerSolid => {
+                    fill = alpha(pal.fill, (pal.fill.a() as f32 * 0.6) as u8);
+                    fg = alpha(TEXT_MUTED, 190);
+                }
+                BtnKind::Accent => {
                     fill = alpha(pal.fill, (pal.fill.a() as f32 * 0.6) as u8);
                     fg = alpha(TEXT_MUTED, 190);
                 }
@@ -1219,33 +1232,6 @@ pub fn callout(ui: &mut Ui, color: Color32, icon: Icon, title: &str, body: &str)
                 );
             }
         });
-}
-
-/// A wrapped paragraph with a semibold lead-in followed by muted body text.
-/// Used to highlight the key term of a note without splitting it into a
-/// separate heading line.
-pub fn lead_note(ui: &mut Ui, lead: &str, body: &str) -> Response {
-    let mut job = LayoutJob::default();
-    job.wrap.max_width = ui.available_width().max(80.0);
-    job.append(
-        &format!("{lead}  "),
-        0.0,
-        TextFormat {
-            font_id: theme::semibold(12.5),
-            color: TEXT,
-            ..Default::default()
-        },
-    );
-    job.append(
-        body,
-        0.0,
-        TextFormat {
-            font_id: theme::body(13.0),
-            color: TEXT_MUTED,
-            ..Default::default()
-        },
-    );
-    ui.add(Label::new(job))
 }
 
 /// A painted switch. The caller flips its bool when the response is clicked.

@@ -34,6 +34,12 @@ const MODS_CATEGORY: &str = "mods";
 const WAD_CATEGORY: &str = "wad";
 const KEYMAP_CATEGORY: &str = "keymap";
 
+/// Sticky category rail width on wide layouts. Includes the 13 px allocated
+/// solid-scrollbar gutter (6 px inner margin + 6 px bar + 1 px outer) so
+/// labels/badges keep the previous 232 px content width and the scrollbar
+/// never sits on top of them.
+const OPTIONS_CATEGORY_RAIL_WIDTH: f32 = 245.0;
+
 /// Everything the explorer needs while editing either global defaults or one
 /// profile's settings.
 pub(crate) struct OptionsScope {
@@ -44,8 +50,9 @@ pub(crate) struct OptionsScope {
     inherit_global: bool,
     /// Working copy of the settings being edited.
     edit: GameSettings,
-    /// Global defaults when this profile inherits them (used for the Global
-    /// baseline label and reset semantics).
+    /// Working copy of Global defaults for profile scopes. It is used for
+    /// the inherited-Global baseline (when `inherit_global` is true), and can
+    /// also be updated by Set as Global even when the profile is standalone.
     global: Option<GameSettings>,
     config_path: std::path::PathBuf,
     config_name: String,
@@ -76,6 +83,9 @@ pub(crate) struct OptionsScope {
     /// Per-scope filtered/grouped row caches. Rebuilt only when this scope is
     /// rebuilt or a view filter changes; edits consume the scope on commit.
     derived: OptionsDerivedCache,
+    /// Success message queued by Set as Global and shown after the scope is
+    /// committed to application state.
+    pending_toast: Option<String>,
 }
 
 #[derive(Default)]
@@ -328,7 +338,7 @@ impl WadlockApp {
                 bottom: 4,
             })
             .show(ui, |ui| {
-                let subtitle = "Browse every UZDoom engine, game, mod and custom option, plus key bindings. Vanilla UZDoom defaults are the baseline; Global defaults override them, and profile or in-game edits override Global until reset.";
+                let subtitle = "Browse every UZDoom engine, game, mod and custom option, plus key bindings. Vanilla UZDoom defaults are the baseline; Global defaults override them, and profile or in-game edits override Global until reset. Set as Global copies a profile value up to Global defaults.";
                 if ui.available_width() < 880.0 {
                     h1(ui, "UZDoom Options");
                     ui.add_space(1.0);
@@ -415,29 +425,28 @@ impl WadlockApp {
             let mut wide_changed = false;
             ui.horizontal_top(|ui| {
                 let body_h = ui.available_height().max(200.0);
+                // The category rail uses a solid, subtle scrollbar so egui
+                // reserves its width and never draws the bar over category
+                // names or change badges. The rail is wider by the allocated
+                // gutter (6 + 6 + 1 px) so labels keep their original 232 px
+                // content width.
                 ui.allocate_ui_with_layout(
-                    vec2(232.0, body_h),
+                    vec2(OPTIONS_CATEGORY_RAIL_WIDTH, body_h),
                     Layout::top_down(Align::Min),
                     |ui| {
-                        ui.set_width(232.0);
-                        theme::accent_scroll_area(
-                            ui,
-                            ScrollArea::vertical()
-                                .id_salt("options-category-rail")
-                                .auto_shrink([false, false]),
-                            |ui| {
-                                Frame::new()
-                                    .inner_margin(Margin {
-                                        left: 20,
-                                        right: 0,
-                                        top: 2,
-                                        bottom: 22,
-                                    })
-                                    .show(ui, |ui| {
-                                        category_rail(ui, &categories, &mut local_ui.category);
-                                    });
-                            },
-                        );
+                        ui.set_width(OPTIONS_CATEGORY_RAIL_WIDTH);
+                        category_rail_scroll_area(ui, |ui| {
+                            Frame::new()
+                                .inner_margin(Margin {
+                                    left: 20,
+                                    right: 0,
+                                    top: 2,
+                                    bottom: 22,
+                                })
+                                .show(ui, |ui| {
+                                    category_rail(ui, &categories, &mut local_ui.category);
+                                });
+                        });
                     },
                 );
                 ui.add_space(4.0);
@@ -548,9 +557,9 @@ impl WadlockApp {
                 .font(theme::semibold(12.5))
                 .color(if changed > 0 { HIGHLIGHT } else { TEXT_FAINT });
             let subtitle = if scope.inherit_global {
-                "Rows start from built-in vanilla UZDoom defaults, then Global defaults. Profile edits and in-game changes override Global; Reset to Global removes the profile value so Global applies again. Each launch writes a fresh profile config, and changes save automatically."
+                "Rows start from built-in vanilla UZDoom defaults, then Global defaults. Profile edits and in-game changes override Global; Set as Global copies a profile value up to Global defaults, and Reset to Global removes the profile value so Global applies again. Each launch writes a fresh profile config, and changes save automatically."
             } else {
-                "This profile doesn't inherit Global defaults, so vanilla UZDoom defaults are the baseline. Profile edits and in-game changes override them; reset an option to return to vanilla. Each launch writes a fresh profile config, and changes save automatically."
+                "This profile doesn't inherit Global defaults, so vanilla UZDoom defaults are the baseline. Profile edits and in-game changes override them; Set as Global copies a profile value to Global defaults without changing this profile, and reset returns an option to vanilla. Each launch writes a fresh profile config, and changes save automatically."
             };
             if ui.available_width() < 840.0 {
                 ui.horizontal(|ui| {
@@ -647,9 +656,9 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(if scope.inherit_global {
-                        "Bindings start from vanilla UZDoom defaults, then Global defaults. Profile edits and in-game changes override Global; Reset to Global restores the inherited binding. Mod key actions appear below automatically. Changes save automatically."
+                        "Bindings start from vanilla UZDoom defaults, then Global defaults. Profile edits and in-game changes override Global; Set as Global copies a profile binding to Global defaults, and Reset to Global restores the inherited binding. Mod key actions appear below automatically. Changes save automatically."
                     } else {
-                        "This profile doesn't inherit Global defaults, so vanilla UZDoom bindings are the baseline. Profile edits and in-game changes override them; reset an action to return to vanilla. Mod key actions appear below automatically. Changes save automatically."
+                        "This profile doesn't inherit Global defaults, so vanilla UZDoom bindings are the baseline. Profile edits and in-game changes override them; Set as Global copies a binding to Global defaults without changing this profile, and reset returns an action to vanilla. Mod key actions appear below automatically. Changes save automatically."
                     })
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -722,7 +731,7 @@ impl WadlockApp {
         let (ini, wad_cvars) = self.cached_ini(&config_path, Some(prefix));
         let (mod_options, mod_options_loading) = self.mod_options_for_id(&id);
         let (mod_keybinds, mod_keybinds_loading) = self.mod_keybinds_for_id(&id);
-        let global = inherit.then(|| self.state.global_settings.clone());
+        let global = Some(self.state.global_settings.clone());
         let validation_errors = {
             let effective = match &global {
                 Some(global) if inherit => global.overlay(&settings),
@@ -752,6 +761,7 @@ impl WadlockApp {
             mod_options_loading,
             validation_errors,
             derived: OptionsDerivedCache::default(),
+            pending_toast: None,
         }
     }
 
@@ -782,6 +792,7 @@ impl WadlockApp {
             mod_options_loading: false,
             validation_errors,
             derived: OptionsDerivedCache::default(),
+            pending_toast: None,
         }
     }
 
@@ -792,6 +803,8 @@ impl WadlockApp {
             mut edit,
             ingame_cvars,
             ingame_bindings,
+            global,
+            pending_toast,
             ..
         } = scope;
         let mut changed = false;
@@ -813,12 +826,22 @@ impl WadlockApp {
                     changed = true;
                 }
             }
+            if let Some(global) = global
+                && self.state.global_settings != global
+            {
+                self.state.global_settings = global;
+                changed = true;
+            }
         } else if self.state.global_settings != edit {
             self.state.global_settings = edit;
             changed = true;
         }
         if changed {
             self.dirty();
+        }
+        if let Some(text) = pending_toast {
+            self.toast_success(text);
+            self.ctx.request_repaint();
         }
     }
 }
@@ -1085,6 +1108,35 @@ fn category_entries(scope: &OptionsScope) -> Vec<CategoryEntry> {
         total: wad_total,
     });
     out
+}
+
+/// Solid (space-reserving) scroll area for the category rail. Floating
+/// scrollbars overlay egui content, which covered category names and change
+/// badges on shorter Windows displays; a narrow muted bar with its own gutter
+/// keeps the rail readable while staying visually quiet.
+fn category_rail_scroll_area<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let base_style = ui.style().clone();
+    {
+        let style = ui.style_mut();
+        style.spacing.scroll.floating = false;
+        style.spacing.scroll.foreground_color = true;
+        style.spacing.scroll.bar_width = 6.0;
+        style.spacing.scroll.bar_inner_margin = 6.0;
+        style.spacing.scroll.bar_outer_margin = 1.0;
+        style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, alpha(TEXT_FAINT, 140));
+        style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, ACCENT_HOVER);
+        style.visuals.widgets.active.fg_stroke = Stroke::new(1.0, HIGHLIGHT);
+    }
+    let inner = ScrollArea::vertical()
+        .id_salt("options-category-rail")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_style(base_style.clone());
+            add(ui)
+        })
+        .inner;
+    ui.set_style(base_style);
+    inner
 }
 
 fn category_rail(ui: &mut Ui, entries: &[CategoryEntry], selected: &mut String) {
@@ -1861,6 +1913,7 @@ fn option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &OptionDef) -> bo
     let control_w = scope_control_width(scope);
     let avail = ui.available_width();
     let stacked = avail < 610.0;
+    let profile_modified = !scope.is_global && modified;
     if stacked {
         option_text_block(ui, scope, def, modified, in_game, &baseline_note);
         ui.add_space(4.0);
@@ -1878,6 +1931,10 @@ fn option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &OptionDef) -> bo
                 avail - 8.0,
             );
         });
+        if profile_modified {
+            ui.add_space(4.0);
+            changed |= catalog_option_actions(ui, scope, def, &baseline_note);
+        }
     } else {
         let text_w = (avail - control_w - 18.0).max(180.0);
         ui.horizontal_top(|ui| {
@@ -1904,6 +1961,10 @@ fn option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &OptionDef) -> bo
                             control_w,
                         );
                     });
+                    if profile_modified {
+                        ui.add_space(4.0);
+                        changed |= catalog_option_actions(ui, scope, def, &baseline_note);
+                    }
                 },
             );
         });
@@ -1911,19 +1972,43 @@ fn option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &OptionDef) -> bo
     changed
 }
 
+/// Actions for a changed profile catalog row: Set as Global on the left and
+/// Reset to Global/Default on the right. Both live on their own line inside the
+/// fixed-width control column so the card never widens.
+fn catalog_option_actions(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    def: &OptionDef,
+    baseline_note: &str,
+) -> bool {
+    let mut changed = false;
+    let reset_tip = format!("Reset to {}", baseline_note);
+    let promote_tip = promote_tooltip(scope);
+    ui.spacing_mut().item_spacing.x = 6.0;
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if reset_button(ui, scope, &reset_tip) {
+            changed |= reset_option(scope, &def.cvar);
+        }
+        if promote_button(ui, scope, promote_tip) {
+            changed |= promote_catalog_option(scope, &def.cvar, &def.label);
+        }
+    });
+    changed
+}
+
 /// Shared width of the right-hand control column in every scope. Profiles
-/// reserve room for the labelled Reset to Global/Default button; Global
-/// defaults uses the same column width so labels, controls and page margins
-/// stay aligned when switching between Global defaults and a profile.
+/// reserve room for the coloured action buttons; Global defaults uses the
+/// same column width so labels, controls and page margins stay aligned when
+/// switching between Global defaults and a profile.
 const OPTION_CONTROL_WIDTH: f32 = 392.0;
 
 fn scope_control_width(_scope: &OptionsScope) -> f32 {
     OPTION_CONTROL_WIDTH
 }
 
-/// Reset button beside a changed option. Profiles get a clear labelled button
-/// ("Reset to Global"/"Reset to Default"); the Global defaults screen keeps the
-/// compact icon.
+/// Reset button beside a changed option. Profiles get a clear labelled coloured
+/// button ("Reset to Global"/"Reset to Default") with an icon; the Global
+/// defaults screen keeps the compact icon.
 fn reset_button(ui: &mut Ui, scope: &OptionsScope, tooltip: &str) -> bool {
     if !scope.is_global {
         let label = if scope.inherit_global {
@@ -1932,7 +2017,13 @@ fn reset_button(ui: &mut Ui, scope: &OptionsScope, tooltip: &str) -> bool {
             "Reset to Default"
         };
         return ui
-            .add(Btn::ghost(label).small().height(28.0))
+            .add(
+                Btn::new(label)
+                    .icon(Icon::Refresh)
+                    .kind(BtnKind::Danger)
+                    .small()
+                    .height(28.0),
+            )
             .on_hover_text(tooltip)
             .clicked();
     }
@@ -1944,6 +2035,38 @@ fn reset_button(ui: &mut Ui, scope: &OptionsScope, tooltip: &str) -> bool {
     )
     .on_hover_text(tooltip)
     .clicked()
+}
+
+/// Promote-to-Global button shown on changed profile option rows.
+fn promote_button(ui: &mut Ui, scope: &OptionsScope, tooltip: &str) -> bool {
+    if scope.is_global {
+        return false;
+    }
+    ui.add(
+        Btn::new("Set as Global")
+            .icon(Icon::Globe)
+            .kind(BtnKind::Accent)
+            .small()
+            .height(28.0),
+    )
+    .on_hover_text(tooltip)
+    .clicked()
+}
+
+fn promote_tooltip(scope: &OptionsScope) -> &'static str {
+    if scope.inherit_global {
+        "Copy this profile's value to Global defaults. Profiles that inherit Global use it, and this profile will inherit it too."
+    } else {
+        "Copy this profile's value to Global defaults. Profiles that inherit Global use it; this profile keeps its own value."
+    }
+}
+
+fn promote_mod_tooltip(scope: &OptionsScope) -> &'static str {
+    if scope.inherit_global {
+        "Copy this mod option's profile value to Global defaults. Profiles that load this mod and inherit Global use it, and this profile will inherit it too."
+    } else {
+        "Copy this mod option's profile value to Global defaults. Profiles that load this mod and inherit Global use it; this profile keeps its own value."
+    }
 }
 
 fn option_text_block(
@@ -2081,8 +2204,10 @@ fn option_control(
 ) -> bool {
     let mut changed = false;
     // Controls are laid out right-to-left inside the right-aligned control
-    // column; the reset button is added first so it sits at the far right.
-    if modified {
+    // column. Profile rows render their Reset/Set as Global action line
+    // separately below the control; Global defaults keeps the compact reset
+    // icon at the far right of the control line.
+    if modified && scope.is_global {
         let tooltip = format!("Reset to {}", baseline_note);
         if reset_button(ui, scope, &tooltip) {
             changed |= reset_option(scope, &def.cvar);
@@ -3195,14 +3320,24 @@ fn mod_option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &ModOptionDef
     let control_w = scope_control_width(scope);
     let avail = ui.available_width();
     let stacked = avail < 610.0;
+    let profile_modified = !scope.is_global && modified;
+    let reset_tip = if modified {
+        mod_reset_tip(scope, def)
+    } else {
+        String::new()
+    };
     let mut changed = false;
 
     if stacked {
         mod_option_text_block(ui, def, modified, pill_label, &desc, &info_line);
         ui.add_space(4.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            changed |= mod_control_and_reset(ui, scope, def, control_w);
+            changed |= mod_value_control_row(ui, scope, def, control_w, modified, &reset_tip);
         });
+        if profile_modified {
+            ui.add_space(4.0);
+            changed |= mod_option_actions(ui, scope, def, &reset_tip);
+        }
     } else {
         let text_w = (avail - control_w - 18.0).max(180.0);
         ui.horizontal_top(|ui| {
@@ -3213,8 +3348,13 @@ fn mod_option_row_impl(ui: &mut Ui, scope: &mut OptionsScope, def: &ModOptionDef
             ui.allocate_ui_with_layout(vec2(control_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(control_w);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    changed |= mod_control_and_reset(ui, scope, def, control_w);
+                    changed |=
+                        mod_value_control_row(ui, scope, def, control_w, modified, &reset_tip);
                 });
+                if profile_modified {
+                    ui.add_space(4.0);
+                    changed |= mod_option_actions(ui, scope, def, &reset_tip);
+                }
             });
         });
     }
@@ -3264,34 +3404,38 @@ fn mod_option_text_block(
     );
 }
 
-fn mod_control_and_reset(
+fn mod_reset_tip(scope: &OptionsScope, def: &ModOptionDef) -> String {
+    if let Some(bit) = def.flag_bit {
+        let (_, baseline_on, _) = mod_flag_state(scope, def);
+        let (_, source) = mod_baseline_info(scope, def);
+        format!(
+            "Reset bit {} to {}: {}",
+            bit,
+            baseline_label(scope, source),
+            if baseline_on { "On" } else { "Off" }
+        )
+    } else {
+        let (baseline, source) = mod_baseline_info(scope, def);
+        format!(
+            "Reset to {}",
+            mod_baseline_note(scope, def, &baseline, source)
+        )
+    }
+}
+
+fn mod_value_control_row(
     ui: &mut Ui,
     scope: &mut OptionsScope,
     def: &ModOptionDef,
     width: f32,
+    modified: bool,
+    reset_tip: &str,
 ) -> bool {
     let mut changed = false;
-    // Right-to-left column: reset button first (far right).
-    if mod_option_modified(scope, def) {
-        let reset_tip = if let Some(bit) = def.flag_bit {
-            let (_, baseline_on, _) = mod_flag_state(scope, def);
-            let (_, source) = mod_baseline_info(scope, def);
-            format!(
-                "Reset bit {} to {}: {}",
-                bit,
-                baseline_label(scope, source),
-                if baseline_on { "On" } else { "Off" }
-            )
-        } else {
-            let (baseline, source) = mod_baseline_info(scope, def);
-            format!(
-                "Reset to {}",
-                mod_baseline_note(scope, def, &baseline, source)
-            )
-        };
-        if reset_button(ui, scope, &reset_tip) {
-            changed |= reset_mod_option(scope, def);
-        }
+    // Right-to-left column: Global defaults keeps the compact reset icon at
+    // the far right; profile rows show their action buttons on a separate line.
+    if modified && scope.is_global && reset_button(ui, scope, reset_tip) {
+        changed |= reset_mod_option(scope, def);
     }
     if def.flag_bit.is_some() {
         let (current_on, _, _) = mod_flag_state(scope, def);
@@ -3329,6 +3473,33 @@ fn mod_control_and_reset(
             width,
         );
     }
+    changed
+}
+
+fn mod_option_actions(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    def: &ModOptionDef,
+    reset_tip: &str,
+) -> bool {
+    let mut changed = false;
+    let promote_tip = promote_mod_tooltip(scope);
+    ui.spacing_mut().item_spacing.x = 6.0;
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if reset_button(ui, scope, reset_tip) {
+            changed |= reset_mod_option(scope, def);
+        }
+        if promote_button(ui, scope, promote_tip) {
+            if def.flag_bit.is_some() {
+                changed |= promote_mod_flag_to_global(scope, def);
+            } else {
+                let value = mod_profile_value_info(scope, def)
+                    .map(|info| info.value)
+                    .unwrap_or_else(|| mod_option_baseline_raw(scope, def));
+                changed |= promote_cvar_value_to_global(scope, &def.cvar, &value, &def.label);
+            }
+        }
+    });
     changed
 }
 
@@ -3814,6 +3985,13 @@ fn wad_option_row(ui: &mut Ui, scope: &mut OptionsScope, cvar: &WadCvar) -> bool
         let control_w = scope_control_width(scope);
         let avail = ui.available_width();
         let stacked = avail < 610.0;
+        let is_global = scope.is_global;
+        let profile_modified = !is_global && modified;
+        let has_def = def.is_some();
+        let promote_label = def
+            .map(|def| def.label.clone())
+            .unwrap_or_else(|| cvar.cvar.clone());
+        let reset_tip = format!("Reset to {}", baseline_note);
         let override_pill = if in_game {
             "In-game"
         } else if !scope.is_global && scope.inherit_global {
@@ -3845,60 +4023,35 @@ fn wad_option_row(ui: &mut Ui, scope: &mut OptionsScope, cvar: &WadCvar) -> bool
                 .wrap(),
             );
         };
-        let baseline_for_edit = baseline.clone();
-        let mut control_block = |ui: &mut Ui| {
-            if modified {
-                let tooltip = format!("Reset to {}", baseline_note);
-                if reset_button(ui, scope, &tooltip) {
-                    if has_known_baseline {
-                        changed |= reset_option(scope, &cvar.cvar);
-                    } else {
-                        changed |= scope.edit.overrides.remove(&cvar.cvar).is_some();
-                    }
-                }
-            }
-            if wad_cvar_is_color(&cvar.cvar, &current) {
-                let field_id = ui.make_persistent_id(("wad-color-hex", cvar.cvar.as_str()));
-                let mut committed = None;
-                let _ = color_option_control(ui, field_id, &current, &mut |hex_value| {
-                    committed = Some(hex_value.to_string());
-                    true
-                });
-                if let Some(new_value) = committed {
-                    changed |= set_wad_cvar_value(
-                        scope,
-                        cvar,
-                        &baseline_for_edit,
-                        has_known_baseline,
-                        &new_value,
-                    );
-                }
-            } else {
-                let mut text = current.clone();
-                let desired = (control_w - 42.0).clamp(150.0, 246.0);
-                let resp = ui.add(
-                    TextEdit::singleline(&mut text)
-                        .align(egui::Align2::LEFT_CENTER)
-                        .hint_text(RichText::new("value").color(TEXT_FAINT))
-                        .font(theme::mono(12.5))
-                        .desired_width(desired)
-                        .margin(Margin::symmetric(8, 6)),
-                );
-                if resp.changed() {
-                    changed |= set_wad_cvar_value(
-                        scope,
-                        cvar,
-                        &baseline_for_edit,
-                        has_known_baseline,
-                        text.trim(),
-                    );
-                }
-            }
-        };
         if stacked {
             text_block(ui);
             ui.add_space(4.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| control_block(ui));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if modified && is_global && reset_button(ui, scope, &reset_tip) {
+                    changed |= reset_option(scope, &cvar.cvar);
+                }
+                changed |= wad_option_value_control(
+                    ui,
+                    scope,
+                    cvar,
+                    &current,
+                    &baseline,
+                    has_known_baseline,
+                    control_w,
+                );
+            });
+            if profile_modified {
+                ui.add_space(4.0);
+                changed |= wad_option_actions(
+                    ui,
+                    scope,
+                    cvar,
+                    &current,
+                    has_def,
+                    &promote_label,
+                    &reset_tip,
+                );
+            }
         } else {
             let text_w = (avail - control_w - 18.0).max(180.0);
             ui.horizontal_top(|ui| {
@@ -3912,8 +4065,31 @@ fn wad_option_row(ui: &mut Ui, scope: &mut OptionsScope, cvar: &WadCvar) -> bool
                     |ui| {
                         ui.set_width(control_w);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            control_block(ui);
+                            if modified && is_global && reset_button(ui, scope, &reset_tip) {
+                                changed |= reset_option(scope, &cvar.cvar);
+                            }
+                            changed |= wad_option_value_control(
+                                ui,
+                                scope,
+                                cvar,
+                                &current,
+                                &baseline,
+                                has_known_baseline,
+                                control_w,
+                            );
                         });
+                        if profile_modified {
+                            ui.add_space(4.0);
+                            changed |= wad_option_actions(
+                                ui,
+                                scope,
+                                cvar,
+                                &current,
+                                has_def,
+                                &promote_label,
+                                &reset_tip,
+                            );
+                        }
                     },
                 );
             });
@@ -3921,6 +4097,71 @@ fn wad_option_row(ui: &mut Ui, scope: &mut OptionsScope, cvar: &WadCvar) -> bool
         changed
     })
     .inner
+}
+
+fn wad_option_value_control(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    cvar: &WadCvar,
+    current: &str,
+    baseline: &str,
+    has_known_baseline: bool,
+    control_w: f32,
+) -> bool {
+    let mut changed = false;
+    if wad_cvar_is_color(&cvar.cvar, current) {
+        let field_id = ui.make_persistent_id(("wad-color-hex", cvar.cvar.as_str()));
+        let mut committed = None;
+        let _ = color_option_control(ui, field_id, current, &mut |hex_value| {
+            committed = Some(hex_value.to_string());
+            true
+        });
+        if let Some(new_value) = committed {
+            changed |= set_wad_cvar_value(scope, cvar, baseline, has_known_baseline, &new_value);
+        }
+    } else {
+        let mut text = current.to_string();
+        let desired = (control_w - 42.0).clamp(150.0, 246.0);
+        let resp = ui.add(
+            TextEdit::singleline(&mut text)
+                .align(egui::Align2::LEFT_CENTER)
+                .hint_text(RichText::new("value").color(TEXT_FAINT))
+                .font(theme::mono(12.5))
+                .desired_width(desired)
+                .margin(Margin::symmetric(8, 6)),
+        );
+        if resp.changed() {
+            changed |= set_wad_cvar_value(scope, cvar, baseline, has_known_baseline, text.trim());
+        }
+    }
+    changed
+}
+
+fn wad_option_actions(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    cvar: &WadCvar,
+    current: &str,
+    has_def: bool,
+    promote_label: &str,
+    reset_tip: &str,
+) -> bool {
+    let mut changed = false;
+    let promote_tip = promote_tooltip(scope);
+    ui.spacing_mut().item_spacing.x = 6.0;
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if reset_button(ui, scope, reset_tip) {
+            changed |= reset_option(scope, &cvar.cvar);
+        }
+        if promote_button(ui, scope, promote_tip) {
+            if has_def {
+                changed |= promote_catalog_option(scope, &cvar.cvar, promote_label);
+            } else {
+                changed |= promote_cvar_value_to_global(scope, &cvar.cvar, current, promote_label);
+            }
+        }
+    });
+    changed
 }
 
 fn custom_overrides_card(
@@ -4063,8 +4304,13 @@ fn custom_override_row(ui: &mut Ui, scope: &mut OptionsScope, key: &str, value: 
         let mut changed = false;
         let avail = ui.available_width();
         let stacked = avail < 610.0;
-        let control_w: f32 = 304.0;
-        let mut text = value.to_string();
+        let control_w = scope_control_width(scope);
+        let is_global = scope.is_global;
+        let reset_tip = if scope.inherit_global {
+            "Reset to Global (remove this custom override)"
+        } else {
+            "Reset to Default (remove this custom override)"
+        };
         let text_block = |ui: &mut Ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -4077,56 +4323,28 @@ fn custom_override_row(ui: &mut Ui, scope: &mut OptionsScope, key: &str, value: 
                     .color(TEXT_FAINT),
             );
         };
-        let mut control_block = |ui: &mut Ui| {
-            if ui
-                .add(
-                    IconBtn::ghost(Icon::Trash)
-                        .size(28.0)
-                        .label("Remove custom override"),
-                )
-                .on_hover_text("Remove this custom override")
-                .clicked()
-            {
-                scope.edit.overrides.remove(key);
-                changed = true;
-            }
-            if wad_cvar_is_color(key, value) {
-                let field_id = ui.make_persistent_id(("custom-color-hex", key));
-                let mut committed = None;
-                let _ = color_option_control(ui, field_id, value, &mut |hex_value| {
-                    committed = Some(hex_value.to_string());
-                    true
-                });
-                if let Some(new_value) = committed
-                    && new_value != value
-                    && validate_cvar_value(&new_value)
-                {
-                    scope.edit.overrides.insert(key.to_string(), new_value);
-                    changed = true;
-                }
-            } else {
-                let desired = (control_w - 42.0).clamp(150.0, 246.0);
-                let resp = ui.add(
-                    TextEdit::singleline(&mut text)
-                        .align(egui::Align2::LEFT_CENTER)
-                        .hint_text(RichText::new("value").color(TEXT_FAINT))
-                        .font(theme::mono(12.5))
-                        .desired_width(desired)
-                        .margin(Margin::symmetric(8, 6)),
-                );
-                if resp.changed() && validate_cvar_value(text.trim()) {
-                    let new_value = text.trim().to_string();
-                    if new_value != value {
-                        scope.edit.overrides.insert(key.to_string(), new_value);
-                        changed = true;
-                    }
-                }
-            }
-        };
         if stacked {
             text_block(ui);
             ui.add_space(4.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| control_block(ui));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if is_global
+                    && ui
+                        .add(
+                            IconBtn::ghost(Icon::Trash)
+                                .size(28.0)
+                                .label("Remove custom override"),
+                        )
+                        .on_hover_text("Remove this custom override")
+                        .clicked()
+                {
+                    changed |= reset_option(scope, key);
+                }
+                changed |= custom_override_value_control(ui, scope, key, value, control_w);
+            });
+            if !is_global {
+                ui.add_space(4.0);
+                changed |= custom_override_actions(ui, scope, key, value, reset_tip);
+            }
         } else {
             let text_w = (avail - control_w - 18.0).max(180.0);
             ui.horizontal_top(|ui| {
@@ -4140,8 +4358,25 @@ fn custom_override_row(ui: &mut Ui, scope: &mut OptionsScope, key: &str, value: 
                     |ui| {
                         ui.set_width(control_w);
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            control_block(ui);
+                            if is_global
+                                && ui
+                                    .add(
+                                        IconBtn::ghost(Icon::Trash)
+                                            .size(28.0)
+                                            .label("Remove custom override"),
+                                    )
+                                    .on_hover_text("Remove this custom override")
+                                    .clicked()
+                            {
+                                changed |= reset_option(scope, key);
+                            }
+                            changed |=
+                                custom_override_value_control(ui, scope, key, value, control_w);
                         });
+                        if !is_global {
+                            ui.add_space(4.0);
+                            changed |= custom_override_actions(ui, scope, key, value, reset_tip);
+                        }
                     },
                 );
             });
@@ -4149,6 +4384,71 @@ fn custom_override_row(ui: &mut Ui, scope: &mut OptionsScope, key: &str, value: 
         changed
     })
     .inner
+}
+
+fn custom_override_value_control(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    key: &str,
+    value: &str,
+    control_w: f32,
+) -> bool {
+    let mut changed = false;
+    if wad_cvar_is_color(key, value) {
+        let field_id = ui.make_persistent_id(("custom-color-hex", key));
+        let mut committed = None;
+        let _ = color_option_control(ui, field_id, value, &mut |hex_value| {
+            committed = Some(hex_value.to_string());
+            true
+        });
+        if let Some(new_value) = committed
+            && new_value != value
+            && validate_cvar_value(&new_value)
+        {
+            scope.edit.overrides.insert(key.to_string(), new_value);
+            changed = true;
+        }
+    } else {
+        let mut text = value.to_string();
+        let desired = (control_w - 42.0).clamp(150.0, 246.0);
+        let resp = ui.add(
+            TextEdit::singleline(&mut text)
+                .align(egui::Align2::LEFT_CENTER)
+                .hint_text(RichText::new("value").color(TEXT_FAINT))
+                .font(theme::mono(12.5))
+                .desired_width(desired)
+                .margin(Margin::symmetric(8, 6)),
+        );
+        if resp.changed() && validate_cvar_value(text.trim()) {
+            let new_value = text.trim().to_string();
+            if new_value != value {
+                scope.edit.overrides.insert(key.to_string(), new_value);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn custom_override_actions(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    key: &str,
+    value: &str,
+    reset_tip: &str,
+) -> bool {
+    let mut changed = false;
+    let promote_tip = promote_tooltip(scope);
+    ui.spacing_mut().item_spacing.x = 6.0;
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if reset_button(ui, scope, reset_tip) {
+            changed |= reset_option(scope, key);
+        }
+        if promote_button(ui, scope, promote_tip) {
+            changed |= promote_cvar_value_to_global(scope, key, value, key);
+        }
+    });
+    changed
 }
 
 // ── Settings/cvar value helpers ─────────────────────────────────────────────
@@ -4658,6 +4958,387 @@ fn normalize_managed_baseline(scope: &mut OptionsScope, field: ManagedField) -> 
     cleared
 }
 
+/// Apply one non-resolution managed field value directly to a settings layer.
+/// Parsing/validation mirrors the option browser controls so Set as Global and
+/// regular edits normalise the same way. Returns true when the settings layer
+/// changed.
+fn apply_single_managed_field_value(
+    settings: &mut GameSettings,
+    field: ManagedField,
+    def: Option<&OptionDef>,
+    value: &str,
+) -> bool {
+    let new_value = value.trim();
+    let before = settings.clone();
+    match field {
+        ManagedField::ResolutionWidth | ManagedField::ResolutionHeight => return false,
+        ManagedField::Fullscreen => {
+            let Some(v) = parse_bool(new_value) else {
+                return false;
+            };
+            settings.fullscreen = Some(v);
+        }
+        ManagedField::VideoAdapter => {
+            let Ok(v) = new_value.parse::<u32>() else {
+                return false;
+            };
+            let max = def
+                .map(|d| d.max.max(0.0) as u32)
+                .unwrap_or(32)
+                .clamp(1, 64);
+            settings.video_adapter = Some(v.min(max));
+        }
+        ManagedField::Vsync => {
+            let Some(v) = parse_bool(new_value) else {
+                return false;
+            };
+            settings.vsync = Some(v);
+        }
+        ManagedField::MaxFps => {
+            let Ok(v) = new_value.parse::<u32>() else {
+                return false;
+            };
+            settings.max_fps = Some(v.clamp(0, 1000));
+        }
+        ManagedField::TextureFilter => {
+            let Ok(v) = new_value.parse::<u8>() else {
+                return false;
+            };
+            if !(0..=6).contains(&v) {
+                return false;
+            }
+            settings.texture_filter = Some(v);
+        }
+        ManagedField::MusicVolume => {
+            let Ok(v) = new_value.parse::<f32>() else {
+                return false;
+            };
+            settings.music_volume = Some(v.clamp(0.0, 1.0));
+        }
+        ManagedField::SfxVolume => {
+            let Ok(v) = new_value.parse::<f32>() else {
+                return false;
+            };
+            settings.sfx_volume = Some(v.clamp(0.0, 1.0));
+        }
+        ManagedField::AlwaysRun => {
+            let Some(v) = parse_bool(new_value) else {
+                return false;
+            };
+            settings.always_run = Some(v);
+        }
+        ManagedField::DynamicLights => {
+            let Some(v) = parse_bool(new_value) else {
+                return false;
+            };
+            settings.dynamic_lights = Some(v);
+        }
+        ManagedField::Crosshair => {
+            let Ok(number) = new_value.parse::<i64>() else {
+                return false;
+            };
+            let number = number.clamp(0, 100);
+            settings.overrides.remove("crosshair");
+            if number == 0 {
+                settings.crosshair = Some(false);
+            } else if number == 1 {
+                settings.crosshair = Some(true);
+            } else {
+                settings.crosshair = None;
+                settings
+                    .overrides
+                    .insert("crosshair".to_string(), number.to_string());
+            }
+            return *settings != before;
+        }
+    }
+    if let Some(cvar) = catalog::managed_cvars(field).first() {
+        settings.overrides.remove(*cvar);
+    }
+    *settings != before
+}
+
+/// True when a single managed field in `settings` explicitly matches the stock
+/// UZDoom catalog default and can be dropped from that layer.
+fn normalize_managed_against_engine_default(
+    settings: &mut GameSettings,
+    field: ManagedField,
+) -> bool {
+    let before = settings.clone();
+    if matches!(
+        field,
+        ManagedField::ResolutionWidth | ManagedField::ResolutionHeight
+    ) {
+        let mut all_default = true;
+        for cvar in catalog::managed_cvars(field) {
+            let baseline = catalog::catalog().option(cvar).map(|d| d.default.clone());
+            let current = wadlock_core::sync::explicit_cvar_value(settings, cvar);
+            let eq = match (&current, &baseline) {
+                (Some(current), Some(baseline)) => catalog::values_equivalent(current, baseline),
+                _ => false,
+            };
+            if !eq {
+                all_default = false;
+                break;
+            }
+        }
+        if all_default {
+            for cvar in catalog::managed_cvars(field) {
+                wadlock_core::sync::clear_cvar_from_settings(settings, cvar);
+            }
+        }
+        return *settings != before;
+    }
+    let Some(cvar) = catalog::managed_cvars(field).first().copied() else {
+        return false;
+    };
+    let baseline = catalog::catalog().option(cvar).map(|d| d.default.clone());
+    let current = wadlock_core::sync::explicit_cvar_value(settings, cvar);
+    if let (Some(current), Some(baseline)) = (current, baseline)
+        && catalog::values_equivalent(&current, &baseline)
+    {
+        wadlock_core::sync::clear_cvar_from_settings(settings, cvar);
+    }
+    *settings != before
+}
+
+/// Clear one mouse-sensitivity axis from a settings layer while preserving the
+/// other axis. The quick setting stores both axes in `mouse_sensitivity`, so
+/// removing one axis converts a still-customised companion axis to an explicit
+/// per-axis override first.
+fn clear_sensitivity_axis(scope: &mut OptionsScope, axis: &str) -> bool {
+    let other = if axis == "m_sensitivity_x" {
+        "m_sensitivity_y"
+    } else {
+        "m_sensitivity_x"
+    };
+    let other_value = effective_in_settings(&scope.edit, other, None);
+    let other_baseline = baseline_info(scope, other, catalog::catalog().option(other), None).0;
+    let mut changed = false;
+    changed |= scope.edit.overrides.remove(axis).is_some();
+    changed |= scope.edit.mouse_sensitivity.take().is_some();
+    if let Some(other_value) = other_value
+        && !scope.edit.overrides.contains_key(other)
+    {
+        let differs = other_baseline
+            .as_deref()
+            .is_none_or(|baseline| !catalog::values_equivalent(&other_value, baseline));
+        if differs {
+            scope.edit.overrides.insert(other.to_string(), other_value);
+            changed = true;
+        }
+    }
+    if !scope.is_global {
+        changed |= clear_saved_profile_cvar(scope, axis);
+    }
+    clear_ingame_marker(scope, axis);
+    changed
+}
+
+/// Write one mouse-sensitivity axis into Global defaults while keeping the
+/// other axis unchanged. Shared `mouse_sensitivity` is split into explicit
+/// per-axis overrides when only one axis is promoted.
+fn set_global_axis_value(global: &mut GameSettings, axis: &str, value: &str) -> bool {
+    let other = if axis == "m_sensitivity_x" {
+        "m_sensitivity_y"
+    } else {
+        "m_sensitivity_x"
+    };
+    let axis_default = catalog::catalog().option(axis).map(|d| d.default.clone());
+    let other_default = catalog::catalog().option(other).map(|d| d.default.clone());
+    let other_value = effective_in_settings(global, other, None).or_else(|| other_default.clone());
+    let mut changed = global.mouse_sensitivity.take().is_some();
+    if changed && let Some(other_value) = other_value {
+        let is_default = other_default
+            .as_deref()
+            .is_some_and(|default| catalog::values_equivalent(default, &other_value));
+        if is_default {
+            changed |= global.overrides.remove(other).is_some();
+        } else {
+            let previous = global
+                .overrides
+                .insert(other.to_string(), other_value.clone());
+            changed |= previous.as_deref() != Some(other_value.as_str());
+        }
+    }
+    let value = value.trim();
+    let is_default = axis_default
+        .as_deref()
+        .is_some_and(|default| catalog::values_equivalent(default, value));
+    if is_default {
+        changed |= global.overrides.remove(axis).is_some();
+    } else {
+        let previous = global.overrides.insert(axis.to_string(), value.to_string());
+        changed |= previous.as_deref() != Some(value);
+    }
+    changed
+}
+
+/// Effective value of a catalog cvar in the profile layer, falling back to
+/// its scope baseline (inherited Global, engine default, etc.).
+fn profile_effective_catalog_value(scope: &OptionsScope, cvar: &str) -> Option<String> {
+    let managed = catalog::managed_field(cvar);
+    let def = catalog::catalog().option(cvar);
+    effective_in_settings(&scope.edit, cvar, managed)
+        .or_else(|| baseline_info(scope, cvar, def, None).0)
+}
+
+/// Copy a catalog option's current profile value into Global defaults and,
+/// when the profile inherits Global, remove the now-redundant profile override
+/// (including its runtime/snapshot entry and In-game marker). Standalone
+/// profiles keep their own value and inheritance flag.
+fn promote_catalog_option(scope: &mut OptionsScope, cvar: &str, label: &str) -> bool {
+    if scope.is_global || scope.global.is_none() {
+        return false;
+    }
+    let key = cvar.to_ascii_lowercase();
+    let managed = catalog::managed_field(&key);
+    let def = catalog::catalog().option(&key);
+    let Some(current) = profile_value_info(scope, &key, def, managed).map(|v| v.value) else {
+        return false;
+    };
+    if matches!(
+        managed,
+        Some(ManagedField::ResolutionWidth | ManagedField::ResolutionHeight)
+    ) {
+        let width = profile_effective_catalog_value(scope, "vid_defwidth")
+            .and_then(|value| value.trim().parse::<u32>().ok());
+        let height = profile_effective_catalog_value(scope, "vid_defheight")
+            .and_then(|value| value.trim().parse::<u32>().ok());
+        if let Some(global) = scope.global.as_mut() {
+            global.overrides.remove("vid_defwidth");
+            global.overrides.remove("vid_defheight");
+            global.width = width;
+            global.height = height;
+            normalize_managed_against_engine_default(global, ManagedField::ResolutionWidth);
+        }
+    } else if matches!(key.as_str(), "m_sensitivity_x" | "m_sensitivity_y") {
+        if let Some(global) = scope.global.as_mut() {
+            set_global_axis_value(global, &key, &current);
+        }
+    } else if let Some(field) = managed {
+        if let Some(global) = scope.global.as_mut() {
+            apply_single_managed_field_value(global, field, def, &current);
+            normalize_managed_against_engine_default(global, field);
+        }
+    } else if let Some(global) = scope.global.as_mut() {
+        global.overrides.insert(key.clone(), current.clone());
+        if let Some(def) = def
+            && catalog::values_equivalent(&current, &def.default)
+        {
+            global.overrides.remove(&key);
+        }
+    }
+    if scope.inherit_global {
+        reset_option(scope, &key);
+    }
+    record_promote_notice(scope, label);
+    true
+}
+
+/// Copy an arbitrary override cvar (mod, WAD-discovered or custom) into
+/// Global defaults. Catalog cvars delegate to the managed-aware path.
+fn promote_cvar_value_to_global(
+    scope: &mut OptionsScope,
+    cvar: &str,
+    value: &str,
+    label: &str,
+) -> bool {
+    if scope.is_global || scope.global.is_none() {
+        return false;
+    }
+    let key = cvar.to_ascii_lowercase();
+    if catalog::catalog().option(&key).is_some() {
+        return promote_catalog_option(scope, &key, label);
+    }
+    let value = value.trim();
+    if !validate_cvar_value(value) {
+        return false;
+    }
+    if let Some(global) = scope.global.as_mut() {
+        global.overrides.insert(key.clone(), value.to_string());
+    }
+    if scope.inherit_global {
+        reset_option(scope, &key);
+    }
+    record_promote_notice(scope, label);
+    true
+}
+
+/// Copy one bit of a shared mod flag cvar into Global defaults while keeping
+/// all other Global bits intact. When the profile inherits Global and the
+/// promoted bit was the last difference from the new Global value, its profile
+/// override and runtime entry are removed.
+fn promote_mod_flag_to_global(scope: &mut OptionsScope, def: &ModOptionDef) -> bool {
+    if scope.is_global || scope.global.is_none() {
+        return false;
+    }
+    let Some(bit) = def.flag_bit else {
+        return false;
+    };
+    if bit >= 63 {
+        return false;
+    }
+    let key = def.cvar.to_ascii_lowercase();
+    let (current_on, _, modified) = mod_flag_state(scope, def);
+    if !modified {
+        return false;
+    }
+    let old_profile_raw = mod_profile_value_info(scope, def)
+        .map(|value| value.value)
+        .unwrap_or_else(|| mod_option_baseline_raw(scope, def));
+    let mask = 1i64 << bit;
+    if let Some(global) = scope.global.as_mut() {
+        let global_raw = global
+            .overrides
+            .get(&key)
+            .cloned()
+            .unwrap_or_else(|| def.default.clone());
+        let mut number = parse_mod_int(&global_raw);
+        if current_on {
+            number |= mask;
+        } else {
+            number &= !mask;
+        }
+        if number == parse_mod_int(&def.default) {
+            global.overrides.remove(&key);
+        } else {
+            global.overrides.insert(key.clone(), number.to_string());
+        }
+    }
+    if scope.inherit_global {
+        let new_global_raw = scope
+            .global
+            .as_ref()
+            .and_then(|global| global.overrides.get(&key).cloned())
+            .unwrap_or_else(|| def.default.clone());
+        if catalog::values_equivalent(&old_profile_raw, &new_global_raw) {
+            scope.edit.overrides.remove(&key);
+            if !scope.is_global {
+                clear_saved_profile_cvar(scope, &key);
+            }
+            clear_ingame_marker(scope, &key);
+        } else {
+            scope.edit.overrides.insert(key.clone(), old_profile_raw);
+        }
+    }
+    record_promote_notice(scope, &def.label);
+    true
+}
+
+fn record_promote_notice(scope: &mut OptionsScope, label: &str) {
+    let label = label.trim();
+    let label = if label.is_empty() { "option" } else { label };
+    let text = if scope.inherit_global {
+        format!("Global default updated for {label}.")
+    } else {
+        format!(
+            "Global default updated for {label}. This profile doesn't inherit Global defaults, so it keeps its own value."
+        )
+    };
+    scope.pending_toast = Some(text);
+}
+
 /// Apply a new value to the managed field or override map, keeping paired
 /// settings valid. Returns true when anything changed.
 fn set_option_value(scope: &mut OptionsScope, cvar: &str, value: &str) -> bool {
@@ -4671,113 +5352,23 @@ fn set_option_value(scope: &mut OptionsScope, cvar: &str, value: &str) -> bool {
     let before = profile_value_info(scope, &key, def, managed);
 
     if let Some(field) = managed {
-        match field {
-            ManagedField::ResolutionWidth | ManagedField::ResolutionHeight => {
-                let Ok(num) = new_value.parse::<u32>() else {
-                    return false;
-                };
-                let min = def.map(|d| d.min.max(0.0) as u32).unwrap_or(320);
-                let max = def.map(|d| d.max.max(min as f64) as u32).unwrap_or(16_384);
-                let num = num.clamp(min, max);
-                let (w, h) = resolution_pair(scope, field, num);
-                scope.edit.overrides.remove("vid_defwidth");
-                scope.edit.overrides.remove("vid_defheight");
-                scope.edit.width = Some(w);
-                scope.edit.height = Some(h);
-                for cvar in catalog::managed_cvars(field) {
-                    clear_ingame_marker(scope, cvar);
-                }
-                let _ = normalize_managed_baseline(scope, field);
-                let after = profile_value_info(scope, &key, def, managed);
-                return before != after;
-            }
-            ManagedField::Crosshair => {
-                let Ok(number) = new_value.parse::<i64>() else {
-                    return false;
-                };
-                let number = number.clamp(0, 100);
-                scope.edit.overrides.remove("crosshair");
-                if number == 0 {
-                    scope.edit.crosshair = Some(false);
-                } else if number == 1 {
-                    scope.edit.crosshair = Some(true);
-                } else {
-                    scope.edit.crosshair = None;
-                    scope
-                        .edit
-                        .overrides
-                        .insert("crosshair".to_string(), number.to_string());
-                }
-            }
-            _ => {
-                match field {
-                    ManagedField::Fullscreen => {
-                        let Some(v) = parse_bool(&new_value) else {
-                            return false;
-                        };
-                        scope.edit.fullscreen = Some(v);
-                    }
-                    ManagedField::VideoAdapter => {
-                        let Ok(v) = new_value.parse::<u32>() else {
-                            return false;
-                        };
-                        let max = def
-                            .map(|d| d.max.max(0.0) as u32)
-                            .unwrap_or(32)
-                            .clamp(1, 64);
-                        scope.edit.video_adapter = Some(v.min(max));
-                    }
-                    ManagedField::Vsync => {
-                        let Some(v) = parse_bool(&new_value) else {
-                            return false;
-                        };
-                        scope.edit.vsync = Some(v);
-                    }
-                    ManagedField::MaxFps => {
-                        let Ok(v) = new_value.parse::<u32>() else {
-                            return false;
-                        };
-                        scope.edit.max_fps = Some(v.clamp(0, 1000));
-                    }
-                    ManagedField::TextureFilter => {
-                        let Ok(v) = new_value.parse::<u8>() else {
-                            return false;
-                        };
-                        if !(0..=6).contains(&v) {
-                            return false;
-                        }
-                        scope.edit.texture_filter = Some(v);
-                    }
-                    ManagedField::MusicVolume => {
-                        let Ok(v) = new_value.parse::<f32>() else {
-                            return false;
-                        };
-                        scope.edit.music_volume = Some(v.clamp(0.0, 1.0));
-                    }
-                    ManagedField::SfxVolume => {
-                        let Ok(v) = new_value.parse::<f32>() else {
-                            return false;
-                        };
-                        scope.edit.sfx_volume = Some(v.clamp(0.0, 1.0));
-                    }
-                    ManagedField::AlwaysRun => {
-                        let Some(v) = parse_bool(&new_value) else {
-                            return false;
-                        };
-                        scope.edit.always_run = Some(v);
-                    }
-                    ManagedField::DynamicLights => {
-                        let Some(v) = parse_bool(&new_value) else {
-                            return false;
-                        };
-                        scope.edit.dynamic_lights = Some(v);
-                    }
-                    ManagedField::ResolutionWidth
-                    | ManagedField::ResolutionHeight
-                    | ManagedField::Crosshair => unreachable!(),
-                }
-                scope.edit.overrides.remove(&key);
-            }
+        if matches!(
+            field,
+            ManagedField::ResolutionWidth | ManagedField::ResolutionHeight
+        ) {
+            let Ok(num) = new_value.parse::<u32>() else {
+                return false;
+            };
+            let min = def.map(|d| d.min.max(0.0) as u32).unwrap_or(320);
+            let max = def.map(|d| d.max.max(min as f64) as u32).unwrap_or(16_384);
+            let num = num.clamp(min, max);
+            let (w, h) = resolution_pair(scope, field, num);
+            scope.edit.overrides.remove("vid_defwidth");
+            scope.edit.overrides.remove("vid_defheight");
+            scope.edit.width = Some(w);
+            scope.edit.height = Some(h);
+        } else if !apply_single_managed_field_value(&mut scope.edit, field, def, &new_value) {
+            return false;
         }
         for cvar in catalog::managed_cvars(field) {
             clear_ingame_marker(scope, cvar);
@@ -4816,6 +5407,9 @@ fn set_option_value(scope: &mut OptionsScope, cvar: &str, value: &str) -> bool {
 /// value and clear its runtime/snapshot entry.
 fn reset_option(scope: &mut OptionsScope, cvar: &str) -> bool {
     let key = cvar.to_ascii_lowercase();
+    if matches!(key.as_str(), "m_sensitivity_x" | "m_sensitivity_y") {
+        return clear_sensitivity_axis(scope, &key);
+    }
     let managed = catalog::managed_field(&key);
     let mut changed = false;
     match managed {
@@ -5703,13 +6297,14 @@ fn keymap_row_impl(
     let control_w = scope_control_width(scope);
     let avail = ui.available_width();
     let stacked = avail < 610.0;
+    let profile_modified = !scope.is_global && modified;
+    let reset_tip = keymap_reset_tip(scope);
     if stacked {
         keymap_row_text(ui, scope, row, modified, in_game, &effective);
         ui.add_space(4.0);
-        ui.allocate_ui_with_layout(
-            vec2(avail, 28.0),
-            Layout::right_to_left(Align::Center),
-            |ui| {
+        ui.allocate_ui_with_layout(vec2(avail, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(avail);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 changed |= keymap_row_controls(
                     ui,
                     scope,
@@ -5718,10 +6313,13 @@ fn keymap_row_impl(
                     baseline,
                     &effective_keys,
                     modified,
-                    avail - 8.0,
                 );
-            },
-        );
+            });
+            if profile_modified {
+                ui.add_space(4.0);
+                changed |= keymap_row_actions(ui, scope, row, baseline, &reset_tip);
+            }
+        });
     } else {
         let text_w = (avail - control_w - 18.0).max(180.0);
         ui.horizontal_top(|ui| {
@@ -5730,32 +6328,91 @@ fn keymap_row_impl(
                 keymap_row_text(ui, scope, row, modified, in_game, &effective);
             });
             let controls_w = control_w.min(ui.available_width().max(200.0));
-            ui.allocate_ui_with_layout(
-                vec2(
-                    controls_w,
-                    ui.ctx().fonts_mut(|fonts| {
-                        fonts.row_height(&theme::semibold(14.5))
-                            + 1.0
-                            + fonts.row_height(&theme::mono(11.5))
-                    }),
-                ),
-                Layout::right_to_left(Align::Center),
-                |ui| {
-                    ui.set_width(controls_w);
-                    changed |= keymap_row_controls(
-                        ui,
-                        scope,
-                        row,
-                        opt_ui,
-                        baseline,
-                        &effective_keys,
-                        modified,
-                        controls_w,
-                    );
-                },
-            );
+            if profile_modified {
+                ui.allocate_ui_with_layout(
+                    vec2(controls_w, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(controls_w);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            changed |= keymap_row_controls(
+                                ui,
+                                scope,
+                                row,
+                                opt_ui,
+                                baseline,
+                                &effective_keys,
+                                modified,
+                            );
+                        });
+                        ui.add_space(4.0);
+                        changed |= keymap_row_actions(ui, scope, row, baseline, &reset_tip);
+                    },
+                );
+            } else {
+                let row_height = ui.ctx().fonts_mut(|fonts| {
+                    fonts.row_height(&theme::semibold(14.5))
+                        + 1.0
+                        + fonts.row_height(&theme::mono(11.5))
+                });
+                ui.allocate_ui_with_layout(
+                    vec2(controls_w, row_height),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        ui.set_width(controls_w);
+                        changed |= keymap_row_controls(
+                            ui,
+                            scope,
+                            row,
+                            opt_ui,
+                            baseline,
+                            &effective_keys,
+                            modified,
+                        );
+                    },
+                );
+            }
         });
     }
+    changed
+}
+
+fn keymap_reset_tip(scope: &OptionsScope) -> String {
+    if scope.is_global {
+        "Reset this action to vanilla UZDoom defaults".to_string()
+    } else if scope.inherit_global {
+        "Reset this action to the Global binding".to_string()
+    } else {
+        "Reset this action to the default binding".to_string()
+    }
+}
+
+fn promote_keymap_tooltip(scope: &OptionsScope) -> &'static str {
+    if scope.inherit_global {
+        "Copy this action's profile keys to Global defaults. Profiles that inherit Global use them, and this profile will inherit them too."
+    } else {
+        "Copy this action's profile keys to Global defaults. Profiles that inherit Global use them; this profile keeps its own keys."
+    }
+}
+
+fn keymap_row_actions(
+    ui: &mut Ui,
+    scope: &mut OptionsScope,
+    row: &KeymapActionRow,
+    baseline: &Keymap,
+    reset_tip: &str,
+) -> bool {
+    let mut changed = false;
+    let promote_tip = promote_keymap_tooltip(scope);
+    ui.spacing_mut().item_spacing.x = 6.0;
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        if reset_button(ui, scope, reset_tip) {
+            changed |= keymap_reset_action(scope, baseline, row.kind, &row.command);
+        }
+        if promote_button(ui, scope, promote_tip) {
+            changed |= promote_keymap_action(scope, row.kind, &row.command, &row.label);
+        }
+    });
     changed
 }
 
@@ -5833,17 +6490,12 @@ fn keymap_row_controls(
     baseline: &Keymap,
     effective_keys: &[String],
     modified: bool,
-    width: f32,
 ) -> bool {
     let mut changed = false;
-    if modified {
-        let tooltip = if scope.is_global {
-            "Reset this action to vanilla UZDoom defaults".to_string()
-        } else if scope.inherit_global {
-            "Reset this action to the Global binding".to_string()
-        } else {
-            "Reset this action to the default binding".to_string()
-        };
+    // Global defaults keeps the compact reset icon inline; profile rows show
+    // the coloured Reset/Set as Global buttons on a second line.
+    if modified && scope.is_global {
+        let tooltip = keymap_reset_tip(scope);
         if reset_button(ui, scope, &tooltip) {
             changed |= keymap_reset_action(scope, baseline, row.kind, &row.command);
         }
@@ -5861,7 +6513,6 @@ fn keymap_row_controls(
             started_frame: ui.ctx().cumulative_frame_nr(),
         });
     }
-    let _ = width;
     if effective_keys.is_empty() {
         ui.label(
             RichText::new("Not bound")
@@ -6003,6 +6654,101 @@ fn keymap_reset_action(
         }
     }
     changed
+}
+
+/// Copy one action's effective profile keys to Global defaults. Keys that were
+/// previously bound to this action in Global but are no longer part of the
+/// profile binding are removed (or tombstoned when the vanilla layout owns
+/// them). For profiles inheriting Global, profile entries that merely
+/// expressed the promoted binding are dropped so the action inherits Global.
+fn promote_keymap_action(
+    scope: &mut OptionsScope,
+    kind: BindingKind,
+    command: &str,
+    label: &str,
+) -> bool {
+    if scope.is_global || scope.global.is_none() {
+        return false;
+    }
+    let command = command.trim();
+    let vanilla = sync::vanilla_keymap(&scope.keymap_prefix);
+    let profile_baseline = keymap_baseline(scope);
+    let profile_effective = profile_baseline.overlaid(&scope.edit.keymap);
+    let profile_keys: BTreeSet<String> = profile_effective
+        .keys_for_command(kind, command)
+        .into_iter()
+        .collect();
+    let global_before = scope.global.clone().expect("profile scope has global edit");
+    let global_effective_before = vanilla.overlaid(&global_before.keymap);
+    let global_old_keys: Vec<String> = global_effective_before
+        .keys_for_command(kind, command)
+        .into_iter()
+        .filter(|key| !profile_keys.contains(key))
+        .collect();
+    if let Some(global) = scope.global.as_mut() {
+        for key in &profile_keys {
+            let vanilla_same = vanilla
+                .get(kind, key)
+                .is_some_and(|value| keymap::commands_equal(value, command));
+            if vanilla_same {
+                global.keymap.remove(kind, key);
+            } else {
+                global.keymap.set(kind, key, command);
+            }
+        }
+        for key in &global_old_keys {
+            let vanilla_same = vanilla
+                .get(kind, key)
+                .is_some_and(|value| keymap::commands_equal(value, command));
+            if global
+                .keymap
+                .get(kind, key)
+                .is_some_and(|value| keymap::commands_equal(value, command))
+            {
+                global.keymap.remove(kind, key);
+            }
+            if vanilla_same {
+                global.keymap.set(kind, key, "");
+            }
+        }
+    }
+    let global_effective_after = {
+        let global = scope
+            .global
+            .as_ref()
+            .expect("profile scope has global edit");
+        vanilla.overlaid(&global.keymap)
+    };
+    if scope.inherit_global {
+        let mut remove_keys: BTreeSet<String> = BTreeSet::new();
+        if let Some(layer) = scope.edit.keymap.section(kind) {
+            for (key, value) in layer {
+                if keymap::commands_equal(value, command) {
+                    remove_keys.insert(key.clone());
+                } else if value.is_empty() {
+                    let old_baseline_had_command = profile_baseline
+                        .get(kind, key)
+                        .is_some_and(|bound| keymap::commands_equal(bound, command));
+                    if old_baseline_had_command
+                        && global_effective_after
+                            .get(kind, key)
+                            .filter(|bound| !bound.trim().is_empty())
+                            .is_none()
+                    {
+                        remove_keys.insert(key.clone());
+                    }
+                }
+            }
+        }
+        for key in remove_keys {
+            if scope.edit.keymap.get(kind, &key).is_some() {
+                scope.edit.keymap.remove(kind, &key);
+                clear_ingame_binding_marker(scope, kind, &key);
+            }
+        }
+    }
+    record_promote_notice(scope, label);
+    true
 }
 
 fn keymap_custom_binding_card(

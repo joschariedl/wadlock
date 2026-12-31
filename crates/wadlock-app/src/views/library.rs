@@ -12,7 +12,9 @@ use eframe::egui::{
     StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 
+use wadlock_core::library;
 use wadlock_core::model::{AppState, LibrarySort, Profile};
+use wadlock_core::paths::AppPaths;
 use wadlock_core::util;
 
 use crate::app::{OnboardingStep, View, WadlockApp, page_scroll};
@@ -150,6 +152,8 @@ fn library_snapshot_fingerprint(state: &AppState, running_key: u64) -> u64 {
         profile.banner.hash(&mut hasher);
         profile.background.hash(&mut hasher);
         profile.icon.hash(&mut hasher);
+        profile.icon_auto.hash(&mut hasher);
+        profile.icon_bg_profile_card.hash(&mut hasher);
         profile.favorite.hash(&mut hasher);
         profile.last_played.hash(&mut hasher);
         profile.created_at.hash(&mut hasher);
@@ -174,7 +178,7 @@ fn library_snapshot_fingerprint(state: &AppState, running_key: u64) -> u64 {
 }
 
 impl ProfileViewData {
-    fn new(profile: &Profile, state: &AppState, running: bool) -> Self {
+    fn new(profile: &Profile, state: &AppState, paths: &AppPaths, running: bool) -> Self {
         let iwad_name = profile
             .iwad_id
             .as_deref()
@@ -191,7 +195,7 @@ impl ProfileViewData {
             tags_lower: profile.tags.iter().map(|tag| tag.to_lowercase()).collect(),
             banner: profile.banner.clone(),
             background: profile.background.clone(),
-            icon: profile.icon.clone(),
+            icon: library::profile_icon_path(paths, profile, profile.icon_bg_profile_card),
             favorite: profile.favorite,
             last_played: profile.last_played,
             created_at: profile.created_at,
@@ -275,7 +279,12 @@ impl WadlockApp {
             .profiles
             .iter()
             .map(|profile| {
-                ProfileViewData::new(profile, &self.state, self.is_profile_running(&profile.id))
+                ProfileViewData::new(
+                    profile,
+                    &self.state,
+                    &self.paths,
+                    self.is_profile_running(&profile.id),
+                )
             })
             .collect();
         entries.sort_by(|a, b| a.cmp_for(b, sort));

@@ -170,13 +170,176 @@ fn selecting_extracted_banner_updates_profile_and_auto_mode() {
     assert_eq!(updated.selected_banner.as_deref(), Some(chosen.id.as_str()));
     assert_eq!(updated.banner.as_ref(), Some(&chosen.path));
     assert!(updated.artwork_auto);
+    assert!(updated.icon_auto);
     assert!(select_profile_banner(&mut state, &paths, &profile.id, "missing").is_err());
 
-    // Picking an extracted banner while custom artwork is active returns
-    // the profile to automatic mode and restores the automatic icon.
+    // A custom icon survives picking an extracted banner from the gallery and
+    // later automatic banner refreshes.
+    let icon_source = dir.path().join("custom-icon.png");
+    image::RgbaImage::from_fn(64, 48, |x, y| {
+        if x > 8 && x < 56 && y > 6 && y < 42 {
+            image::Rgba([240, 20, 200, 255])
+        } else {
+            image::Rgba([0, 0, 0, 0])
+        }
+    })
+    .save(&icon_source)
+    .unwrap();
+    apply_custom_art(&mut state, &paths, &profile.id, None, Some(&icon_source)).unwrap();
+    let with_icon = state.profile(&profile.id).unwrap().clone();
+    let custom_icon = with_icon.icon.clone().unwrap();
+    assert!(
+        custom_icon
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with("-icon-custom.png"))
+    );
+    assert!(custom_icon.is_file());
+    let saved_icon = image::open(&custom_icon).unwrap().to_rgba8();
+    assert_eq!(saved_icon.dimensions(), (512, 512));
+    assert_eq!(
+        saved_icon.get_pixel(0, 0).0[3],
+        255,
+        "quick-launch/desktop custom icon keeps its generated background"
+    );
+    let custom_logo = paths
+        .artwork_dir
+        .join(format!("profile-{}-logo-custom.png", profile.id));
+    let saved_logo = image::open(&custom_logo).unwrap().to_rgba8();
+    assert_eq!(saved_logo.dimensions(), (512, 512));
+    assert_eq!(
+        saved_logo.get_pixel(0, 0).0[3],
+        0,
+        "transparent header logo must not gain a generated background"
+    );
+    assert_eq!(saved_logo.get_pixel(256, 256).0, [240, 20, 200, 255]);
+    assert!(!with_icon.icon_auto);
+    assert!(with_icon.artwork_auto);
+    assert!(with_icon.icon_bg_shortcut);
+    assert!(!with_icon.icon_bg_header);
+    assert!(with_icon.icon_bg_quick_launch);
+    assert!(with_icon.icon_bg_profile_card);
+    let clear_icon = paths
+        .artwork_dir
+        .join(format!("profile-{}-icon-clear.png", profile.id));
+    let saved_clear = image::open(&clear_icon).unwrap().to_rgba8();
+    assert_eq!(saved_clear.dimensions(), (512, 512));
+    assert_eq!(
+        saved_clear.get_pixel(0, 0).0[3],
+        0,
+        "transparent square icon must keep a padded transparent background"
+    );
+    assert_eq!(saved_clear.get_pixel(256, 256).0, [240, 20, 200, 255]);
+    assert_eq!(
+        profile_icon_path(&paths, &with_icon, true).as_ref(),
+        Some(&custom_icon)
+    );
+    assert_eq!(
+        profile_icon_path(&paths, &with_icon, false),
+        Some(clear_icon.clone())
+    );
+    assert_eq!(
+        ensure_profile_icon(&mut state, &paths, &profile.id).unwrap(),
+        custom_icon
+    );
+    state.profile_mut(&profile.id).unwrap().icon_bg_shortcut = false;
+    assert_eq!(
+        ensure_profile_icon(&mut state, &paths, &profile.id).unwrap(),
+        clear_icon
+    );
+    state.profile_mut(&profile.id).unwrap().icon_bg_shortcut = true;
+
+    let hero_path = crate::artwork::profile_hero_path(&paths, &profile.id);
+    let hero_transparent = fs::read(&hero_path).unwrap();
+    state.profile_mut(&profile.id).unwrap().icon_bg_header = true;
+    refresh_profile_hero_for_profile(&state, &paths, &profile.id).unwrap();
+    let hero_with_bg = fs::read(&hero_path).unwrap();
+    assert_ne!(hero_with_bg, hero_transparent);
+    state.profile_mut(&profile.id).unwrap().icon_bg_header = false;
+    refresh_profile_hero_for_profile(&state, &paths, &profile.id).unwrap();
+    assert_eq!(fs::read(&hero_path).unwrap(), hero_transparent);
+
+    // Map files (including playlist-managed mapsets) must not supply profile
+    // artwork: adding a map pack with a large M_DOOM must not replace the
+    // profile's logo or add it to the banner choices.
+    assert!(!crate::artwork::profile_logo_path(&paths, &profile.id).exists());
+    let map_zip_path = dir.path().join("map-art.pk3");
+    let map_file = std::fs::File::create(&map_zip_path).unwrap();
+    let mut map_writer = zip::ZipWriter::new(map_file);
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let map_logo = image::RgbaImage::from_pixel(160, 100, image::Rgba([250, 230, 20, 255]));
+    let mut map_logo_png = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(map_logo)
+        .write_to(&mut map_logo_png, image::ImageFormat::Png)
+        .unwrap();
+    map_writer
+        .start_file("Graphics/M_DOOM.png", options)
+        .unwrap();
+    map_writer.write_all(map_logo_png.get_ref()).unwrap();
+    map_writer.finish().unwrap();
+    let mut map_entry = prepare_mod_entry(&map_zip_path).unwrap();
+    map_entry.enabled = true;
+    state
+        .profile_mut(&profile.id)
+        .unwrap()
+        .map_files
+        .push(map_entry);
+    let map_iwad = state.iwad(&iwad.id).unwrap().clone();
+    refresh_auto_art(state.profile_mut(&profile.id).unwrap(), &map_iwad, &paths);
+    assert!(
+        !crate::artwork::profile_logo_path(&paths, &profile.id).exists(),
+        "map playlist files must not become the profile logo"
+    );
+    assert!(
+        state
+            .profile(&profile.id)
+            .unwrap()
+            .banner_choices
+            .iter()
+            .all(|choice| choice.asset != "M_DOOM"),
+        "map playlist files must not inject banner choices"
+    );
+
+    let title_choice = state.profile(&profile.id).unwrap().banner_choices[0].clone();
+    select_profile_banner(&mut state, &paths, &profile.id, &title_choice.id).unwrap();
+    let switched = state.profile(&profile.id).unwrap();
+    assert_eq!(
+        switched.selected_banner.as_deref(),
+        Some(title_choice.id.as_str())
+    );
+    assert_eq!(switched.banner.as_ref(), Some(&title_choice.path));
+    assert_eq!(switched.icon.as_ref(), Some(&custom_icon));
+    assert!(custom_icon.is_file());
+    assert!(!switched.icon_auto);
+    assert!(switched.artwork_auto);
+
+    let refresh_iwad = state.iwad(&iwad.id).unwrap().clone();
+    refresh_auto_art(
+        state.profile_mut(&profile.id).unwrap(),
+        &refresh_iwad,
+        &paths,
+    );
+    let refreshed_icon = state.profile(&profile.id).unwrap();
+    assert_eq!(refreshed_icon.icon.as_ref(), Some(&custom_icon));
+    assert!(custom_icon.is_file());
+    assert!(!refreshed_icon.icon_auto);
+    assert_eq!(
+        fs::read(&hero_path).unwrap(),
+        hero_transparent,
+        "automatic refresh and explicit hero refresh must trim custom logo padding identically"
+    );
+
+    // Picking an extracted banner while only the banner is custom returns the
+    // banner to automatic mode and restores the automatic icon.
+    let auto_icon = paths
+        .artwork_dir
+        .join(format!("profile-{}-icon-auto.png", profile.id));
     {
         let current = state.profile_mut(&profile.id).unwrap();
         current.artwork_auto = false;
+        current.icon_auto = true;
+        current.icon = Some(auto_icon.clone());
         current.banner = Some(dir.path().join("custom-banner.png"));
     }
     select_profile_banner(&mut state, &paths, &profile.id, &chosen.id).unwrap();
@@ -187,19 +350,14 @@ fn selecting_extracted_banner_updates_profile_and_auto_mode() {
         Some(chosen.id.as_str())
     );
     assert_eq!(restored.banner.as_ref(), Some(&chosen.path));
-    assert_eq!(
-        restored.icon,
-        Some(
-            paths
-                .artwork_dir
-                .join(format!("profile-{}-icon-auto.png", profile.id))
-        )
-    );
+    assert_eq!(restored.icon, Some(auto_icon));
+    assert!(restored.icon_auto);
 
     // Explicit regeneration returns to the automatic default banner.
     regenerate_art(&mut state, &paths, &profile.id).unwrap();
     let regenerated = state.profile(&profile.id).unwrap();
     assert_eq!(regenerated.selected_banner, None);
+    assert!(regenerated.icon_auto);
     assert_eq!(
         regenerated.banner.as_ref(),
         Some(&regenerated.banner_choices[0].path)
@@ -219,6 +377,48 @@ fn selecting_extracted_banner_updates_profile_and_auto_mode() {
                 .join(format!("profile-{}-banner-auto.png", profile.id))
         )
     );
+
+    // Adding another mod scans its graphics into the option galleries but
+    // keeps the currently set banner, background, icon and hero untouched.
+    let extra_art_path = dir.path().join("extra-art.pk3");
+    let extra_file = std::fs::File::create(&extra_art_path).unwrap();
+    let mut extra_writer = zip::ZipWriter::new(extra_file);
+    let extra_options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let extra_img = image::RgbaImage::from_pixel(160, 100, image::Rgba([30, 190, 220, 255]));
+    let mut extra_png = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(extra_img)
+        .write_to(&mut extra_png, image::ImageFormat::Png)
+        .unwrap();
+    extra_writer
+        .start_file("Graphics/TITLEPIC.png", extra_options)
+        .unwrap();
+    extra_writer.write_all(extra_png.get_ref()).unwrap();
+    extra_writer.finish().unwrap();
+    let mut extra_entry = prepare_mod_entry(&extra_art_path).unwrap();
+    extra_entry.enabled = true;
+    add_prepared_mod_without_art(&mut state, &profile.id, extra_entry).unwrap();
+    let before = state.profile(&profile.id).unwrap().clone();
+    let hero_path = crate::artwork::profile_hero_path(&paths, &profile.id);
+    let hero_before = fs::read(&hero_path).unwrap();
+    let choices = prepare_profile_art_choices(
+        state.profile(&profile.id).unwrap(),
+        state.iwad(&iwad.id),
+        &paths,
+    )
+    .unwrap();
+    assert_eq!(choices.banner_choices.len(), 1);
+    assert_eq!(choices.banner_choices[0].asset, "TITLEPIC");
+    assert_eq!(choices.background_choices.len(), 1);
+    apply_profile_art_choices(state.profile_mut(&profile.id).unwrap(), Ok(choices)).unwrap();
+    let after = state.profile(&profile.id).unwrap();
+    assert_eq!(after.banner, before.banner);
+    assert_eq!(after.background, before.background);
+    assert_eq!(after.icon, before.icon);
+    assert_eq!(fs::read(&hero_path).unwrap(), hero_before);
+    assert_eq!(after.banner_choices.len(), 1);
+    assert_eq!(after.banner_choices[0].asset, "TITLEPIC");
+    assert_eq!(after.background_choices.len(), 1);
 }
 
 #[test]

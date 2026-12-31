@@ -16,7 +16,7 @@ use eframe::egui::{
     self, Align, Align2, Area, Color32, CornerRadius, CursorIcon, Frame, Id, Label, Layout, Margin,
     Order, Panel, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
-use wadlock_core::artwork::ProfileArtwork;
+use wadlock_core::artwork::{ProfileArtwork, ProfileArtworkChoices};
 use wadlock_core::backup::{self, SettingsBackup};
 use wadlock_core::catalog::{IniValues, WadCvar};
 use wadlock_core::compat::{self, CompatibilityReport};
@@ -1409,11 +1409,34 @@ fn spawn_game_waiter(
 
 /// A background artwork regeneration. `key` captures the artwork inputs so a
 /// stale render is discarded if the loadout changed while it was running.
+enum ArtworkJobResult {
+    Full(Result<ProfileArtwork, String>),
+    Choices(Result<ProfileArtworkChoices, String>),
+}
+
+fn run_artwork_refresh(
+    profile: &Profile,
+    iwad: Option<&Iwad>,
+    paths: &AppPaths,
+    scan_only: bool,
+) -> ArtworkJobResult {
+    if scan_only {
+        ArtworkJobResult::Choices(
+            library::prepare_profile_art_choices(profile, iwad, paths)
+                .map_err(|err| format!("{err:#}")),
+        )
+    } else {
+        ArtworkJobResult::Full(
+            library::prepare_profile_art(profile, iwad, paths).map_err(|err| format!("{err:#}")),
+        )
+    }
+}
+
 struct ArtworkJob {
     profile_id: String,
     key: u64,
     announce: bool,
-    receiver: mpsc::Receiver<Result<ProfileArtwork, String>>,
+    receiver: mpsc::Receiver<ArtworkJobResult>,
 }
 
 type RuntimeSyncChange = (
@@ -1616,6 +1639,8 @@ impl WadlockApp {
         screenshot_scene: Option<&'static ScreenshotScene>,
     ) -> Self {
         let startup_started = Instant::now();
+        #[cfg(target_os = "windows")]
+        crate::disable_windows_raw_input();
         theme::install(&cc.egui_ctx);
         let state = loaded.state;
         let mut app = Self {
@@ -2352,7 +2377,6 @@ impl WadlockApp {
                 wadlock_core::playlist::remove_cached_playlist_campaign(&self.paths, id);
                 for profile_id in &linked_profiles {
                     self.report_key_cache.remove(profile_id);
-                    self.schedule_artwork_refresh(profile_id, false);
                 }
                 self.dirty();
                 self.save_now();
@@ -2400,7 +2424,6 @@ impl WadlockApp {
             Ok(()) => {
                 if playlist_id.is_some() || had_playlist_maps {
                     self.report_key_cache.remove(profile_id);
-                    self.schedule_artwork_refresh(profile_id, false);
                 }
                 self.dirty();
                 self.save_now();
@@ -2421,7 +2444,6 @@ impl WadlockApp {
 
     pub(crate) fn invalidate_profile_map_files(&mut self, profile_id: &str) {
         self.report_key_cache.remove(profile_id);
-        self.schedule_artwork_refresh(profile_id, false);
     }
 
     pub(crate) fn toggle_profile_map_file(
@@ -2433,7 +2455,6 @@ impl WadlockApp {
         match library::set_profile_map_file_enabled(&mut self.state, profile_id, index, enabled) {
             Ok(()) => {
                 self.report_key_cache.remove(profile_id);
-                self.schedule_artwork_refresh(profile_id, false);
                 self.dirty();
             }
             Err(err) => self.toast_error(format!("Couldn't update map file: {err:#}")),
@@ -2444,7 +2465,6 @@ impl WadlockApp {
         match library::add_profile_map_file(&mut self.state, profile_id, path) {
             Ok(()) => {
                 self.report_key_cache.remove(profile_id);
-                self.schedule_artwork_refresh(profile_id, false);
                 self.dirty();
             }
             Err(err) => self.toast_error(format!("Couldn't add map file: {err:#}")),
@@ -2463,7 +2483,6 @@ impl WadlockApp {
         }
         if removed_playlist_maps {
             self.report_key_cache.remove(profile_id);
-            self.schedule_artwork_refresh(profile_id, false);
         }
         self.ui.launch_preview = None;
         self.ui.launch_custom_map = false;
@@ -3788,6 +3807,10 @@ impl WadlockApp {
         profile.id.hash(&mut hasher);
         profile.selected_banner.hash(&mut hasher);
         profile.selected_background.hash(&mut hasher);
+        profile.artwork_auto.hash(&mut hasher);
+        profile.icon_auto.hash(&mut hasher);
+        profile.icon_bg_header.hash(&mut hasher);
+        profile.icon.hash(&mut hasher);
         profile.background_auto.hash(&mut hasher);
         profile.background.hash(&mut hasher);
         profile.iwad_id.hash(&mut hasher);
@@ -3808,11 +3831,9 @@ impl WadlockApp {
     }
 
     pub(crate) fn schedule_artwork_refresh(&mut self, profile_id: &str, announce: bool) {
-        if self
-            .state
-            .profile(profile_id)
-            .is_none_or(|profile| !profile.artwork_auto && !profile.background_auto)
-        {
+        if self.state.profile(profile_id).is_none_or(|profile| {
+            !profile.artwork_auto && !profile.icon_auto && !profile.background_auto
+        }) {
             return;
         }
         let entry = self
@@ -3844,7 +3865,7 @@ impl WadlockApp {
         let Some(profile) = self.state.profile(&id).cloned() else {
             return;
         };
-        if !profile.artwork_auto && !profile.background_auto {
+        if !profile.artwork_auto && !profile.icon_auto && !profile.background_auto {
             return;
         }
         let iwad = profile
@@ -3856,6 +3877,18 @@ impl WadlockApp {
         let key = self.artwork_key(&profile);
         let paths = self.paths.clone();
         let ctx = self.ctx.clone();
+        // Normal loadout/content refresh only rescans the option galleries and
+        // keeps the currently set artwork. Explicit Regenerate, stale artwork
+        // migrations or profiles missing active files still do a full refresh.
+        let scan_only = !announce
+            && profile.banner_choices_scanned
+            && profile.artwork_version >= wadlock_core::artwork::ARTWORK_VERSION
+            && profile.banner.as_ref().is_some_and(|path| path.is_file())
+            && profile
+                .background
+                .as_ref()
+                .is_some_and(|path| path.is_file())
+            && profile.icon.as_ref().is_some_and(|path| path.is_file());
         let (sender, receiver) = mpsc::channel();
         let (worker_profile, worker_iwad, worker_paths) =
             (profile.clone(), iwad.clone(), paths.clone());
@@ -3863,12 +3896,12 @@ impl WadlockApp {
             .name("wadlock-artwork".into())
             .spawn(move || {
                 let artwork_started = Instant::now();
-                let result = library::prepare_profile_art(
+                let result = run_artwork_refresh(
                     &worker_profile,
                     worker_iwad.as_ref(),
                     &worker_paths,
-                )
-                .map_err(|err| format!("{err:#}"));
+                    scan_only,
+                );
                 wadlock_core::util::log_timing(
                     &format!("artwork refresh {}", worker_profile.id),
                     artwork_started,
@@ -3884,8 +3917,7 @@ impl WadlockApp {
                 receiver,
             });
         } else {
-            let result = library::prepare_profile_art(&profile, iwad.as_ref(), &paths)
-                .map_err(|err| format!("{err:#}"));
+            let result = run_artwork_refresh(&profile, iwad.as_ref(), &paths, scan_only);
             self.finish_artwork_result(id, key, announce, result);
         }
         if self.pending_artwork.is_empty() {
@@ -3901,7 +3933,7 @@ impl WadlockApp {
             Ok(result) => result,
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => {
-                Err("The artwork worker stopped unexpectedly.".to_string())
+                ArtworkJobResult::Full(Err("The artwork worker stopped unexpectedly.".to_string()))
             }
         };
         let job = self.artwork_job.take().expect("checked above");
@@ -3915,7 +3947,7 @@ impl WadlockApp {
         let Some(profile) = self.state.profile(&job.profile_id) else {
             return;
         };
-        if !profile.artwork_auto && !profile.background_auto {
+        if !profile.artwork_auto && !profile.icon_auto && !profile.background_auto {
             return;
         }
         self.finish_artwork_result(job.profile_id, job.key, job.announce, received);
@@ -3926,20 +3958,30 @@ impl WadlockApp {
         profile_id: String,
         key: u64,
         announce: bool,
-        result: Result<ProfileArtwork, String>,
+        result: ArtworkJobResult,
     ) {
         let Some(profile) = self.state.profile(&profile_id) else {
             return;
         };
-        if self.artwork_key(profile) != key || (!profile.artwork_auto && !profile.background_auto) {
+        if self.artwork_key(profile) != key
+            || (!profile.artwork_auto && !profile.icon_auto && !profile.background_auto)
+        {
             return;
         }
         let outcome = match result {
-            Ok(art) => library::apply_profile_art(
+            ArtworkJobResult::Full(Ok(art)) => library::apply_profile_art(
                 self.state.profile_mut(&profile_id).expect("checked above"),
                 Ok(art),
             ),
-            Err(err) => library::apply_profile_art(
+            ArtworkJobResult::Full(Err(err)) => library::apply_profile_art(
+                self.state.profile_mut(&profile_id).expect("checked above"),
+                Err(anyhow::anyhow!(err)),
+            ),
+            ArtworkJobResult::Choices(Ok(choices)) => library::apply_profile_art_choices(
+                self.state.profile_mut(&profile_id).expect("checked above"),
+                Ok(choices),
+            ),
+            ArtworkJobResult::Choices(Err(err)) => library::apply_profile_art_choices(
                 self.state.profile_mut(&profile_id).expect("checked above"),
                 Err(anyhow::anyhow!(err)),
             ),
@@ -4049,6 +4091,7 @@ impl WadlockApp {
             current.icon = updated.icon;
             current.background = updated.background;
             current.artwork_auto = updated.artwork_auto;
+            current.icon_auto = updated.icon_auto;
             current.background_auto = updated.background_auto;
             current.banner_choices = updated.banner_choices;
             current.selected_banner = updated.selected_banner;
@@ -5884,6 +5927,8 @@ impl WadlockApp {
                     profile.banner = updated.banner;
                     profile.icon = updated.icon;
                     profile.background = updated.background;
+                    profile.artwork_auto = updated.artwork_auto;
+                    profile.icon_auto = updated.icon_auto;
                     profile.background_auto = updated.background_auto;
                     profile.banner_choices = updated.banner_choices;
                     profile.selected_banner = updated.selected_banner;
@@ -5908,10 +5953,6 @@ impl WadlockApp {
                 self.save_now();
             }
         }
-    }
-
-    pub(crate) fn artwork_choices_scanning(&self, profile_id: &str) -> bool {
-        self.pending_artwork_choice_scans.contains(profile_id)
     }
 
     pub(crate) fn select_profile_banner(&mut self, profile_id: &str, choice_id: &str) {
@@ -5943,15 +5984,74 @@ impl WadlockApp {
         }
     }
 
-    pub(crate) fn reset_profile_background(&mut self, profile_id: &str) {
-        match library::reset_profile_background(&mut self.state, profile_id) {
-            Ok(()) => {
-                self.schedule_artwork_refresh(profile_id, true);
-                self.dirty();
-                self.save_now();
-                self.toast_info("Regenerating background from the game and mod files…");
-            }
-            Err(err) => self.toast_error(format!("Couldn't reset background: {err:#}")),
+    pub(crate) fn update_profile_icon_background(
+        &mut self,
+        profile_id: &str,
+        shortcut: Option<bool>,
+        header: Option<bool>,
+        quick_launch: Option<bool>,
+        profile_card: Option<bool>,
+    ) {
+        let Some(profile) = self.state.profile_mut(profile_id) else {
+            return;
+        };
+        let mut changed = false;
+        let mut header_changed = false;
+        let mut shortcut_changed = false;
+        if let Some(value) = shortcut
+            && profile.icon_bg_shortcut != value
+        {
+            profile.icon_bg_shortcut = value;
+            changed = true;
+            shortcut_changed = true;
+        }
+        if let Some(value) = header
+            && profile.icon_bg_header != value
+        {
+            profile.icon_bg_header = value;
+            changed = true;
+            header_changed = true;
+        }
+        if let Some(value) = quick_launch
+            && profile.icon_bg_quick_launch != value
+        {
+            profile.icon_bg_quick_launch = value;
+            changed = true;
+        }
+        if let Some(value) = profile_card
+            && profile.icon_bg_profile_card != value
+        {
+            profile.icon_bg_profile_card = value;
+            changed = true;
+        }
+        if !changed {
+            return;
+        }
+        profile.touch();
+        let shortcut_exists = self.state.profile(profile_id).is_some_and(|profile| {
+            profile
+                .desktop
+                .desktop_file
+                .as_ref()
+                .is_some_and(|path| path.is_file())
+                || profile
+                    .desktop
+                    .desktop_folder_file
+                    .as_ref()
+                    .is_some_and(|path| path.is_file())
+        });
+        if header_changed
+            && let Err(err) =
+                library::refresh_profile_hero_for_profile(&self.state, &self.paths, profile_id)
+        {
+            self.toast_error(format!("Couldn't refresh the profile header icon: {err:#}"));
+        }
+        self.images.refresh_profile(profile_id);
+        self.dirty();
+        self.save_now();
+        self.toast_success("Icon background preferences updated.");
+        if shortcut_changed && shortcut_exists {
+            self.create_or_update_desktop(profile_id);
         }
     }
 
@@ -8183,6 +8283,14 @@ impl WadlockApp {
                         profile.background = updated.background.take();
                         merged = true;
                     }
+                    if profile.artwork_auto != updated.artwork_auto {
+                        profile.artwork_auto = updated.artwork_auto;
+                        merged = true;
+                    }
+                    if profile.icon_auto != updated.icon_auto {
+                        profile.icon_auto = updated.icon_auto;
+                        merged = true;
+                    }
                     if profile.background_auto != updated.background_auto {
                         profile.background_auto = updated.background_auto;
                         merged = true;
@@ -8726,7 +8834,11 @@ impl WadlockApp {
                         QuickLaunchEntry {
                             id: profile.id.clone(),
                             title: profile.title.clone(),
-                            icon: profile.icon.clone(),
+                            icon: library::profile_icon_path(
+                                &self.paths,
+                                profile,
+                                profile.icon_bg_quick_launch,
+                            ),
                         }
                     })
                     .collect();
@@ -10709,7 +10821,35 @@ impl WadlockApp {
 
 // ── eframe entry points ────────────────────────────────────────────────────
 
+/// Collapse runs of consecutive pointer-move events into the latest position.
+/// A 1-2 kHz mouse can leave several `WM_MOUSEMOVE` events in egui's input
+/// before one frame is painted; only the final pointer position matters for
+/// hit-testing and hover, while button events (which carry their own position)
+/// keep their place in the event stream.
+fn coalesce_pointer_moves(events: &mut Vec<egui::Event>) {
+    if events.len() < 2 {
+        return;
+    }
+    let mut coalesced = Vec::with_capacity(events.len());
+    for event in events.drain(..) {
+        if let egui::Event::PointerMoved(pos) = event {
+            if let Some(egui::Event::PointerMoved(previous)) = coalesced.last_mut() {
+                *previous = pos;
+            } else {
+                coalesced.push(egui::Event::PointerMoved(pos));
+            }
+        } else {
+            coalesced.push(event);
+        }
+    }
+    *events = coalesced;
+}
+
 impl eframe::App for WadlockApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        coalesce_pointer_moves(&mut raw_input.events);
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.startup_ui_housekeeping_delay > 0 {
             self.startup_ui_housekeeping_delay -= 1;
@@ -11523,5 +11663,29 @@ mod tests {
             old_path: PathBuf::from("/tmp/doom2.wad"),
         };
         assert_eq!(iwad_target.file_kind(), library::RelinkFileKind::Iwad);
+    }
+    #[test]
+    fn coalesce_pointer_moves_keeps_latest_position_and_button_order() {
+        use egui::{Event, Modifiers, PointerButton, Pos2, pos2};
+        let mut events = vec![
+            Event::PointerMoved(pos2(1.0, 2.0)),
+            Event::PointerMoved(pos2(3.0, 4.0)),
+            Event::PointerButton {
+                pos: Pos2::new(3.0, 4.0),
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+            Event::PointerMoved(pos2(5.0, 6.0)),
+            Event::PointerMoved(pos2(7.0, 8.0)),
+        ];
+        coalesce_pointer_moves(&mut events);
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0], Event::PointerMoved(pos2(3.0, 4.0)));
+        assert!(matches!(
+            events[1],
+            Event::PointerButton { pressed: true, .. }
+        ));
+        assert_eq!(events[2], Event::PointerMoved(pos2(7.0, 8.0)));
     }
 }

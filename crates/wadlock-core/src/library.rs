@@ -10,7 +10,7 @@ use log::warn;
 use uuid::Uuid;
 
 use crate::artwork::{
-    ARTWORK_VERSION, ArtSource, ProfileArtwork, auto_art_for_iwad,
+    ARTWORK_VERSION, ArtSource, ProfileArtwork, ProfileArtworkChoices, auto_art_for_iwad,
     auto_art_for_profile_with_background, save_custom_background, save_custom_banner,
     save_custom_icon,
 };
@@ -1475,6 +1475,11 @@ pub fn create_profile(
         icon: None,
         background: None,
         artwork_auto: true,
+        icon_auto: true,
+        icon_bg_shortcut: true,
+        icon_bg_header: false,
+        icon_bg_quick_launch: true,
+        icon_bg_profile_card: true,
         background_auto: true,
         banner_choices: Vec::new(),
         selected_banner: None,
@@ -1514,9 +1519,14 @@ pub fn create_profile(
 }
 
 fn enabled_art_sources(profile: &Profile) -> Vec<ArtSource> {
+    // Only visible loadout mods supply profile artwork. Profile map files
+    // (including playlist-managed mapsets in `map_files`) are loaded after the
+    // mods for maps/resources, but must never replace the profile banner,
+    // background or logo artwork when a playlist is applied.
     profile
-        .all_mods()
-        .filter(|m| m.enabled)
+        .mods
+        .iter()
+        .filter(|m| m.enabled && !m.map_only)
         .map(|m| ArtSource {
             name: m.display_name(),
             path: m.path.clone(),
@@ -1550,6 +1560,21 @@ pub fn prepare_profile_art(
     } else {
         profile.background.as_deref()
     };
+    let custom_logo = crate::artwork::profile_custom_logo_path(paths, &profile.id);
+    let (icon_override, header_uses_icon_background) = if profile.icon_bg_header {
+        let custom_icon = if profile.icon_auto {
+            None
+        } else {
+            profile.icon.clone().filter(|path| path.is_file())
+        };
+        (custom_icon, true)
+    } else if profile.icon_auto {
+        (None, false)
+    } else if custom_logo.is_file() {
+        (Some(custom_logo), false)
+    } else {
+        (profile.icon.clone(), false)
+    };
     auto_art_for_profile_with_background(
         paths,
         &profile.id,
@@ -1558,7 +1583,102 @@ pub fn prepare_profile_art(
         profile.selected_banner.as_deref(),
         profile.selected_background.as_deref(),
         background_override,
+        icon_override.as_deref(),
+        header_uses_icon_background,
     )
+}
+
+/// Scan enabled mods and the game IWAD for artwork options without replacing
+/// the profile's currently active banner, background, icon or hero.
+pub fn prepare_profile_art_choices(
+    profile: &Profile,
+    iwad: Option<&Iwad>,
+    paths: &AppPaths,
+) -> Result<ProfileArtworkChoices> {
+    let mods = enabled_art_sources(profile);
+    let iwad_source = iwad.map(|iwad| ArtSource {
+        name: iwad.name.clone(),
+        path: iwad.path.clone(),
+    });
+    crate::artwork::scan_profile_art_choices(paths, &profile.id, iwad_source.as_ref(), &mods)
+}
+
+/// Apply refreshed artwork option galleries while preserving the profile's
+/// currently set artwork paths. Only if a current file has disappeared do we
+/// fall back to the matching selected option or the first available choice.
+pub fn apply_profile_art_choices(
+    profile: &mut Profile,
+    result: Result<ProfileArtworkChoices>,
+) -> Result<()> {
+    match result {
+        Ok(art) => {
+            let previous_banner = profile.banner.clone();
+            let previous_background = profile.background.clone();
+            profile.banner_choices = art.banner_choices;
+            profile.background_choices = art.background_choices;
+            profile.selected_banner = profile
+                .selected_banner
+                .take()
+                .filter(|id| profile.banner_choices.iter().any(|choice| &choice.id == id));
+            profile.selected_background = profile.selected_background.take().filter(|id| {
+                profile
+                    .background_choices
+                    .iter()
+                    .any(|choice| &choice.id == id)
+            });
+            if !previous_banner.as_ref().is_some_and(|path| path.is_file()) {
+                let fallback = profile
+                    .selected_banner
+                    .as_ref()
+                    .and_then(|id| {
+                        profile
+                            .banner_choices
+                            .iter()
+                            .find(|choice| &choice.id == id)
+                    })
+                    .or_else(|| profile.banner_choices.first())
+                    .map(|choice| choice.path.clone());
+                if let Some(path) = fallback {
+                    profile.banner = Some(path);
+                } else {
+                    profile.banner = previous_banner;
+                }
+            }
+            if !previous_background
+                .as_ref()
+                .is_some_and(|path| path.is_file())
+            {
+                let fallback = profile
+                    .selected_background
+                    .as_ref()
+                    .and_then(|id| {
+                        profile
+                            .background_choices
+                            .iter()
+                            .find(|choice| &choice.id == id)
+                    })
+                    .or_else(|| profile.background_choices.first())
+                    .map(|choice| choice.path.clone());
+                if let Some(path) = fallback {
+                    profile.background = Some(path);
+                } else {
+                    profile.background = previous_background;
+                }
+            }
+            profile.banner_choices_scanned = true;
+            profile.artwork_version = ARTWORK_VERSION;
+            Ok(())
+        }
+        Err(err) => {
+            profile.banner_choices_scanned = true;
+            profile.artwork_version = ARTWORK_VERSION;
+            warn!(
+                "Couldn't scan artwork options for profile '{}': {err:#}",
+                profile.title
+            );
+            Err(err)
+        }
+    }
 }
 
 /// Apply artwork produced by [`prepare_profile_art`]. On failure the previous
@@ -1566,7 +1686,8 @@ pub fn prepare_profile_art(
 pub fn apply_profile_art(profile: &mut Profile, result: Result<ProfileArtwork>) -> Result<()> {
     match result {
         Ok(art) => {
-            let apply_banner_icon = profile.artwork_auto;
+            let apply_banner = profile.artwork_auto;
+            let apply_icon = profile.icon_auto;
             let apply_background = profile.background_auto
                 || profile
                     .background
@@ -1576,8 +1697,10 @@ pub fn apply_profile_art(profile: &mut Profile, result: Result<ProfileArtwork>) 
             profile.selected_banner = art.selected_banner;
             profile.background_choices = art.background_choices;
             profile.selected_background = art.selected_background;
-            if apply_banner_icon {
+            if apply_banner {
                 profile.banner = Some(art.banner);
+            }
+            if apply_icon {
                 profile.icon = Some(art.icon);
             }
             if apply_background {
@@ -1619,7 +1742,7 @@ pub fn ensure_profile_banner_choices(
     if profile.banner_choices_scanned && profile.artwork_version >= ARTWORK_VERSION {
         return Ok(());
     }
-    let auto = profile.artwork_auto;
+    let auto = profile.artwork_auto || profile.icon_auto || profile.background_auto;
     let iwad = iwad_for(state, profile).cloned();
     if auto && let Some(iwad) = &iwad {
         let profile = state.profile_mut(profile_id).context("Profile not found")?;
@@ -1653,6 +1776,7 @@ pub fn ensure_profile_banner_choices(
         }
         if profile.icon.as_ref().is_none_or(|path| !path.is_file()) {
             profile.icon = Some(art.icon);
+            profile.icon_auto = true;
         }
         profile.banner_choices_scanned = true;
         profile.artwork_version = ARTWORK_VERSION;
@@ -1685,7 +1809,7 @@ pub fn ensure_profile_banner_choices(
 }
 
 /// Switch a profile to one of its extracted banner options. Choosing extracted
-/// artwork returns the profile to automatic artwork mode.
+/// artwork returns the banner to automatic mode while keeping any custom icon.
 pub fn select_profile_banner(
     state: &mut AppState,
     paths: &AppPaths,
@@ -1717,8 +1841,8 @@ pub fn select_profile_banner(
         // banners without rescanning mods or re-rendering every choice.
         profile.banner = Some(choice.path);
     } else {
-        // Leaving custom artwork: also restore the automatic icon. The just
-        // selected banner id is preserved by the refresh.
+        // Leaving custom-banner mode: restore automatic banner art. The
+        // refresh respects `icon_auto`, so a custom icon is preserved.
         refresh_auto_art_with_iwad(profile, iwad.as_ref(), paths);
     }
     profile.touch();
@@ -2084,26 +2208,85 @@ pub fn find_relink_folder_matches(
         .collect())
 }
 
+/// Display icon path for a profile context. With `with_background` this is
+/// the normal generated-background icon; otherwise the transparent logo
+/// artifact is used when available (falling back to the normal icon).
+pub fn profile_icon_path(
+    paths: &AppPaths,
+    profile: &Profile,
+    with_background: bool,
+) -> Option<PathBuf> {
+    let icon = profile.icon.as_ref()?;
+    if with_background {
+        return Some(icon.clone());
+    }
+    let clear = crate::artwork::profile_clear_icon_path(paths, &profile.id);
+    if clear.is_file() {
+        return Some(clear);
+    }
+    let source_logo = if profile.icon_auto {
+        crate::artwork::profile_logo_path(paths, &profile.id)
+    } else {
+        crate::artwork::profile_custom_logo_path(paths, &profile.id)
+    };
+    if source_logo.is_file()
+        && let Some(clear) =
+            crate::artwork::ensure_profile_clear_icon(paths, &profile.id, &source_logo)
+    {
+        return Some(clear);
+    }
+    Some(icon.clone())
+}
+
 fn hero_logo_for_profile(paths: &AppPaths, profile: &Profile) -> Option<PathBuf> {
-    // A custom profile icon deliberately replaces the hero emblem. With the
-    // automatic (or custom-banner-only) icon, keep the extracted transparent
-    // WAD/mod logo so changing the background never swaps the header emblem
-    // for the square profile icon/banner crop.
-    let custom_icon = profile
-        .icon
-        .as_ref()
-        .and_then(|path| path.file_name())
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.ends_with("-icon-custom.png"));
-    if custom_icon {
+    // When the profile header is set to use the icon background, leave the
+    // logo empty so the hero draws the rounded generated-background icon.
+    if profile.icon_bg_header {
         return None;
+    }
+    // A custom profile icon is drawn as a clean hero logo just like the
+    // extracted transparent WAD/mod logo; with automatic artwork keep the WAD
+    // logo so changing the background never swaps the header emblem for the
+    // square profile icon/banner crop.
+    if !profile.icon_auto {
+        let custom_logo = crate::artwork::profile_custom_logo_path(paths, &profile.id);
+        if custom_logo.is_file() {
+            return Some(custom_logo);
+        }
+        return profile.icon.clone().filter(|path| path.is_file());
     }
     let path = crate::artwork::profile_logo_path(paths, &profile.id);
     path.is_file().then_some(path)
 }
 
+/// Re-render a profile's dedicated hero from its current background/icon using
+/// its header icon-background preference. Used when that preference changes.
+pub fn refresh_profile_hero_for_profile(
+    state: &AppState,
+    paths: &AppPaths,
+    profile_id: &str,
+) -> Result<()> {
+    let profile = state.profile(profile_id).context("Profile not found")?;
+    let Some(background) = profile
+        .background
+        .as_ref()
+        .filter(|path| path.is_file())
+        .cloned()
+    else {
+        return Ok(());
+    };
+    let logo = hero_logo_for_profile(paths, profile);
+    crate::artwork::refresh_profile_hero(
+        paths,
+        profile_id,
+        &background,
+        profile.icon.as_deref(),
+        logo.as_deref(),
+    )
+}
+
 fn refresh_if_auto(profile: &mut Profile, iwad: Option<&Iwad>, paths: &AppPaths) {
-    if !profile.artwork_auto && !profile.background_auto {
+    if !profile.artwork_auto && !profile.icon_auto && !profile.background_auto {
         return;
     }
     refresh_auto_art_with_iwad(profile, iwad, paths);
@@ -2438,6 +2621,7 @@ fn regenerate_art_inner(
     .cloned();
     let profile = state.profile_mut(profile_id).context("Profile not found")?;
     profile.artwork_auto = true;
+    profile.icon_auto = true;
     profile.background_auto = true;
     profile.selected_banner = None;
     profile.selected_background = None;
@@ -2495,42 +2679,46 @@ pub fn apply_prepared_custom_art(
     icon: Option<PathBuf>,
 ) -> Result<()> {
     let mut icon_changed = false;
-    let custom_background = {
+    let hero_inputs = {
         let profile = state.profile_mut(profile_id).context("Profile not found")?;
         if let Some(dest) = banner {
             profile.banner = Some(dest);
             profile.selected_banner = None;
+            profile.artwork_auto = false;
         }
         if let Some(dest) = icon {
             profile.icon = Some(dest);
+            profile.icon_auto = false;
             icon_changed = true;
         }
-        profile.artwork_auto = false;
         profile.artwork_version = ARTWORK_VERSION;
         profile.touch();
-        if profile.background_auto {
-            None
-        } else {
+        if icon_changed {
             profile
                 .background
                 .clone()
-                .map(|path| (path, profile.icon.clone()))
+                .filter(|path| path.is_file())
+                .map(|background| (background, profile.icon.clone()))
+        } else {
+            None
         }
     };
-    // The hero header follows the background artwork, not the banner. Only
-    // touch it here when a custom background is active and its icon emblem
-    // may have changed; otherwise the existing background/hero stays intact.
-    if icon_changed
-        && let Some((background, icon)) = custom_background
-        && let Err(err) = crate::artwork::refresh_profile_hero(
+    // The hero header follows the background artwork, not the banner. A new
+    // custom icon replaces the hero emblem even when the background itself is
+    // automatic; a banner-only change leaves the existing hero intact.
+    if let Some((background, icon)) = hero_inputs {
+        let logo = state
+            .profile(profile_id)
+            .and_then(|profile| hero_logo_for_profile(paths, profile));
+        if let Err(err) = crate::artwork::refresh_profile_hero(
             paths,
             profile_id,
             &background,
             icon.as_deref(),
-            None,
-        )
-    {
-        warn!("Couldn't render profile hero for '{profile_id}': {err:#}");
+            logo.as_deref(),
+        ) {
+            warn!("Couldn't render profile hero for '{profile_id}': {err:#}");
+        }
     }
     Ok(())
 }
@@ -2581,7 +2769,8 @@ pub fn apply_prepared_custom_background(
 }
 
 /// Install custom artwork. `banner_src`/`icon_src` are optional; passing one
-/// replaces only that image. Turns automatic artwork off.
+/// replaces only that image and turns off automatic refresh for that artwork
+/// kind alone, leaving the other kind (and the background) untouched.
 pub fn apply_custom_art(
     state: &mut AppState,
     paths: &AppPaths,
@@ -2754,16 +2943,17 @@ pub fn ensure_profile_icon(
     profile_id: &str,
 ) -> Result<PathBuf> {
     let profile = state.profile(profile_id).context("Profile not found")?;
-    if let Some(icon) = &profile.icon
-        && icon.is_file()
-    {
-        return Ok(icon.clone());
+    if profile.icon.as_ref().is_some_and(|icon| icon.is_file()) {
+        return profile_icon_path(paths, profile, profile.icon_bg_shortcut)
+            .filter(|path| path.is_file())
+            .context("Couldn't resolve the profile icon.");
     }
     regenerate_art(state, paths, profile_id)?;
-    state
+    let profile = state
         .profile(profile_id)
-        .and_then(|p| p.icon.clone())
-        .filter(|p| p.is_file())
+        .context("Couldn't create an icon for this profile.")?;
+    profile_icon_path(paths, profile, profile.icon_bg_shortcut)
+        .filter(|path| path.is_file())
         .context("Couldn't create an icon for this profile.")
 }
 
