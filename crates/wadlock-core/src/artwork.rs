@@ -36,7 +36,7 @@ pub const BACKGROUND_H: u32 = 900;
 const ICON_SIZE: u32 = 512;
 /// Bump when rendered banner/icon/background output changes so existing
 /// profiles are refreshed once on the next app start.
-pub const ARTWORK_VERSION: u32 = 8;
+pub const ARTWORK_VERSION: u32 = 9;
 /// Dedicated wide profile hero artwork dimensions (matches the ~3.72:1
 /// hero viewport at the default window width).
 pub const HERO_W: u32 = 1440;
@@ -1666,19 +1666,10 @@ fn render_hero_composite(
         }
     }
 
-    // Compact palette strip in the lower-right corner.
+    // The palette strip is rendered live by the app overlay so it stays
+    // anchored to the visible hero corner (and never appears baked mid-header
+    // when an ultrawide card extends the hero panorama).
     let strip = hero_strip_colors(&pal);
-    let bar_w = 32i32;
-    let bar_h = 8i32;
-    let gap = 8i32;
-    let total = bar_w * strip.len() as i32 + gap * (strip.len() as i32 - 1);
-    let strip_x = w as i32 - 24 - total;
-    let strip_y = h as i32 - 24 - bar_h;
-    for (index, color) in strip.iter().enumerate() {
-        let x = strip_x + index as i32 * (bar_w + gap);
-        let rgba = Rgba([color[0], color[1], color[2], 255]);
-        fill_rounded_rect(&mut canvas, x, strip_y, bar_w, bar_h, 4, rgba, rgba, 1);
-    }
 
     (canvas, strip)
 }

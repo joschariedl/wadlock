@@ -24,7 +24,7 @@ use crate::options::{panel_card, row_divider, setting_row};
 use crate::theme::{self, *};
 use crate::widgets::{
     self, Btn, BtnKind, Icon, IconBtn, R_MD, callout, card_frame, paint_bottom_scrim, paint_cover,
-    paint_cover_tinted, paint_focus_ring, paint_icon, pretty_path, status_badge, status_dot,
+    paint_focus_ring, paint_icon, pretty_path, status_badge, status_dot,
 };
 
 /// Lightweight report used while the background scan inspects mod archives:
@@ -135,8 +135,6 @@ impl WadlockApp {
         let hero_natural_w =
             wadlock_core::artwork::HERO_W as f32 * height / wadlock_core::artwork::HERO_H as f32;
         let wide_hero = dedicated && hero_natural_w < avail - 1.0;
-        let hero_extension_tex =
-            wide_hero.then(|| self.images.banner(&ctx, fallback_bg, &profile.id, 1.0));
         let hero_content_w = if dedicated {
             avail.min(hero_natural_w)
         } else {
@@ -145,14 +143,10 @@ impl WadlockApp {
 
         let (banner_rect, _) = ui.allocate_exact_size(vec2(avail, height), Sense::hover());
         if let Some(hero_tex) = &hero_tex {
-            if let Some(extension_tex) = &hero_extension_tex {
-                paint_cover_tinted(
-                    ui,
-                    banner_rect,
-                    extension_tex,
-                    18,
-                    Color32::from_rgb(48, 52, 58),
-                );
+            if wide_hero {
+                // Mirror a slice of the hero panorama for the extra width so
+                // the background continues seamlessly at the same scale as
+                // the logo panel.
                 let hero_rect =
                     egui::Rect::from_min_size(banner_rect.min, vec2(hero_content_w, height));
                 egui::Image::new((hero_tex.id(), hero_tex.resolution_vec2()))
@@ -165,36 +159,25 @@ impl WadlockApp {
                         se: 0,
                     })
                     .paint_at(ui, hero_rect);
-                // Soft dark band hides the seam between the 1440×387 hero and
-                // the extended background on ultra-wide windows.
-                let band_left = (banner_rect.min.x + hero_content_w - 130.0).max(banner_rect.min.x);
-                let band_right =
-                    (banner_rect.min.x + hero_content_w + 230.0).min(banner_rect.max.x);
-                let band = egui::Rect::from_min_max(
-                    pos2(band_left, banner_rect.min.y),
-                    pos2(band_right, banner_rect.max.y),
+                let extension_rect = egui::Rect::from_min_max(
+                    pos2(banner_rect.min.x + hero_content_w, banner_rect.min.y),
+                    banner_rect.max,
                 );
-                let stops = [
-                    (0.0_f32, Color32::from_rgba_unmultiplied(8, 17, 23, 0)),
-                    (0.22, Color32::from_rgba_unmultiplied(8, 17, 23, 205)),
-                    (0.55, Color32::from_rgba_unmultiplied(8, 17, 23, 205)),
-                    (1.0, Color32::from_rgba_unmultiplied(8, 17, 23, 0)),
-                ];
-                let mut mesh = egui::Mesh::default();
-                for (t, color) in stops {
-                    let x = band.min.x + (band.max.x - band.min.x) * t;
-                    mesh.colored_vertex(pos2(x, band.min.y), color);
-                    mesh.colored_vertex(pos2(x, band.max.y), color);
-                }
-                for index in 0..(stops.len() - 1) as u32 {
-                    let a = index * 2;
-                    let b = a + 1;
-                    let c = a + 2;
-                    let d = a + 3;
-                    mesh.add_triangle(a, c, b);
-                    mesh.add_triangle(b, c, d);
-                }
-                ui.painter().add(egui::Shape::mesh(mesh));
+                let uv = egui::Rect {
+                    min: pos2(1.0, 0.0),
+                    max: pos2(0.365, 1.0),
+                };
+                egui::Image::new((hero_tex.id(), hero_tex.resolution_vec2()))
+                    .uv(uv)
+                    .fit_to_exact_size(extension_rect.size())
+                    .maintain_aspect_ratio(false)
+                    .corner_radius(CornerRadius {
+                        nw: 0,
+                        ne: 18,
+                        sw: 0,
+                        se: 18,
+                    })
+                    .paint_at(ui, extension_rect);
             } else {
                 paint_cover(ui, banner_rect, hero_tex, 18);
             }
@@ -355,8 +338,8 @@ impl WadlockApp {
         if dedicated {
             // Dedicated hero layout: left logo panel + right panorama/info
             // column (matches the selected logo-panorama palette mockup).
-            let info_x = banner_rect.min.x + hero_content_w * 0.395;
-            let info_w = (banner_rect.min.x + hero_content_w - 24.0 - info_x).max(150.0);
+            let info_x = banner_rect.min.x + avail * 0.395;
+            let info_w = (banner_rect.max.x - 24.0 - info_x).max(150.0);
             let compact = height < 268.0;
             let title_size = if compact { 31.0 } else { 42.0 };
             let body_size = if compact { 12.0 } else { 13.0 };
@@ -425,13 +408,13 @@ impl WadlockApp {
             if let Some(palette) =
                 wadlock_core::artwork::profile_hero_palette(&self.paths, &profile.id)
             {
-                let scale = hero_content_w / 1440.0;
+                let scale = avail / 1440.0;
                 let bar_w = (32.0 * scale).max(16.0);
                 let bar_h = (8.0 * scale).max(4.0);
                 let gap = (8.0 * scale).max(4.0);
                 let margin = (24.0 * scale).max(12.0);
                 let total_w = bar_w * 5.0 + gap * 4.0;
-                let x0 = banner_rect.min.x + hero_content_w - margin - total_w;
+                let x0 = banner_rect.max.x - margin - total_w;
                 let y0 = banner_rect.max.y - margin - bar_h;
                 let radius = CornerRadius::same((bar_h / 2.0).round().max(1.0) as u8);
                 for (index, rgb) in palette.iter().enumerate() {
