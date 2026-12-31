@@ -3472,8 +3472,11 @@ impl WadlockApp {
                     &format!("compat check profile {}", profile_owned.id),
                     compat_started,
                 );
-                let (lump_overlaps, lump_overlap_count) =
-                    compat::loadout_lump_overlaps(&report.checked, compat::MAX_LUMP_OVERLAPS);
+                let (lump_overlaps, lump_overlap_count) = compat::loadout_lump_overlaps_for_profile(
+                    &profile_owned,
+                    &report.checked,
+                    compat::MAX_LUMP_OVERLAPS,
+                );
                 let _ = sender.send((
                     report,
                     mod_options,
@@ -3525,8 +3528,11 @@ impl WadlockApp {
                     &format!("compat check profile {}", profile_owned.id),
                     compat_started,
                 );
-                let (lump_overlaps, lump_overlap_count) =
-                    compat::loadout_lump_overlaps(&report.checked, compat::MAX_LUMP_OVERLAPS);
+                let (lump_overlaps, lump_overlap_count) = compat::loadout_lump_overlaps_for_profile(
+                    &profile_owned,
+                    &report.checked,
+                    compat::MAX_LUMP_OVERLAPS,
+                );
                 let cached = compat::CachedReport {
                     version: compat::REPORT_CACHE_VERSION,
                     profile_id: profile.id.clone(),

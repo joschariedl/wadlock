@@ -1481,7 +1481,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "When two enabled mods contain the same lump name, the mod later in the load order wins. This inspector lists shared lumps and which mod overrides the others; the game IWAD is always the base layer.",
+                        "When two enabled mods contain the same lump name, the mod later in the load order wins. This inspector lists shared lumps and which mod overrides the others; the game IWAD is always the base layer, and profile map playlists/map files are excluded.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
