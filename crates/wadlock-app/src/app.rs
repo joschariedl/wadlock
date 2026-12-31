@@ -1639,6 +1639,8 @@ impl WadlockApp {
         screenshot_scene: Option<&'static ScreenshotScene>,
     ) -> Self {
         let startup_started = Instant::now();
+        #[cfg(target_os = "windows")]
+        crate::disable_windows_raw_input();
         theme::install(&cc.egui_ctx);
         let state = loaded.state;
         let mut app = Self {
@@ -10819,7 +10821,35 @@ impl WadlockApp {
 
 // ── eframe entry points ────────────────────────────────────────────────────
 
+/// Collapse runs of consecutive pointer-move events into the latest position.
+/// A 1-2 kHz mouse can leave several `WM_MOUSEMOVE` events in egui's input
+/// before one frame is painted; only the final pointer position matters for
+/// hit-testing and hover, while button events (which carry their own position)
+/// keep their place in the event stream.
+fn coalesce_pointer_moves(events: &mut Vec<egui::Event>) {
+    if events.len() < 2 {
+        return;
+    }
+    let mut coalesced = Vec::with_capacity(events.len());
+    for event in events.drain(..) {
+        if let egui::Event::PointerMoved(pos) = event {
+            if let Some(egui::Event::PointerMoved(previous)) = coalesced.last_mut() {
+                *previous = pos;
+            } else {
+                coalesced.push(egui::Event::PointerMoved(pos));
+            }
+        } else {
+            coalesced.push(event);
+        }
+    }
+    *events = coalesced;
+}
+
 impl eframe::App for WadlockApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        coalesce_pointer_moves(&mut raw_input.events);
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.startup_ui_housekeeping_delay > 0 {
             self.startup_ui_housekeeping_delay -= 1;
@@ -11633,5 +11663,29 @@ mod tests {
             old_path: PathBuf::from("/tmp/doom2.wad"),
         };
         assert_eq!(iwad_target.file_kind(), library::RelinkFileKind::Iwad);
+    }
+    #[test]
+    fn coalesce_pointer_moves_keeps_latest_position_and_button_order() {
+        use egui::{Event, Modifiers, PointerButton, Pos2, pos2};
+        let mut events = vec![
+            Event::PointerMoved(pos2(1.0, 2.0)),
+            Event::PointerMoved(pos2(3.0, 4.0)),
+            Event::PointerButton {
+                pos: Pos2::new(3.0, 4.0),
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+            Event::PointerMoved(pos2(5.0, 6.0)),
+            Event::PointerMoved(pos2(7.0, 8.0)),
+        ];
+        coalesce_pointer_moves(&mut events);
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0], Event::PointerMoved(pos2(3.0, 4.0)));
+        assert!(matches!(
+            events[1],
+            Event::PointerButton { pressed: true, .. }
+        ));
+        assert_eq!(events[2], Event::PointerMoved(pos2(7.0, 8.0)));
     }
 }

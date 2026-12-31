@@ -34,6 +34,12 @@ const MODS_CATEGORY: &str = "mods";
 const WAD_CATEGORY: &str = "wad";
 const KEYMAP_CATEGORY: &str = "keymap";
 
+/// Sticky category rail width on wide layouts. Includes the 13 px allocated
+/// solid-scrollbar gutter (6 px inner margin + 6 px bar + 1 px outer) so
+/// labels/badges keep the previous 232 px content width and the scrollbar
+/// never sits on top of them.
+const OPTIONS_CATEGORY_RAIL_WIDTH: f32 = 245.0;
+
 /// Everything the explorer needs while editing either global defaults or one
 /// profile's settings.
 pub(crate) struct OptionsScope {
@@ -419,29 +425,28 @@ impl WadlockApp {
             let mut wide_changed = false;
             ui.horizontal_top(|ui| {
                 let body_h = ui.available_height().max(200.0);
+                // The category rail uses a solid, subtle scrollbar so egui
+                // reserves its width and never draws the bar over category
+                // names or change badges. The rail is wider by the allocated
+                // gutter (6 + 6 + 1 px) so labels keep their original 232 px
+                // content width.
                 ui.allocate_ui_with_layout(
-                    vec2(232.0, body_h),
+                    vec2(OPTIONS_CATEGORY_RAIL_WIDTH, body_h),
                     Layout::top_down(Align::Min),
                     |ui| {
-                        ui.set_width(232.0);
-                        theme::accent_scroll_area(
-                            ui,
-                            ScrollArea::vertical()
-                                .id_salt("options-category-rail")
-                                .auto_shrink([false, false]),
-                            |ui| {
-                                Frame::new()
-                                    .inner_margin(Margin {
-                                        left: 20,
-                                        right: 0,
-                                        top: 2,
-                                        bottom: 22,
-                                    })
-                                    .show(ui, |ui| {
-                                        category_rail(ui, &categories, &mut local_ui.category);
-                                    });
-                            },
-                        );
+                        ui.set_width(OPTIONS_CATEGORY_RAIL_WIDTH);
+                        category_rail_scroll_area(ui, |ui| {
+                            Frame::new()
+                                .inner_margin(Margin {
+                                    left: 20,
+                                    right: 0,
+                                    top: 2,
+                                    bottom: 22,
+                                })
+                                .show(ui, |ui| {
+                                    category_rail(ui, &categories, &mut local_ui.category);
+                                });
+                        });
                     },
                 );
                 ui.add_space(4.0);
@@ -1103,6 +1108,35 @@ fn category_entries(scope: &OptionsScope) -> Vec<CategoryEntry> {
         total: wad_total,
     });
     out
+}
+
+/// Solid (space-reserving) scroll area for the category rail. Floating
+/// scrollbars overlay egui content, which covered category names and change
+/// badges on shorter Windows displays; a narrow muted bar with its own gutter
+/// keeps the rail readable while staying visually quiet.
+fn category_rail_scroll_area<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let base_style = ui.style().clone();
+    {
+        let style = ui.style_mut();
+        style.spacing.scroll.floating = false;
+        style.spacing.scroll.foreground_color = true;
+        style.spacing.scroll.bar_width = 6.0;
+        style.spacing.scroll.bar_inner_margin = 6.0;
+        style.spacing.scroll.bar_outer_margin = 1.0;
+        style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, alpha(TEXT_FAINT, 140));
+        style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, ACCENT_HOVER);
+        style.visuals.widgets.active.fg_stroke = Stroke::new(1.0, HIGHLIGHT);
+    }
+    let inner = ScrollArea::vertical()
+        .id_salt("options-category-rail")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.set_style(base_style.clone());
+            add(ui)
+        })
+        .inner;
+    ui.set_style(base_style);
+    inner
 }
 
 fn category_rail(ui: &mut Ui, entries: &[CategoryEntry], selected: &mut String) {

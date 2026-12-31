@@ -1077,3 +1077,9 @@ fn profile_action_buttons_fit_fixed_control_column() {
         "action row grew to {inner_width} px inside a {OPTION_CONTROL_WIDTH} px column"
     );
 }
+
+#[test]
+fn category_rail_reserves_solid_scrollbar_gutter() {
+    // Original 232 px content width + 6 px inner margin + 6 px bar + 1 px outer.
+    assert_eq!(OPTIONS_CATEGORY_RAIL_WIDTH, 245.0);
+}

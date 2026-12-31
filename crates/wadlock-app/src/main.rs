@@ -322,6 +322,49 @@ fn run_gui(
     )
 }
 
+/// Winit registers all mice and keyboards for Raw Input on Windows with its
+/// default `DeviceEvents::WhenFocused`. While WADlock has keyboard focus that
+/// delivers every 1-2 kHz gaming-mouse report as a separate `WM_INPUT`
+/// message — even when the pointer is over another app or a Windows UI
+/// element — starving the UI thread and making the cursor stutter. Egui gets
+/// pointer movement from normal window messages, so take the raw registration
+/// back once the event loop has been created (the same thing winit's
+/// `listen_device_events(DeviceEvents::Never)` does).
+#[cfg(target_os = "windows")]
+fn disable_windows_raw_input() {
+    use windows_sys::Win32::Devices::HumanInterfaceDevice::{
+        HID_USAGE_GENERIC_KEYBOARD, HID_USAGE_GENERIC_MOUSE, HID_USAGE_PAGE_GENERIC,
+    };
+    use windows_sys::Win32::UI::Input::{RAWINPUTDEVICE, RIDEV_REMOVE, RegisterRawInputDevices};
+
+    let devices = [
+        RAWINPUTDEVICE {
+            usUsagePage: HID_USAGE_PAGE_GENERIC,
+            usUsage: HID_USAGE_GENERIC_MOUSE,
+            dwFlags: RIDEV_REMOVE,
+            hwndTarget: std::ptr::null_mut(),
+        },
+        RAWINPUTDEVICE {
+            usUsagePage: HID_USAGE_PAGE_GENERIC,
+            usUsage: HID_USAGE_GENERIC_KEYBOARD,
+            dwFlags: RIDEV_REMOVE,
+            hwndTarget: std::ptr::null_mut(),
+        },
+    ];
+    // SAFETY: the pointer and count describe the stack array above, and
+    // `RIDEV_REMOVE` requires a null target window handle.
+    let removed = unsafe {
+        RegisterRawInputDevices(
+            devices.as_ptr(),
+            devices.len() as u32,
+            std::mem::size_of::<RAWINPUTDEVICE>() as u32,
+        )
+    };
+    if removed == 0 {
+        eprintln!("WADlock: couldn't disable Windows raw input registration.");
+    }
+}
+
 /// Force the Windows wgpu backend to Direct3D 12 and use the low-latency
 /// swapchain preset for this mostly-2D egui UI.
 #[cfg(windows)]
