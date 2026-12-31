@@ -135,6 +135,8 @@ impl WadlockApp {
         let hero_natural_w =
             wadlock_core::artwork::HERO_W as f32 * height / wadlock_core::artwork::HERO_H as f32;
         let wide_hero = dedicated && hero_natural_w < avail - 1.0;
+        let wide_bg_tex =
+            wide_hero.then(|| self.images.banner(&ctx, fallback_bg, &profile.id, 0.0));
         let hero_content_w = if dedicated {
             avail.min(hero_natural_w)
         } else {
@@ -144,51 +146,58 @@ impl WadlockApp {
         let (banner_rect, _) = ui.allocate_exact_size(vec2(avail, height), Sense::hover());
         if let Some(hero_tex) = &hero_tex {
             if wide_hero {
-                // Mirror a slice of the hero panorama for the extra width so
-                // the background continues seamlessly at the same scale as
-                // the logo panel.
+                if let Some(bg_tex) = &wide_bg_tex {
+                    let bg_res = bg_tex.resolution_vec2();
+                    let uv_h = if bg_res.y > 0.0 {
+                        (wadlock_core::artwork::HERO_H as f32 / bg_res.y).clamp(0.05, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let uv = egui::Rect::from_min_max(
+                        pos2(0.0, (1.0 - uv_h) / 2.0),
+                        pos2(1.0, (1.0 + uv_h) / 2.0),
+                    );
+                    egui::Image::new((bg_tex.id(), bg_res))
+                        .uv(uv)
+                        .fit_to_exact_size(banner_rect.size())
+                        .maintain_aspect_ratio(false)
+                        .corner_radius(18)
+                        .tint(Color32::from_rgb(64, 58, 62))
+                        .paint_at(ui, banner_rect);
+                } else {
+                    paint_cover(ui, banner_rect, hero_tex, 18);
+                }
+                // Keep the full-height logo panel at its current size and fade
+                // its right edge into the centered full-width backdrop.
                 let hero_rect =
                     egui::Rect::from_min_size(banner_rect.min, vec2(hero_content_w, height));
-                egui::Image::new((hero_tex.id(), hero_tex.resolution_vec2()))
-                    .fit_to_exact_size(hero_rect.size())
-                    .maintain_aspect_ratio(false)
-                    .corner_radius(CornerRadius {
-                        nw: 18,
-                        ne: 0,
-                        sw: 18,
-                        se: 0,
-                    })
-                    .paint_at(ui, hero_rect);
-                let extension_rect = egui::Rect::from_min_max(
-                    pos2(banner_rect.min.x + hero_content_w, banner_rect.min.y),
-                    banner_rect.max,
-                );
-                let uv = egui::Rect {
-                    min: pos2(1.0, 0.0),
-                    max: pos2(0.365, 1.0),
-                };
-                egui::Image::new((hero_tex.id(), hero_tex.resolution_vec2()))
-                    .uv(uv)
-                    .fit_to_exact_size(extension_rect.size())
-                    .maintain_aspect_ratio(false)
-                    .corner_radius(CornerRadius {
-                        nw: 0,
-                        ne: 18,
-                        sw: 0,
-                        se: 18,
-                    })
-                    .paint_at(ui, extension_rect);
-                // Fade the mirrored extension toward the dark page tone so
-                // the panorama continues without a second bright emblem.
-                let mut fade = egui::Mesh::default();
-                for (x, alpha) in [(extension_rect.min.x, 0u8), (extension_rect.max.x, 195u8)] {
-                    let color = Color32::from_rgba_unmultiplied(8, 17, 23, alpha);
-                    fade.colored_vertex(pos2(x, extension_rect.min.y), color);
-                    fade.colored_vertex(pos2(x, extension_rect.max.y), color);
+                let mut panel = egui::Mesh::with_texture(hero_tex.id());
+                let fade_start = 0.52_f32;
+                let stops = [(0.0_f32, 255u8), (fade_start, 255), (0.78, 135), (1.0, 0)];
+                for (frac, alpha) in stops {
+                    let x = hero_rect.min.x + hero_rect.width() * frac;
+                    let uv_x = frac;
+                    let color = Color32::from_rgba_unmultiplied(255, 255, 255, alpha);
+                    panel.vertices.push(egui::epaint::Vertex {
+                        pos: pos2(x, hero_rect.min.y),
+                        uv: pos2(uv_x, 0.0),
+                        color,
+                    });
+                    panel.vertices.push(egui::epaint::Vertex {
+                        pos: pos2(x, hero_rect.max.y),
+                        uv: pos2(uv_x, 1.0),
+                        color,
+                    });
                 }
-                fade.add_triangle(0, 2, 1);
-                fade.add_triangle(1, 2, 3);
-                ui.painter().add(egui::Shape::mesh(fade));
+                for index in 0..(stops.len() - 1) as u32 {
+                    let a = index * 2;
+                    let b = a + 1;
+                    let c = a + 2;
+                    let d = a + 3;
+                    panel.add_triangle(a, c, b);
+                    panel.add_triangle(b, c, d);
+                }
+                ui.painter().add(egui::Shape::mesh(panel));
             } else {
                 paint_cover(ui, banner_rect, hero_tex, 18);
             }
