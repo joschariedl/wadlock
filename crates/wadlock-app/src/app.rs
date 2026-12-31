@@ -1716,6 +1716,7 @@ impl WadlockApp {
             // Screenshot capture is a deterministic one-shot scene: keep the
             // legacy synchronous path so the captured frame is complete.
             app.ensure_current_artwork_sync();
+            refresh_screenshot_heroes(&app.state, &app.paths);
             app.sync_runtime_changes();
             wadlock_core::playlist::prune_cached_playlist_campaigns(&app.state, &app.paths);
         } else {
@@ -10821,6 +10822,21 @@ impl WadlockApp {
 
 // ── eframe entry points ────────────────────────────────────────────────────
 
+/// Re-render every demo profile hero from the fixture's background and logo
+/// files with this build's current hero composition. Screenshot mode runs this
+/// before painting so capture never reuses a stale pre-rendered header from the
+/// checked-in fixture (for example an older ringed hero from a previous beta).
+fn refresh_screenshot_heroes(state: &AppState, paths: &AppPaths) {
+    for profile in &state.profiles {
+        if let Err(err) = library::refresh_profile_hero_for_profile(state, paths, &profile.id) {
+            eprintln!(
+                "WADlock: couldn't refresh screenshot hero for {}: {err:#}",
+                profile.id
+            );
+        }
+    }
+}
+
 /// Collapse runs of consecutive pointer-move events into the latest position.
 /// A 1-2 kHz mouse can leave several `WM_MOUSEMOVE` events in egui's input
 /// before one frame is painted; only the final pointer position matters for
@@ -11687,5 +11703,44 @@ mod tests {
             Event::PointerButton { pressed: true, .. }
         ));
         assert_eq!(events[2], Event::PointerMoved(pos2(7.0, 8.0)));
+    }
+    #[test]
+    fn screenshot_hero_refresh_uses_current_composer() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        std::fs::create_dir_all(&paths.artwork_dir).unwrap();
+        let background = paths.artwork_dir.join("demo-background.png");
+        let icon = paths.artwork_dir.join("demo-icon.png");
+        let logo = wadlock_core::artwork::profile_logo_path(&paths, "p1");
+        let hero = wadlock_core::artwork::profile_hero_path(&paths, "p1");
+        image::RgbaImage::from_pixel(160, 90, image::Rgba([30, 60, 90, 255]))
+            .save(&background)
+            .unwrap();
+        image::RgbaImage::from_pixel(64, 64, image::Rgba([200, 40, 40, 255]))
+            .save(&icon)
+            .unwrap();
+        image::RgbaImage::from_pixel(32, 32, image::Rgba([46, 237, 252, 255]))
+            .save(&logo)
+            .unwrap();
+        // Stale fixture hero that must be replaced by the current composer.
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255]))
+            .save(&hero)
+            .unwrap();
+        let mut state = AppState::default();
+        state.profiles.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "p1",
+                "title": "Demo",
+                "created_at": 0,
+                "updated_at": 0,
+                "background": background,
+                "icon": icon,
+            }))
+            .unwrap(),
+        );
+        refresh_screenshot_heroes(&state, &paths);
+        let rendered = image::open(&hero).unwrap();
+        assert_eq!((rendered.width(), rendered.height()), (1440, 387));
+        assert!(wadlock_core::artwork::profile_hero_palette(&paths, "p1").is_some());
     }
 }
