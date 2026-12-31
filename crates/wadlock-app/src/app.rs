@@ -53,9 +53,10 @@ const SITE_URL: &str = "https://wadlock.de";
 /// Automatic GitHub release metadata checks are reused for six hours.
 const RELEASE_CHECK_TTL_SECS: u64 = 6 * 60 * 60;
 
-/// Startup artwork prewarm is capped so large libraries do not churn the LRU
-/// texture cache; profiles beyond this warm on hover.
-const PREFETCH_PROFILE_LIMIT: usize = 8;
+/// Startup artwork prewarm is capped to the header pair so large libraries do
+/// not churn the LRU texture cache; other profiles and page backdrops warm on
+/// hover.
+const PREFETCH_PROFILE_LIMIT: usize = 4;
 /// When many queued prefetch targets are already cached, skip them in bounded
 /// batches without blocking a UI frame for long.
 const PREFETCH_SKIP_PER_PUMP: usize = 32;
@@ -3851,10 +3852,19 @@ impl WadlockApp {
         hasher.finish()
     }
 
-    /// Queue a profile's likely next detail artwork: dedicated hero, page
-    /// backdrop and the colour extension used by wide heroes. `urgent` places
+    /// Queue a profile's detail header pair first (dedicated hero + wide-hero
+    /// colour extension), then the faint page backdrop. `urgent` promotes
     /// hovered rows ahead of the idle startup queue.
     pub(crate) fn prefetch_profile_artwork(&mut self, profile_id: &str, urgent: bool) {
+        self.queue_profile_prefetch(profile_id, urgent, true);
+    }
+
+    fn queue_profile_prefetch(
+        &mut self,
+        profile_id: &str,
+        urgent: bool,
+        include_page_backdrop: bool,
+    ) {
         let Some((id, background)) = self.state.profile(profile_id).map(|profile| {
             (
                 profile.id.clone(),
@@ -3871,35 +3881,56 @@ impl WadlockApp {
             &wadlock_core::artwork::profile_hero_path(&self.paths, &id),
         ));
         if let Some(background) = background {
-            targets.push(PrefetchArtwork::background_banner(&background));
             targets.push(PrefetchArtwork::banner(&background, 0.0));
+            if include_page_backdrop {
+                targets.push(PrefetchArtwork::background_banner(&background));
+            }
         }
-        let mut queued = false;
+        let mut changed = false;
         if urgent {
             for target in targets.into_iter().rev() {
-                if self.prefetch_attempted.insert(target.clone()) {
-                    self.prefetch_queue.push_front(target);
-                    queued = true;
-                }
+                changed |= self.enqueue_prefetch_target(target, true);
             }
         } else {
             for target in targets {
-                if self.prefetch_attempted.insert(target.clone()) {
-                    self.prefetch_queue.push_back(target);
-                    queued = true;
-                }
+                changed |= self.enqueue_prefetch_target(target, false);
             }
         }
-        if urgent && queued {
+        if urgent && changed {
             // Hover prefetch is queued while painting; wake `logic()` so the
             // low-priority worker starts before the click arrives.
             self.ctx.request_repaint();
         }
     }
 
-    /// Queue a small set of likely detail artworks once after startup: the
-    /// current/last-played profile first, then the first few library profiles.
-    /// Remaining profiles warm from hover lookahead.
+    /// Add a target once, or move an already queued target to the front when
+    /// urgent. Returns whether the queue order/content changed.
+    fn enqueue_prefetch_target(&mut self, target: PrefetchArtwork, urgent: bool) -> bool {
+        if urgent
+            && let Some(position) = self
+                .prefetch_queue
+                .iter()
+                .position(|queued| queued == &target)
+            && let Some(queued) = self.prefetch_queue.remove(position)
+        {
+            self.prefetch_queue.push_front(queued);
+            return true;
+        }
+        if self.prefetch_attempted.insert(target.clone()) {
+            if urgent {
+                self.prefetch_queue.push_front(target);
+            } else {
+                self.prefetch_queue.push_back(target);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Queue a small set of likely detail headers once after startup: the
+    /// current/last-played profile first (including its page backdrop), then
+    /// the first few library profiles. Remaining profiles warm from hover.
     fn start_artwork_prewarm(&mut self) {
         let front = match &self.view {
             View::Profile(id) => Some(id.clone()),
@@ -3914,8 +3945,8 @@ impl WadlockApp {
                 ordered.push(profile.id.clone());
             }
         }
-        for id in ordered.into_iter().take(PREFETCH_PROFILE_LIMIT) {
-            self.prefetch_profile_artwork(&id, false);
+        for (index, id) in ordered.into_iter().take(PREFETCH_PROFILE_LIMIT).enumerate() {
+            self.queue_profile_prefetch(&id, false, index == 0);
         }
     }
 
@@ -3929,24 +3960,22 @@ impl WadlockApp {
 
     fn poll_artwork_prefetch(&mut self, ctx: &egui::Context) {
         if !self.artwork_prefetch_allowed()
-            || !self.images.prefetch_idle()
+            || !self.images.prefetch_has_capacity()
             || self.images.has_pending()
         {
             return;
         }
         let mut inspected = 0usize;
-        while self.images.prefetch_idle() && inspected < PREFETCH_SKIP_PER_PUMP {
+        while self.images.prefetch_has_capacity() && inspected < PREFETCH_SKIP_PER_PUMP {
             let Some(target) = self.prefetch_queue.pop_front() else {
                 break;
             };
             inspected += 1;
-            if self.images.prefetch(ctx, target) {
-                break;
-            }
+            self.images.prefetch(ctx, target);
         }
         if !self.prefetch_queue.is_empty()
             && inspected >= PREFETCH_SKIP_PER_PUMP
-            && self.images.prefetch_idle()
+            && self.images.prefetch_has_capacity()
         {
             ctx.request_repaint();
         }

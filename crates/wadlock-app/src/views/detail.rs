@@ -20,6 +20,7 @@ use crate::app::{
     DetailTab, LoadoutAction, ModalState, RelinkTarget, ReportState, View, WadlockApp,
     page_scroll_opts,
 };
+use crate::images::PrefetchArtwork;
 use crate::options::{panel_card, row_divider, setting_row};
 use crate::theme::{self, *};
 use crate::widgets::{
@@ -142,10 +143,44 @@ impl WadlockApp {
         } else {
             avail
         };
+        let hero_target = dedicated.then(|| PrefetchArtwork::hero(&hero_path));
+        let wide_bg_target = wide_hero
+            .then_some(fallback_bg)
+            .flatten()
+            .map(|path| PrefetchArtwork::banner(path, 0.0));
+        let fallback_target = (!dedicated)
+            .then_some(fallback_bg)
+            .flatten()
+            .map(|path| PrefetchArtwork::banner(path, 1.0));
+        // The header is two textures on wide windows (hero panel + colour
+        // background extension). Reveal them together: while either is still
+        // loading for the first time, keep one coherent placeholder instead of
+        // flashing a half-composed header and then filling the rest in later.
+        let hero_loading = hero_target.as_ref().is_some_and(|target| {
+            !self.images.has_texture(target) && self.images.is_pending(target)
+        });
+        let wide_bg_loading = wide_bg_target.as_ref().is_some_and(|target| {
+            !self.images.has_texture(target) && self.images.is_pending(target)
+        });
+        let fallback_loading = fallback_target.as_ref().is_some_and(|target| {
+            !self.images.has_texture(target) && self.images.is_pending(target)
+        });
+        let hold_placeholder = if dedicated {
+            hero_loading || (wide_hero && wide_bg_loading)
+        } else {
+            fallback_loading
+        };
+        let placeholder_tex = hold_placeholder.then(|| self.images.hero(&ctx, None, &profile.id));
 
         let (banner_rect, _) = ui.allocate_exact_size(vec2(avail, height), Sense::hover());
-        if let Some(hero_tex) = &hero_tex {
-            if wide_hero {
+        if let Some(placeholder) = &placeholder_tex {
+            paint_cover(ui, banner_rect, placeholder, 18);
+        } else if let Some(hero_tex) = &hero_tex {
+            let wide_extension_ready = wide_hero
+                && wide_bg_target
+                    .as_ref()
+                    .is_some_and(|target| self.images.has_texture(target));
+            if wide_extension_ready {
                 if let Some(bg_tex) = &wide_bg_tex {
                     let bg_res = bg_tex.resolution_vec2();
                     let uv_h = if bg_res.y > 0.0 {
@@ -164,8 +199,6 @@ impl WadlockApp {
                         .corner_radius(18)
                         .tint(Color32::from_rgb(64, 58, 62))
                         .paint_at(ui, banner_rect);
-                } else {
-                    paint_cover(ui, banner_rect, hero_tex, 18);
                 }
                 // Keep the full-height logo panel at its current size and fade
                 // its right edge into the centered full-width backdrop.

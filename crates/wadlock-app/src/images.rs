@@ -53,6 +53,9 @@ const MAX_IMAGE_WORKERS: usize = 4;
 /// Bound texture conversion/upload work per UI frame so a burst of decoded
 /// artwork does not cause one long frame.
 const MAX_INGEST_PER_WINDOW: usize = 4;
+/// The detail header is two textures (hero + wide background extension); allow
+/// that pair to warm concurrently without turning prewarm into a bulk decode.
+const MAX_PREFETCH_IN_FLIGHT: usize = 2;
 const INGEST_WINDOW: Duration = Duration::from_millis(8);
 
 /// Trilinear filtering with mipmaps keeps artwork and downscaled icons smooth
@@ -271,8 +274,9 @@ pub struct ImageCache {
     /// is refreshed/invalidated so broken artwork cannot stat the disk on every
     /// frame.
     failed: HashSet<CacheKey>,
-    /// Key of the single background prefetch decode currently in flight.
-    prefetch_in_flight: Option<CacheKey>,
+    /// Keys of the low-priority prefetch decodes currently in flight (bounded
+    /// by `MAX_PREFETCH_IN_FLIGHT`).
+    prefetch_in_flight: HashSet<CacheKey>,
     ingest_window: Instant,
     ingest_count: usize,
 }
@@ -347,7 +351,7 @@ impl ImageCache {
             done: done_rx,
             pending: HashSet::new(),
             failed: HashSet::new(),
-            prefetch_in_flight: None,
+            prefetch_in_flight: HashSet::new(),
             ingest_window: Instant::now(),
             ingest_count: 0,
         }
@@ -716,13 +720,8 @@ impl ImageCache {
         }
         self.pending
             .retain(|key| !path_matches_profile(key.path(), &prefix));
-        if self
-            .prefetch_in_flight
-            .as_ref()
-            .is_some_and(|key| path_matches_profile(key.path(), &prefix))
-        {
-            self.prefetch_in_flight = None;
-        }
+        self.prefetch_in_flight
+            .retain(|key| !path_matches_profile(key.path(), &prefix));
         self.failed
             .retain(|key| !path_matches_profile(key.path(), &prefix));
         self.banner_placeholders.remove(profile_id);
@@ -757,7 +756,7 @@ impl ImageCache {
         self.last_icon_thumbs.clear();
         self.failed.clear();
         self.pending.clear();
-        self.prefetch_in_flight = None;
+        self.prefetch_in_flight.clear();
     }
 
     /// Ingest completed background decodes without a UI image lookup. Called
@@ -767,10 +766,15 @@ impl ImageCache {
         self.ingest_completed(ctx);
     }
 
-    /// Whether no prefetch decode is currently running. The app starts at most
-    /// one prefetch job at a time so prewarming stays low-resource.
+    /// Whether no prefetch decode is currently running.
+    #[cfg(test)]
     pub fn prefetch_idle(&self) -> bool {
-        self.prefetch_in_flight.is_none()
+        self.prefetch_in_flight.is_empty()
+    }
+
+    /// Whether another low-priority prefetch job can be started.
+    pub fn prefetch_has_capacity(&self) -> bool {
+        self.prefetch_in_flight.len() < MAX_PREFETCH_IN_FLIGHT
     }
 
     /// Whether any decode (visible or prefetch) is queued or running. Prefetch
@@ -778,6 +782,17 @@ impl ImageCache {
     /// screen.
     pub fn has_pending(&self) -> bool {
         !self.pending.is_empty()
+    }
+
+    /// Whether a cached texture slot exists for this artwork key. A slot may
+    /// still show old artwork while a refresh decodes (stale-while-revalidate).
+    pub fn has_texture(&self, target: &PrefetchArtwork) -> bool {
+        self.slots.contains_key(&target.key())
+    }
+
+    /// Whether this artwork key has a decode job queued or running.
+    pub fn is_pending(&self, target: &PrefetchArtwork) -> bool {
+        self.pending.contains(&target.key())
     }
 
     /// Warm one artwork key into the cache on the low-priority worker lane.
@@ -823,7 +838,7 @@ impl ImageCache {
             }
         }
         if self.pending.contains(&key) {
-            self.prefetch_in_flight = Some(key);
+            self.prefetch_in_flight.insert(key);
             true
         } else {
             false
@@ -998,10 +1013,7 @@ impl ImageCache {
                 break;
             };
             self.ingest_count += 1;
-            let was_prefetch = self.prefetch_in_flight.as_ref() == Some(&done.key);
-            if was_prefetch {
-                self.prefetch_in_flight = None;
-            }
+            self.prefetch_in_flight.remove(&done.key);
             if !self.pending.remove(&done.key) || done.discard {
                 // Invalidated while the worker was decoding, or the file was
                 // replaced mid-decode: drop the stale result.
@@ -1660,8 +1672,11 @@ mod tests {
         .unwrap();
         let ctx = egui::Context::default();
         let mut cache = ImageCache::new();
-        assert!(cache.prefetch(&ctx, PrefetchArtwork::hero(&path)));
+        let hero_target = PrefetchArtwork::hero(&path);
+        assert!(cache.prefetch(&ctx, hero_target.clone()));
         assert!(!cache.prefetch_idle());
+        assert!(!cache.has_texture(&hero_target));
+        assert!(cache.is_pending(&hero_target));
         for _ in 0..200 {
             cache.poll(&ctx);
             if cache.prefetch_idle() {
@@ -1670,19 +1685,61 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(cache.prefetch_idle(), "prefetch should finish");
+        assert!(cache.has_texture(&hero_target));
+        assert!(!cache.is_pending(&hero_target));
 
         // The normal UI lookup now hits the prefilled slot (image dimensions,
         // not the generated placeholder banner).
         let handle = cache.hero(&ctx, Some(&path), "test");
         assert_eq!(handle.resolution_vec2(), egui::vec2(64.0, 40.0));
         assert!(
-            !cache.prefetch(&ctx, PrefetchArtwork::hero(&path)),
+            !cache.prefetch(&ctx, hero_target),
             "cached artwork should not queue another prefetch job"
         );
 
         let missing = dir.path().join("missing.png");
         assert!(!cache.prefetch(&ctx, PrefetchArtwork::hero(&missing)));
         assert!(cache.prefetch_idle());
+    }
+
+    #[test]
+    fn prefetch_allows_a_header_pair_before_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let hero = dir.path().join("profile-header-hero.png");
+        let background = dir.path().join("profile-header-background.png");
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(
+            64,
+            40,
+            image::Rgba([20, 120, 180, 255]),
+        ))
+        .save(&hero)
+        .unwrap();
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(
+            64,
+            36,
+            image::Rgba([180, 80, 20, 255]),
+        ))
+        .save(&background)
+        .unwrap();
+        let ctx = egui::Context::default();
+        let mut cache = ImageCache::new();
+        let hero_target = PrefetchArtwork::hero(&hero);
+        let bg_target = PrefetchArtwork::banner(&background, 0.0);
+        assert!(cache.prefetch_has_capacity());
+        assert!(cache.prefetch(&ctx, hero_target.clone()));
+        assert!(cache.prefetch_has_capacity());
+        assert!(cache.prefetch(&ctx, bg_target.clone()));
+        assert!(!cache.prefetch_has_capacity());
+        for _ in 0..200 {
+            cache.poll(&ctx);
+            if cache.prefetch_idle() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(cache.has_texture(&hero_target));
+        assert!(cache.has_texture(&bg_target));
+        assert!(cache.prefetch_has_capacity());
     }
 
     #[test]
