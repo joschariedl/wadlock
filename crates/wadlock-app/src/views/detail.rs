@@ -178,6 +178,17 @@ impl WadlockApp {
                         se: 18,
                     })
                     .paint_at(ui, extension_rect);
+                // Fade the mirrored extension toward the dark page tone so
+                // the panorama continues without a second bright emblem.
+                let mut fade = egui::Mesh::default();
+                for (x, alpha) in [(extension_rect.min.x, 0u8), (extension_rect.max.x, 195u8)] {
+                    let color = Color32::from_rgba_unmultiplied(8, 17, 23, alpha);
+                    fade.colored_vertex(pos2(x, extension_rect.min.y), color);
+                    fade.colored_vertex(pos2(x, extension_rect.max.y), color);
+                }
+                fade.add_triangle(0, 2, 1);
+                fade.add_triangle(1, 2, 3);
+                ui.painter().add(egui::Shape::mesh(fade));
             } else {
                 paint_cover(ui, banner_rect, hero_tex, 18);
             }

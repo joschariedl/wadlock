@@ -36,7 +36,7 @@ pub const BACKGROUND_H: u32 = 900;
 const ICON_SIZE: u32 = 512;
 /// Bump when rendered banner/icon/background output changes so existing
 /// profiles are refreshed once on the next app start.
-pub const ARTWORK_VERSION: u32 = 10;
+pub const ARTWORK_VERSION: u32 = 11;
 /// Dedicated wide profile hero artwork dimensions (matches the ~3.72:1
 /// hero viewport at the default window width).
 pub const HERO_W: u32 = 1440;
@@ -1491,8 +1491,8 @@ fn apply_rounded_mask(image: &mut RgbaImage, radius: u32) {
 /// Calm the hero backdrop: slightly darker and mixed toward deep teal while
 /// leaving the logo foreground untouched.
 fn faint_hero_background(color: [u8; 3]) -> [u8; 3] {
-    let dimmed = scale_rgb(color, 0.76);
-    mix_rgb(dimmed, [6, 15, 20], 0.12)
+    let dimmed = scale_rgb(color, 0.80);
+    mix_rgb(dimmed, [8, 15, 20], 0.08)
 }
 
 fn hero_strip_colors(pal: &HeroPalette) -> [[u8; 3]; 5] {
@@ -1618,23 +1618,6 @@ fn render_hero_composite(
             panel.put_pixel(x, y, Rgba([color[0], color[1], color[2], 255]));
         }
     }
-    let ring_a = mix_rgb(pal.light, [168, 248, 255], 0.45);
-    draw_circle_outline(
-        &mut panel,
-        cx as i32,
-        cy as i32,
-        (h as f32 * 0.44) as i32,
-        3,
-        Rgba([ring_a[0], ring_a[1], ring_a[2], 18]),
-    );
-    draw_circle_outline(
-        &mut panel,
-        cx as i32,
-        cy as i32,
-        (h as f32 * 0.34) as i32,
-        2,
-        Rgba([ring_a[0], ring_a[1], ring_a[2], 10]),
-    );
     let logo_fg = match logo {
         Some(image) => fit_into(
             image,
