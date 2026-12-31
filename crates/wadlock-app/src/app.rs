@@ -2,7 +2,7 @@
 //! top-level eframe wiring. Individual screens live in `crate::views`.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -39,7 +39,7 @@ use wadlock_core::util;
 use wadlock_core::wad::inspect_mod;
 
 use crate::dialogs::{self, DialogHandle, DialogPoll};
-use crate::images::ImageCache;
+use crate::images::{ImageCache, PrefetchArtwork};
 use crate::jobs::{self, JobBoard, JobLane, JobPoll};
 use crate::screenshots::ScreenshotScene;
 use crate::theme::{self, *};
@@ -52,6 +52,13 @@ const REPO_URL: &str = "https://github.com/joschariedl/wadlock";
 const SITE_URL: &str = "https://wadlock.de";
 /// Automatic GitHub release metadata checks are reused for six hours.
 const RELEASE_CHECK_TTL_SECS: u64 = 6 * 60 * 60;
+
+/// Startup artwork prewarm is capped so large libraries do not churn the LRU
+/// texture cache; profiles beyond this warm on hover.
+const PREFETCH_PROFILE_LIMIT: usize = 8;
+/// When many queued prefetch targets are already cached, skip them in bounded
+/// batches without blocking a UI frame for long.
+const PREFETCH_SKIP_PER_PUMP: usize = 32;
 
 // Sidebar Quick Launch layout constants (logical px).
 const QUICK_LAUNCH_ROW_H: f32 = 36.0;
@@ -1507,6 +1514,10 @@ pub struct WadlockApp {
     /// Profiles whose legacy banner-choice scan is currently running in the
     /// Artwork lane, so opening the tab does not enqueue duplicate scans.
     pending_artwork_choice_scans: HashSet<String>,
+    /// Low-priority idle artwork prewarm queue (one decode in flight at a time).
+    prefetch_queue: VecDeque<PrefetchArtwork>,
+    prefetch_attempted: HashSet<PrefetchArtwork>,
+    prefetch_started: bool,
     report_key_cache: HashMap<String, CachedReportKey>,
     file_checks: FileCheckCache,
     file_check_worker: FileCheckWorker,
@@ -1656,6 +1667,9 @@ impl WadlockApp {
             options_scope_cache: None,
             view: View::Library,
             images: ImageCache::new(),
+            prefetch_queue: VecDeque::new(),
+            prefetch_attempted: HashSet::new(),
+            prefetch_started: screenshot_scene.is_some(),
             engine: EngineStatus::checking(),
             engine_probing: true,
             engine_probe: None,
@@ -3835,6 +3849,107 @@ impl WadlockApp {
             entry.display_name().hash(&mut hasher);
         }
         hasher.finish()
+    }
+
+    /// Queue a profile's likely next detail artwork: dedicated hero, page
+    /// backdrop and the colour extension used by wide heroes. `urgent` places
+    /// hovered rows ahead of the idle startup queue.
+    pub(crate) fn prefetch_profile_artwork(&mut self, profile_id: &str, urgent: bool) {
+        let Some((id, background)) = self.state.profile(profile_id).map(|profile| {
+            (
+                profile.id.clone(),
+                profile
+                    .background
+                    .clone()
+                    .or_else(|| profile.banner.clone()),
+            )
+        }) else {
+            return;
+        };
+        let mut targets = Vec::with_capacity(3);
+        targets.push(PrefetchArtwork::hero(
+            &wadlock_core::artwork::profile_hero_path(&self.paths, &id),
+        ));
+        if let Some(background) = background {
+            targets.push(PrefetchArtwork::background_banner(&background));
+            targets.push(PrefetchArtwork::banner(&background, 0.0));
+        }
+        let mut queued = false;
+        if urgent {
+            for target in targets.into_iter().rev() {
+                if self.prefetch_attempted.insert(target.clone()) {
+                    self.prefetch_queue.push_front(target);
+                    queued = true;
+                }
+            }
+        } else {
+            for target in targets {
+                if self.prefetch_attempted.insert(target.clone()) {
+                    self.prefetch_queue.push_back(target);
+                    queued = true;
+                }
+            }
+        }
+        if urgent && queued {
+            // Hover prefetch is queued while painting; wake `logic()` so the
+            // low-priority worker starts before the click arrives.
+            self.ctx.request_repaint();
+        }
+    }
+
+    /// Queue a small set of likely detail artworks once after startup: the
+    /// current/last-played profile first, then the first few library profiles.
+    /// Remaining profiles warm from hover lookahead.
+    fn start_artwork_prewarm(&mut self) {
+        let front = match &self.view {
+            View::Profile(id) => Some(id.clone()),
+            _ => self.hero_banner().map(|(_, id)| id),
+        };
+        let mut ordered: Vec<String> = Vec::new();
+        if let Some(id) = front {
+            ordered.push(id);
+        }
+        for profile in &self.state.profiles {
+            if !ordered.iter().any(|id| id == &profile.id) {
+                ordered.push(profile.id.clone());
+            }
+        }
+        for id in ordered.into_iter().take(PREFETCH_PROFILE_LIMIT) {
+            self.prefetch_profile_artwork(&id, false);
+        }
+    }
+
+    fn artwork_prefetch_allowed(&self) -> bool {
+        !self.jobs.is_some()
+            && self.artwork_job.is_none()
+            && self.pending_artwork.is_empty()
+            && self.pending_report.is_none()
+            && self.active_games.is_empty()
+    }
+
+    fn poll_artwork_prefetch(&mut self, ctx: &egui::Context) {
+        if !self.artwork_prefetch_allowed()
+            || !self.images.prefetch_idle()
+            || self.images.has_pending()
+        {
+            return;
+        }
+        let mut inspected = 0usize;
+        while self.images.prefetch_idle() && inspected < PREFETCH_SKIP_PER_PUMP {
+            let Some(target) = self.prefetch_queue.pop_front() else {
+                break;
+            };
+            inspected += 1;
+            if self.images.prefetch(ctx, target) {
+                break;
+            }
+        }
+        if !self.prefetch_queue.is_empty()
+            && inspected >= PREFETCH_SKIP_PER_PUMP
+            && self.images.prefetch_idle()
+        {
+            ctx.request_repaint();
+        }
     }
 
     pub(crate) fn schedule_artwork_refresh(&mut self, profile_id: &str, announce: bool) {
@@ -6915,6 +7030,9 @@ impl WadlockApp {
                 self.options_scope_cache = None;
                 self.pending_artwork_choice_scans.clear();
                 self.images.clear();
+                self.prefetch_queue.clear();
+                self.prefetch_attempted.clear();
+                self.prefetch_started = false;
                 self.state_revision = self.state_revision.wrapping_add(32);
                 self.sync_file_watches();
                 self.view = View::Library;
@@ -8860,6 +8978,7 @@ impl WadlockApp {
                 .expect("quick launch cache populated above")
                 .entries;
             let mut quick_action: Option<(SidebarQuickAction, String)> = None;
+            let mut prefetch_hover: Option<String> = None;
             for (index, row) in rows.iter().enumerate() {
                 let id = &row.id;
                 let title = &row.title;
@@ -8879,6 +8998,7 @@ impl WadlockApp {
                 let hovered = resp.hovered() || resp.has_focus();
                 if resp.hovered() {
                     ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    prefetch_hover = Some(id.clone());
                 }
                 let row_rect =
                     egui::Rect::from_min_size(pos(12.0, expanded_top), vec2(240.0, 36.0));
@@ -8965,6 +9085,7 @@ impl WadlockApp {
                     .is_some_and(|r| r.hovered() || r.has_focus());
                 if play_resp.as_ref().is_some_and(|r| r.hovered()) {
                     ctx.set_cursor_icon(CursorIcon::PointingHand);
+                    prefetch_hover = Some(id.clone());
                 }
                 if t > 0.01 {
                     let play_fade = fade_in(255);
@@ -9013,6 +9134,9 @@ impl WadlockApp {
                         SidebarQuickAction::None => {}
                     }
                 }
+            }
+            if let Some(id) = prefetch_hover {
+                self.prefetch_profile_artwork(&id, true);
             }
             if let Some((action, id)) = quick_action {
                 match action {
@@ -10900,6 +11024,12 @@ impl eframe::App for WadlockApp {
         self.poll_auto_refresh();
         self.poll_artwork_job();
         self.maybe_start_artwork_job();
+        self.images.poll(ctx);
+        if !self.prefetch_started && self.startup_ui_housekeeping_delay == 0 {
+            self.prefetch_started = true;
+            self.start_artwork_prewarm();
+        }
+        self.poll_artwork_prefetch(ctx);
         self.expire_toasts();
         let onboarding_step = self.ui.onboarding.step;
         if self.ui.last_onboarding_step != Some(onboarding_step) {

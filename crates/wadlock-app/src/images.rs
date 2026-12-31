@@ -95,6 +95,42 @@ impl CacheKey {
     }
 }
 
+/// Artwork variant that can be warmed into the cache ahead of being painted.
+/// `ImageCache::prefetch` fills the same cache keys and transforms the normal
+/// UI lookups use, but never touches placeholders or last-shown fallbacks.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PrefetchArtwork {
+    Banner(PathBuf, u8),
+    BackgroundBanner(PathBuf),
+    Hero(PathBuf),
+}
+
+impl PrefetchArtwork {
+    pub fn banner(path: &Path, scrim: f32) -> Self {
+        Self::Banner(path.to_path_buf(), scrim_byte(scrim))
+    }
+
+    pub fn background_banner(path: &Path) -> Self {
+        Self::BackgroundBanner(path.to_path_buf())
+    }
+
+    pub fn hero(path: &Path) -> Self {
+        Self::Hero(path.to_path_buf())
+    }
+
+    fn key(&self) -> CacheKey {
+        match self {
+            Self::Banner(path, scrim_q) => CacheKey::Banner(path.clone(), *scrim_q),
+            Self::BackgroundBanner(path) => CacheKey::BackgroundBanner(path.clone()),
+            Self::Hero(path) => CacheKey::Hero(path.clone()),
+        }
+    }
+}
+
+fn scrim_byte(scrim: f32) -> u8 {
+    (scrim.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
 struct Slot {
     modified: Option<SystemTime>,
     len: u64,
@@ -121,6 +157,7 @@ struct ImageJob {
 struct ImageQueueState {
     high: VecDeque<ImageJob>,
     low: VecDeque<ImageJob>,
+    prefetch: VecDeque<ImageJob>,
 }
 
 struct ImageQueue {
@@ -134,6 +171,7 @@ impl ImageQueue {
             state: Mutex::new(ImageQueueState {
                 high: VecDeque::new(),
                 low: VecDeque::new(),
+                prefetch: VecDeque::new(),
             }),
             ready: Condvar::new(),
         }
@@ -141,10 +179,10 @@ impl ImageQueue {
 
     fn push(&self, job: ImageJob) {
         let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
-        if job.priority == 0 {
-            state.high.push_back(job);
-        } else {
-            state.low.push_back(job);
+        match job.priority {
+            0 => state.high.push_back(job),
+            1 => state.low.push_back(job),
+            _ => state.prefetch.push_back(job),
         }
         self.ready.notify_one();
     }
@@ -156,6 +194,9 @@ impl ImageQueue {
                 return job;
             }
             if let Some(job) = state.low.pop_front() {
+                return job;
+            }
+            if let Some(job) = state.prefetch.pop_front() {
                 return job;
             }
             state = self
@@ -230,6 +271,8 @@ pub struct ImageCache {
     /// is refreshed/invalidated so broken artwork cannot stat the disk on every
     /// frame.
     failed: HashSet<CacheKey>,
+    /// Key of the single background prefetch decode currently in flight.
+    prefetch_in_flight: Option<CacheKey>,
     ingest_window: Instant,
     ingest_count: usize,
 }
@@ -304,6 +347,7 @@ impl ImageCache {
             done: done_rx,
             pending: HashSet::new(),
             failed: HashSet::new(),
+            prefetch_in_flight: None,
             ingest_window: Instant::now(),
             ingest_count: 0,
         }
@@ -319,7 +363,7 @@ impl ImageCache {
         seed: &str,
         scrim: f32,
     ) -> TextureHandle {
-        let scrim_q = (scrim.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let scrim_q = scrim_byte(scrim);
         if let Some(path) = path {
             if let Some(handle) = self.load_file(ctx, path, true, scrim_q) {
                 let tick = self.next_tick();
@@ -358,6 +402,7 @@ impl ImageCache {
                 BANNER_THUMB_MAX_W,
                 "banner-thumb",
                 |rgba| rgba,
+                false,
             )
         {
             return handle;
@@ -381,16 +426,8 @@ impl ImageCache {
                 path,
                 BANNER_MAX_W,
                 "album-backdrop",
-                |mut rgba| {
-                    let mut blurred = imageops::blur(&rgba, ALBUM_BLUR_SIGMA);
-                    for pixel in blurred.pixels_mut() {
-                        pixel.0[0] = (pixel.0[0] as f32 * 0.42) as u8;
-                        pixel.0[1] = (pixel.0[1] as f32 * 0.42) as u8;
-                        pixel.0[2] = (pixel.0[2] as f32 * 0.42) as u8;
-                    }
-                    rgba = blurred;
-                    rgba
-                },
+                transform_album_backdrop,
+                false,
             ) {
                 let tick = self.next_tick();
                 remember_last(
@@ -430,10 +467,8 @@ impl ImageCache {
                 path,
                 BANNER_MAX_W,
                 "background",
-                |mut rgba| {
-                    to_monochrome(&mut rgba);
-                    blur_background(rgba)
-                },
+                transform_background_banner,
+                false,
             ) {
                 let tick = self.next_tick();
                 remember_last(
@@ -484,6 +519,7 @@ impl ImageCache {
                 BANNER_MAX_W,
                 "hero",
                 |rgba| rgba,
+                false,
             ) {
                 let tick = self.next_tick();
                 remember_last(
@@ -557,6 +593,7 @@ impl ImageCache {
                 px,
                 "icon-thumb",
                 |rgba| rgba,
+                false,
             ) {
                 let tick = self.next_tick();
                 remember_last(
@@ -679,6 +716,13 @@ impl ImageCache {
         }
         self.pending
             .retain(|key| !path_matches_profile(key.path(), &prefix));
+        if self
+            .prefetch_in_flight
+            .as_ref()
+            .is_some_and(|key| path_matches_profile(key.path(), &prefix))
+        {
+            self.prefetch_in_flight = None;
+        }
         self.failed
             .retain(|key| !path_matches_profile(key.path(), &prefix));
         self.banner_placeholders.remove(profile_id);
@@ -713,6 +757,77 @@ impl ImageCache {
         self.last_icon_thumbs.clear();
         self.failed.clear();
         self.pending.clear();
+        self.prefetch_in_flight = None;
+    }
+
+    /// Ingest completed background decodes without a UI image lookup. Called
+    /// from `logic()` so idle prefetch results land in the texture cache (and
+    /// wake the next frame) even when no view is currently painting.
+    pub fn poll(&mut self, ctx: &egui::Context) {
+        self.ingest_completed(ctx);
+    }
+
+    /// Whether no prefetch decode is currently running. The app starts at most
+    /// one prefetch job at a time so prewarming stays low-resource.
+    pub fn prefetch_idle(&self) -> bool {
+        self.prefetch_in_flight.is_none()
+    }
+
+    /// Whether any decode (visible or prefetch) is queued or running. Prefetch
+    /// waits for visible work to drain so it never competes with what is on
+    /// screen.
+    pub fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Warm one artwork key into the cache on the low-priority worker lane.
+    /// Returns `true` when a decode is now pending for that key (newly queued
+    /// or already in flight), `false` when it is already cached, missing, or
+    /// failed. Never touches placeholders or last-shown texture fallbacks.
+    pub fn prefetch(&mut self, ctx: &egui::Context, target: PrefetchArtwork) -> bool {
+        let key = target.key();
+        match &target {
+            PrefetchArtwork::Banner(path, scrim_q) => {
+                let scrim_q = *scrim_q;
+                let _ = self.load_texture(
+                    ctx,
+                    key.clone(),
+                    path,
+                    BANNER_MAX_W,
+                    "banner",
+                    move |rgba| transform_banner(rgba, scrim_q),
+                    true,
+                );
+            }
+            PrefetchArtwork::BackgroundBanner(path) => {
+                let _ = self.load_texture(
+                    ctx,
+                    key.clone(),
+                    path,
+                    BANNER_MAX_W,
+                    "background",
+                    transform_background_banner,
+                    true,
+                );
+            }
+            PrefetchArtwork::Hero(path) => {
+                let _ = self.load_texture(
+                    ctx,
+                    key.clone(),
+                    path,
+                    BANNER_MAX_W,
+                    "hero",
+                    |rgba| rgba,
+                    true,
+                );
+            }
+        }
+        if self.pending.contains(&key) {
+            self.prefetch_in_flight = Some(key);
+            true
+        } else {
+            false
+        }
     }
 
     fn next_tick(&mut self) -> u64 {
@@ -762,14 +877,24 @@ impl ImageCache {
         } else {
             (ICON_MAX, "icon")
         };
-        self.load_texture(ctx, key, path, max_width, name_prefix, move |mut rgba| {
-            if banner && scrim_q > 0 {
-                apply_scrim(&mut rgba, scrim_q as f32 / 255.0);
-            }
-            rgba
-        })
+        self.load_texture(
+            ctx,
+            key,
+            path,
+            max_width,
+            name_prefix,
+            move |rgba| {
+                if banner {
+                    transform_banner(rgba, scrim_q)
+                } else {
+                    rgba
+                }
+            },
+            false,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn load_texture(
         &mut self,
         ctx: &egui::Context,
@@ -778,6 +903,7 @@ impl ImageCache {
         max_width: u32,
         name_prefix: &'static str,
         transform: impl FnOnce(RgbaImage) -> RgbaImage + Send + 'static,
+        prefetch: bool,
     ) -> Option<TextureHandle> {
         self.ingest_completed(ctx);
         // Known bad/missing files wait for an explicit refresh instead of
@@ -821,9 +947,13 @@ impl ImageCache {
         }
 
         if let Some(worker) = self.worker.as_ref() {
-            let priority = match key {
-                CacheKey::BannerThumb(_) => 1,
-                _ => 0,
+            let priority = if prefetch {
+                2
+            } else {
+                match key {
+                    CacheKey::BannerThumb(_) => 1,
+                    _ => 0,
+                }
             };
             let job = ImageJob {
                 key: key.clone(),
@@ -868,6 +998,10 @@ impl ImageCache {
                 break;
             };
             self.ingest_count += 1;
+            let was_prefetch = self.prefetch_in_flight.as_ref() == Some(&done.key);
+            if was_prefetch {
+                self.prefetch_in_flight = None;
+            }
             if !self.pending.remove(&done.key) || done.discard {
                 // Invalidated while the worker was decoding, or the file was
                 // replaced mid-decode: drop the stale result.
@@ -1150,6 +1284,30 @@ fn apply_scrim(image: &mut RgbaImage, strength: f32) {
             p[2] = (p[2] as f32 * factor) as u8;
         }
     }
+}
+
+fn transform_banner(rgba: RgbaImage, scrim_q: u8) -> RgbaImage {
+    let mut rgba = rgba;
+    if scrim_q > 0 {
+        apply_scrim(&mut rgba, scrim_q as f32 / 255.0);
+    }
+    rgba
+}
+
+fn transform_album_backdrop(mut rgba: RgbaImage) -> RgbaImage {
+    let mut blurred = imageops::blur(&rgba, ALBUM_BLUR_SIGMA);
+    for pixel in blurred.pixels_mut() {
+        pixel.0[0] = (pixel.0[0] as f32 * 0.42) as u8;
+        pixel.0[1] = (pixel.0[1] as f32 * 0.42) as u8;
+        pixel.0[2] = (pixel.0[2] as f32 * 0.42) as u8;
+    }
+    rgba = blurred;
+    rgba
+}
+
+fn transform_background_banner(mut rgba: RgbaImage) -> RgbaImage {
+    to_monochrome(&mut rgba);
+    blur_background(rgba)
 }
 
 #[cfg(test)]
@@ -1470,7 +1628,7 @@ mod tests {
     fn image_queue_prefers_high_priority_jobs() {
         let queue = ImageQueue::new();
         let ctx = egui::Context::default();
-        for (priority, name) in [(1, "thumb"), (0, "hero"), (1, "thumb-2")] {
+        for (priority, name) in [(1, "thumb"), (0, "hero"), (1, "thumb-2"), (2, "prefetch")] {
             queue.push(ImageJob {
                 key: CacheKey::BannerThumb(PathBuf::from(name)),
                 path: PathBuf::from(name),
@@ -1486,6 +1644,45 @@ mod tests {
         assert!(matches!(queue.pop().key, CacheKey::BannerThumb(p) if p == Path::new("hero")));
         assert!(matches!(queue.pop().key, CacheKey::BannerThumb(p) if p == Path::new("thumb")));
         assert!(matches!(queue.pop().key, CacheKey::BannerThumb(p) if p == Path::new("thumb-2")));
+        assert!(matches!(queue.pop().key, CacheKey::BannerThumb(p) if p == Path::new("prefetch")));
+    }
+
+    #[test]
+    fn prefetch_warms_hero_texture_before_ui_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile-test-hero.png");
+        DynamicImage::ImageRgba8(RgbaImage::from_pixel(
+            64,
+            40,
+            image::Rgba([20, 120, 180, 255]),
+        ))
+        .save(&path)
+        .unwrap();
+        let ctx = egui::Context::default();
+        let mut cache = ImageCache::new();
+        assert!(cache.prefetch(&ctx, PrefetchArtwork::hero(&path)));
+        assert!(!cache.prefetch_idle());
+        for _ in 0..200 {
+            cache.poll(&ctx);
+            if cache.prefetch_idle() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(cache.prefetch_idle(), "prefetch should finish");
+
+        // The normal UI lookup now hits the prefilled slot (image dimensions,
+        // not the generated placeholder banner).
+        let handle = cache.hero(&ctx, Some(&path), "test");
+        assert_eq!(handle.resolution_vec2(), egui::vec2(64.0, 40.0));
+        assert!(
+            !cache.prefetch(&ctx, PrefetchArtwork::hero(&path)),
+            "cached artwork should not queue another prefetch job"
+        );
+
+        let missing = dir.path().join("missing.png");
+        assert!(!cache.prefetch(&ctx, PrefetchArtwork::hero(&missing)));
+        assert!(cache.prefetch_idle());
     }
 
     #[test]
