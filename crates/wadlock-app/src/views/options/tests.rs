@@ -23,6 +23,7 @@ fn scope(global: Option<GameSettings>) -> OptionsScope {
         mod_options_loading: false,
         validation_errors: Arc::new(Vec::new()),
         derived: OptionsDerivedCache::default(),
+        pending_toast: None,
     }
 }
 
@@ -49,6 +50,7 @@ fn global_scope() -> OptionsScope {
         mod_options_loading: false,
         validation_errors: Arc::new(Vec::new()),
         derived: OptionsDerivedCache::default(),
+        pending_toast: None,
     }
 }
 
@@ -813,4 +815,265 @@ fn derived_option_row_caches_reuse_and_follow_filters() {
     ));
     let other_search = s.cached_search_results("vsync", false);
     assert!(!Arc::ptr_eq(&search, &other_search));
+}
+
+#[test]
+fn promote_catalog_option_updates_global_and_clears_profile_override() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("uzdoom.runtime.ini");
+    let snapshot = dir.path().join("uzdoom.runtime.snapshot.json");
+    std::fs::write(&runtime, "[Doom.Player]\nfov=120\nautoaim=0\n").unwrap();
+    let mut global = GameSettings::default();
+    global.overrides.insert("fov".into(), "100".into());
+    let mut s = scope(Some(global));
+    s.game_prefix = Some("doom".into());
+    s.config_path = runtime.clone();
+    s.snapshot_path = snapshot;
+    s.ini = Arc::new(IniValues::parse("[Doom.Player]\nfov=120\nautoaim=0\n"));
+    s.wad_cvars = Arc::new(catalog::wad_section_cvars(&s.ini, "doom"));
+    s.edit.overrides.insert("fov".into(), "120".into());
+    s.ingame_cvars.insert("fov".into());
+    let fov = catalog::catalog().option("fov").unwrap();
+    assert!(profile_value_info(&s, "fov", Some(fov), None).is_some());
+
+    assert!(promote_catalog_option(&mut s, "fov", "FOV"));
+    assert_eq!(
+        s.global
+            .as_ref()
+            .unwrap()
+            .overrides
+            .get("fov")
+            .map(String::as_str),
+        Some("120")
+    );
+    assert!(!s.edit.overrides.contains_key("fov"));
+    assert!(!s.ingame_cvars.contains("fov"));
+    assert!(profile_value_info(&s, "fov", Some(fov), None).is_none());
+    assert!(s.pending_toast.as_deref().unwrap().contains("FOV"));
+    let text = std::fs::read_to_string(&runtime).unwrap();
+    assert!(!text.contains("fov="));
+    assert!(text.contains("autoaim=0"));
+}
+
+#[test]
+fn promote_respects_engine_default_and_inheritance_flag() {
+    let cat = catalog::catalog();
+    // A profile value that equals the stock engine default removes the now
+    // redundant Global override; the profile inherits the same effective value.
+    let mut global = GameSettings::default();
+    global.overrides.insert("fov".into(), "100".into());
+    let mut s = scope(Some(global));
+    s.edit.overrides.insert("fov".into(), "90".into());
+    assert!(promote_catalog_option(&mut s, "fov", "FOV"));
+    assert!(!s.global.as_ref().unwrap().overrides.contains_key("fov"));
+    assert!(!s.edit.overrides.contains_key("fov"));
+    assert_eq!(
+        baseline_value(&s, "fov", cat.option("fov"), None).as_deref(),
+        Some("90")
+    );
+
+    // Standalone profiles update Global but keep their own explicit value and
+    // do not silently start inheriting Global.
+    let mut global = GameSettings::default();
+    global.overrides.insert("fov".into(), "100".into());
+    let mut standalone = scope(Some(global));
+    standalone.inherit_global = false;
+    standalone.edit.overrides.insert("fov".into(), "125".into());
+    assert!(promote_catalog_option(&mut standalone, "fov", "FOV"));
+    assert_eq!(
+        standalone
+            .global
+            .as_ref()
+            .unwrap()
+            .overrides
+            .get("fov")
+            .map(String::as_str),
+        Some("125")
+    );
+    assert_eq!(
+        standalone.edit.overrides.get("fov").map(String::as_str),
+        Some("125")
+    );
+    assert!(!standalone.inherit_global);
+    assert!(
+        standalone
+            .pending_toast
+            .as_deref()
+            .unwrap()
+            .contains("keeps its own value")
+    );
+}
+
+#[test]
+fn promote_managed_fields_resolution_pair_and_sensitivity_axis() {
+    let cat = catalog::catalog();
+    // Managed toggle.
+    let global = GameSettings {
+        fullscreen: Some(true),
+        ..Default::default()
+    };
+    let mut s = scope(Some(global));
+    s.edit.fullscreen = Some(false);
+    assert!(promote_catalog_option(
+        &mut s,
+        "vid_fullscreen",
+        "Fullscreen"
+    ));
+    assert_eq!(s.global.as_ref().unwrap().fullscreen, Some(false));
+    assert_eq!(s.edit.fullscreen, None);
+
+    // Promoting either dimension copies the profile's whole valid pair.
+    let global = GameSettings {
+        width: Some(1920),
+        height: Some(1080),
+        ..Default::default()
+    };
+    let mut s = scope(Some(global));
+    s.edit.width = Some(2560);
+    s.edit.height = Some(1440);
+    assert!(promote_catalog_option(
+        &mut s,
+        "vid_defheight",
+        "Resolution height"
+    ));
+    let global = s.global.as_ref().unwrap();
+    assert_eq!((global.width, global.height), (Some(2560), Some(1440)));
+    assert_eq!((s.edit.width, s.edit.height), (None, None));
+    // The inherited baseline now matches the profile, so both rows clear.
+    assert!(
+        profile_value_info(
+            &s,
+            "vid_defwidth",
+            cat.option("vid_defwidth"),
+            Some(ManagedField::ResolutionWidth)
+        )
+        .is_none()
+    );
+    assert!(
+        profile_value_info(
+            &s,
+            "vid_defheight",
+            cat.option("vid_defheight"),
+            Some(ManagedField::ResolutionHeight)
+        )
+        .is_none()
+    );
+
+    // Promoting one sensitivity axis updates that axis in Global and leaves
+    // the profile's other axis override in place.
+    let global = GameSettings {
+        mouse_sensitivity: Some(1.0),
+        ..Default::default()
+    };
+    let mut s = scope(Some(global));
+    s.edit.mouse_sensitivity = Some(0.5);
+    assert!(promote_catalog_option(
+        &mut s,
+        "m_sensitivity_x",
+        "Horizontal sensitivity"
+    ));
+    let global = s.global.as_ref().unwrap();
+    assert!(global.mouse_sensitivity.is_none());
+    assert_eq!(
+        global.overrides.get("m_sensitivity_x").map(String::as_str),
+        Some("0.5")
+    );
+    assert_eq!(
+        global.overrides.get("m_sensitivity_y").map(String::as_str),
+        Some("1")
+    );
+    assert!(s.edit.mouse_sensitivity.is_none());
+    assert_eq!(
+        s.edit.overrides.get("m_sensitivity_y").map(String::as_str),
+        Some("0.5")
+    );
+    assert!(!s.edit.overrides.contains_key("m_sensitivity_x"));
+}
+
+#[test]
+fn promote_generic_custom_cvar_clears_runtime_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("uzdoom.runtime.ini");
+    std::fs::write(&runtime, "[Doom.Player.Mod]\npb_setting=7\nother=1\n").unwrap();
+    let mut s = scope(Some(GameSettings::default()));
+    s.game_prefix = Some("doom".into());
+    s.config_path = runtime.clone();
+    s.snapshot_path = dir.path().join("snapshot.json");
+    s.edit.overrides.insert("pb_setting".into(), "7".into());
+    s.ingame_cvars.insert("pb_setting".into());
+    assert!(promote_cvar_value_to_global(
+        &mut s,
+        "pb_setting",
+        "7",
+        "pb_setting"
+    ));
+    assert_eq!(
+        s.global
+            .as_ref()
+            .unwrap()
+            .overrides
+            .get("pb_setting")
+            .map(String::as_str),
+        Some("7")
+    );
+    assert!(!s.edit.overrides.contains_key("pb_setting"));
+    assert!(!s.ingame_cvars.contains("pb_setting"));
+    let text = std::fs::read_to_string(&runtime).unwrap();
+    assert!(!text.contains("pb_setting"));
+    assert!(text.contains("other=1"));
+}
+
+#[test]
+fn profile_action_buttons_fit_fixed_control_column() {
+    let cat = catalog::catalog();
+    let fov = cat.option("fov").unwrap();
+    let mut global = GameSettings::default();
+    global.overrides.insert("fov".into(), "100".into());
+    let mut s = scope(Some(global));
+    s.edit.overrides.insert("fov".into(), "120".into());
+
+    let ctx = egui::Context::default();
+    crate::theme::install(&ctx);
+    // Measure the natural widths of both labelled buttons with the real fonts.
+    let font = theme::semibold(13.0);
+    let button_width = |label: &str| {
+        ctx.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(label.to_owned(), font.clone(), TEXT)
+                .size()
+                .x
+        }) + 14.0
+            + 8.0
+            + 20.0
+    };
+    let total = button_width("Set as Global") + button_width("Reset to Global") + 6.0;
+    assert!(
+        total <= OPTION_CONTROL_WIDTH,
+        "both action buttons need {total} px but the control column is {OPTION_CONTROL_WIDTH} px"
+    );
+
+    let mut inner_width = 0.0;
+    let raw = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            pos2(0.0, 0.0),
+            vec2(OPTION_CONTROL_WIDTH + 80.0, 200.0),
+        )),
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(raw, |ui| {
+        ui.allocate_ui_with_layout(
+            vec2(OPTION_CONTROL_WIDTH, 0.0),
+            Layout::top_down(Align::Min),
+            |ui| {
+                ui.set_width(OPTION_CONTROL_WIDTH);
+                let _ = catalog_option_actions(ui, &mut s, fov, "UZDoom default: 90");
+                inner_width = ui.min_rect().width();
+            },
+        );
+    });
+    output.textures_delta.clear();
+    assert!(
+        inner_width <= OPTION_CONTROL_WIDTH + 0.5,
+        "action row grew to {inner_width} px inside a {OPTION_CONTROL_WIDTH} px column"
+    );
 }

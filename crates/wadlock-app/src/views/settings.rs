@@ -606,34 +606,36 @@ impl WadlockApp {
                                     .font(theme::semibold(12.2))
                                     .color(HIGHLIGHT),
                             );
-                            ui.add(
-                                Label::new(
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                ui.label(
                                     RichText::new(
-                                        "Native Rust wrapping inspired by WadSmoosh by JP LeBreton (MIT).",
+                                        "Native Rust wrapping inspired by WadSmoosh by JP LeBreton (MIT). -",
                                     )
-                                    .font(theme::body(12.0))
+                                    .font(theme::body(11.5))
                                     .color(TEXT_MUTED),
-                                )
-                                .wrap(),
-                            );
-                            let link = ui.add(
-                                Label::new(
-                                    RichText::new("WadSmoosh project ↗")
-                                        .font(theme::semibold(12.0))
-                                        .color(ACCENT_HOVER)
-                                        .underline(),
-                                )
-                                .sense(Sense::click()),
-                            );
-                            if link.hovered() {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            if link
-                                .on_hover_text("Open the WadSmoosh project page by JP LeBreton")
-                                .clicked()
-                            {
-                                open_wadsmoosh = true;
-                            }
+                                );
+                                let link = ui.add(
+                                    Label::new(
+                                        RichText::new("WadSmoosh project ↗")
+                                            .font(theme::semibold(11.5))
+                                            .color(ACCENT_HOVER)
+                                            .underline(),
+                                    )
+                                    .sense(Sense::click()),
+                                );
+                                if link.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if link
+                                    .on_hover_text(
+                                        "Open the WadSmoosh project page by JP LeBreton",
+                                    )
+                                    .clicked()
+                                {
+                                    open_wadsmoosh = true;
+                                }
+                            });
                         },
                     );
                 });

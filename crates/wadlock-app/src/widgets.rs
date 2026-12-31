@@ -596,6 +596,7 @@ pub fn paint_focus_ring(painter: &Painter, rect: Rect, corner: u8) {
 pub enum BtnKind {
     Primary,
     Secondary,
+    Accent,
     Ghost,
     Danger,
     DangerSolid,
@@ -631,6 +632,15 @@ impl BtnKind {
                 hover_fg: TEXT,
                 stroke: BORDER,
                 hover_stroke: BORDER_STRONG,
+            },
+            Self::Accent => BtnPalette {
+                fill: alpha(ACCENT, 22),
+                hover: alpha(ACCENT, 48),
+                active: alpha(ACCENT, 70),
+                fg: ACCENT_HOVER,
+                hover_fg: HIGHLIGHT,
+                stroke: alpha(ACCENT, 90),
+                hover_stroke: alpha(ACCENT, 180),
             },
             Self::Ghost => BtnPalette {
                 fill: Color32::TRANSPARENT,
@@ -825,6 +835,10 @@ impl Widget for Btn<'_> {
                     fg = alpha(TEXT, 190);
                 }
                 BtnKind::Danger | BtnKind::DangerSolid => {
+                    fill = alpha(pal.fill, (pal.fill.a() as f32 * 0.6) as u8);
+                    fg = alpha(TEXT_MUTED, 190);
+                }
+                BtnKind::Accent => {
                     fill = alpha(pal.fill, (pal.fill.a() as f32 * 0.6) as u8);
                     fg = alpha(TEXT_MUTED, 190);
                 }

@@ -23,6 +23,7 @@ fn mod_scope(global: Option<GameSettings>) -> OptionsScope {
         mod_options_loading: false,
         validation_errors: Arc::new(Vec::new()),
         derived: OptionsDerivedCache::default(),
+        pending_toast: None,
     }
 }
 
@@ -248,4 +249,115 @@ fn mod_reset_action_clears_scope_overrides_and_markers() {
     assert!(!s.ingame_cvars.contains("pb_one"));
     assert!(!mod_action_modified(&s, &action));
     assert!(!apply_mod_reset_action(&mut s, &action));
+}
+
+#[test]
+fn promoting_mod_option_copies_value_to_global_and_clears_profile() {
+    let mut global = GameSettings::default();
+    global
+        .overrides
+        .insert("pb_cool".to_string(), "5".to_string());
+    let mut s = mod_scope(Some(global));
+    let def = ModOptionDef {
+        kind: OptionKind::Number,
+        default: "1".to_string(),
+        ..mod_def("pb_cool", None)
+    };
+    s.edit.overrides.insert("pb_cool".into(), "9".into());
+    s.ingame_cvars.insert("pb_cool".into());
+    assert!(promote_cvar_value_to_global(
+        &mut s,
+        "pb_cool",
+        "9",
+        "Cool option"
+    ));
+    assert_eq!(
+        s.global
+            .as_ref()
+            .unwrap()
+            .overrides
+            .get("pb_cool")
+            .map(String::as_str),
+        Some("9")
+    );
+    assert!(!s.edit.overrides.contains_key("pb_cool"));
+    assert!(!s.ingame_cvars.contains("pb_cool"));
+    assert!(mod_profile_value_info(&s, &def).is_none());
+    assert!(s.pending_toast.as_deref().unwrap().contains("Cool option"));
+}
+
+#[test]
+fn promoting_mod_flag_updates_one_global_bit_and_keeps_other_profile_bits() {
+    let mut global = GameSettings::default();
+    global
+        .overrides
+        .insert("pb_filter".to_string(), "0".to_string());
+    let mut s = mod_scope(Some(global));
+    let bit0 = mod_def("pb_filter", Some(0));
+    let bit1 = mod_def("pb_filter", Some(1));
+    s.edit.overrides.insert("pb_filter".into(), "3".into());
+    s.ingame_cvars.insert("pb_filter".into());
+
+    // Promoting bit 0 sets only that bit in Global; the profile still differs
+    // on bit 1, so its shared override remains with the other bit intact.
+    assert!(promote_mod_flag_to_global(&mut s, &bit0));
+    assert_eq!(
+        s.global
+            .as_ref()
+            .unwrap()
+            .overrides
+            .get("pb_filter")
+            .map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        s.edit.overrides.get("pb_filter").map(String::as_str),
+        Some("3")
+    );
+    assert!(!mod_option_modified(&s, &bit0));
+    assert!(mod_option_modified(&s, &bit1));
+
+    // Promoting the remaining bit makes Global match the profile value, so
+    // the profile override and its In-game marker are removed.
+    assert!(promote_mod_flag_to_global(&mut s, &bit1));
+    assert_eq!(
+        s.global
+            .as_ref()
+            .unwrap()
+            .overrides
+            .get("pb_filter")
+            .map(String::as_str),
+        Some("3")
+    );
+    assert!(!s.edit.overrides.contains_key("pb_filter"));
+    assert!(!s.ingame_cvars.contains("pb_filter"));
+    assert!(!mod_option_modified(&s, &bit0));
+    assert!(!mod_option_modified(&s, &bit1));
+}
+
+#[test]
+fn promoting_mod_flag_leaves_standalone_profile_alone() {
+    let mut global = GameSettings::default();
+    global
+        .overrides
+        .insert("pb_filter".to_string(), "0".to_string());
+    let mut s = mod_scope(Some(global));
+    s.inherit_global = false;
+    let bit0 = mod_def("pb_filter", Some(0));
+    s.edit.overrides.insert("pb_filter".into(), "1".into());
+    assert!(promote_mod_flag_to_global(&mut s, &bit0));
+    assert_eq!(
+        s.global
+            .as_ref()
+            .unwrap()
+            .overrides
+            .get("pb_filter")
+            .map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        s.edit.overrides.get("pb_filter").map(String::as_str),
+        Some("1")
+    );
+    assert!(!s.inherit_global);
 }
