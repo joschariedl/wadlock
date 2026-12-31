@@ -1,7 +1,7 @@
 # WADlock — Website Screenshots & UI Function Guide
 
-Screenshots of **WADlock 0.1.0-beta.8** (Linux, dark theme) for use on the WADlock website.
-All images are **1920 × 1200 PNG** (16:10, the same aspect ratio as the previous 1440 × 900 website set) captured from the running beta 8 release build at a larger window size. They contain only the WADlock app content — no window border, titlebar or desktop frame — so no website CSS change is needed while more of each screen is visible and scrollable sections look less cramped.
+Screenshots of **WADlock 0.1.0-beta.9** (Linux, dark theme) for use on the WADlock website.
+All images are **1920 × 1200 PNG** (16:10, the same aspect ratio as the previous 1440 × 900 website set) captured from the running beta 9 release build at a larger window size. They contain only the WADlock app content — no window border, titlebar or desktop frame — so no website CSS change is needed while more of each screen is visible and scrollable sections look less cramped.
 
 Highlights visible in these captures: **collapsible Mod Packs and Map Packs** with pack headers, custom pack names and overflow actions (06–08), **compact playlist cards and the inline map playlist editor** (07), **separate profile Maps controls** and map-file selection (02–03), **independent banner/background artwork** (04), **complete descriptions for all 539 options** (09–10), **WADlock Settings** (11), and **Engine & IWADs** with Flatpak/AppImage/system strategies (12).
 
@@ -45,7 +45,7 @@ Example data is a real library with Doom IWADs, Freedoom, Project Brutality and 
   - Primary views with counts: **Library** (8 profiles), **Engine & IWADs**, **Mod Library**, **Map Library**, **UZDoom Options**, **WADlock Settings**.
   - **Quick Launch**: recently played profiles for direct one-click launch; the last played profile (Project Brutality) is pinned first, and all eight profiles fit at this larger window height.
   - **Engine status card** at the bottom of the sidebar (“AppImage 5.0.4” with a live green dot); clicking it opens Engine & IWADs.
-  - Footer: version `v0.1.0-beta.8` plus **Website** and **GitHub** links.
+  - Footer: version `v0.1.0-beta.9` plus **Website** and **GitHub** links.
 - **Library header**
   - Library title and summary stats (“8 profiles · 8 game IWADs · 10 mod files in profiles”).
   - **Search profiles** field.
@@ -140,23 +140,27 @@ Example data is a real library with Doom IWADs, Freedoom, Project Brutality and 
 **Functions represented**
 
 - **Banner card**
-  - 8:5 (1280 × 800) banner preview and **Automatic** / **Custom** badge.
+  - Three-lane layout: **Banner** lane with a full-width 8:5 preview, **Automatic** / **Custom** badge, compact path, **Choose banner image…** and a 3-column **Banner options** gallery.
   - Explains which artwork families WADlock extracts: title screens, logos, intermission/credit/help backdrops, and more from enabled mods and the game IWAD.
   - Banner file path.
+  - **Choose banner image…**.
   - Automatic artwork also generates the dedicated wide **palette hero** (logo panel + title-screen panorama + dominant-colour spectrum + palette strip) shown on the profile page; choosing a different extracted banner updates the 8:5 banner/cards, while the hero uses the composed artwork and refreshes with artwork or custom-art updates.
-- **Icon & sources card**
-  - 512 × 512 profile icon preview, used on cards, the sidebar quick-launch rows and shortcut icons.
-  - Explains the automatic default: latest mod's title/logo first, then the game IWAD; lists recognised logo lump names (`M_DOOM`, `M_HTIC`, `M_HEXEN`, etc.).
-  - Icon file path.
-  - **Regenerate from mods & IWADs** (restore automatic artwork).
-  - **Choose banner image…** and **Choose icon image…** (custom PNG/JPG/WebP, centre-cropped and stored as PNG).
+- **Background card**
+  - **Background** lane with a full-width 16:9 preview, **Automatic** / **Custom** badge, compact path, **Choose background image…** and a 3-column **Background options** gallery.
+  - Background file path and **Choose background image…**.
+- **Icon card**
+  - 512 × 512 profile icon preview, used on cards, the sidebar quick-launch rows and shortcut icons, with an **Automatic** / **Custom** badge.
+  - Icon file path and **Choose icon image…** (custom PNG/JPG/WebP; the square quick-launch/desktop icon keeps its background, while the profile header uses a transparent logo copy by default).
+  - **ICON BACKGROUND** checkmark checklist: **Render .desktop / .lnk icon with background**, **Render profile header icon with background**, **Render Quick Launch bar icon with background**, and **Render Library profile card icon with background**.
+- **Regenerate artwork card**
+  - Explains automatic artwork generation (mods in reverse load order then game IWAD, palette, banner/background/icon sources, cyan lock fallback, loadout refresh vs fixed custom art).
+  - Single **Regenerate artwork** button (rebuilds banner, background and icon and restores automatic artwork).
 - **Banner options**
-  - Counter (“15 extracted from your mods & IWADs”) and explanation that choices are scanned from enabled mods (last loaded first) and the IWAD.
-  - Responsive thumbnail grid of every discovered option; the current one carries an **ACTIVE** badge.
+  - 3-column options gallery in the Banner lane with a counter (“15 options”), compact thumbnails inside an internal scroll and an **ACTIVE** badge.
   - Each tile shows the artwork thumbnail, a label (Title screen, Intermission screen, Logo, Credits screen, …), the source lump name and the mod/IWAD filename.
   - Clicking a tile switches that profile's banner immediately.
 
-**Suggested callouts:** ① Automatic/custom banner preview · ② Icon preview & source rules · ③ Regenerate from mods & IWADs · ④ Choose custom banner/icon · ⑤ One-click banner options grid.
+**Suggested callouts:** ① Banner preview + choose image · ② Background preview + choose image · ③ Compact banner/background options grids · ④ Icon preview + choose image · ⑤ Regenerate artwork card + explanation.
 
 ---
 
@@ -317,7 +321,7 @@ Example data is a real library with Doom IWADs, Freedoom, Project Brutality and 
 ## 11-settings.png — WADlock Settings
 
 **Suggested caption:** Monitor choice, compatibility fixes, storage, backups and app info in one place.
-**Suggested alt text:** WADlock Settings page with a Display monitor picker, Compatibility toggles (Wayland window fix, SDL video backend, update checks), Backup & restore Global defaults tiles, Storage & logs paths and an About card for version 0.1.0-beta.8.
+**Suggested alt text:** WADlock Settings page with a Display monitor picker, Compatibility toggles (Wayland window fix, SDL video backend, update checks), Backup & restore Global defaults tiles, Storage & logs paths and an About card for version 0.1.0-beta.9.
 
 **Functions represented**
 
@@ -337,7 +341,7 @@ Example data is a real library with Doom IWADs, Freedoom, Project Brutality and 
   - Shows **Configuration** (`~/wadlock-demo/config`), **Data** (`~/wadlock-demo/data`) and **Cache** (`~/wadlock-demo/cache`) locations with **Open** buttons (demo library paths in this capture).
   - Includes **Save-game snapshots** and opt-in **Auto-refresh changed files** toggles further down.
 - **About card**
-  - WADlock logo, version `v0.1.0-beta.8`, “native Rust & egui · MIT license”, creator credit and trust notes.
+  - WADlock logo, version `v0.1.0-beta.9`, “native Rust & egui · MIT license”, creator credit and trust notes.
   - Short app description and trust bullets such as **Verified downloads** and **No shell at launch**.
 
 **Suggested callouts:** ① Display monitor picker · ② Wayland window fix + detected display · ③ SDL video backend · ④ Update-check toggle · ⑤ Backup/Restore Global defaults · ⑥ Where save-game & profile backups live · ⑦ Storage paths with Open buttons · ⑧ Version & trust notes.
