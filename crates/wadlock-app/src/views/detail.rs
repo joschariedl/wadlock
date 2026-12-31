@@ -338,8 +338,8 @@ impl WadlockApp {
         if dedicated {
             // Dedicated hero layout: left logo panel + right panorama/info
             // column (matches the selected logo-panorama palette mockup).
-            let info_x = banner_rect.min.x + avail * 0.395;
-            let info_w = (banner_rect.max.x - 24.0 - info_x).max(150.0);
+            let info_x = banner_rect.min.x + hero_content_w * 0.395;
+            let info_w = (banner_rect.min.x + hero_content_w - 24.0 - info_x).max(150.0);
             let compact = height < 268.0;
             let title_size = if compact { 31.0 } else { 42.0 };
             let body_size = if compact { 12.0 } else { 13.0 };
