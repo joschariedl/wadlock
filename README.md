@@ -45,28 +45,28 @@ WADlock is available as **prebuilt release packages** (a Linux tarball and a Win
 
 ### Download a release (beta)
 
-The latest release is **`0.1.0-beta.8` — an early beta that will have bugs**. There is no final or stable release yet; the GitHub Release is marked as a prerelease with this warning.
+The latest release is **`0.1.0-beta.9` — an early beta that will have bugs**. There is no final or stable release yet; the GitHub Release is marked as a prerelease with this warning.
 
 Download the release packages (and their `.sha256` checksum files) from the repository's [GitHub Releases page](../../releases):
 
-- `wadlock-0.1.0-beta.8-linux-x86_64.tar.gz`
-- `wadlock-0.1.0-beta.8-windows-x86_64.zip`
+- `wadlock-0.1.0-beta.9-linux-x86_64.tar.gz`
+- `wadlock-0.1.0-beta.9-windows-x86_64.zip`
 
 Each package contains the prebuilt binary, the installer script, icons, branding notice, README and LICENSE. The installers work entirely offline — they never download anything.
 
 **Linux:**
 
 ```bash
-tar -xzf wadlock-0.1.0-beta.8-linux-x86_64.tar.gz
-cd wadlock-0.1.0-beta.8-linux-x86_64
+tar -xzf wadlock-0.1.0-beta.9-linux-x86_64.tar.gz
+cd wadlock-0.1.0-beta.9-linux-x86_64
 ./install.sh
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-Expand-Archive .\wadlock-0.1.0-beta.8-windows-x86_64.zip -DestinationPath .
-cd .\wadlock-0.1.0-beta.8-windows-x86_64
+Expand-Archive .\wadlock-0.1.0-beta.9-windows-x86_64.zip -DestinationPath .
+cd .\wadlock-0.1.0-beta.9-windows-x86_64
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 

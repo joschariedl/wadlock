@@ -81,6 +81,12 @@ jobs:
             echo "::error::Missing or empty release highlights ${notes_file}. Add the full user-facing changelog for ${tag} before running the release workflow."
             exit 1
           fi
+          if ! grep -Fq "The latest release is **\`${version}\`" README.md \
+            || ! grep -Fq "wadlock-${version}-linux-x86_64.tar.gz" README.md \
+            || ! grep -Fq "wadlock-${version}-windows-x86_64.zip" README.md; then
+            echo "::error::README.md is stale: update its Download a release section to ${version} and the current package filenames before running the release workflow."
+            exit 1
+          fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           echo "title=${tag} – ${title_suffix}" >> "$GITHUB_OUTPUT"
