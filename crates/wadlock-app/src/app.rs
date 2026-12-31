@@ -4091,9 +4091,6 @@ impl WadlockApp {
         if let Some(updated) = updated
             && let Some(current) = self.state.profile_mut(&profile_id)
         {
-            let before_icon = current.icon.clone();
-            let before_banner = current.banner.clone();
-            let before_background = current.background.clone();
             current.banner = updated.banner;
             current.icon = updated.icon;
             current.background = updated.background;
@@ -4111,12 +4108,9 @@ impl WadlockApp {
             }
             current.touch();
             updated_applied = true;
-            if before_icon != current.icon
-                || before_banner != current.banner
-                || before_background != current.background
-            {
-                self.images.refresh_profile(&profile_id);
-            }
+            // Creating a shortcut can lazily regenerate/replace artwork files
+            // in place, so always re-check this profile's cached textures.
+            self.images.refresh_profile(&profile_id);
         }
         match result {
             Ok(_) => {
@@ -5955,6 +5949,7 @@ impl WadlockApp {
                     profile.artwork_version = wadlock_core::artwork::ARTWORK_VERSION;
                     profile.touch();
                 }
+                self.images.refresh_profile(&profile_id);
                 self.toast_error(format!("Couldn't scan banner artwork: {err}"));
                 self.dirty();
                 self.save_now();
@@ -8043,6 +8038,7 @@ impl WadlockApp {
                     .map(|w| w.id.clone());
                 let added: Result<String, String> = if let Some(id) = existing {
                     let _ = library::regenerate_iwad_art(&mut self.state, &self.paths, &id);
+                    self.images.refresh_iwad(&id);
                     Ok(id)
                 } else {
                     library::add_iwad(
@@ -8337,6 +8333,7 @@ impl WadlockApp {
                     profile.artwork_version = version;
                     profile.touch();
                     changed = true;
+                    self.images.refresh_profile(&id);
                     self.toast_error(format!("Couldn't refresh profile artwork: {err}"));
                 }
             }
@@ -8378,6 +8375,7 @@ impl WadlockApp {
                         iwad.artwork_version = version;
                     }
                     changed = true;
+                    self.images.refresh_iwad(&id);
                     self.toast_error(format!(
                         "Couldn't refresh artwork for {}: {err}",
                         current.name
