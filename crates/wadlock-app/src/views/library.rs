@@ -874,9 +874,11 @@ impl WadlockApp {
             )
         });
         let art_hovered = art_resp.hovered() || art_resp.has_focus();
+        if art_hovered {
+            self.prefetch_profile_artwork(&profile.id, true);
+        }
         if art_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            self.prefetch_profile_artwork(&profile.id, true);
         }
         painter.rect_stroke(
             art_rect,

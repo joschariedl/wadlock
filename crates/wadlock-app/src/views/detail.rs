@@ -170,11 +170,20 @@ impl WadlockApp {
         } else {
             fallback_loading
         };
-        let placeholder_tex = hold_placeholder.then(|| self.images.hero(&ctx, None, &profile.id));
 
         let (banner_rect, _) = ui.allocate_exact_size(vec2(avail, height), Sense::hover());
-        if let Some(placeholder) = &placeholder_tex {
-            paint_cover(ui, banner_rect, placeholder, 18);
+        if hold_placeholder {
+            // Hold a calm dark skeleton while the first header pair decodes;
+            // swapping the whole header in together avoids flashing the
+            // circle-emblem placeholder or a half-composed hero/background.
+            ui.painter()
+                .rect_filled(banner_rect, CornerRadius::same(18), CARD);
+            ui.painter().rect_stroke(
+                banner_rect,
+                CornerRadius::same(18),
+                Stroke::new(1.0, BORDER),
+                StrokeKind::Inside,
+            );
         } else if let Some(hero_tex) = &hero_tex {
             let wide_extension_ready = wide_hero
                 && wide_bg_target

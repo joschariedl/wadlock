@@ -3961,7 +3961,7 @@ impl WadlockApp {
     fn poll_artwork_prefetch(&mut self, ctx: &egui::Context) {
         if !self.artwork_prefetch_allowed()
             || !self.images.prefetch_has_capacity()
-            || self.images.has_pending()
+            || self.images.has_visible_pending()
         {
             return;
         }
@@ -8559,7 +8559,19 @@ impl WadlockApp {
         let Some((path, seed)) = banner else {
             return;
         };
+        let target = path.as_deref().map(PrefetchArtwork::background_banner);
         let texture = self.images.background_banner(&ctx, path.as_deref(), &seed);
+        // While a brand-new page backdrop decodes for the first time, don't
+        // paint the generated placeholder behind the content: a brief blank
+        // base colour is much less distracting than a circle-emblem flash.
+        // Previously shown backdrops stay visible via the last-texture cache.
+        if let Some(target) = target.as_ref()
+            && self.images.is_pending(target)
+            && !self.images.has_texture(target)
+            && !self.images.has_last_background(&seed)
+        {
+            return;
+        }
         let rect = ui.max_rect();
         // Neutral near-transparent tint: the texture is desaturated already,
         // so this stays monochrome and almost invisible behind cards and text.
@@ -9025,9 +9037,11 @@ impl WadlockApp {
                     Sense::click(),
                 );
                 let hovered = resp.hovered() || resp.has_focus();
+                if hovered {
+                    prefetch_hover = Some(id.clone());
+                }
                 if resp.hovered() {
                     ctx.set_cursor_icon(CursorIcon::PointingHand);
-                    prefetch_hover = Some(id.clone());
                 }
                 let row_rect =
                     egui::Rect::from_min_size(pos(12.0, expanded_top), vec2(240.0, 36.0));
@@ -9112,9 +9126,11 @@ impl WadlockApp {
                 let play_hovered = play_resp
                     .as_ref()
                     .is_some_and(|r| r.hovered() || r.has_focus());
+                if play_hovered {
+                    prefetch_hover = Some(id.clone());
+                }
                 if play_resp.as_ref().is_some_and(|r| r.hovered()) {
                     ctx.set_cursor_icon(CursorIcon::PointingHand);
-                    prefetch_hover = Some(id.clone());
                 }
                 if t > 0.01 {
                     let play_fade = fade_in(255);

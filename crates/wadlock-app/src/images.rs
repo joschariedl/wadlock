@@ -777,11 +777,21 @@ impl ImageCache {
         self.prefetch_in_flight.len() < MAX_PREFETCH_IN_FLIGHT
     }
 
-    /// Whether any decode (visible or prefetch) is queued or running. Prefetch
-    /// waits for visible work to drain so it never competes with what is on
-    /// screen.
-    pub fn has_pending(&self) -> bool {
-        !self.pending.is_empty()
+    /// Whether any visible (non-prefetch) decode is queued or running.
+    /// Prefetch waits for on-screen work to drain so it never competes with
+    /// what is visible, while still filling spare prefetch capacity as soon as
+    /// one of the header-pair jobs finishes.
+    pub fn has_visible_pending(&self) -> bool {
+        self.pending
+            .iter()
+            .any(|key| !self.prefetch_in_flight.contains(key))
+    }
+
+    /// Whether a previously shown page backdrop exists for this profile seed
+    /// (used to keep it visible while a changed backdrop re-decodes instead of
+    /// flashing a placeholder).
+    pub fn has_last_background(&self, seed: &str) -> bool {
+        self.last_backgrounds.contains_key(seed)
     }
 
     /// Whether a cached texture slot exists for this artwork key. A slot may
@@ -1728,8 +1738,10 @@ mod tests {
         assert!(cache.prefetch_has_capacity());
         assert!(cache.prefetch(&ctx, hero_target.clone()));
         assert!(cache.prefetch_has_capacity());
+        assert!(!cache.has_visible_pending());
         assert!(cache.prefetch(&ctx, bg_target.clone()));
         assert!(!cache.prefetch_has_capacity());
+        assert!(!cache.has_visible_pending());
         for _ in 0..200 {
             cache.poll(&ctx);
             if cache.prefetch_idle() {
