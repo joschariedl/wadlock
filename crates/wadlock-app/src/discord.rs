@@ -24,7 +24,7 @@ pub const APPLICATION_ID: &str = "1588636485123309819";
 pub const WEBSITE_URL: &str = "https://wadlock.de";
 pub const LARGE_IMAGE_KEY: &str = "wadlock_icon";
 pub const APP_TITLE: &str = "WADlock - Library & Launcher";
-pub const LINK_LABEL: &str = "Get WADlock";
+pub const LINK_LABEL: &str = "Get WADlock Launcher";
 
 const IPC_RETRY_AFTER: Duration = Duration::from_secs(15);
 const IO_TIMEOUT: Duration = Duration::from_millis(600);
@@ -544,7 +544,7 @@ mod tests {
         assert_eq!(playing["details"], "Playing Trench Foot");
         assert_eq!(playing["state"], "UZDoom · DOOM II");
         assert_eq!(playing["assets"]["large_image"], LARGE_IMAGE_KEY);
-        assert_eq!(playing["buttons"][0]["label"], "Get WADlock");
+        assert_eq!(playing["buttons"][0]["label"], "Get WADlock Launcher");
         assert_eq!(playing["buttons"][0]["url"], WEBSITE_URL);
 
         let browsing = DiscordActivity::Browsing.payload();
@@ -608,7 +608,7 @@ mod tests {
             assert_eq!(update["args"]["activity"]["details"], "Playing Trench Foot");
             assert_eq!(
                 update["args"]["activity"]["buttons"][0]["label"],
-                "Get WADlock"
+                "Get WADlock Launcher"
             );
             let nonce = update["nonce"].clone();
             write_test_frame(
