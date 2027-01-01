@@ -15,7 +15,7 @@ use eframe::egui::{
 use wadlock_core::model::{AppImageSandbox, SdlVideoDriver, UpdateChannel};
 use wadlock_core::updates;
 
-use crate::app::{WadlockApp, page_scroll_opts};
+use crate::app::{ModalState, WadlockApp, page_scroll_opts};
 use crate::options::{row_divider, setting_row};
 use crate::theme::{self, *};
 use crate::widgets::{self, Btn, Icon, card_frame, h1, paint_icon, paint_logo, pretty_path};
@@ -105,11 +105,21 @@ impl WadlockApp {
         let cache = self.state.wadlock_update_cache.clone();
         let error = self.wadlock_update_error.clone();
         let checking = self.wadlock_update_checking;
+        let install_kind = self.install_kind.clone();
+        let install_package = install_kind.package();
+        let installed = self.update_installed.clone();
+        let install_error = self.update_install_error.clone();
+        let installing = self.update_install_in_progress();
+        let install_asset_ready = match (&update, install_package) {
+            (Some(update), Some(package)) => updates::select_update_asset(update, package).is_ok(),
+            _ => false,
+        };
         let auto_check = self.state.ui.wadlock_update_check;
         let channel = self.state.ui.wadlock_update_channel;
         let mut new_auto = auto_check;
         let mut new_channel = channel;
         let mut check_now = false;
+        let mut install_clicked = false;
         let mut open_url: Option<String> = None;
         let scroll_to_updates = std::mem::take(&mut self.ui.scroll_to_updates);
         let mut attention = None;
@@ -134,7 +144,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "Check for a newer WADlock release and choose which update channel to follow. Checks contact GitHub only — nothing is installed automatically.",
+                        "Check for a newer WADlock release and choose which update channel to follow. Checks contact GitHub only — updates are never installed automatically.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -155,8 +165,21 @@ impl WadlockApp {
                             .font(theme::body(12.5))
                             .color(TEXT_MUTED),
                     );
+                    ui.label(
+                        RichText::new(format!("Install type: {}", install_kind.label()))
+                            .font(theme::body(11.5))
+                            .color(TEXT_FAINT),
+                    )
+                    .on_hover_text(install_kind.explanation());
                     let (status_color, status) = if checking {
                         (INFO, "Checking GitHub for a newer WADlock release…".to_string())
+                    } else if let Some(installed) = &installed {
+                        (
+                            SUCCESS,
+                            format!(
+                                "WADlock {installed} is installed — close and reopen WADlock to use it."
+                            ),
+                        )
                     } else if let Some(update) = &update {
                         (
                             ACCENT,
@@ -203,6 +226,17 @@ impl WadlockApp {
                             .color(TEXT_FAINT),
                         );
                     }
+                    if let Some(err) = &install_error {
+                        ui.add_space(4.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!("Last update install failed: {err}"))
+                                    .font(theme::body(12.0))
+                                    .color(WARNING),
+                            )
+                            .wrap(),
+                        );
+                    }
                     if let Some(update) = &update {
                         let excerpt = updates::notes_excerpt(&update.notes, 6, 420);
                         if !excerpt.is_empty() {
@@ -229,7 +263,7 @@ impl WadlockApp {
                         let check_label = if checking { "Checking…" } else { "Check now" };
                         if ui
                             .add_enabled(
-                                !checking,
+                                !checking && !installing,
                                 Btn::new(check_label)
                                     .icon(Icon::Refresh)
                                     .small()
@@ -239,19 +273,68 @@ impl WadlockApp {
                         {
                             check_now = true;
                         }
-                        if let Some(update) = &update
+                        let show_install =
+                            update.is_some() && install_asset_ready && installed.is_none();
+                        if show_install
+                            && let Some(package) = install_package
                             && ui
-                                .add(
+                                .add_enabled(
+                                    !installing,
+                                    Btn::primary(if installing {
+                                        "Installing…"
+                                    } else {
+                                        package.install_action_label()
+                                    })
+                                    .icon(Icon::Download)
+                                    .small()
+                                    .height(30.0),
+                                )
+                                .clicked()
+                        {
+                            install_clicked = true;
+                        }
+                        if let Some(update) = &update {
+                            let open_response = if show_install {
+                                ui.add(
+                                    Btn::new("Open release page")
+                                        .icon(Icon::Link)
+                                        .small()
+                                        .height(30.0),
+                                )
+                            } else {
+                                ui.add(
                                     Btn::primary("Open release page")
                                         .icon(Icon::Link)
                                         .small()
                                         .height(30.0),
                                 )
-                                .clicked()
-                        {
-                            open_url = Some(update.html_url.clone());
+                            };
+                            if open_response.clicked() {
+                                open_url = Some(update.html_url.clone());
+                            }
                         }
                     });
+                    if install_error.is_none() && installed.is_none() && update.is_some() {
+                        let note = match install_package {
+                            None => Some(install_kind.explanation().to_string()),
+                            Some(package) if !install_asset_ready => Some(format!(
+                                "The cached release details don't include the {} package yet. Click Check now to refresh them.",
+                                package.label()
+                            )),
+                            Some(_) => None,
+                        };
+                        if let Some(note) = note {
+                            ui.add_space(6.0);
+                            ui.add(
+                                Label::new(
+                                    RichText::new(note)
+                                        .font(theme::body(11.5))
+                                        .color(TEXT_FAINT),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    }
                 });
 
             ui.add_space(10.0);
@@ -313,6 +396,12 @@ impl WadlockApp {
             );
         }
 
+        if install_clicked && let (Some(update), Some(package)) = (&update, install_package) {
+            self.ui.modal = Some(ModalState::InstallUpdate {
+                version: update.version.clone(),
+                package,
+            });
+        }
         if new_channel != channel {
             self.set_wadlock_update_channel(new_channel, &ctx);
             self.toast_info(format!("Update channel set to {}.", new_channel.label()));

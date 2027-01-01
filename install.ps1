@@ -27,6 +27,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $BinName = "wadlock.exe"
+$ManifestName = "wadlock-install.json"
 $SourceUrl = "https://github.com/joschariedl/wadlock"
 
 function Write-Info([string]$Message) {
@@ -131,6 +132,7 @@ $ShortcutPath = Join-Path $StartMenuDir "WADlock.lnk"
 if ($Uninstall) {
     $targets = @(
         (Join-Path $InstallDir $BinName),
+        (Join-Path $InstallDir $ManifestName),
         (Join-Path (Join-Path $InstallDir "assets") "wadlock.svg"),
         (Join-Path (Join-Path $InstallDir "assets") "wadlock.png"),
         (Join-Path (Join-Path $InstallDir "assets") "wadlock.ico"),
@@ -183,8 +185,10 @@ function Test-ReleaseFolder {
 
 $AssetsSrc = Join-Path $ScriptDir "assets"
 $BinarySrc = ""
+$InstallKind = ""
 
 if (Test-SourceCheckout) {
+    $InstallKind = "windows_source"
     $BinarySrc = Join-Path (Join-Path $ScriptDir "target\release") $BinName
     if ($NoBuild) {
         if (-not (Test-Path -LiteralPath $BinarySrc -PathType Leaf)) {
@@ -209,6 +213,7 @@ if (Test-SourceCheckout) {
         }
     }
 } elseif (Test-ReleaseFolder) {
+    $InstallKind = "windows_zip"
     $BinarySrc = Join-Path $ScriptDir $BinName
 } else {
     Fail "Run this script from a WADlock source checkout or an extracted WADlock release folder. Clone or download it from:
@@ -322,6 +327,20 @@ if (-not $NoShortcut) {
     } catch {
         Fail "Couldn't create the Start Menu shortcut ${ShortcutPath}: $($_.Exception.Message)"
     }
+}
+
+$ManifestPath = Join-Path $InstallDir $ManifestName
+$ManifestTmp = Join-Path $InstallDir (".{0}.tmp.{1}" -f $ManifestName, $PID)
+$ManifestVersion = $DetectedVersion.Replace("\", "\\").Replace('"', '\"')
+$ManifestJson = "{`n  `"schema`": 1,`n  `"kind`": `"$InstallKind`",`n  `"version`": `"$ManifestVersion`"`n}`n"
+try {
+    [System.IO.File]::WriteAllText($ManifestTmp, $ManifestJson, (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $ManifestTmp -Destination $ManifestPath -Force
+} catch {
+    if (Test-Path -LiteralPath $ManifestTmp) {
+        Remove-Item -LiteralPath $ManifestTmp -Force -ErrorAction SilentlyContinue
+    }
+    Fail "Couldn't write the install manifest $ManifestPath`: $($_.Exception.Message)"
 }
 
 Write-Info "Installed WADlock $DetectedVersion to $InstallDir"

@@ -83,8 +83,10 @@ jobs:
           fi
           if ! grep -Fq "The latest release is **\`${version}\`" README.md \
             || ! grep -Fq "wadlock-${version}-linux-x86_64.tar.gz" README.md \
-            || ! grep -Fq "wadlock-${version}-windows-x86_64.zip" README.md; then
-            echo "::error::README.md is stale: update its Download a release section to ${version} and the current package filenames before running the release workflow."
+            || ! grep -Fq "wadlock-${version}-linux-x86_64.AppImage" README.md \
+            || ! grep -Fq "wadlock-${version}-windows-x86_64.zip" README.md \
+            || ! grep -Fq "wadlock-${version}-windows-x86_64.msi" README.md; then
+            echo "::error::README.md is stale: update its Download a release section to ${version} and the current package filenames (tarball, AppImage, zip, MSI) before running the release workflow."
             exit 1
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
@@ -107,7 +109,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libgl1-mesa-dev libwayland-dev libx11-dev libxcb1-dev libxkbcommon-dev \
-            libudev-dev pkg-config
+            libudev-dev pkg-config squashfs-tools
 
       - name: Install Rust 1.95
         uses: dtolnay/rust-toolchain@stable
@@ -146,6 +148,38 @@ jobs:
           (cd dist && tar -czf "${name}.tar.gz" "${name}")
           (cd dist && sha256sum "${name}.tar.gz" > "${name}.tar.gz.sha256")
 
+      - name: Build Linux AppImage
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p .tools
+          curl -fsSL -o .tools/appimagetool.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          echo "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  .tools/appimagetool.AppImage" | sha256sum -c -
+          chmod 0755 .tools/appimagetool.AppImage
+          curl -fsSL -o .tools/runtime-x86_64 \
+            https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          echo "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  .tools/runtime-x86_64" | sha256sum -c -
+          tools/build_appimage.sh target/release/wadlock "${VERSION}" dist .tools/appimagetool.AppImage .tools/runtime-x86_64
+
+      - name: Smoke-test Linux packages
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          version="${VERSION}"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          tar -xzf "dist/wadlock-${version}-linux-x86_64.tar.gz" -C "$tmp"
+          prefix="$tmp/prefix"
+          "$tmp/wadlock-${version}-linux-x86_64/install.sh" --prefix "$prefix" --no-desktop
+          test -x "$prefix/bin/wadlock"
+          grep -q '"kind": "linux_tarball"' "$prefix/bin/wadlock-install.json"
+          "$tmp/wadlock-${version}-linux-x86_64/install.sh" --uninstall --prefix "$prefix"
+          test ! -e "$prefix/bin/wadlock-install.json"
+          APPIMAGE_EXTRACT_AND_RUN=1 "dist/wadlock-${version}-linux-x86_64.AppImage" --version | grep -Fx "wadlock ${version}"
+
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v7
         with:
@@ -153,6 +187,8 @@ jobs:
           path: |
             dist/wadlock-*-linux-x86_64.tar.gz
             dist/wadlock-*-linux-x86_64.tar.gz.sha256
+            dist/wadlock-*-linux-x86_64.AppImage
+            dist/wadlock-*-linux-x86_64.AppImage.sha256
 
       - name: Install screenshot capture tools
         run: |
@@ -223,6 +259,20 @@ jobs:
           }
           Write-Host "wadlock.exe uses the Windows GUI subsystem (no console window)."
 
+      - name: Install WiX Toolset 3.14
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "wix314-binaries.zip"
+          Invoke-WebRequest -Uri "https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip" -OutFile $zip
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          if ($hash -ne "6ac824e1642d6f7277d0ed7ea09411a508f6116ba6fae0aa5f2c7daa2ff43d31") {
+            throw "WiX Toolset download checksum mismatch: $hash"
+          }
+          $wixDir = Join-Path $env:RUNNER_TEMP "wix314"
+          if (Test-Path $wixDir) { Remove-Item -Recurse -Force $wixDir }
+          Expand-Archive -Path $zip -DestinationPath $wixDir -Force
+          Add-Content -Path $env:GITHUB_PATH -Value $wixDir
+
       - name: Package Windows zip
         shell: pwsh
         env:
@@ -242,6 +292,53 @@ jobs:
           $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
           Set-Content -Path "$zip.sha256" -Value "$hash  $name.zip" -Encoding ASCII
 
+      - name: Package Windows MSI
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $version = $env:VERSION
+          if (-not $version) { throw "Could not read the WADlock version" }
+          $name = "wadlock-$version-windows-x86_64"
+          $stage = Join-Path "dist" "msi-stage"
+          if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+          New-Item -ItemType Directory -Force -Path (Join-Path $stage "assets") | Out-Null
+          Copy-Item .\target\release\wadlock.exe (Join-Path $stage "wadlock.exe")
+          Copy-Item .\install.ps1, .\README.md, .\LICENSE $stage
+          Copy-Item .\assets\wadlock.svg, .\assets\wadlock.png, .\assets\wadlock.ico, .\assets\BRANDING-NOTICE.md (Join-Path $stage "assets")
+          $manifest = "{`n  `"schema`": 1,`n  `"kind`": `"windows_msi`",`n  `"version`": `"$version`"`n}`n"
+          [System.IO.File]::WriteAllText((Join-Path $stage "wadlock-install.json"), $manifest, (New-Object System.Text.UTF8Encoding($false)))
+          $productVersion = ($version -split '-')[0]
+          if ($productVersion -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid product version derived from $version" }
+          $stagePath = (Resolve-Path $stage).Path
+          & candle.exe -nologo -arch x64 "-dProductVersion=$productVersion" "-dSourceDir=$stagePath" -out dist\wadlock.wixobj packaging\windows\wadlock.wxs
+          if ($LASTEXITCODE -ne 0) { throw "candle.exe failed with exit code $LASTEXITCODE" }
+          & light.exe -nologo -out "dist\$name.msi" dist\wadlock.wixobj
+          if ($LASTEXITCODE -ne 0) { throw "light.exe failed with exit code $LASTEXITCODE" }
+          $msi = "dist\$name.msi"
+          if (-not (Test-Path $msi)) { throw "MSI was not produced: $msi" }
+          $hash = (Get-FileHash -Algorithm SHA256 $msi).Hash.ToLower()
+          Set-Content -Path "$msi.sha256" -Value "$hash  $name.msi" -Encoding ASCII
+
+      - name: Smoke-test Windows MSI
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $msi = (Resolve-Path "dist\wadlock-$env:VERSION-windows-x86_64.msi").Path
+          $install = Join-Path (Join-Path $env:LOCALAPPDATA "Programs") "WADlock"
+          if (Test-Path -LiteralPath $install) {
+            $prior = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -Wait -PassThru
+            if ($prior.ExitCode -notin 0, 1605, 3010) { throw "MSI cleanup failed with exit code $($prior.ExitCode)" }
+          }
+          $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -Wait -PassThru
+          if ($p.ExitCode -notin 0, 3010) { throw "MSI install failed with exit code $($p.ExitCode)" }
+          if (-not (Test-Path -LiteralPath (Join-Path $install "wadlock.exe"))) { throw "MSI did not install wadlock.exe" }
+          if (-not (Test-Path -LiteralPath (Join-Path $install "wadlock-install.json"))) { throw "MSI did not install wadlock-install.json" }
+          $un = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -Wait -PassThru
+          if ($un.ExitCode -notin 0, 3010) { throw "MSI uninstall failed with exit code $($un.ExitCode)" }
+          if (Test-Path -LiteralPath (Join-Path $install "wadlock.exe")) { throw "MSI uninstall left wadlock.exe behind" }
+
       - name: Smoke-test Windows installer
         shell: pwsh
         run: |
@@ -251,9 +348,11 @@ jobs:
           $shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\WADlock\WADlock.lnk"
           if (-not (Test-Path -LiteralPath (Join-Path $prefix "wadlock.exe"))) { throw "wadlock.exe was not installed" }
           if (-not (Test-Path -LiteralPath (Join-Path $prefix "assets\wadlock.ico"))) { throw "wadlock.ico was not installed" }
+          if (-not (Test-Path -LiteralPath (Join-Path $prefix "wadlock-install.json"))) { throw "wadlock-install.json was not installed" }
           if (-not (Test-Path -LiteralPath $shortcut)) { throw "Start Menu shortcut was not created" }
           ./install.ps1 -Uninstall -Prefix $prefix
           if (Test-Path -LiteralPath (Join-Path $prefix "wadlock.exe")) { throw "uninstall left the binary behind" }
+          if (Test-Path -LiteralPath (Join-Path $prefix "wadlock-install.json")) { throw "uninstall left the install manifest behind" }
           if (Test-Path -LiteralPath $shortcut) { throw "uninstall left the shortcut behind" }
 
       - name: Upload Windows artifact
@@ -263,6 +362,8 @@ jobs:
           path: |
             dist/*.zip
             dist/*.zip.sha256
+            dist/*.msi
+            dist/*.msi.sha256
 
   stage:
     name: Stage draft release
@@ -318,9 +419,11 @@ jobs:
               cat "${notes_file}"
               printf '\n'
             fi
-            printf 'Prebuilt Linux tarball and Windows zip are attached below; verify the `.sha256` sidecars if you like. Both versions remain buildable from source with Cargo. Website screenshots are refreshed in the repository'"'"'s `screenshots/` folder by this workflow.\n\n'
-            printf -- '- **Linux:** extract the tarball (`tar -xzf wadlock-%s-linux-x86_64.tar.gz`), then run `./install.sh` inside the extracted folder.\n' "${VERSION}"
-            printf '%s\n' '- **Windows:** extract the zip, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` inside the extracted folder.'
+            printf 'Prebuilt Linux AppImage/tarball and Windows MSI/zip packages are attached below; verify the `.sha256` sidecars if you like. Both versions remain buildable from source with Cargo. Website screenshots are refreshed in the repository'"'"'s `screenshots/` folder by this workflow.\n\n'
+            printf -- '- **Linux AppImage:** download `wadlock-%s-linux-x86_64.AppImage`, make it executable (`chmod +x`) and run it. It can update itself in place.\n' "${VERSION}"
+            printf -- '- **Linux tarball:** extract the tarball (`tar -xzf wadlock-%s-linux-x86_64.tar.gz`), then run `./install.sh` inside the extracted folder.\n' "${VERSION}"
+            printf -- '- **Windows MSI:** run `wadlock-%s-windows-x86_64.msi` (per-user install, no admin prompt). WADlock can then install future updates through Windows Installer.\n' "${VERSION}"
+            printf '%s\n' '- **Windows zip:** extract the zip, then run `powershell -ExecutionPolicy Bypass -File .\install.ps1` inside the extracted folder.'
             if [[ -n "${generated}" ]]; then
               printf '\n%s\n' "${generated}"
             fi
@@ -330,7 +433,10 @@ jobs:
             prerelease_flags=(--prerelease)
           fi
           gh release create "${TAG}" \
-            dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.zip dist/*.zip.sha256 \
+            dist/*.tar.gz dist/*.tar.gz.sha256 \
+            dist/*.AppImage dist/*.AppImage.sha256 \
+            dist/*.zip dist/*.zip.sha256 \
+            dist/*.msi dist/*.msi.sha256 \
             --draft \
             "${prerelease_flags[@]}" \
             --target "$(git rev-parse HEAD)" \

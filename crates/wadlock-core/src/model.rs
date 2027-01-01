@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::download::ReleaseAsset;
 use crate::keymap::Keymap;
 use crate::util::now_unix;
 
@@ -942,6 +943,9 @@ pub struct WadlockUpdateInfo {
     pub published_at: Option<String>,
     #[serde(default)]
     pub prerelease: bool,
+    /// Release package assets (name, download URL, size, GitHub SHA-256 digest).
+    #[serde(default)]
+    pub assets: Vec<ReleaseAsset>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

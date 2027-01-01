@@ -96,6 +96,7 @@ pub enum JobLane {
     Preview,
     Background,
     Artwork,
+    Update,
 }
 
 impl JobLane {
@@ -108,6 +109,7 @@ impl JobLane {
             Self::Preview => "preview",
             Self::Background => "background",
             Self::Artwork => "artwork",
+            Self::Update => "update",
         }
     }
 }

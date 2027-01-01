@@ -534,6 +534,7 @@ mod tests {
             notes: "• note".into(),
             published_at: None,
             prerelease: false,
+            assets: Vec::new(),
         });
         save_state(&paths, &mut loaded).unwrap();
         let reloaded = load_state(&paths).unwrap().state;

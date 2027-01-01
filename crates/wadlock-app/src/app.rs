@@ -35,6 +35,7 @@ use wadlock_core::model::{
 use wadlock_core::paths::AppPaths;
 use wadlock_core::saves;
 use wadlock_core::state::{self, LoadedState};
+use wadlock_core::updater;
 use wadlock_core::updates;
 use wadlock_core::util;
 use wadlock_core::wad::inspect_mod;
@@ -55,6 +56,7 @@ const SITE_URL: &str = "https://wadlock.de";
 /// Automatic GitHub release metadata checks are reused for six hours.
 const RELEASE_CHECK_TTL_SECS: u64 = 6 * 60 * 60;
 const WADLOCK_UPDATE_JOB_LABEL: &str = "Checking for WADlock updates";
+const UPDATE_INSTALL_JOB_LABEL: &str = "Downloading and installing WADlock update";
 
 /// Startup artwork prewarm is capped to the header pair so large libraries do
 /// not churn the LRU texture cache; other profiles and page backdrops warm on
@@ -498,6 +500,10 @@ pub enum ModalState {
         name: String,
         paths: Vec<PathBuf>,
         preview: library::ForgetFilesOutcome,
+    },
+    InstallUpdate {
+        version: String,
+        package: updates::UpdatePackage,
     },
 }
 
@@ -1517,6 +1523,9 @@ pub struct WadlockApp {
     wadlock_update_check_requested: bool,
     pub(crate) wadlock_update_checking: bool,
     pub(crate) wadlock_update_error: Option<String>,
+    pub(crate) install_kind: updater::DetectedInstall,
+    pub(crate) update_installed: Option<String>,
+    pub(crate) update_install_error: Option<String>,
     pub last_engine_log: Option<String>,
     report_cache: Option<ReportCache>,
     pending_report: Option<PendingReport>,
@@ -1711,6 +1720,9 @@ impl WadlockApp {
             wadlock_update_check_requested: false,
             wadlock_update_checking: false,
             wadlock_update_error: None,
+            install_kind: updater::detect_current_install(),
+            update_installed: None,
+            update_install_error: None,
             last_engine_log: None,
             report_cache: None,
             pending_report: None,
@@ -7775,6 +7787,10 @@ impl WadlockApp {
                             "The WADlock update check stopped unexpectedly. Try again.".to_string(),
                         );
                     }
+                    if job.handle.label == UPDATE_INSTALL_JOB_LABEL {
+                        self.update_install_error =
+                            Some("The WADlock update stopped unexpectedly. Try again.".to_string());
+                    }
                     self.toast_error(format!(
                         "The {} task stopped unexpectedly. Try again.",
                         job.handle.label
@@ -7798,7 +7814,82 @@ impl WadlockApp {
             .filter(|update| {
                 updates::is_trusted_release_url(&update.html_url)
                     && updates::is_newer_version(&update.version, env!("CARGO_PKG_VERSION"))
+                    && self.update_installed.as_deref() != Some(update.version.as_str())
             })
+    }
+
+    pub(crate) fn update_install_in_progress(&self) -> bool {
+        self.jobs.lane_active(JobLane::Update)
+    }
+
+    pub(crate) fn start_update_install(&mut self, ctx: &egui::Context, version: &str) {
+        if !self.can_start_job(JobLane::Update) {
+            return;
+        }
+        let Some(update) = self.available_wadlock_update().cloned() else {
+            self.toast_error(
+                "That WADlock update is no longer available. Check for updates again.",
+            );
+            return;
+        };
+        if update.version != version {
+            self.toast_error(
+                "The available WADlock update changed. Check for updates again before installing.",
+            );
+            return;
+        }
+        let install = self.install_kind.clone();
+        if install.package().is_none() {
+            self.toast_error(install.explanation());
+            return;
+        }
+        let paths = self.paths.clone();
+        self.update_install_error = None;
+        let handle = jobs::spawn_job(
+            ctx,
+            UPDATE_INSTALL_JOB_LABEL,
+            true,
+            move |progress, cancel| {
+                progress.set_stage("Downloading and verifying the update from GitHub");
+                let mut report = |done, total| progress.set(done, total);
+                let cancelled = || cancel.load(Ordering::Relaxed);
+                let result =
+                    updater::install_update(&paths, &install, &update, &mut report, &cancelled)
+                        .map_err(|err| format!("{err:#}"));
+                move |app: &mut WadlockApp| app.finish_update_install(result)
+            },
+        );
+        self.jobs.start(JobLane::Update, handle);
+    }
+
+    fn finish_update_install(&mut self, result: Result<updater::InstallOutcome, String>) {
+        match result {
+            Ok(updater::InstallOutcome::RestartRequired { version, .. }) => {
+                self.update_installed = Some(version.clone());
+                self.update_install_error = None;
+                self.toast_success(format!(
+                    "WADlock {version} is installed. Close and reopen WADlock to use it."
+                ));
+            }
+            Ok(updater::InstallOutcome::Restarting { version, .. }) => {
+                self.update_installed = Some(version.clone());
+                self.update_install_error = None;
+                self.dirty();
+                self.save_now();
+                self.toast_info(format!(
+                    "WADlock {version} will finish installing and restart now."
+                ));
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(err) => {
+                if err.contains("Download cancelled") {
+                    self.toast_info("Update download cancelled.");
+                } else {
+                    self.update_install_error = Some(err.clone());
+                    self.toast_error(format!("Couldn't install the WADlock update: {err}"));
+                }
+            }
+        }
     }
 
     pub(crate) fn maybe_check_wadlock_update(&mut self, ctx: &egui::Context) {
@@ -10691,6 +10782,63 @@ impl WadlockApp {
                             true,
                         );
                     }
+                    ModalState::InstallUpdate { version, package } => {
+                        ui.label(
+                            RichText::new(format!("Install WADlock {version}?"))
+                                .font(theme::display(23.0))
+                                .color(TEXT),
+                        );
+                        ui.add_space(8.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!(
+                                    "WADlock will download the {} package from GitHub, verify its SHA-256 digest against the published GitHub asset digest, and install it for this WADlock installation.",
+                                    package.label()
+                                ))
+                                .font(theme::body(14.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(6.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(
+                                    "Only the WADlock program files are updated. Your profiles, mods, saves, artwork, settings and library data are never touched.",
+                                )
+                                .font(theme::body(13.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(6.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(match package {
+                                    updates::UpdatePackage::AppImage
+                                    | updates::UpdatePackage::LinuxTarGz => {
+                                        "After installing, close and reopen WADlock to use the new version."
+                                    }
+                                    updates::UpdatePackage::WindowsZip
+                                    | updates::UpdatePackage::WindowsMsi => {
+                                        "WADlock will close automatically, finish the installation and restart."
+                                    }
+                                })
+                                .font(theme::body(13.0))
+                                .color(TEXT_FAINT),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(16.0);
+                        modal_actions(
+                            ui,
+                            fresh_modal,
+                            &mut decision,
+                            Btn::primary("Install update").icon(Icon::Download),
+                            true,
+                            true,
+                        );
+                    }
                 }
             });
         if decision.is_none() {
@@ -10776,6 +10924,9 @@ impl WadlockApp {
                     ModalState::ForgetLibraryItem {
                         kind, name, paths, ..
                     } => self.forget_library_item(kind, &name, &paths),
+                    ModalState::InstallUpdate { version, .. } => {
+                        self.start_update_install(ctx, &version)
+                    }
                 }
             }
         }

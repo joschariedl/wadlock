@@ -26,6 +26,7 @@ pub mod saves;
 pub mod settings;
 pub mod state;
 pub mod sync;
+pub mod updater;
 pub mod updates;
 pub mod util;
 pub mod wad;

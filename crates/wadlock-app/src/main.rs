@@ -24,6 +24,7 @@ mod views;
 mod watcher;
 mod widgets;
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -34,6 +35,7 @@ use wadlock_core::launch;
 use wadlock_core::library;
 use wadlock_core::paths::AppPaths;
 use wadlock_core::state;
+use wadlock_core::updater;
 use wadlock_core::util;
 
 use crate::app::WadlockApp;
@@ -42,7 +44,14 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn main() -> ExitCode {
     let startup_started = std::time::Instant::now();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let raw_args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if let Some(code) = try_run_update_helper(&raw_args) {
+        return code;
+    }
+    let args: Vec<String> = raw_args
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
 
     let mut launch_id: Option<String> = None;
     let mut profile_id: Option<String> = None;
@@ -183,6 +192,98 @@ fn main() -> ExitCode {
         Err(err) => {
             eprintln!("WADlock: {err:#}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum UpdateHelperCommand {
+    Zip {
+        staging: PathBuf,
+        target_dir: PathBuf,
+        version: String,
+        parent_pid: u32,
+    },
+    Msi {
+        msi: PathBuf,
+        target_dir: PathBuf,
+        parent_pid: u32,
+    },
+}
+
+fn parse_update_helper_args(args: &[OsString]) -> Result<Option<UpdateHelperCommand>, String> {
+    let Some(mode) = args.first().and_then(|arg| arg.to_str()) else {
+        return Ok(None);
+    };
+    let parse_pid = |value: &OsString| {
+        value
+            .to_string_lossy()
+            .parse::<u32>()
+            .map_err(|_| "The update helper process id isn't valid.".to_string())
+    };
+    match mode {
+        "--apply-update-zip" => {
+            if args.len() != 5 {
+                return Err(
+                    "The zip update helper needs staging, target, version and pid arguments."
+                        .into(),
+                );
+            }
+            Ok(Some(UpdateHelperCommand::Zip {
+                staging: PathBuf::from(&args[1]),
+                target_dir: PathBuf::from(&args[2]),
+                version: args[3].to_string_lossy().into_owned(),
+                parent_pid: parse_pid(&args[4])?,
+            }))
+        }
+        "--apply-update-msi" => {
+            if args.len() != 4 {
+                return Err("The MSI update helper needs msi, target and pid arguments.".into());
+            }
+            Ok(Some(UpdateHelperCommand::Msi {
+                msi: PathBuf::from(&args[1]),
+                target_dir: PathBuf::from(&args[2]),
+                parent_pid: parse_pid(&args[3])?,
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Hidden helper entry point used after WADlock closes for Windows zip/MSI
+/// updates. It never acquires the GUI lock or touches library state.
+fn try_run_update_helper(args: &[OsString]) -> Option<ExitCode> {
+    match parse_update_helper_args(args) {
+        Ok(None) => None,
+        Ok(Some(command)) => {
+            let result = match command {
+                UpdateHelperCommand::Zip {
+                    staging,
+                    target_dir,
+                    version,
+                    parent_pid,
+                } => updater::run_zip_update_helper(&staging, &target_dir, &version, parent_pid),
+                UpdateHelperCommand::Msi {
+                    msi,
+                    target_dir,
+                    parent_pid,
+                } => updater::run_msi_update_helper(&msi, &target_dir, parent_pid),
+            };
+            Some(match result {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(err) => {
+                    let body = format!(
+                        "WADlock couldn't finish installing the update:\n\n{err:#}\n\nDownload the latest release from https://github.com/joschariedl/wadlock/releases and install it manually. Your library, profiles, saves and settings were not touched."
+                    );
+                    util::notify_failure("WADlock update failed", &body);
+                    eprintln!("WADlock update failed: {err:#}");
+                    ExitCode::FAILURE
+                }
+            })
+        }
+        Err(err) => {
+            eprintln!("WADlock: {err}");
+            Some(ExitCode::from(2))
         }
     }
 }
@@ -539,5 +640,60 @@ mod tests {
         )
         .unwrap();
         assert!(has_saved_window_geometry(&path));
+    }
+
+    #[test]
+    fn update_helper_arguments_are_parsed_strictly() {
+        let zip: Vec<OsString> = [
+            "--apply-update-zip",
+            "/tmp/staging",
+            "/tmp/target",
+            "0.2.0",
+            "123",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        assert_eq!(
+            parse_update_helper_args(&zip).unwrap(),
+            Some(UpdateHelperCommand::Zip {
+                staging: PathBuf::from("/tmp/staging"),
+                target_dir: PathBuf::from("/tmp/target"),
+                version: "0.2.0".into(),
+                parent_pid: 123,
+            })
+        );
+        let msi: Vec<OsString> = [
+            "--apply-update-msi",
+            "/tmp/WADlock.msi",
+            "/tmp/target",
+            "77",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        assert_eq!(
+            parse_update_helper_args(&msi).unwrap(),
+            Some(UpdateHelperCommand::Msi {
+                msi: PathBuf::from("/tmp/WADlock.msi"),
+                target_dir: PathBuf::from("/tmp/target"),
+                parent_pid: 77,
+            })
+        );
+        assert!(parse_update_helper_args(&[OsString::from("--apply-update-zip")]).is_err());
+        let bad_pid: Vec<OsString> = [
+            "--apply-update-msi",
+            "/tmp/WADlock.msi",
+            "/tmp/target",
+            "not-a-pid",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        assert!(parse_update_helper_args(&bad_pid).is_err());
+        assert_eq!(
+            parse_update_helper_args(&[OsString::from("--version")]).unwrap(),
+            None
+        );
     }
 }
