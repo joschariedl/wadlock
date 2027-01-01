@@ -9761,7 +9761,7 @@ impl WadlockApp {
                             ui,
                             delete_files,
                             "Also delete its saves, snapshots, artwork and profile folder",
-                            "Permanently deletes the profile folder (saves, snapshots and config) and its WADlock artwork. Cannot be undone — shared WAD, mod and game IWAD files are never deleted.",
+                            "Permanently deletes the profile folder (saves, snapshots and config) and its WADlock artwork. Cannot be undone — shared WAD, mod, map and game IWAD files are never deleted.",
                         );
                         if next != delete_files {
                             delete_files = next;
