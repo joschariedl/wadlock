@@ -275,7 +275,7 @@ impl WadlockApp {
             child.set_clip_rect(banner_rect);
             if child
                 .add(
-                    Btn::new("Library")
+                    Btn::new("Profile Library")
                         .icon(Icon::ArrowLeft)
                         .small()
                         .height(31.0),
@@ -806,7 +806,7 @@ impl WadlockApp {
             }
             ui.add_space(2.0);
             ui.label(
-                RichText::new("Used by Library search and tag filters; up to 16 tags.")
+                RichText::new("Used by Profile Library search and tag filters; up to 16 tags.")
                     .font(theme::body(11.5))
                     .color(TEXT_FAINT),
             );
@@ -3741,7 +3741,7 @@ impl WadlockApp {
             if artwork_check_row(
                 ui,
                 profile.icon_bg_profile_card,
-                "Render Library profile card icon with background",
+                "Render Profile Library card icon with background",
             ) {
                 actions.icon_bg_profile_card = Some(!profile.icon_bg_profile_card);
             }

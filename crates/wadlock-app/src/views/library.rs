@@ -705,7 +705,7 @@ impl WadlockApp {
                     });
             };
             if ui.available_width() < 900.0 {
-                h1(ui, "Library");
+                h1(ui, "Profile Library");
                 ui.add_space(-2.0);
                 ui.add(
                     Label::new(
@@ -724,7 +724,7 @@ impl WadlockApp {
             } else {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        h1(ui, "Library");
+                        h1(ui, "Profile Library");
                         ui.add_space(-2.0);
                         ui.label(
                             RichText::new(&stats)

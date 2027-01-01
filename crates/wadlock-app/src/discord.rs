@@ -53,7 +53,7 @@ impl DiscordActivity {
 
     fn payload(&self) -> Value {
         let detail = match self {
-            Self::Browsing => "Browsing the profile library".to_owned(),
+            Self::Browsing => "Browsing Profile Library".to_owned(),
             Self::Playing {
                 profile_title,
                 game_name: _,
@@ -548,7 +548,7 @@ mod tests {
         assert_eq!(playing["buttons"][0]["url"], WEBSITE_URL);
 
         let browsing = DiscordActivity::Browsing.payload();
-        assert_eq!(browsing["details"], "Browsing the profile library");
+        assert_eq!(browsing["details"], "Browsing Profile Library");
         assert_eq!(browsing["state"], "Ready to play");
 
         let missing_game = DiscordActivity::playing("Solo", None).payload();

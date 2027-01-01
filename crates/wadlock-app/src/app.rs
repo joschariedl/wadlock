@@ -1801,7 +1801,7 @@ impl WadlockApp {
                 "QUICK LAUNCH",
                 "GitHub",
                 "Website",
-                "Library",
+                "Profile Library",
                 "Engine & IWADs",
                 "Mod Library",
                 "Map Library",
@@ -1811,7 +1811,7 @@ impl WadlockApp {
                 fonts.layout_delayed_color(text.to_string(), theme::semibold(10.0), f32::INFINITY);
             }
             for text in [
-                "Library",
+                "Profile Library",
                 "Engine & IWADs",
                 "Mod Library",
                 "Map Library",
@@ -8721,7 +8721,7 @@ impl WadlockApp {
             ctx.set_cursor_icon(CursorIcon::PointingHand);
         }
         brand_resp.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, "WADlock — open Library")
+            egui::WidgetInfo::labeled(egui::Role::Button, true, "WADlock — open Profile Library")
         });
         if brand_resp.has_focus() {
             paint_focus_ring(&painter, brand_rect.shrink(4.0), 10);
@@ -8845,7 +8845,7 @@ impl WadlockApp {
         let nav_items = [
             (
                 Icon::Library,
-                "Library",
+                "Profile Library",
                 library_selected,
                 library_badge,
                 View::Library,
@@ -9279,7 +9279,7 @@ impl WadlockApp {
                         &painter,
                         pos(26.0, overflow_rect.center().y - origin.y),
                         Align2::LEFT_CENTER,
-                        format!("+{more} in Library"),
+                        format!("+{more} in Profile Library"),
                         theme::semibold(11.5),
                         alpha(if hovered { ACCENT_HOVER } else { ACCENT }, fade_in(255)),
                     );
@@ -9287,12 +9287,12 @@ impl WadlockApp {
                         egui::WidgetInfo::labeled(
                             egui::Role::Button,
                             true,
-                            format!("Show all {total_profiles} profiles in the Library"),
+                            format!("Show all {total_profiles} profiles in the Profile Library"),
                         )
                     });
                     let clicked = resp.clicked();
                     let _ = resp.on_hover_text(format!(
-                        "Show all {total_profiles} profiles in the Library"
+                        "Show all {total_profiles} profiles in the Profile Library"
                     ));
                     if clicked {
                         self.go(View::Library);
@@ -9303,7 +9303,7 @@ impl WadlockApp {
                         &painter,
                         pos(26.0, overflow_rect.center().y - origin.y),
                         Align2::LEFT_CENTER,
-                        format!("+{more} in Library"),
+                        format!("+{more} in Profile Library"),
                         theme::semibold(11.5),
                         alpha(ACCENT, fade_in(255)),
                     );

@@ -30,7 +30,7 @@ impl WadlockApp {
                     ui.set_width(col_w);
                     ui.horizontal(|ui| {
                         if ui
-                            .add(Btn::ghost("Library").icon(Icon::ArrowLeft).small().height(31.0))
+                            .add(Btn::ghost("Profile Library").icon(Icon::ArrowLeft).small().height(31.0))
                             .clicked()
                         {
                             self.go(View::Library);
@@ -202,7 +202,7 @@ impl WadlockApp {
                     }
                 });
                 ui.add_space(6.0);
-                if ui.add(Btn::ghost("Back to Library").small()).clicked() {
+                if ui.add(Btn::ghost("Back to Profile Library").small()).clicked() {
                     back = true;
                 }
                 ui.add_space(20.0);

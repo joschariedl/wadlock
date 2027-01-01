@@ -2,7 +2,7 @@
 
 **WADlock** is a native desktop library, mod manager and launcher for [UZDoom](https://github.com/UZDoom/UZDoom) on Linux and Windows. Each **profile** bundles an engine, a game IWAD, load-ordered mods, settings, key bindings, saves and artwork — so you can launch any Doom setup with one click from a library window or a desktop shortcut.
 
-![WADlock Library showing the Album Spotlight for Project Brutality, all eight profile cards, the Quick Launch sidebar and links to the website and GitHub](docs/images/wadlock-library.png)
+![WADlock Profile Library showing the Album Spotlight for Project Brutality, all eight profile cards, the Quick Launch sidebar and links to the website and GitHub](docs/images/wadlock-library.png)
 
 WADlock is written in Rust with `egui`/`eframe` as a single native app — no Electron, no web view, no account and no telemetry. The repository, Cargo packages, CLI command and support folders stay lowercase `wadlock`; **WADlock** is the application name.
 
@@ -17,19 +17,19 @@ WADlock is written in Rust with `egui`/`eframe` as a single native app — no El
 - **Mod options and key bindings** — automatically picks up custom options and key actions declared by mods like Project Brutality or Ashes 2063, including conditional `IfGame`/`IfOption` menu branches and mod menu reset/copy actions. Rebind keyboard, mouse and controller with live conflict notices, undo, and key labels that match your system keyboard layout.
 - **Every UZDoom option, explained** — edit all 539 bundled options with plain-language labels, complete descriptions and baselines, layering **Global defaults**, profile overrides and in-game changes, with reset buttons that say exactly what they reset.
 - **Compatibility checks before launch** — background checks for missing files, mixed map families, mismatched IWADs and overlapping lumps, plus load-order suggestions. Startup sync, artwork refresh, scanning, image decoding and launch preparation run in independent background job lanes, so downloads and scans never freeze the window or block unrelated actions.
-- **Automatic artwork** — generates a clean 8:5 banner, icon, separate 16:9 background artwork and a dedicated wide profile hero from your enabled mods and IWAD: the hero composes the extracted logo on a palette-lit panel with the chosen background panorama, a dominant-colour spectrum drawn from the background and a small palette strip. Banner artwork drives cards and the spotlight artwork frame, while background artwork drives the faded profile header, Library spotlight backdrop and page backgrounds independently; both list extracted one-click options and accept custom images.
+- **Automatic artwork** — generates a clean 8:5 banner, icon, separate 16:9 background artwork and a dedicated wide profile hero from your enabled mods and IWAD: the hero composes the extracted logo on a palette-lit panel with the chosen background panorama, a dominant-colour spectrum drawn from the background and a small palette strip. Banner artwork drives cards and the spotlight artwork frame, while background artwork drives the faded profile header, Profile Library spotlight backdrop and page backgrounds independently; both list extracted one-click options and accept custom images.
 - **Saves, snapshots and backups** — browse current save files with timestamps and delete individual saves; ZIP save backups; up to 8 automatic snapshots per profile with snapshot history, per-snapshot restore/delete and single-file restore; portable profile bundles (settings, keymaps, launch options, tags, shortcut preference and the ordered loadout list of game IWAD + mods); a separate backup/restore for Global defaults; and a full-library export/import ZIP with profiles, settings, saves, snapshots and artwork (excluding the actual WAD, mod and engine files).
 - **Optional Discord Rich Presence** — off by default. Enable it in **WADlock Settings → Integrations** to show your current WADlock profile and game in the Discord desktop app while WADlock is running, with a **Get WADlock** link button. Uses Discord's local app connection only — no account link, no web requests, and no background process when WADlock is closed.
 - **Diagnostics for beta testing** — copy or save a sanitized report with app version, platform, engine/path status, library counts, recent profiles and the WADlock log tail (home folder shown as `~`).
 - **Shortcuts and launch tools** — Linux `.desktop` entries or Windows Start Menu `.lnk` shortcuts with generated icons (plus an optional Desktop shortcut on Windows), a preview of the exact UZDoom launch command, crash-safe playtime tracking (unfinished sessions are recovered on the next startup) and a responsive UI that fits down to 1060×680. On Windows, release builds run as GUI binaries with no console window, and failed shortcut launches show a native message box instead of failing silently.
-- **Keyboard and accessibility** — shortcuts for `Ctrl+F` Library search, `Ctrl+N` New profile, `Ctrl+1…6` main views, `Esc` back and `Ctrl+Enter` launch; full keyboard focus rings, Enter/Space activation, modal focus trapping with safe Cancel/OK initial focus, accessible names on icon-only actions, and readable truncated labels at the minimum window size. Profile title, description and tags save automatically after a short pause.
+- **Keyboard and accessibility** — shortcuts for `Ctrl+F` Profile Library search, `Ctrl+N` New profile, `Ctrl+1…6` main views, `Esc` back and `Ctrl+Enter` launch; full keyboard focus rings, Enter/Space activation, modal focus trapping with safe Cancel/OK initial focus, accessible names on icon-only actions, and readable truncated labels at the minimum window size. Profile title, description and tags save automatically after a short pause.
 
 ## How it works
 
 1. **Set up an engine** — let WADlock install UZDoom, or point it at an existing install.
 2. **Add game data** — install Freedoom or import IWADs you own. Mods stay in place; WADlock only registers their paths.
 3. **Create a profile** — choose an IWAD, add and order mods, adjust options and key bindings, pick artwork, and optionally add a desktop shortcut.
-4. **Play** — launch from the Library or a desktop shortcut.
+4. **Play** — launch from the Profile Library or a desktop shortcut.
 
 WADlock starts UZDoom directly with an argument vector like this:
 
@@ -137,7 +137,7 @@ wadlock --version          Print version
 wadlock --help             Show help
 ```
 
-On first run, the setup wizard can install an engine, choose your monitor, install Freedoom and create your first profile. Afterwards, manage engines and game IWADs under **Engine & IWADs**, register reusable mods in **Mod Library**, and create profiles from **Library → New profile**. Options live in **UZDoom Options** or a profile's **All options** tab; controls live in a profile's **Keymap** tab or **UZDoom Options → Key bindings**. Choose which monitor UZDoom opens on under **WADlock Settings → Display**; **WADlock Settings → Integrations** has the opt-in **Discord Rich Presence** toggle; on Linux, **WADlock Settings → Compatibility** also offers the Wayland window fix and a **UZDoom SDL video backend** selector (Auto / Wayland / X11 / XWayland).
+On first run, the setup wizard can install an engine, choose your monitor, install Freedoom and create your first profile. Afterwards, manage engines and game IWADs under **Engine & IWADs**, register reusable mods in **Mod Library**, and create profiles from **Profile Library → New profile**. Options live in **UZDoom Options** or a profile's **All options** tab; controls live in a profile's **Keymap** tab or **UZDoom Options → Key bindings**. Choose which monitor UZDoom opens on under **WADlock Settings → Display**; **WADlock Settings → Integrations** has the opt-in **Discord Rich Presence** toggle; on Linux, **WADlock Settings → Compatibility** also offers the Wayland window fix and a **UZDoom SDL video backend** selector (Auto / Wayland / X11 / XWayland).
 
 ### Where WADlock keeps files
 
