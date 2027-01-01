@@ -19,6 +19,8 @@ Track bugfix-only changes here instead of editing `README.md` (README is reserve
 
 ### 0.1.0-beta.10 (in development)
 
+- **Settings Integrations card moved to the right column top:** in the two-column WADlock Settings masonry, **Integrations** now sits at the top of the right column above **Full library backup**, leaving the left column as Updates, Display, Compatibility and Storage & logs (single-column order below 980 px is unchanged: Updates, Display, Compatibility, Storage & logs, Integrations, backups, About).
+
 - **WADlock update checks (phase 1: notify only) + Stable/Beta channel switch:** WADlock Settings gained an **Updates** card at the top of the left column (first in the single-column layout below 980 px): current version, live status/error, last checked, cleaned release-notes preview, **Check now**, **Open release page**, an **Update channel** select (**Stable** = final releases only; **Beta** = final + beta/RC prereleases; defaults to Beta on prerelease builds and Stable otherwise), and **Check for WADlock updates automatically** (default on). `crates/wadlock-core/src/updates.rs` fetches `api.github.com/repos/joschariedl/wadlock/releases?per_page=100` via `download::fetch_text` (metadata only, 30 s timeout, 2 MiB cap), orders versions numerically with semver rules (`0.1.0-beta.10 > 0.1.0-beta.9`, RC > beta, final > RC), ignores drafts/non-semver tags/non-repository URLs, and only offers strictly newer releases. `notes_excerpt()` reduces Markdown release notes to plain text (headings/bullets/links/emphasis/code/images/HTML tags stripped, ≤6 lines / ≤420 chars). State adds persisted `UiPrefs::wadlock_update_check`, `UiPrefs::wadlock_update_channel` and `AppState::wadlock_update_cache` (last_checked + release metadata; all serde-defaulted, legacy state tested). Automatic checks run silently on the Network lane in `logic()` (`maybe_check_wadlock_update`), reuse results for six hours, skip when the toggle is off, discard stale results after a channel change, and manual **Check now** always runs. When a newer release is cached, the sidebar version marker (collapsed rail and expanded footer) turns cyan with a small dot, exposes a button role/tooltip and clicking jumps to the Updates card; `available_wadlock_update()` re-checks against the running version. No release asset is downloaded, extracted or installed. Tests: `updates::tests::*` (6), `state::tests::wadlock_update_prefs_default_and_persist`, legacy default assertions. 322 Linux tests pass (198 core + 5 parser-fuzz + 118 app + 1 workflow), with Clippy `-D warnings`; README/SECURITY/DESIGN/AGENTS updated.
 
 - **Clearer save-snapshot wording:** the profile Backup/Restore card and the WADlock Settings → Storage & logs description now state when automatic snapshots are created — before loadout changes and before a save backup or snapshot is restored — instead of “before saves are replaced”. Empty-history text also explains the triggers, and the card status line wraps at narrow widths.
@@ -384,11 +386,10 @@ crates/wadlock-app/                eframe/egui binary (`wadlock`)
   src/views/engine.rs              engine strategy/sources (Linux Flatpak/AppImage, Windows
                                    official build download/uninstall), IWAD manager, Freedoom
   src/views/display.rs             shared monitor-choice list/labels for setup and settings
-  src/views/settings.rs            WADlock Settings: two-column masonry (Updates card first:
-                                   channel, automatic check, Check now/release page; Display
-                                   monitor picker, Compatibility incl. UZDoom auto-update
-                                   toggle, Storage & logs, Integrations left; Full library
-                                   backup, Global defaults backup, About right)
+  src/views/settings.rs            WADlock Settings: two-column masonry (left: Updates card
+                                   first, Display monitor picker, Compatibility incl. UZDoom
+                                   auto-update toggle, Storage & logs; right: Integrations
+                                   first, Full library backup, Global defaults backup, About)
   src/views/create.rs              new-profile view + shared profile_form
   src/views/onboarding.rs          five-step first-run wizard (Welcome, Engine, Display, Game IWAD, Profile)
   tests/workflow.rs                end-to-end integration test: profile + desktop shortcut +

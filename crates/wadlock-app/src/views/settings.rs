@@ -45,9 +45,9 @@ impl WadlockApp {
     }
 
     /// Two-column masonry matching the Engine & IWADs upper section: the left
-    /// column stacks Display, Compatibility and Storage & logs; the right
-    /// column holds Full library backup, Global defaults backup and About.
-    /// Below 980 px it falls back to one column.
+    /// column stacks Updates, Display, Compatibility and Storage & logs; the
+    /// right column holds Integrations, Full library backup, Global defaults
+    /// backup and About. Below 980 px it falls back to one column.
     fn settings_cards(&mut self, ui: &mut Ui) {
         if ui.available_width() < 980.0 {
             self.updates_card(ui);
@@ -80,11 +80,11 @@ impl WadlockApp {
                 self.compatibility_card(ui);
                 ui.add_space(14.0);
                 self.storage_logs_card(ui);
-                ui.add_space(14.0);
-                self.integrations_card(ui);
             });
             ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(col_w);
+                self.integrations_card(ui);
+                ui.add_space(14.0);
                 self.library_backup_card(ui);
                 ui.add_space(14.0);
                 self.backup_restore_card(ui);
