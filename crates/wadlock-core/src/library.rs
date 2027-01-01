@@ -1362,6 +1362,7 @@ pub fn duplicate_profile(
         .clone();
     let new_id = new_id();
     let now = now_unix();
+    ensure_profile_dir(paths, &new_id)?;
     let copy_art = |src: &Option<PathBuf>, suffix: &str| -> Option<PathBuf> {
         let src = src.as_ref()?;
         if !src.is_file() {
@@ -1463,6 +1464,7 @@ pub fn create_profile(
     };
 
     let id = new_id();
+    ensure_profile_dir(paths, &id)?;
     let now = now_unix();
     let mut profile = Profile {
         id,

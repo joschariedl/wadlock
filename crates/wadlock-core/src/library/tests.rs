@@ -62,6 +62,8 @@ fn add_iwad_create_profile_and_add_mod() {
     assert_eq!(profile.mods.len(), 1);
     assert!(profile.banner.as_ref().unwrap().exists());
     assert!(profile.icon.as_ref().unwrap().exists());
+    assert!(paths.profile_dir(&profile.id).is_dir());
+    assert!(!paths.profile_saves(&profile.id).exists());
 
     let id = profile.id.clone();
     add_mod(&mut state, &paths, &id, &mod_path).unwrap_err();
@@ -1153,6 +1155,7 @@ fn duplicate_profile_copies_config_with_fresh_saves_and_art() {
     assert!(copy.banner.as_ref().is_some_and(|path| path.is_file()));
     assert!(copy.icon.as_ref().is_some_and(|path| path.is_file()));
     assert_ne!(copy.banner, original_banner);
+    assert!(paths.profile_dir(&copy.id).is_dir());
     assert!(!paths.profile_saves(&copy.id).exists());
     // Original untouched.
     let original = state.profile(&id).unwrap();
