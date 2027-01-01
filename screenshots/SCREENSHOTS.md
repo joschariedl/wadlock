@@ -1,7 +1,7 @@
 # WADlock — Website Screenshots & UI Function Guide
 
-Screenshots of **WADlock 0.1.0-beta.9** (Linux, dark theme) for use on the WADlock website.
-All images are **1920 × 1200 PNG** (16:10, the same aspect ratio as the previous 1440 × 900 website set) captured from the running beta 9 release build at a larger window size. They contain only the WADlock app content — no window border, titlebar or desktop frame — so no website CSS change is needed while more of each screen is visible and scrollable sections look less cramped.
+Screenshots of **WADlock 0.1.0-beta.10** (Linux, dark theme) for use on the WADlock website.
+All images are **1920 × 1200 PNG** (16:10, the same aspect ratio as the previous 1440 × 900 website set) captured from the running beta 10 release build at a larger window size. They contain only the WADlock app content — no window border, titlebar or desktop frame — so no website CSS change is needed while more of each screen is visible and scrollable sections look less cramped.
 
 Highlights visible in these captures: **collapsible Mod Packs and Map Packs** with pack headers, custom pack names and overflow actions (06–08), **compact playlist cards and the inline map playlist editor** (07), **separate profile Maps controls** and map-file selection (02–03), **independent banner/background artwork** (04), **complete descriptions for all 539 options** (09–10), **WADlock Settings** (11), and **Engine & IWADs** with Flatpak/AppImage/system strategies (12).
 
@@ -45,7 +45,7 @@ Example data is a real library with Doom IWADs, Freedoom, Project Brutality and 
   - Primary views with counts: **Library** (8 profiles), **Engine & IWADs**, **Mod Library**, **Map Library**, **UZDoom Options**, **WADlock Settings**.
   - **Quick Launch**: recently played profiles for direct one-click launch; the last played profile (Project Brutality) is pinned first, and all eight profiles fit at this larger window height.
   - **Engine status card** at the bottom of the sidebar (“AppImage 5.0.4” with a live green dot); clicking it opens Engine & IWADs.
-  - Footer: version `v0.1.0-beta.9` plus **Website** and **GitHub** links.
+  - Footer: version `v0.1.0-beta.10` plus **Website** and **GitHub** links.
 - **Library header**
   - Library title and summary stats (“8 profiles · 8 game IWADs · 10 mod files in profiles”).
   - **Search profiles** field.
@@ -321,7 +321,7 @@ Example data is a real library with Doom IWADs, Freedoom, Project Brutality and 
 ## 11-settings.png — WADlock Settings
 
 **Suggested caption:** Monitor choice, compatibility fixes, storage, backups and app info in one place.
-**Suggested alt text:** WADlock Settings page with a Display monitor picker, Compatibility toggles (Wayland window fix, SDL video backend, update checks), Backup & restore Global defaults tiles, Storage & logs paths and an About card for version 0.1.0-beta.9.
+**Suggested alt text:** WADlock Settings page with a Display monitor picker, Compatibility toggles (Wayland window fix, SDL video backend, update checks), Backup & restore Global defaults tiles, Storage & logs paths and an About card for version 0.1.0-beta.10.
 
 **Functions represented**
 
@@ -341,7 +341,7 @@ Example data is a real library with Doom IWADs, Freedoom, Project Brutality and 
   - Shows **Configuration** (`~/wadlock-demo/config`), **Data** (`~/wadlock-demo/data`) and **Cache** (`~/wadlock-demo/cache`) locations with **Open** buttons (demo library paths in this capture).
   - Includes **Save-game snapshots** and opt-in **Auto-refresh changed files** toggles further down.
 - **About card**
-  - WADlock logo, version `v0.1.0-beta.9`, “native Rust & egui · MIT license”, creator credit and trust notes.
+  - WADlock logo, version `v0.1.0-beta.10`, “native Rust & egui · MIT license”, creator credit and trust notes.
   - Short app description and trust bullets such as **Verified downloads** and **No shell at launch**.
 
 **Suggested callouts:** ① Display monitor picker · ② Wayland window fix + detected display · ③ SDL video backend · ④ Update-check toggle · ⑤ Backup/Restore Global defaults · ⑥ Where save-game & profile backups live · ⑦ Storage paths with Open buttons · ⑧ Version & trust notes.
