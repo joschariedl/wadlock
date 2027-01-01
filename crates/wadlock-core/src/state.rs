@@ -500,6 +500,54 @@ mod tests {
         assert_eq!(loaded.state.ui.sort, crate::model::LibrarySort::Title);
         assert!(loaded.state.ui.sidebar_expanded);
         assert!(!loaded.state.ui.discord_presence);
+        assert!(loaded.state.ui.wadlock_update_check);
+        assert_eq!(
+            loaded.state.ui.wadlock_update_channel,
+            crate::model::default_update_channel()
+        );
+        assert_eq!(loaded.state.wadlock_update_cache.last_checked, None);
+        assert!(loaded.state.wadlock_update_cache.latest.is_none());
+    }
+
+    #[test]
+    fn wadlock_update_prefs_default_and_persist() {
+        use crate::model::{UpdateChannel, WadlockUpdateInfo, default_update_channel};
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        let mut state = AppState::default();
+        assert!(state.ui.wadlock_update_check);
+        assert_eq!(state.ui.wadlock_update_channel, default_update_channel());
+        if env!("CARGO_PKG_VERSION").contains('-') {
+            assert_eq!(state.ui.wadlock_update_channel, UpdateChannel::Beta);
+        }
+        save_state(&paths, &mut state).unwrap();
+        let mut loaded = load_state(&paths).unwrap().state;
+        assert!(loaded.ui.wadlock_update_check);
+        loaded.ui.wadlock_update_check = false;
+        loaded.ui.wadlock_update_channel = UpdateChannel::Stable;
+        loaded.wadlock_update_cache.last_checked = Some(123);
+        loaded.wadlock_update_cache.latest = Some(WadlockUpdateInfo {
+            version: "0.2.0".into(),
+            tag: "v0.2.0".into(),
+            html_url: "https://github.com/joschariedl/wadlock/releases/tag/v0.2.0".into(),
+            notes: "• note".into(),
+            published_at: None,
+            prerelease: false,
+        });
+        save_state(&paths, &mut loaded).unwrap();
+        let reloaded = load_state(&paths).unwrap().state;
+        assert!(!reloaded.ui.wadlock_update_check);
+        assert_eq!(reloaded.ui.wadlock_update_channel, UpdateChannel::Stable);
+        assert_eq!(reloaded.wadlock_update_cache.last_checked, Some(123));
+        assert_eq!(
+            reloaded
+                .wadlock_update_cache
+                .latest
+                .as_ref()
+                .map(|u| u.version.as_str()),
+            Some("0.2.0")
+        );
     }
 
     #[test]

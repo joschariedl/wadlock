@@ -30,11 +30,12 @@ use wadlock_core::library_backup::{self, LibraryArchiveSummary};
 use wadlock_core::mod_options::{self, ModOptionSource};
 use wadlock_core::model::{
     AppState, EngineConfig, EngineKind, GameFamily, GameSettings, Iwad, IwadSource, LibrarySort,
-    MapPlaylistEntry, ModEntry, Profile, ProfileSource,
+    MapPlaylistEntry, ModEntry, Profile, ProfileSource, UpdateChannel, WadlockUpdateInfo,
 };
 use wadlock_core::paths::AppPaths;
 use wadlock_core::saves;
 use wadlock_core::state::{self, LoadedState};
+use wadlock_core::updates;
 use wadlock_core::util;
 use wadlock_core::wad::inspect_mod;
 
@@ -53,6 +54,7 @@ const REPO_URL: &str = "https://github.com/joschariedl/wadlock";
 const SITE_URL: &str = "https://wadlock.de";
 /// Automatic GitHub release metadata checks are reused for six hours.
 const RELEASE_CHECK_TTL_SECS: u64 = 6 * 60 * 60;
+const WADLOCK_UPDATE_JOB_LABEL: &str = "Checking for WADlock updates";
 
 /// Startup artwork prewarm is capped to the header pair so large libraries do
 /// not churn the LRU texture cache; other profiles and page backdrops warm on
@@ -1505,6 +1507,10 @@ pub struct WadlockApp {
     pub release: Option<UzdoomRelease>,
     pub release_error: Option<String>,
     pub release_checked: bool,
+    wadlock_update_checked: bool,
+    wadlock_update_check_requested: bool,
+    pub(crate) wadlock_update_checking: bool,
+    pub(crate) wadlock_update_error: Option<String>,
     pub last_engine_log: Option<String>,
     report_cache: Option<ReportCache>,
     pending_report: Option<PendingReport>,
@@ -1695,6 +1701,10 @@ impl WadlockApp {
             release: None,
             release_error: None,
             release_checked: false,
+            wadlock_update_checked: false,
+            wadlock_update_check_requested: false,
+            wadlock_update_checking: false,
+            wadlock_update_error: None,
             last_engine_log: None,
             report_cache: None,
             pending_report: None,
@@ -7753,6 +7763,12 @@ impl WadlockApp {
                     if job.lane == JobLane::Artwork {
                         self.pending_artwork_choice_scans.clear();
                     }
+                    if job.handle.label == WADLOCK_UPDATE_JOB_LABEL {
+                        self.wadlock_update_checking = false;
+                        self.wadlock_update_error = Some(
+                            "The WADlock update check stopped unexpectedly. Try again.".to_string(),
+                        );
+                    }
                     self.toast_error(format!(
                         "The {} task stopped unexpectedly. Try again.",
                         job.handle.label
@@ -7763,6 +7779,129 @@ impl WadlockApp {
         self.jobs.extend(still_running);
         for apply in finished {
             apply(self);
+        }
+    }
+
+    /// The cached WADlock update, if it is still newer than this build (for
+    /// example after self-updating from a release).
+    pub(crate) fn available_wadlock_update(&self) -> Option<&WadlockUpdateInfo> {
+        self.state
+            .wadlock_update_cache
+            .latest
+            .as_ref()
+            .filter(|update| {
+                updates::is_trusted_release_url(&update.html_url)
+                    && updates::is_newer_version(&update.version, env!("CARGO_PKG_VERSION"))
+            })
+    }
+
+    pub(crate) fn maybe_check_wadlock_update(&mut self, ctx: &egui::Context) {
+        if self.wadlock_update_checked && !self.wadlock_update_check_requested {
+            return;
+        }
+        if self.jobs.lane_active(JobLane::Network) {
+            return;
+        }
+        let requested = self.wadlock_update_check_requested;
+        if !requested {
+            if !self.state.ui.wadlock_update_check {
+                self.wadlock_update_checked = true;
+                return;
+            }
+            let now = util::now_unix();
+            if let Some(last) = self.state.wadlock_update_cache.last_checked
+                && now.saturating_sub(last) < RELEASE_CHECK_TTL_SECS
+            {
+                self.wadlock_update_checked = true;
+                return;
+            }
+        }
+        self.wadlock_update_check_requested = false;
+        self.wadlock_update_checked = true;
+        self.start_wadlock_update_check(ctx);
+    }
+
+    pub(crate) fn request_wadlock_update_check(&mut self, ctx: &egui::Context) {
+        if self.jobs.lane_active(JobLane::Network) {
+            self.toast_info("Another network check is already running. Try again in a moment.");
+            return;
+        }
+        self.wadlock_update_check_requested = true;
+        self.maybe_check_wadlock_update(ctx);
+    }
+
+    pub(crate) fn set_wadlock_update_auto(&mut self, enabled: bool, ctx: &egui::Context) {
+        self.state.ui.wadlock_update_check = enabled;
+        self.wadlock_update_error = None;
+        self.wadlock_update_checked = false;
+        self.wadlock_update_check_requested = false;
+        self.dirty();
+        if enabled {
+            self.maybe_check_wadlock_update(ctx);
+        }
+    }
+
+    pub(crate) fn set_wadlock_update_channel(
+        &mut self,
+        channel: UpdateChannel,
+        ctx: &egui::Context,
+    ) {
+        if self.state.ui.wadlock_update_channel == channel {
+            return;
+        }
+        self.state.ui.wadlock_update_channel = channel;
+        self.state.wadlock_update_cache = Default::default();
+        self.wadlock_update_error = None;
+        self.wadlock_update_checked = false;
+        self.wadlock_update_check_requested = true;
+        self.dirty();
+        self.maybe_check_wadlock_update(ctx);
+    }
+
+    fn start_wadlock_update_check(&mut self, ctx: &egui::Context) {
+        if !self.can_start_job(JobLane::Network) {
+            return;
+        }
+        self.wadlock_update_checking = true;
+        self.wadlock_update_error = None;
+        let channel = self.state.ui.wadlock_update_channel;
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        let handle = jobs::spawn_silent_job(
+            ctx,
+            WADLOCK_UPDATE_JOB_LABEL,
+            false,
+            move |progress, _cancel| {
+                progress.set_stage("Contacting GitHub");
+                let result = updates::fetch_wadlock_releases()
+                    .map(|releases| updates::select_update(&current, &releases, channel))
+                    .map_err(|err| format!("{err:#}"));
+                move |app: &mut WadlockApp| app.finish_wadlock_update_check(channel, result)
+            },
+        );
+        self.jobs.start(JobLane::Network, handle);
+    }
+
+    fn finish_wadlock_update_check(
+        &mut self,
+        channel: UpdateChannel,
+        result: Result<Option<WadlockUpdateInfo>, String>,
+    ) {
+        self.wadlock_update_checking = false;
+        if self.state.ui.wadlock_update_channel != channel {
+            // The user switched channels while this check was in flight; the
+            // requested check for the new channel runs next.
+            return;
+        }
+        match result {
+            Ok(latest) => {
+                self.wadlock_update_error = None;
+                self.state.wadlock_update_cache.last_checked = Some(util::now_unix());
+                self.state.wadlock_update_cache.latest = latest;
+                self.dirty();
+            }
+            Err(err) => {
+                self.wadlock_update_error = Some(err);
+            }
         }
     }
 
@@ -8714,7 +8853,11 @@ impl WadlockApp {
         let painter = ui.painter().with_clip_rect(panel_rect);
         let ctx = ui.ctx().clone();
         let mut url_click: Option<&'static str> = None;
+        let mut open_update_settings = false;
         let version_full = format!("v{}", env!("CARGO_PKG_VERSION"));
+        let wadlock_update = self
+            .available_wadlock_update()
+            .map(|update| update.version.clone());
 
         // Subtle sidebar edge line, like the mockup's hairline border.
         painter.line_segment(
@@ -9538,15 +9681,60 @@ impl WadlockApp {
                     }
                 }
             }
-            sidebar_text(
-                &ctx,
-                &painter,
-                pos(38.0, height - 16.0),
-                Align2::CENTER_CENTER,
-                &version_full,
-                theme::semibold(8.0),
-                alpha(TEXT_FAINT, compact_alpha),
-            );
+            let version_font = theme::semibold(8.0);
+            if let Some(version) = &wadlock_update {
+                let version_w = sidebar_text_width(&ctx, &version_full, version_font.clone());
+                let text_center = pos(38.0, height - 16.0);
+                let hit = egui::Rect::from_center_size(
+                    text_center,
+                    vec2((version_w + 20.0).min(width - 4.0), 30.0),
+                );
+                let resp = (t < 0.5).then(|| {
+                    ui.interact(hit, Id::unique("wadlock-sidebar-update"), Sense::click())
+                });
+                let hovered = resp.as_ref().is_some_and(|r| r.hovered() || r.has_focus());
+                if resp.as_ref().is_some_and(|r| r.hovered()) {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let color = if hovered { ACCENT_HOVER } else { ACCENT };
+                painter.circle_filled(pos(38.0, height - 27.0), 2.2, alpha(color, compact_alpha));
+                sidebar_text(
+                    &ctx,
+                    &painter,
+                    text_center,
+                    Align2::CENTER_CENTER,
+                    &version_full,
+                    version_font,
+                    alpha(color, compact_alpha),
+                );
+                if let Some(resp) = resp {
+                    if resp.has_focus() {
+                        paint_focus_ring(&painter, hit, 5);
+                    }
+                    let accessible =
+                        format!("Update available: WADlock {version}. Open WADlock Settings.");
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, &accessible)
+                    });
+                    let clicked = resp.clicked();
+                    let _ = resp.on_hover_text(format!(
+                        "WADlock {version} is available — click to open WADlock Settings → Updates"
+                    ));
+                    if clicked {
+                        open_update_settings = true;
+                    }
+                }
+            } else {
+                sidebar_text(
+                    &ctx,
+                    &painter,
+                    pos(38.0, height - 16.0),
+                    Align2::CENTER_CENTER,
+                    &version_full,
+                    version_font,
+                    alpha(TEXT_FAINT, compact_alpha),
+                );
+            }
         }
         if t > 0.01 {
             let full_alpha = fade_in(255);
@@ -9607,17 +9795,71 @@ impl WadlockApp {
                 }
                 x += link_w + 12.0;
             }
-            sidebar_text(
-                &ctx,
-                &painter,
-                pos(width - 14.0, footer_y + 8.0),
-                Align2::RIGHT_CENTER,
-                version_full,
-                theme::body(8.5),
-                alpha(TEXT_FAINT, full_alpha),
-            );
+            let version_font = theme::body(8.5);
+            let version_w = sidebar_text_width(&ctx, &version_full, version_font.clone());
+            if let Some(version) = &wadlock_update {
+                let text_anchor = pos(width - 14.0, footer_y + 8.0);
+                let hit = egui::Rect::from_min_max(
+                    pos(width - 14.0 - version_w - 15.0, footer_y - 2.0),
+                    pos(width - 8.0, footer_y + 18.0),
+                );
+                let resp = (t > 0.5).then(|| {
+                    ui.interact(hit, Id::unique("wadlock-sidebar-update"), Sense::click())
+                });
+                let hovered = resp.as_ref().is_some_and(|r| r.hovered() || r.has_focus());
+                if resp.as_ref().is_some_and(|r| r.hovered()) {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let color = if hovered { ACCENT_HOVER } else { ACCENT };
+                painter.circle_filled(
+                    pos(width - 14.0 - version_w - 7.0, footer_y + 8.0),
+                    2.2,
+                    alpha(color, full_alpha),
+                );
+                sidebar_text(
+                    &ctx,
+                    &painter,
+                    text_anchor,
+                    Align2::RIGHT_CENTER,
+                    &version_full,
+                    version_font,
+                    alpha(color, full_alpha),
+                );
+                if let Some(resp) = resp {
+                    if resp.has_focus() {
+                        paint_focus_ring(&painter, hit, 5);
+                    }
+                    let accessible =
+                        format!("Update available: WADlock {version}. Open WADlock Settings.");
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, &accessible)
+                    });
+                    let clicked = resp.clicked();
+                    let _ = resp.on_hover_text(format!(
+                        "WADlock {version} is available — click to open WADlock Settings → Updates"
+                    ));
+                    if clicked {
+                        open_update_settings = true;
+                    }
+                }
+            } else {
+                sidebar_text(
+                    &ctx,
+                    &painter,
+                    pos(width - 14.0, footer_y + 8.0),
+                    Align2::RIGHT_CENTER,
+                    version_full,
+                    version_font,
+                    alpha(TEXT_FAINT, full_alpha),
+                );
+            }
         }
 
+        if open_update_settings {
+            self.ui.reset_scroll = true;
+            self.go(View::Settings);
+            self.ctx.request_repaint();
+        }
         if let Some(url) = url_click {
             self.open_url_or_toast(url);
         }
@@ -11201,6 +11443,7 @@ impl eframe::App for WadlockApp {
             self.start_artwork_prewarm();
         }
         self.poll_artwork_prefetch(ctx);
+        self.maybe_check_wadlock_update(ctx);
         self.expire_toasts();
         let onboarding_step = self.ui.onboarding.step;
         if self.ui.last_onboarding_step != Some(onboarding_step) {

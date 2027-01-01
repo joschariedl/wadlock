@@ -7,12 +7,13 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{
-    self, Align, CornerRadius, Label, Layout, RichText, Sense, Stroke, Ui, Vec2, vec2,
+    self, Align, CornerRadius, Frame, Label, Layout, RichText, Sense, Stroke, Ui, Vec2, vec2,
 };
 
-use wadlock_core::model::{AppImageSandbox, SdlVideoDriver};
+use wadlock_core::model::{AppImageSandbox, SdlVideoDriver, UpdateChannel};
+use wadlock_core::updates;
 
-use crate::app::{WadlockApp, page_scroll};
+use crate::app::{WadlockApp, page_scroll_opts};
 use crate::options::{row_divider, setting_row};
 use crate::theme::{self, *};
 use crate::widgets::{self, Btn, Icon, card_frame, h1, paint_icon, paint_logo, pretty_path};
@@ -21,7 +22,8 @@ const WADSMOOSH_PROJECT_URL: &str = "https://jp.itch.io/wadsmoosh";
 
 impl WadlockApp {
     pub(crate) fn settings_view(&mut self, ui: &mut Ui) {
-        page_scroll(ui, "settings-scroll", |ui| {
+        let reset = std::mem::take(&mut self.ui.reset_scroll);
+        page_scroll_opts(ui, "settings-scroll", reset, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     h1(ui, "WADlock Settings");
@@ -48,6 +50,8 @@ impl WadlockApp {
     /// Below 980 px it falls back to one column.
     fn settings_cards(&mut self, ui: &mut Ui) {
         if ui.available_width() < 980.0 {
+            self.updates_card(ui);
+            ui.add_space(14.0);
             self.display_card(ui);
             ui.add_space(14.0);
             self.compatibility_card(ui);
@@ -69,6 +73,8 @@ impl WadlockApp {
             ui.spacing_mut().item_spacing.x = gap;
             ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(col_w);
+                self.updates_card(ui);
+                ui.add_space(14.0);
                 self.display_card(ui);
                 ui.add_space(14.0);
                 self.compatibility_card(ui);
@@ -86,6 +92,216 @@ impl WadlockApp {
                 self.about_card(ui);
             });
         });
+    }
+
+    fn updates_card(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let current_version = env!("CARGO_PKG_VERSION");
+        let update = self.available_wadlock_update().cloned();
+        let cache = self.state.wadlock_update_cache.clone();
+        let error = self.wadlock_update_error.clone();
+        let checking = self.wadlock_update_checking;
+        let auto_check = self.state.ui.wadlock_update_check;
+        let channel = self.state.ui.wadlock_update_channel;
+        let mut new_auto = auto_check;
+        let mut new_channel = channel;
+        let mut check_now = false;
+        let mut open_url: Option<String> = None;
+
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Updates")
+                    .font(theme::display(21.0))
+                    .color(TEXT),
+            );
+            ui.add_space(1.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Check for a newer WADlock release and choose which update channel to follow. Checks contact GitHub only — nothing is installed automatically.",
+                    )
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+            ui.add_space(10.0);
+
+            Frame::new()
+                .fill(INPUT)
+                .stroke(Stroke::new(1.0, BORDER))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(format!("Current version: WADlock {current_version}"))
+                            .font(theme::body(12.5))
+                            .color(TEXT_MUTED),
+                    );
+                    let (status_color, status) = if checking {
+                        (INFO, "Checking GitHub for a newer WADlock release…".to_string())
+                    } else if let Some(update) = &update {
+                        (
+                            ACCENT,
+                            if update.prerelease {
+                                format!("Update available: WADlock {} (prerelease)", update.version)
+                            } else {
+                                format!("Update available: WADlock {}", update.version)
+                            },
+                        )
+                    } else if let Some(err) = &error {
+                        (WARNING, format!("Couldn't check for updates. {err}"))
+                    } else if cache.last_checked.is_some() {
+                        if channel == UpdateChannel::Stable && current_version.contains('-') {
+                            (
+                                TEXT_MUTED,
+                                "No newer stable release yet. Switch to Beta for beta and release-candidate builds."
+                                    .to_string(),
+                            )
+                        } else {
+                            (SUCCESS, "WADlock is up to date.".to_string())
+                        }
+                    } else {
+                        (TEXT_FAINT, "Not checked yet.".to_string())
+                    };
+                    ui.add_space(3.0);
+                    ui.add(
+                        Label::new(
+                            RichText::new(status)
+                                .font(theme::semibold(13.0))
+                                .color(status_color),
+                        )
+                        .wrap(),
+                    );
+                    if let Some(last) = cache.last_checked
+                        && !checking
+                    {
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Last checked {}.",
+                                wadlock_core::util::relative_time(Some(last))
+                            ))
+                            .font(theme::body(11.5))
+                            .color(TEXT_FAINT),
+                        );
+                    }
+                    if let Some(update) = &update {
+                        let excerpt = updates::notes_excerpt(&update.notes, 6, 420);
+                        if !excerpt.is_empty() {
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(format!("What's new in WADlock {}", update.version))
+                                    .font(theme::semibold(11.5))
+                                    .color(TEXT_MUTED),
+                            );
+                            ui.add_space(2.0);
+                            ui.add(
+                                Label::new(
+                                    RichText::new(excerpt)
+                                        .font(theme::body(12.0))
+                                        .color(TEXT_MUTED),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                        let check_label = if checking { "Checking…" } else { "Check now" };
+                        if ui
+                            .add_enabled(
+                                !checking,
+                                Btn::new(check_label)
+                                    .icon(Icon::Refresh)
+                                    .small()
+                                    .height(30.0),
+                            )
+                            .clicked()
+                        {
+                            check_now = true;
+                        }
+                        if let Some(update) = &update
+                            && ui
+                                .add(
+                                    Btn::primary("Open release page")
+                                        .icon(Icon::Link)
+                                        .small()
+                                        .height(30.0),
+                                )
+                                .clicked()
+                        {
+                            open_url = Some(update.html_url.clone());
+                        }
+                    });
+                });
+
+            ui.add_space(10.0);
+            setting_row(
+                ui,
+                "Update channel",
+                "Stable receives final releases only. Beta also includes beta and release-candidate builds.",
+                |ui| {
+                    widgets::Select::new(
+                        egui::Id::unique("wadlock-update-channel"),
+                        new_channel.label(),
+                    )
+                    .font(theme::medium(13.0))
+                    .width(150.0)
+                    .menu_width(180.0)
+                    .show(ui, |ui| {
+                        for option in [UpdateChannel::Stable, UpdateChannel::Beta] {
+                            if widgets::combo_option(ui, option.label(), new_channel == option)
+                                .clicked()
+                                && new_channel != option
+                            {
+                                new_channel = option;
+                            }
+                        }
+                    });
+                },
+            );
+            row_divider(ui);
+            setting_row(
+                ui,
+                "Check for WADlock updates automatically",
+                "Checks GitHub for a newer WADlock release when WADlock starts, and reuses that result for six hours. Turn this off to skip automatic checks; Check now still works.",
+                |ui| {
+                    if widgets::toggle_labeled(ui, new_auto, "Check for WADlock updates automatically")
+                        .clicked()
+                    {
+                        new_auto = !new_auto;
+                    }
+                    ui.label(
+                        RichText::new(if new_auto { "On" } else { "Off" })
+                            .font(theme::medium(13.0))
+                            .color(if new_auto { SUCCESS } else { TEXT_FAINT }),
+                    );
+                },
+            );
+        });
+
+        if new_channel != channel {
+            self.set_wadlock_update_channel(new_channel, &ctx);
+            self.toast_info(format!("Update channel set to {}.", new_channel.label()));
+        }
+        if new_auto != auto_check {
+            self.set_wadlock_update_auto(new_auto, &ctx);
+            self.toast_info(if new_auto {
+                "Automatic WADlock update checks enabled."
+            } else {
+                "Automatic WADlock update checks disabled. You can still check manually."
+            });
+        }
+        if check_now {
+            self.request_wadlock_update_check(&ctx);
+        }
+        if let Some(url) = open_url {
+            self.open_url_or_toast(&url);
+        }
     }
 
     fn display_card(&mut self, ui: &mut Ui) {

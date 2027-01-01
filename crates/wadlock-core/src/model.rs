@@ -123,6 +123,10 @@ pub struct AppState {
     /// profile is opened.
     #[serde(default)]
     pub auto_refresh_library: bool,
+    /// Cached WADlock release check result (separate from the UZDoom update
+    /// check in `engine`).
+    #[serde(default)]
+    pub wadlock_update_cache: WadlockUpdateCache,
     /// Shared metadata library of known mod files. Profile mod entries reuse
     /// this metadata/hash when the same file is added again and refresh it
     /// together when an external edit is detected.
@@ -155,6 +159,7 @@ impl Default for AppState {
             appimage_sandbox: AppImageSandbox::Off,
             auto_save_snapshots: true,
             auto_refresh_library: false,
+            wadlock_update_cache: WadlockUpdateCache::default(),
             mod_library: Vec::new(),
             ui: UiPrefs::default(),
             created_at: now,
@@ -898,6 +903,55 @@ fn default_card_width() -> f32 {
     272.0
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateChannel {
+    Stable,
+    Beta,
+}
+
+impl UpdateChannel {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stable => "Stable",
+            Self::Beta => "Beta",
+        }
+    }
+}
+
+/// New and existing state files follow the build's own channel: beta builds
+/// default to Beta (beta + release candidates), stable builds to Stable.
+pub fn default_update_channel() -> UpdateChannel {
+    if env!("CARGO_PKG_VERSION").contains('-') {
+        UpdateChannel::Beta
+    } else {
+        UpdateChannel::Stable
+    }
+}
+
+/// Cached result of the latest WADlock release check, including enough release
+/// metadata to show the update card after a restart without another request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WadlockUpdateInfo {
+    pub version: String,
+    pub tag: String,
+    pub html_url: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub published_at: Option<String>,
+    #[serde(default)]
+    pub prerelease: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WadlockUpdateCache {
+    #[serde(default)]
+    pub last_checked: Option<u64>,
+    #[serde(default)]
+    pub latest: Option<WadlockUpdateInfo>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UiPrefs {
     #[serde(default)]
@@ -916,6 +970,13 @@ pub struct UiPrefs {
     /// to off for new and existing state files.
     #[serde(default)]
     pub discord_presence: bool,
+    /// Automatically check GitHub for newer WADlock releases. The manual
+    /// "Check now" button still works when this is off.
+    #[serde(default = "default_true")]
+    pub wadlock_update_check: bool,
+    /// Stable receives only final releases; Beta also receives beta/RC builds.
+    #[serde(default = "default_update_channel")]
+    pub wadlock_update_channel: UpdateChannel,
     /// Last folder used by each kind of missing-file relink browser. Separate
     /// per file type so mod, map and IWAD relinks each reopen where the user
     /// last found a replacement.
@@ -935,6 +996,8 @@ impl Default for UiPrefs {
             card_width: default_card_width(),
             sidebar_expanded: true,
             discord_presence: false,
+            wadlock_update_check: true,
+            wadlock_update_channel: default_update_channel(),
             relink_mod_dir: None,
             relink_map_dir: None,
             relink_iwad_dir: None,

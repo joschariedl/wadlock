@@ -45,7 +45,7 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-fn fetch_text(url: &str, accept: Option<&str>) -> Result<String> {
+pub(crate) fn fetch_text(url: &str, accept: Option<&str>) -> Result<String> {
     // Metadata requests must fail fast; only file downloads get the long timeout.
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
