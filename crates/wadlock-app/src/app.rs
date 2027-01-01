@@ -154,6 +154,12 @@ fn shortcut_view_for_digit(key: egui::Key) -> Option<View> {
 
 const PROFILE_DRAFT_AUTOSAVE: Duration = Duration::from_millis(450);
 
+const FOCUSED_REPAINT_INTERVAL: Duration = Duration::from_millis(8);
+
+fn focused_repaint_delay(focused: bool) -> Option<Duration> {
+    (cfg!(windows) && focused).then_some(FOCUSED_REPAINT_INTERVAL)
+}
+
 fn profile_draft_autosave_due(draft: Option<&ProfileDraft>, now: Instant) -> bool {
     draft.is_some_and(|draft| {
         draft.dirty
@@ -11099,6 +11105,9 @@ impl eframe::App for WadlockApp {
         } else {
             self.window_focused = focused;
         }
+        if let Some(delay) = focused_repaint_delay(focused) {
+            ctx.request_repaint_after(delay);
+        }
         self.poll_state_writer();
         self.flush_save();
         if self
@@ -11859,6 +11868,19 @@ mod tests {
         };
         assert_eq!(iwad_target.file_kind(), library::RelinkFileKind::Iwad);
     }
+    #[test]
+    fn focused_window_requests_continuous_repaints_only_on_windows() {
+        assert_eq!(
+            focused_repaint_delay(true),
+            if cfg!(windows) {
+                Some(FOCUSED_REPAINT_INTERVAL)
+            } else {
+                None
+            }
+        );
+        assert_eq!(focused_repaint_delay(false), None);
+    }
+
     #[test]
     fn coalesce_pointer_moves_keeps_latest_position_and_button_order() {
         use egui::{Event, Modifiers, PointerButton, Pos2, pos2};
