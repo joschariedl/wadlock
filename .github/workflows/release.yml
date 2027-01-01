@@ -313,7 +313,7 @@ jobs:
           $stagePath = (Resolve-Path $stage).Path
           & candle.exe -nologo -arch x64 "-dProductVersion=$productVersion" "-dSourceDir=$stagePath" -out dist\wadlock.wixobj packaging\windows\wadlock.wxs
           if ($LASTEXITCODE -ne 0) { throw "candle.exe failed with exit code $LASTEXITCODE" }
-          & light.exe -nologo -out "dist\$name.msi" dist\wadlock.wixobj
+          & light.exe -nologo -sice:ICE61 -sice:ICE91 -out "dist\$name.msi" dist\wadlock.wixobj
           if ($LASTEXITCODE -ne 0) { throw "light.exe failed with exit code $LASTEXITCODE" }
           $msi = "dist\$name.msi"
           if (-not (Test-Path $msi)) { throw "MSI was not produced: $msi" }
