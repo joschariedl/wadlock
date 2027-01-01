@@ -47,28 +47,41 @@ WADlock is available as **prebuilt release packages** (Linux tarball and AppImag
 
 ### Download a release (beta)
 
-The latest release is **`0.1.0-beta.9` — an early beta that will have bugs**. There is no final or stable release yet; the GitHub Release is marked as a prerelease with this warning.
+The latest release is **`0.1.0-beta.10` — an early beta that will have bugs**. There is no final or stable release yet; the GitHub Release is marked as a prerelease with this warning.
 
 Download the release packages (and their `.sha256` checksum files) from the repository's [GitHub Releases page](../../releases):
 
-- `wadlock-0.1.0-beta.9-linux-x86_64.tar.gz`
-- `wadlock-0.1.0-beta.9-windows-x86_64.zip`
+- `wadlock-0.1.0-beta.10-linux-x86_64.AppImage`
+- `wadlock-0.1.0-beta.10-linux-x86_64.tar.gz`
+- `wadlock-0.1.0-beta.10-windows-x86_64.msi`
+- `wadlock-0.1.0-beta.10-windows-x86_64.zip`
 
-Later releases also publish `wadlock-<version>-linux-x86_64.AppImage` and `wadlock-<version>-windows-x86_64.msi`. Each package contains the prebuilt binary, icons, branding notice, README and LICENSE (plus the installer script in tarball/zip/MSI packages). The installers work entirely offline — they never download anything.
+Each package contains the prebuilt binary, icons, branding notice, README and LICENSE (plus the installer script in tarball/zip/MSI packages). The installers work entirely offline — they never download anything.
 
-**Linux:**
+**Linux (AppImage):**
 
 ```bash
-tar -xzf wadlock-0.1.0-beta.9-linux-x86_64.tar.gz
-cd wadlock-0.1.0-beta.9-linux-x86_64
+chmod +x wadlock-0.1.0-beta.10-linux-x86_64.AppImage
+./wadlock-0.1.0-beta.10-linux-x86_64.AppImage
+```
+
+**Linux (tarball):**
+
+```bash
+tar -xzf wadlock-0.1.0-beta.10-linux-x86_64.tar.gz
+cd wadlock-0.1.0-beta.10-linux-x86_64
 ./install.sh
 ```
 
-**Windows (PowerShell):**
+**Windows (MSI):**
+
+Run `wadlock-0.1.0-beta.10-windows-x86_64.msi` — per-user install, no administrator prompt.
+
+**Windows (PowerShell zip):**
 
 ```powershell
-Expand-Archive .\wadlock-0.1.0-beta.9-windows-x86_64.zip -DestinationPath .
-cd .\wadlock-0.1.0-beta.9-windows-x86_64
+Expand-Archive .\wadlock-0.1.0-beta.10-windows-x86_64.zip -DestinationPath .
+cd .\wadlock-0.1.0-beta.10-windows-x86_64
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
