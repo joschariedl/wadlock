@@ -2264,7 +2264,7 @@ impl WadlockApp {
                 ui,
                 "Save-game backup",
                 "ZIP  ·  saved and restored in this tab",
-                "This profile's saves folder only. Restore validates the ZIP, takes a snapshot of current saves first and replaces only saves after confirmation; up to 8 automatic snapshots are kept. Settings, key bindings, game IWADs, mods and artwork aren't included.",
+                "This profile's saves folder only. Restore validates the ZIP, takes a snapshot of current saves first and replaces only saves after confirmation; up to 8 automatic snapshots are kept (created before loadout changes and before a save backup or snapshot is restored). Settings, key bindings, game IWADs, mods and artwork aren't included.",
             );
             ui.add_space(8.0);
             row_divider(ui);
@@ -2444,12 +2444,15 @@ impl WadlockApp {
                         snapshot.file_count,
                         util::human_size(snapshot.size)
                     ),
-                    None => "No automatic snapshots yet.".to_string(),
+                    None => "No automatic snapshots yet — they are created before loadout changes and before a save backup or snapshot is restored.".to_string(),
                 };
-                ui.label(
-                    RichText::new(snapshot_line)
-                        .font(theme::body(12.0))
-                        .color(TEXT_FAINT),
+                ui.add(
+                    Label::new(
+                        RichText::new(snapshot_line)
+                            .font(theme::body(12.0))
+                            .color(TEXT_FAINT),
+                    )
+                    .wrap(),
                 );
                 if !snapshots.is_empty() {
                     ui.add_space(6.0);
@@ -2601,13 +2604,18 @@ impl WadlockApp {
                     );
                 }
                 ui.add_space(4.0);
-                ui.label(
-                    RichText::new(format!(
-                        "Automatic save-game snapshots: {} (WADlock Settings → Storage & logs · keeps up to 8).",
-                        if auto_snapshots { "On" } else { "Off" }
-                    ))
-                    .font(theme::body(11.8))
-                    .color(if auto_snapshots { SUCCESS } else { TEXT_FAINT }),
+                let snapshots_status = if auto_snapshots {
+                    "Automatic save-game snapshots: On — keeps up to 8 automatic ZIP snapshots per profile: before loadout changes, and before a save backup or snapshot is restored. Every restore takes a safety snapshot first. (WADlock Settings → Storage & logs)".to_string()
+                } else {
+                    "Automatic save-game snapshots: Off — manual backups still work, and every restore takes a safety snapshot first. (WADlock Settings → Storage & logs)".to_string()
+                };
+                ui.add(
+                    Label::new(
+                        RichText::new(snapshots_status)
+                            .font(theme::body(11.8))
+                            .color(if auto_snapshots { SUCCESS } else { TEXT_FAINT }),
+                    )
+                    .wrap(),
                 );
                 ui.add_space(6.0);
                 ui.add(

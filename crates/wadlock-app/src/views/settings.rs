@@ -484,7 +484,7 @@ impl WadlockApp {
             setting_row(
                 ui,
                 "Automatic save-game snapshots",
-                "Keeps up to 8 automatic ZIP snapshots per profile: before loadout changes, and before saves are replaced. Manual backups still work when off, and every restore takes a safety snapshot first.",
+                "Keeps up to 8 automatic ZIP snapshots per profile: before loadout changes, and before a save backup or snapshot is restored. Manual backups still work when off, and every restore takes a safety snapshot first.",
                 |ui| {
                     if widgets::toggle_labeled(ui, auto_saves, "Automatic save-game snapshots").clicked() {
                         selected_auto = !auto_saves;
