@@ -5,9 +5,11 @@
 //! an about card. UZDoom engine options live in the UZDoom Options browser.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use eframe::egui::{
-    self, Align, CornerRadius, Frame, Label, Layout, RichText, Sense, Stroke, Ui, Vec2, vec2,
+    self, Align, CornerRadius, Frame, Label, Layout, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
+    vec2,
 };
 
 use wadlock_core::model::{AppImageSandbox, SdlVideoDriver, UpdateChannel};
@@ -45,24 +47,26 @@ impl WadlockApp {
     }
 
     /// Two-column masonry matching the Engine & IWADs upper section: the left
-    /// column stacks Updates, Display, Compatibility and Storage & logs; the
-    /// right column holds Integrations, Full library backup, Global defaults
-    /// backup and About. Below 980 px it falls back to one column.
+    /// column holds the everyday settings (Display, Compatibility, Integrations
+    /// and Storage & logs); the right column groups backups and app info (Full
+    /// library backup, Global defaults backup, Updates and About). Updates sits
+    /// near the bottom because release notes can be long. Below 980 px it falls
+    /// back to one column in that same reading order.
     fn settings_cards(&mut self, ui: &mut Ui) {
         if ui.available_width() < 980.0 {
-            self.updates_card(ui);
-            ui.add_space(14.0);
             self.display_card(ui);
             ui.add_space(14.0);
             self.compatibility_card(ui);
             ui.add_space(14.0);
-            self.storage_logs_card(ui);
-            ui.add_space(14.0);
             self.integrations_card(ui);
+            ui.add_space(14.0);
+            self.storage_logs_card(ui);
             ui.add_space(14.0);
             self.library_backup_card(ui);
             ui.add_space(14.0);
             self.backup_restore_card(ui);
+            ui.add_space(14.0);
+            self.updates_card(ui);
             ui.add_space(14.0);
             self.about_card(ui);
             return;
@@ -73,21 +77,21 @@ impl WadlockApp {
             ui.spacing_mut().item_spacing.x = gap;
             ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(col_w);
-                self.updates_card(ui);
-                ui.add_space(14.0);
                 self.display_card(ui);
                 ui.add_space(14.0);
                 self.compatibility_card(ui);
+                ui.add_space(14.0);
+                self.integrations_card(ui);
                 ui.add_space(14.0);
                 self.storage_logs_card(ui);
             });
             ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(col_w);
-                self.integrations_card(ui);
-                ui.add_space(14.0);
                 self.library_backup_card(ui);
                 ui.add_space(14.0);
                 self.backup_restore_card(ui);
+                ui.add_space(14.0);
+                self.updates_card(ui);
                 ui.add_space(14.0);
                 self.about_card(ui);
             });
@@ -107,8 +111,19 @@ impl WadlockApp {
         let mut new_channel = channel;
         let mut check_now = false;
         let mut open_url: Option<String> = None;
+        let scroll_to_updates = std::mem::take(&mut self.ui.scroll_to_updates);
+        let mut attention = None;
+        if let Some(started) = self.ui.updates_attention_started {
+            let elapsed = started.elapsed().as_secs_f32();
+            if elapsed >= 1.4 {
+                self.ui.updates_attention_started = None;
+            } else {
+                attention = Some(1.0 - elapsed / 1.4);
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+        }
 
-        card_frame().show(ui, |ui| {
+        let response = card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
                 RichText::new("Updates")
@@ -283,6 +298,20 @@ impl WadlockApp {
                 },
             );
         });
+        if scroll_to_updates {
+            let mut target = response.response.rect;
+            target.min.y -= 16.0;
+            ui.scroll_to_rect(target, Some(Align::TOP));
+        }
+        if let Some(t) = attention {
+            let stroke_alpha = (40.0 + 200.0 * t).round().clamp(0.0, 255.0) as u8;
+            ui.painter().rect_stroke(
+                response.response.rect,
+                CornerRadius::same(widgets::R_LG),
+                Stroke::new(1.5, alpha(ACCENT, stroke_alpha)),
+                StrokeKind::Inside,
+            );
+        }
 
         if new_channel != channel {
             self.set_wadlock_update_channel(new_channel, &ctx);

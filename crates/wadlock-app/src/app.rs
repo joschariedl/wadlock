@@ -713,6 +713,10 @@ pub struct UiState {
     pub last_onboarding_step: Option<OnboardingStep>,
     /// Ask the detail page to jump back to the top (profile or tab change).
     pub reset_scroll: bool,
+    /// Ask the Settings page to scroll the Updates card into view.
+    pub scroll_to_updates: bool,
+    /// Start of the brief accent highlight after jumping to Updates.
+    pub(crate) updates_attention_started: Option<Instant>,
     /// Measured Loadout row advances keyed by profile id and width bucket for
     /// off-screen culling when no drag is active.
     pub(crate) loadout_row_heights: std::collections::HashMap<(String, u32), f32>,
@@ -755,6 +759,8 @@ impl Default for UiState {
             bulk_relink_seq: 0,
             last_onboarding_step: None,
             reset_scroll: true,
+            scroll_to_updates: false,
+            updates_attention_started: None,
             loadout_row_heights: std::collections::HashMap::new(),
             quick_launch_rows: None,
         }
@@ -9856,7 +9862,9 @@ impl WadlockApp {
         }
 
         if open_update_settings {
-            self.ui.reset_scroll = true;
+            self.ui.reset_scroll = false;
+            self.ui.scroll_to_updates = true;
+            self.ui.updates_attention_started = Some(Instant::now());
             self.go(View::Settings);
             self.ctx.request_repaint();
         }
