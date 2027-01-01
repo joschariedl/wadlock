@@ -7,8 +7,9 @@
 use std::borrow::Cow;
 
 use eframe::egui::{
-    self, Color32, CornerRadius, CursorIcon, Label, Margin, Mesh, Painter, Pos2, Rect, Response,
-    RichText, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2,
+    self, Align, Color32, CornerRadius, CursorIcon, Label, Layout, Margin, Mesh, Painter, Pos2,
+    Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2,
+    vec2,
 };
 use eframe::egui::{Image, Widget};
 
@@ -1283,6 +1284,88 @@ pub fn callout(ui: &mut Ui, color: Color32, icon: Icon, title: &str, body: &str)
                 );
             }
         });
+}
+
+/// App-styled checkbox row with a title and optional wrapped description.
+/// Returns the new checked state when the box or text is activated.
+pub fn check_row(ui: &mut Ui, checked: bool, title: &str, description: &str) -> bool {
+    let mut toggled = false;
+    ui.horizontal_top(|ui| {
+        let (rect, box_resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+        box_resp
+            .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, checked, title));
+        if box_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let hovered = box_resp.hovered();
+        let fill = if checked {
+            ACCENT
+        } else if hovered {
+            ELEVATED
+        } else {
+            INPUT
+        };
+        let stroke_color = if checked {
+            ACCENT_HOVER
+        } else if hovered {
+            BORDER_STRONG
+        } else {
+            BORDER
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(5),
+            Stroke::new(1.0, stroke_color),
+            StrokeKind::Inside,
+        );
+        if box_resp.has_focus() {
+            paint_focus_ring(ui.painter(), rect, 5);
+        }
+        if checked {
+            paint_icon(
+                ui.painter(),
+                rect.shrink(3.0),
+                Icon::Check,
+                Color32::from_rgb(4, 17, 23),
+            );
+        }
+        if box_resp.clicked() {
+            toggled = true;
+        }
+        let width = (ui.available_width() - 2.0).max(120.0);
+        ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(width);
+            let title_resp = ui
+                .add(
+                    Label::new(RichText::new(title).font(theme::semibold(13.2)).color(TEXT))
+                        .wrap()
+                        .sense(Sense::click()),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand);
+            if title_resp.clicked() {
+                toggled = true;
+            }
+            if !description.is_empty() {
+                ui.add_space(2.0);
+                let desc_resp = ui
+                    .add(
+                        Label::new(
+                            RichText::new(description)
+                                .font(theme::body(12.2))
+                                .color(TEXT_MUTED),
+                        )
+                        .wrap()
+                        .sense(Sense::click()),
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                if desc_resp.clicked() {
+                    toggled = true;
+                }
+            }
+        });
+    });
+    if toggled { !checked } else { checked }
 }
 
 /// A painted switch. The caller flips its bool when the response is clicked.

@@ -2261,3 +2261,72 @@ fn standalone_ipk3_iwad_uses_iwadinfo_name_and_artwork() {
         "unexpected error: {err}"
     );
 }
+
+#[test]
+fn delete_profile_files_removes_only_its_folder_and_artwork() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::with_root(dir.path());
+    paths.ensure().unwrap();
+    let id = "abc12345";
+    let other = "other9876";
+
+    fs::create_dir_all(paths.profile_saves(id)).unwrap();
+    fs::write(paths.profile_saves(id).join("save0.zds"), b"save").unwrap();
+    fs::write(paths.profile_runtime_config(id), b"runtime").unwrap();
+    fs::create_dir_all(paths.profile_dir(id).join("sandbox-home")).unwrap();
+    fs::write(
+        paths.profile_dir(id).join("sandbox-home").join("cookie"),
+        b"cookie",
+    )
+    .unwrap();
+
+    fs::create_dir_all(paths.profile_saves(other)).unwrap();
+    fs::write(paths.profile_saves(other).join("save0.zds"), b"keep").unwrap();
+    fs::write(
+        paths
+            .artwork_dir
+            .join(format!("profile-{other}-banner-auto.png")),
+        b"keep",
+    )
+    .unwrap();
+
+    for file in [
+        format!("profile-{id}-banner-auto.png"),
+        format!("profile-{id}-hero.png"),
+        format!("profile-{id}-hero.json"),
+        format!("profile-{id}-shortcut.ico"),
+    ] {
+        fs::write(paths.artwork_dir.join(file), b"art").unwrap();
+    }
+    for folder in ["banners", "backgrounds"] {
+        let sub = paths.artwork_dir.join(format!("profile-{id}-{folder}"));
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("choice.png"), b"art").unwrap();
+    }
+
+    delete_profile_files(&paths, id).unwrap();
+
+    assert!(!paths.profile_dir(id).exists());
+    assert!(
+        fs::read_dir(&paths.artwork_dir)
+            .unwrap()
+            .flatten()
+            .all(|entry| !entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("profile-{id}-")))
+    );
+    assert!(paths.profile_saves(other).join("save0.zds").is_file());
+    assert!(
+        paths
+            .artwork_dir
+            .join(format!("profile-{other}-banner-auto.png"))
+            .is_file()
+    );
+
+    // Idempotent when the folder is already gone.
+    delete_profile_files(&paths, id).unwrap();
+
+    // Path-escaping ids are rejected before touching the filesystem.
+    assert!(delete_profile_files(&paths, "../outside").is_err());
+}

@@ -415,6 +415,7 @@ pub enum ModalState {
     DeleteProfile {
         id: String,
         title: String,
+        delete_files: bool,
     },
     RemoveIwad {
         id: String,
@@ -7265,7 +7266,7 @@ impl WadlockApp {
         }
     }
 
-    pub(crate) fn delete_profile_execute(&mut self, profile_id: &str) {
+    pub(crate) fn delete_profile_execute(&mut self, profile_id: &str, delete_files: bool) {
         let Some(profile) = self.state.profile(profile_id).cloned() else {
             return;
         };
@@ -7273,6 +7274,15 @@ impl WadlockApp {
             self.alert(
                 "Couldn't remove the profile's shortcut",
                 format!("{err:#}\n\nThe profile was kept so nothing is left inconsistent."),
+            );
+            return;
+        }
+        if delete_files && let Err(err) = library::delete_profile_files(&self.paths, profile_id) {
+            self.alert(
+                "Couldn't delete profile files",
+                format!(
+                    "{err:#}\n\nThe profile was kept so you can retry. Its shortcuts were already removed."
+                ),
             );
             return;
         }
@@ -7300,8 +7310,13 @@ impl WadlockApp {
                 self.save_now();
                 self.view = View::Library;
                 self.toast_info(format!(
-                    "Deleted \u{201c}{}\u{201d}. Its saves folder and artwork were kept on disk.",
-                    removed.title
+                    "Deleted \u{201c}{}\u{201d}. {}",
+                    removed.title,
+                    if delete_files {
+                        "Its profile folder and artwork were permanently deleted."
+                    } else {
+                        "Its saves folder and artwork were kept on disk."
+                    }
                 ));
             }
             Err(err) => self.toast_error(format!("{err:#}")),
@@ -9628,6 +9643,11 @@ impl WadlockApp {
         let enter_pressed = ctx.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.any());
         let escape_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut decision: Option<bool> = None;
+        let mut delete_files = match &modal {
+            ModalState::DeleteProfile { delete_files, .. } => *delete_files,
+            _ => false,
+        };
+        let mut suppress_enter = false;
         let response = egui::Modal::new(Id::unique("wadlock-modal"))
             .frame(
                 Frame::new()
@@ -9720,19 +9740,44 @@ impl WadlockApp {
                     ModalState::DeleteProfile { title, .. } => {
                         ui.label(RichText::new("Delete profile?").font(theme::display(23.0)).color(TEXT));
                         ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "\u{201c}{title}\u{201d} will be removed from your library, along with any shortcuts it has. Its saves folder and artwork stay on disk — nothing else is deleted."
-                            ))
-                            .font(theme::body(14.0))
-                            .color(TEXT_MUTED),
+                        ui.add(
+                            Label::new(
+                                RichText::new(if delete_files {
+                                    format!(
+                                        "\u{201c}{title}\u{201d} will be removed from your library, along with any shortcuts it has. Its profile folder — saves, snapshots and runtime config — and artwork will be permanently deleted."
+                                    )
+                                } else {
+                                    format!(
+                                        "\u{201c}{title}\u{201d} will be removed from your library, along with any shortcuts it has. Its saves folder and artwork stay on disk — nothing else is deleted."
+                                    )
+                                })
+                                .font(theme::body(14.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
                         );
-                        ui.add_space(18.0);
+                        ui.add_space(12.0);
+                        let next = widgets::check_row(
+                            ui,
+                            delete_files,
+                            "Also delete its saves, snapshots, artwork and profile folder",
+                            "Permanently deletes the profile folder (saves, snapshots and config) and its WADlock artwork. Cannot be undone — shared WAD, mod and game IWAD files are never deleted.",
+                        );
+                        if next != delete_files {
+                            delete_files = next;
+                            suppress_enter = true;
+                        }
+                        ui.add_space(16.0);
                         modal_actions(
                             ui,
                             fresh_modal,
                             &mut decision,
-                            Btn::danger_solid("Delete profile").icon(Icon::Trash),
+                            Btn::danger_solid(if delete_files {
+                                "Delete profile and files"
+                            } else {
+                                "Delete profile"
+                            })
+                            .icon(Icon::Trash),
                             true,
                             true,
                         );
@@ -10401,17 +10446,33 @@ impl WadlockApp {
         if decision.is_none() {
             decision = modal_keyboard_decision(
                 fresh_modal,
-                enter_pressed,
+                enter_pressed && !suppress_enter,
                 escape_pressed,
                 response.should_close(),
             );
+            if decision.is_none()
+                && let ModalState::DeleteProfile {
+                    id,
+                    title,
+                    delete_files: stored,
+                } = &modal
+                && *stored != delete_files
+            {
+                self.ui.modal = Some(ModalState::DeleteProfile {
+                    id: id.clone(),
+                    title: title.clone(),
+                    delete_files,
+                });
+            }
         }
         if let Some(confirmed) = decision {
             self.ui.modal = None;
             self.modal_last_frame = None;
             if confirmed {
                 match modal {
-                    ModalState::DeleteProfile { id, .. } => self.delete_profile_execute(&id),
+                    ModalState::DeleteProfile { id, .. } => {
+                        self.delete_profile_execute(&id, delete_files)
+                    }
                     ModalState::RemoveIwad { id, .. } => self.remove_iwad_execute(&id),
                     ModalState::RemoveFreedoomFile { id, name, path } => {
                         match self.release_downloaded_wad(&id, &path) {

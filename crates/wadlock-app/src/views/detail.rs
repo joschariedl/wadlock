@@ -578,6 +578,7 @@ impl WadlockApp {
             self.ui.modal = Some(ModalState::DeleteProfile {
                 id: profile.id.clone(),
                 title: profile.title.clone(),
+                delete_files: false,
             });
         }
         if play_clicked {
@@ -2000,7 +2001,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "Deletes this profile and any launcher shortcuts it created from WADlock. Its saves folder and artwork stay on disk, and files in the loadout are never touched.",
+                            "Deletes this profile and any launcher shortcuts it created from WADlock. By default its saves folder and artwork stay on disk; the confirmation dialog also lets you permanently delete them. Files in the loadout are never touched.",
                         )
                         .font(theme::body(12.5))
                         .color(TEXT_FAINT),
@@ -2023,6 +2024,7 @@ impl WadlockApp {
             self.ui.modal = Some(ModalState::DeleteProfile {
                 id: profile.id.clone(),
                 title: profile.title.clone(),
+                delete_files: false,
             });
         }
     }
