@@ -39,6 +39,7 @@ use wadlock_core::util;
 use wadlock_core::wad::inspect_mod;
 
 use crate::dialogs::{self, DialogHandle, DialogPoll};
+use crate::discord::{DiscordActivity, DiscordPresence};
 use crate::images::{ImageCache, PrefetchArtwork};
 use crate::jobs::{self, JobBoard, JobLane, JobPoll};
 use crate::screenshots::ScreenshotScene;
@@ -1525,6 +1526,10 @@ pub struct WadlockApp {
     prefetch_queue: VecDeque<PrefetchArtwork>,
     prefetch_attempted: HashSet<PrefetchArtwork>,
     prefetch_started: bool,
+    /// Optional local Discord Rich Presence worker (opt-in, off by default).
+    discord: Option<DiscordPresence>,
+    discord_activity: Option<DiscordActivity>,
+    discord_allowed: bool,
     report_key_cache: HashMap<String, CachedReportKey>,
     file_checks: FileCheckCache,
     file_check_worker: FileCheckWorker,
@@ -1677,6 +1682,9 @@ impl WadlockApp {
             prefetch_queue: VecDeque::new(),
             prefetch_attempted: HashSet::new(),
             prefetch_started: screenshot_scene.is_some(),
+            discord: None,
+            discord_activity: None,
+            discord_allowed: screenshot_scene.is_none(),
             engine: EngineStatus::checking(),
             engine_probing: true,
             engine_probe: None,
@@ -2900,6 +2908,8 @@ impl WadlockApp {
     }
 
     fn finish_on_exit(&mut self) {
+        self.discord = None;
+        self.discord_activity = None;
         self.commit_draft_if_dirty();
         if self.dirty {
             self.save_now();
@@ -3985,6 +3995,55 @@ impl WadlockApp {
         {
             ctx.request_repaint();
         }
+    }
+
+    /// Keep the optional local Discord Rich Presence in sync with the current
+    /// state. Nothing starts while the setting is off (the default), and IPC
+    /// updates are only sent when the activity actually changes.
+    pub(crate) fn set_discord_presence_enabled(&mut self, enabled: bool) {
+        self.state.ui.discord_presence = enabled;
+        self.discord_activity = None;
+        if !enabled {
+            self.discord = None;
+        }
+        self.dirty();
+        self.sync_discord_presence();
+    }
+
+    fn sync_discord_presence(&mut self) {
+        if !self.discord_allowed || !self.state.ui.discord_presence {
+            self.discord = None;
+            self.discord_activity = None;
+            return;
+        }
+        if self.discord.is_none() {
+            self.discord = Some(DiscordPresence::start());
+            self.discord_activity = None;
+        }
+        let desired = self.current_discord_activity();
+        if self.discord_activity.as_ref() != Some(&desired) {
+            if let Some(presence) = &self.discord {
+                presence.set(desired.clone());
+            }
+            self.discord_activity = Some(desired);
+        }
+    }
+
+    fn current_discord_activity(&self) -> DiscordActivity {
+        if let Some(profile) = self
+            .active_games
+            .iter()
+            .rev()
+            .find_map(|game| self.state.profile(&game.profile_id))
+        {
+            let game_name = profile
+                .iwad_id
+                .as_deref()
+                .and_then(|id| self.state.iwad(id))
+                .map(|iwad| iwad.name.clone());
+            return DiscordActivity::playing(&profile.title, game_name.as_deref());
+        }
+        DiscordActivity::Browsing
     }
 
     pub(crate) fn schedule_artwork_refresh(&mut self, profile_id: &str, announce: bool) {
@@ -11092,6 +11151,7 @@ impl eframe::App for WadlockApp {
         self.handle_keyboard_shortcuts(ctx);
         self.maybe_autosave_profile_draft();
         self.handle_dropped_files(ctx);
+        self.sync_discord_presence();
         let focused = ctx.input(|i| i.focused);
         if focused && !self.window_focused {
             self.window_focused = true;

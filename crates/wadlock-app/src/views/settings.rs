@@ -54,6 +54,8 @@ impl WadlockApp {
             ui.add_space(14.0);
             self.storage_logs_card(ui);
             ui.add_space(14.0);
+            self.integrations_card(ui);
+            ui.add_space(14.0);
             self.library_backup_card(ui);
             ui.add_space(14.0);
             self.backup_restore_card(ui);
@@ -72,6 +74,8 @@ impl WadlockApp {
                 self.compatibility_card(ui);
                 ui.add_space(14.0);
                 self.storage_logs_card(ui);
+                ui.add_space(14.0);
+                self.integrations_card(ui);
             });
             ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(col_w);
@@ -380,6 +384,51 @@ impl WadlockApp {
                 });
             }
         });
+    }
+
+    fn integrations_card(&mut self, ui: &mut Ui) {
+        let current = self.state.ui.discord_presence;
+        let mut new_value = current;
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Integrations")
+                    .font(theme::display(21.0))
+                    .color(TEXT),
+            );
+            ui.add_space(1.0);
+            ui.label(
+                RichText::new(
+                    "Optional local connections to apps on this PC. Everything here is off by default.",
+                )
+                .font(theme::body(12.5))
+                .color(TEXT_FAINT),
+            );
+            ui.add_space(10.0);
+            setting_row(
+                ui,
+                "Discord Rich Presence",
+                "Shows the profile you are playing in the Discord desktop app while WADlock is running. Uses Discord's local app connection only — no account link and no web requests. Discord must be running on the same PC.",
+                |ui| {
+                    if widgets::toggle_labeled(ui, new_value, "Discord Rich Presence").clicked() {
+                        new_value = !new_value;
+                    }
+                    ui.label(
+                        RichText::new(if new_value { "On" } else { "Off" })
+                            .font(theme::medium(13.0))
+                            .color(if new_value { SUCCESS } else { TEXT_FAINT }),
+                    );
+                },
+            );
+        });
+        if new_value != current {
+            self.set_discord_presence_enabled(new_value);
+            self.toast_info(if new_value {
+                "Discord Rich Presence enabled while WADlock is running."
+            } else {
+                "Discord Rich Presence disabled."
+            });
+        }
     }
 
     fn storage_logs_card(&mut self, ui: &mut Ui) {

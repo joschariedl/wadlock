@@ -912,6 +912,10 @@ pub struct UiPrefs {
     /// New and older state files default to expanded.
     #[serde(default = "default_true")]
     pub sidebar_expanded: bool,
+    /// Opt-in local Discord Rich Presence while WADlock is running. Defaults
+    /// to off for new and existing state files.
+    #[serde(default)]
+    pub discord_presence: bool,
     /// Last folder used by each kind of missing-file relink browser. Separate
     /// per file type so mod, map and IWAD relinks each reopen where the user
     /// last found a replacement.
@@ -930,6 +934,7 @@ impl Default for UiPrefs {
             selected_profile: None,
             card_width: default_card_width(),
             sidebar_expanded: true,
+            discord_presence: false,
             relink_mod_dir: None,
             relink_map_dir: None,
             relink_iwad_dir: None,

@@ -12,6 +12,7 @@
 
 mod app;
 mod dialogs;
+mod discord;
 mod gamepad;
 mod images;
 mod jobs;
@@ -428,6 +429,11 @@ fn headless_launch(paths: &AppPaths, id: &str) -> u8 {
             "The selected profile disappeared while preparing the launch.".to_string(),
         );
     };
+    let discord_game = profile
+        .iwad_id
+        .as_deref()
+        .and_then(|iwad_id| loaded.state.iwad(iwad_id))
+        .map(|iwad| iwad.name.clone());
     let plan = match launch::build_plan(&loaded.state, &profile, paths) {
         Ok(plan) => plan,
         Err(err) => {
@@ -439,6 +445,17 @@ fn headless_launch(paths: &AppPaths, id: &str) -> u8 {
     };
     match launch::spawn_plan(&plan) {
         Ok(mut child) => {
+            let mut discord = loaded
+                .state
+                .ui
+                .discord_presence
+                .then(discord::DiscordPresence::start);
+            if let Some(presence) = &discord {
+                presence.set(discord::DiscordActivity::playing(
+                    &profile.title,
+                    discord_game.as_deref(),
+                ));
+            }
             let started = std::time::Instant::now();
             if let Some(profile) = loaded.state.profile_mut(id) {
                 library::record_play_start(profile, util::now_unix());
@@ -447,6 +464,9 @@ fn headless_launch(paths: &AppPaths, id: &str) -> u8 {
                 eprintln!("WADlock: could not save launch state: {err:#}");
             }
             let wait_result = child.wait();
+            if let Some(mut presence) = discord.take() {
+                presence.shutdown();
+            }
             let secs = started.elapsed().as_secs();
             match state::load_state(paths) {
                 Ok(mut latest) => {

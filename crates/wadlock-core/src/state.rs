@@ -499,6 +499,24 @@ mod tests {
         assert_eq!(loaded.state.ui.card_width, 272.0);
         assert_eq!(loaded.state.ui.sort, crate::model::LibrarySort::Title);
         assert!(loaded.state.ui.sidebar_expanded);
+        assert!(!loaded.state.ui.discord_presence);
+    }
+
+    #[test]
+    fn discord_presence_defaults_off_and_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        paths.ensure().unwrap();
+        let mut state = AppState::default();
+        assert!(!state.ui.discord_presence);
+        save_state(&paths, &mut state).unwrap();
+        let mut loaded = load_state(&paths).unwrap().state;
+        assert!(!loaded.ui.discord_presence);
+
+        loaded.ui.discord_presence = true;
+        save_state(&paths, &mut loaded).unwrap();
+        let reloaded = load_state(&paths).unwrap().state;
+        assert!(reloaded.ui.discord_presence);
     }
 
     #[test]
