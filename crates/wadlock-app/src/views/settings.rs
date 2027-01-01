@@ -5,14 +5,17 @@
 //! an about card. UZDoom engine options live in the UZDoom Options browser.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use eframe::egui::{
-    self, Align, CornerRadius, Label, Layout, RichText, Sense, Stroke, Ui, Vec2, vec2,
+    self, Align, CornerRadius, Frame, Label, Layout, RichText, Sense, Stroke, StrokeKind, Ui, Vec2,
+    vec2,
 };
 
-use wadlock_core::model::{AppImageSandbox, SdlVideoDriver};
+use wadlock_core::model::{AppImageSandbox, SdlVideoDriver, UpdateChannel};
+use wadlock_core::updates;
 
-use crate::app::{WadlockApp, page_scroll};
+use crate::app::{ModalState, WadlockApp, page_scroll_opts};
 use crate::options::{row_divider, setting_row};
 use crate::theme::{self, *};
 use crate::widgets::{self, Btn, Icon, card_frame, h1, paint_icon, paint_logo, pretty_path};
@@ -21,7 +24,8 @@ const WADSMOOSH_PROJECT_URL: &str = "https://jp.itch.io/wadsmoosh";
 
 impl WadlockApp {
     pub(crate) fn settings_view(&mut self, ui: &mut Ui) {
-        page_scroll(ui, "settings-scroll", |ui| {
+        let reset = std::mem::take(&mut self.ui.reset_scroll);
+        page_scroll_opts(ui, "settings-scroll", reset, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     h1(ui, "WADlock Settings");
@@ -43,20 +47,26 @@ impl WadlockApp {
     }
 
     /// Two-column masonry matching the Engine & IWADs upper section: the left
-    /// column stacks Display, Compatibility and Storage & logs; the right
-    /// column holds Full library backup, Global defaults backup and About.
-    /// Below 980 px it falls back to one column.
+    /// column holds the everyday settings (Display, Compatibility, Integrations
+    /// and Storage & logs); the right column groups backups and app info (Full
+    /// library backup, Global defaults backup, Updates and About). Updates sits
+    /// near the bottom because release notes can be long. Below 980 px it falls
+    /// back to one column in that same reading order.
     fn settings_cards(&mut self, ui: &mut Ui) {
         if ui.available_width() < 980.0 {
             self.display_card(ui);
             ui.add_space(14.0);
             self.compatibility_card(ui);
             ui.add_space(14.0);
+            self.integrations_card(ui);
+            ui.add_space(14.0);
             self.storage_logs_card(ui);
             ui.add_space(14.0);
             self.library_backup_card(ui);
             ui.add_space(14.0);
             self.backup_restore_card(ui);
+            ui.add_space(14.0);
+            self.updates_card(ui);
             ui.add_space(14.0);
             self.about_card(ui);
             return;
@@ -71,6 +81,8 @@ impl WadlockApp {
                 ui.add_space(14.0);
                 self.compatibility_card(ui);
                 ui.add_space(14.0);
+                self.integrations_card(ui);
+                ui.add_space(14.0);
                 self.storage_logs_card(ui);
             });
             ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
@@ -79,9 +91,335 @@ impl WadlockApp {
                 ui.add_space(14.0);
                 self.backup_restore_card(ui);
                 ui.add_space(14.0);
+                self.updates_card(ui);
+                ui.add_space(14.0);
                 self.about_card(ui);
             });
         });
+    }
+
+    fn updates_card(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let current_version = env!("CARGO_PKG_VERSION");
+        let update = self.available_wadlock_update().cloned();
+        let cache = self.state.wadlock_update_cache.clone();
+        let error = self.wadlock_update_error.clone();
+        let checking = self.wadlock_update_checking;
+        let install_kind = self.install_kind.clone();
+        let install_package = install_kind.package();
+        let installed = self.update_installed.clone();
+        let install_error = self.update_install_error.clone();
+        let installing = self.update_install_in_progress();
+        let install_asset_ready = match (&update, install_package) {
+            (Some(update), Some(package)) => updates::select_update_asset(update, package).is_ok(),
+            _ => false,
+        };
+        let auto_check = self.state.ui.wadlock_update_check;
+        let channel = self.state.ui.wadlock_update_channel;
+        let mut new_auto = auto_check;
+        let mut new_channel = channel;
+        let mut check_now = false;
+        let mut install_clicked = false;
+        let mut open_url: Option<String> = None;
+        let scroll_to_updates = std::mem::take(&mut self.ui.scroll_to_updates);
+        let mut attention = None;
+        if let Some(started) = self.ui.updates_attention_started {
+            let elapsed = started.elapsed().as_secs_f32();
+            if elapsed >= 1.4 {
+                self.ui.updates_attention_started = None;
+            } else {
+                attention = Some(1.0 - elapsed / 1.4);
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+        }
+
+        let response = card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Updates")
+                    .font(theme::display(21.0))
+                    .color(TEXT),
+            );
+            ui.add_space(1.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Check for a newer WADlock release and choose which update channel to follow. Checks contact GitHub only — updates are never installed automatically.",
+                    )
+                    .font(theme::body(12.5))
+                    .color(TEXT_FAINT),
+                )
+                .wrap(),
+            );
+            ui.add_space(10.0);
+
+            Frame::new()
+                .fill(INPUT)
+                .stroke(Stroke::new(1.0, BORDER))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(egui::Margin::same(12))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new(format!("Current version: WADlock {current_version}"))
+                            .font(theme::body(12.5))
+                            .color(TEXT_MUTED),
+                    );
+                    ui.label(
+                        RichText::new(format!("Install type: {}", install_kind.label()))
+                            .font(theme::body(11.5))
+                            .color(TEXT_FAINT),
+                    )
+                    .on_hover_text(install_kind.explanation());
+                    let (status_color, status) = if checking {
+                        (INFO, "Checking GitHub for a newer WADlock release…".to_string())
+                    } else if let Some(installed) = &installed {
+                        (
+                            SUCCESS,
+                            format!(
+                                "WADlock {installed} is installed — close and reopen WADlock to use it."
+                            ),
+                        )
+                    } else if let Some(update) = &update {
+                        (
+                            ACCENT,
+                            if update.prerelease {
+                                format!("Update available: WADlock {} (prerelease)", update.version)
+                            } else {
+                                format!("Update available: WADlock {}", update.version)
+                            },
+                        )
+                    } else if let Some(err) = &error {
+                        (WARNING, format!("Couldn't check for updates. {err}"))
+                    } else if cache.last_checked.is_some() {
+                        if channel == UpdateChannel::Stable && current_version.contains('-') {
+                            (
+                                TEXT_MUTED,
+                                "No newer stable release yet. Switch to Beta for beta and release-candidate builds."
+                                    .to_string(),
+                            )
+                        } else {
+                            (SUCCESS, "WADlock is up to date.".to_string())
+                        }
+                    } else {
+                        (TEXT_FAINT, "Not checked yet.".to_string())
+                    };
+                    ui.add_space(3.0);
+                    ui.add(
+                        Label::new(
+                            RichText::new(status)
+                                .font(theme::semibold(13.0))
+                                .color(status_color),
+                        )
+                        .wrap(),
+                    );
+                    if let Some(last) = cache.last_checked
+                        && !checking
+                    {
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Last checked {}.",
+                                wadlock_core::util::relative_time(Some(last))
+                            ))
+                            .font(theme::body(11.5))
+                            .color(TEXT_FAINT),
+                        );
+                    }
+                    if let Some(err) = &install_error {
+                        ui.add_space(4.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!("Last update install failed: {err}"))
+                                    .font(theme::body(12.0))
+                                    .color(WARNING),
+                            )
+                            .wrap(),
+                        );
+                    }
+                    if let Some(update) = &update {
+                        let excerpt = updates::notes_excerpt(&update.notes, 6, 420);
+                        if !excerpt.is_empty() {
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(format!("What's new in WADlock {}", update.version))
+                                    .font(theme::semibold(11.5))
+                                    .color(TEXT_MUTED),
+                            );
+                            ui.add_space(2.0);
+                            ui.add(
+                                Label::new(
+                                    RichText::new(excerpt)
+                                        .font(theme::body(12.0))
+                                        .color(TEXT_MUTED),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                        let check_label = if checking { "Checking…" } else { "Check now" };
+                        if ui
+                            .add_enabled(
+                                !checking && !installing,
+                                Btn::new(check_label)
+                                    .icon(Icon::Refresh)
+                                    .small()
+                                    .height(30.0),
+                            )
+                            .clicked()
+                        {
+                            check_now = true;
+                        }
+                        let show_install =
+                            update.is_some() && install_asset_ready && installed.is_none();
+                        if show_install
+                            && let Some(package) = install_package
+                            && ui
+                                .add_enabled(
+                                    !installing,
+                                    Btn::primary(if installing {
+                                        "Installing…"
+                                    } else {
+                                        package.install_action_label()
+                                    })
+                                    .icon(Icon::Download)
+                                    .small()
+                                    .height(30.0),
+                                )
+                                .clicked()
+                        {
+                            install_clicked = true;
+                        }
+                        if let Some(update) = &update {
+                            let open_response = if show_install {
+                                ui.add(
+                                    Btn::new("Open release page")
+                                        .icon(Icon::Link)
+                                        .small()
+                                        .height(30.0),
+                                )
+                            } else {
+                                ui.add(
+                                    Btn::primary("Open release page")
+                                        .icon(Icon::Link)
+                                        .small()
+                                        .height(30.0),
+                                )
+                            };
+                            if open_response.clicked() {
+                                open_url = Some(update.html_url.clone());
+                            }
+                        }
+                    });
+                    if install_error.is_none() && installed.is_none() && update.is_some() {
+                        let note = match install_package {
+                            None => Some(install_kind.explanation().to_string()),
+                            Some(package) if !install_asset_ready => Some(format!(
+                                "The cached release details don't include the {} package yet. Click Check now to refresh them.",
+                                package.label()
+                            )),
+                            Some(_) => None,
+                        };
+                        if let Some(note) = note {
+                            ui.add_space(6.0);
+                            ui.add(
+                                Label::new(
+                                    RichText::new(note)
+                                        .font(theme::body(11.5))
+                                        .color(TEXT_FAINT),
+                                )
+                                .wrap(),
+                            );
+                        }
+                    }
+                });
+
+            ui.add_space(10.0);
+            setting_row(
+                ui,
+                "Update channel",
+                "Stable receives final releases only. Beta also includes beta and release-candidate builds.",
+                |ui| {
+                    widgets::Select::new(
+                        egui::Id::unique("wadlock-update-channel"),
+                        new_channel.label(),
+                    )
+                    .font(theme::medium(13.0))
+                    .width(150.0)
+                    .menu_width(180.0)
+                    .show(ui, |ui| {
+                        for option in [UpdateChannel::Stable, UpdateChannel::Beta] {
+                            if widgets::combo_option(ui, option.label(), new_channel == option)
+                                .clicked()
+                                && new_channel != option
+                            {
+                                new_channel = option;
+                            }
+                        }
+                    });
+                },
+            );
+            row_divider(ui);
+            setting_row(
+                ui,
+                "Check for WADlock updates automatically",
+                "Checks GitHub for a newer WADlock release when WADlock starts, and reuses that result for six hours. Turn this off to skip automatic checks; Check now still works.",
+                |ui| {
+                    if widgets::toggle_labeled(ui, new_auto, "Check for WADlock updates automatically")
+                        .clicked()
+                    {
+                        new_auto = !new_auto;
+                    }
+                    ui.label(
+                        RichText::new(if new_auto { "On" } else { "Off" })
+                            .font(theme::medium(13.0))
+                            .color(if new_auto { SUCCESS } else { TEXT_FAINT }),
+                    );
+                },
+            );
+        });
+        if scroll_to_updates {
+            let mut target = response.response.rect;
+            target.min.y -= 16.0;
+            ui.scroll_to_rect(target, Some(Align::TOP));
+        }
+        if let Some(t) = attention {
+            let stroke_alpha = (40.0 + 200.0 * t).round().clamp(0.0, 255.0) as u8;
+            ui.painter().rect_stroke(
+                response.response.rect,
+                CornerRadius::same(widgets::R_LG),
+                Stroke::new(1.5, alpha(ACCENT, stroke_alpha)),
+                StrokeKind::Inside,
+            );
+        }
+
+        if install_clicked && let (Some(update), Some(package)) = (&update, install_package) {
+            self.ui.modal = Some(ModalState::InstallUpdate {
+                version: update.version.clone(),
+                package,
+            });
+        }
+        if new_channel != channel {
+            self.set_wadlock_update_channel(new_channel, &ctx);
+            self.toast_info(format!("Update channel set to {}.", new_channel.label()));
+        }
+        if new_auto != auto_check {
+            self.set_wadlock_update_auto(new_auto, &ctx);
+            self.toast_info(if new_auto {
+                "Automatic WADlock update checks enabled."
+            } else {
+                "Automatic WADlock update checks disabled. You can still check manually."
+            });
+        }
+        if check_now {
+            self.request_wadlock_update_check(&ctx);
+        }
+        if let Some(url) = open_url {
+            self.open_url_or_toast(&url);
+        }
     }
 
     fn display_card(&mut self, ui: &mut Ui) {
@@ -382,6 +720,51 @@ impl WadlockApp {
         });
     }
 
+    fn integrations_card(&mut self, ui: &mut Ui) {
+        let current = self.state.ui.discord_presence;
+        let mut new_value = current;
+        card_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new("Integrations")
+                    .font(theme::display(21.0))
+                    .color(TEXT),
+            );
+            ui.add_space(1.0);
+            ui.label(
+                RichText::new(
+                    "Optional local connections to apps on this PC. Everything here is off by default.",
+                )
+                .font(theme::body(12.5))
+                .color(TEXT_FAINT),
+            );
+            ui.add_space(10.0);
+            setting_row(
+                ui,
+                "Discord Rich Presence",
+                "Shows the profile you are playing in the Discord desktop app while WADlock is running. Uses Discord's local app connection only — no account link and no web requests. Discord must be running on the same PC.",
+                |ui| {
+                    if widgets::toggle_labeled(ui, new_value, "Discord Rich Presence").clicked() {
+                        new_value = !new_value;
+                    }
+                    ui.label(
+                        RichText::new(if new_value { "On" } else { "Off" })
+                            .font(theme::medium(13.0))
+                            .color(if new_value { SUCCESS } else { TEXT_FAINT }),
+                    );
+                },
+            );
+        });
+        if new_value != current {
+            self.set_discord_presence_enabled(new_value);
+            self.toast_info(if new_value {
+                "Discord Rich Presence enabled while WADlock is running."
+            } else {
+                "Discord Rich Presence disabled."
+            });
+        }
+    }
+
     fn storage_logs_card(&mut self, ui: &mut Ui) {
         // ── Storage & logs ────────────────────────────────────────
         let paths = self.paths.clone();
@@ -435,7 +818,7 @@ impl WadlockApp {
             setting_row(
                 ui,
                 "Automatic save-game snapshots",
-                "Keeps up to 8 automatic ZIP snapshots per profile: before loadout changes, and before saves are replaced. Manual backups still work when off, and every restore takes a safety snapshot first.",
+                "Keeps up to 8 automatic ZIP snapshots per profile: before loadout changes, and before a save backup or snapshot is restored. Manual backups still work when off, and every restore takes a safety snapshot first.",
                 |ui| {
                     if widgets::toggle_labeled(ui, auto_saves, "Automatic save-game snapshots").clicked() {
                         selected_auto = !auto_saves;

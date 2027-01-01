@@ -2,7 +2,7 @@
 //! top-level eframe wiring. Individual screens live in `crate::views`.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -30,16 +30,19 @@ use wadlock_core::library_backup::{self, LibraryArchiveSummary};
 use wadlock_core::mod_options::{self, ModOptionSource};
 use wadlock_core::model::{
     AppState, EngineConfig, EngineKind, GameFamily, GameSettings, Iwad, IwadSource, LibrarySort,
-    MapPlaylistEntry, ModEntry, Profile, ProfileSource,
+    MapPlaylistEntry, ModEntry, Profile, ProfileSource, UpdateChannel, WadlockUpdateInfo,
 };
 use wadlock_core::paths::AppPaths;
 use wadlock_core::saves;
 use wadlock_core::state::{self, LoadedState};
+use wadlock_core::updater;
+use wadlock_core::updates;
 use wadlock_core::util;
 use wadlock_core::wad::inspect_mod;
 
 use crate::dialogs::{self, DialogHandle, DialogPoll};
-use crate::images::ImageCache;
+use crate::discord::{DiscordActivity, DiscordPresence};
+use crate::images::{ImageCache, PrefetchArtwork};
 use crate::jobs::{self, JobBoard, JobLane, JobPoll};
 use crate::screenshots::ScreenshotScene;
 use crate::theme::{self, *};
@@ -52,6 +55,16 @@ const REPO_URL: &str = "https://github.com/joschariedl/wadlock";
 const SITE_URL: &str = "https://wadlock.de";
 /// Automatic GitHub release metadata checks are reused for six hours.
 const RELEASE_CHECK_TTL_SECS: u64 = 6 * 60 * 60;
+const WADLOCK_UPDATE_JOB_LABEL: &str = "Checking for WADlock updates";
+const UPDATE_INSTALL_JOB_LABEL: &str = "Downloading and installing WADlock update";
+
+/// Startup artwork prewarm is capped to the header pair so large libraries do
+/// not churn the LRU texture cache; other profiles and page backdrops warm on
+/// hover.
+const PREFETCH_PROFILE_LIMIT: usize = 4;
+/// When many queued prefetch targets are already cached, skip them in bounded
+/// batches without blocking a UI frame for long.
+const PREFETCH_SKIP_PER_PUMP: usize = 32;
 
 // Sidebar Quick Launch layout constants (logical px).
 const QUICK_LAUNCH_ROW_H: f32 = 36.0;
@@ -145,6 +158,12 @@ fn shortcut_view_for_digit(key: egui::Key) -> Option<View> {
 }
 
 const PROFILE_DRAFT_AUTOSAVE: Duration = Duration::from_millis(450);
+
+const FOCUSED_REPAINT_INTERVAL: Duration = Duration::from_millis(8);
+
+fn focused_repaint_delay(focused: bool) -> Option<Duration> {
+    (cfg!(windows) && focused).then_some(FOCUSED_REPAINT_INTERVAL)
+}
 
 fn profile_draft_autosave_due(draft: Option<&ProfileDraft>, now: Instant) -> bool {
     draft.is_some_and(|draft| {
@@ -400,6 +419,7 @@ pub enum ModalState {
     DeleteProfile {
         id: String,
         title: String,
+        delete_files: bool,
     },
     RemoveIwad {
         id: String,
@@ -480,6 +500,10 @@ pub enum ModalState {
         name: String,
         paths: Vec<PathBuf>,
         preview: library::ForgetFilesOutcome,
+    },
+    InstallUpdate {
+        version: String,
+        package: updates::UpdatePackage,
     },
 }
 
@@ -695,6 +719,10 @@ pub struct UiState {
     pub last_onboarding_step: Option<OnboardingStep>,
     /// Ask the detail page to jump back to the top (profile or tab change).
     pub reset_scroll: bool,
+    /// Ask the Settings page to scroll the Updates card into view.
+    pub scroll_to_updates: bool,
+    /// Start of the brief accent highlight after jumping to Updates.
+    pub(crate) updates_attention_started: Option<Instant>,
     /// Measured Loadout row advances keyed by profile id and width bucket for
     /// off-screen culling when no drag is active.
     pub(crate) loadout_row_heights: std::collections::HashMap<(String, u32), f32>,
@@ -737,6 +765,8 @@ impl Default for UiState {
             bulk_relink_seq: 0,
             last_onboarding_step: None,
             reset_scroll: true,
+            scroll_to_updates: false,
+            updates_attention_started: None,
             loadout_row_heights: std::collections::HashMap::new(),
             quick_launch_rows: None,
         }
@@ -1489,6 +1519,13 @@ pub struct WadlockApp {
     pub release: Option<UzdoomRelease>,
     pub release_error: Option<String>,
     pub release_checked: bool,
+    wadlock_update_checked: bool,
+    wadlock_update_check_requested: bool,
+    pub(crate) wadlock_update_checking: bool,
+    pub(crate) wadlock_update_error: Option<String>,
+    pub(crate) install_kind: updater::DetectedInstall,
+    pub(crate) update_installed: Option<String>,
+    pub(crate) update_install_error: Option<String>,
     pub last_engine_log: Option<String>,
     report_cache: Option<ReportCache>,
     pending_report: Option<PendingReport>,
@@ -1507,6 +1544,14 @@ pub struct WadlockApp {
     /// Profiles whose legacy banner-choice scan is currently running in the
     /// Artwork lane, so opening the tab does not enqueue duplicate scans.
     pending_artwork_choice_scans: HashSet<String>,
+    /// Low-priority idle artwork prewarm queue (one decode in flight at a time).
+    prefetch_queue: VecDeque<PrefetchArtwork>,
+    prefetch_attempted: HashSet<PrefetchArtwork>,
+    prefetch_started: bool,
+    /// Optional local Discord Rich Presence worker (opt-in, off by default).
+    discord: Option<DiscordPresence>,
+    discord_activity: Option<DiscordActivity>,
+    discord_allowed: bool,
     report_key_cache: HashMap<String, CachedReportKey>,
     file_checks: FileCheckCache,
     file_check_worker: FileCheckWorker,
@@ -1656,6 +1701,12 @@ impl WadlockApp {
             options_scope_cache: None,
             view: View::Library,
             images: ImageCache::new(),
+            prefetch_queue: VecDeque::new(),
+            prefetch_attempted: HashSet::new(),
+            prefetch_started: screenshot_scene.is_some(),
+            discord: None,
+            discord_activity: None,
+            discord_allowed: screenshot_scene.is_none(),
             engine: EngineStatus::checking(),
             engine_probing: true,
             engine_probe: None,
@@ -1665,6 +1716,13 @@ impl WadlockApp {
             release: None,
             release_error: None,
             release_checked: false,
+            wadlock_update_checked: false,
+            wadlock_update_check_requested: false,
+            wadlock_update_checking: false,
+            wadlock_update_error: None,
+            install_kind: updater::detect_current_install(),
+            update_installed: None,
+            update_install_error: None,
             last_engine_log: None,
             report_cache: None,
             pending_report: None,
@@ -1716,6 +1774,7 @@ impl WadlockApp {
             // Screenshot capture is a deterministic one-shot scene: keep the
             // legacy synchronous path so the captured frame is complete.
             app.ensure_current_artwork_sync();
+            refresh_screenshot_heroes(&app.state, &app.paths);
             app.sync_runtime_changes();
             wadlock_core::playlist::prune_cached_playlist_campaigns(&app.state, &app.paths);
         } else {
@@ -1771,7 +1830,7 @@ impl WadlockApp {
                 "QUICK LAUNCH",
                 "GitHub",
                 "Website",
-                "Library",
+                "Profile Library",
                 "Engine & IWADs",
                 "Mod Library",
                 "Map Library",
@@ -1781,7 +1840,7 @@ impl WadlockApp {
                 fonts.layout_delayed_color(text.to_string(), theme::semibold(10.0), f32::INFINITY);
             }
             for text in [
-                "Library",
+                "Profile Library",
                 "Engine & IWADs",
                 "Mod Library",
                 "Map Library",
@@ -2878,6 +2937,8 @@ impl WadlockApp {
     }
 
     fn finish_on_exit(&mut self) {
+        self.discord = None;
+        self.discord_activity = None;
         self.commit_draft_if_dirty();
         if self.dirty {
             self.save_now();
@@ -3471,8 +3532,11 @@ impl WadlockApp {
                     &format!("compat check profile {}", profile_owned.id),
                     compat_started,
                 );
-                let (lump_overlaps, lump_overlap_count) =
-                    compat::loadout_lump_overlaps(&report.checked, compat::MAX_LUMP_OVERLAPS);
+                let (lump_overlaps, lump_overlap_count) = compat::loadout_lump_overlaps_for_profile(
+                    &profile_owned,
+                    &report.checked,
+                    compat::MAX_LUMP_OVERLAPS,
+                );
                 let _ = sender.send((
                     report,
                     mod_options,
@@ -3524,8 +3588,11 @@ impl WadlockApp {
                     &format!("compat check profile {}", profile_owned.id),
                     compat_started,
                 );
-                let (lump_overlaps, lump_overlap_count) =
-                    compat::loadout_lump_overlaps(&report.checked, compat::MAX_LUMP_OVERLAPS);
+                let (lump_overlaps, lump_overlap_count) = compat::loadout_lump_overlaps_for_profile(
+                    &profile_owned,
+                    &report.checked,
+                    compat::MAX_LUMP_OVERLAPS,
+                );
                 let cached = compat::CachedReport {
                     version: compat::REPORT_CACHE_VERSION,
                     profile_id: profile.id.clone(),
@@ -3830,6 +3897,184 @@ impl WadlockApp {
         hasher.finish()
     }
 
+    /// Queue a profile's detail header pair first (dedicated hero + wide-hero
+    /// colour extension), then the faint page backdrop. `urgent` promotes
+    /// hovered rows ahead of the idle startup queue.
+    pub(crate) fn prefetch_profile_artwork(&mut self, profile_id: &str, urgent: bool) {
+        self.queue_profile_prefetch(profile_id, urgent, true);
+    }
+
+    fn queue_profile_prefetch(
+        &mut self,
+        profile_id: &str,
+        urgent: bool,
+        include_page_backdrop: bool,
+    ) {
+        let Some((id, background)) = self.state.profile(profile_id).map(|profile| {
+            (
+                profile.id.clone(),
+                profile
+                    .background
+                    .clone()
+                    .or_else(|| profile.banner.clone()),
+            )
+        }) else {
+            return;
+        };
+        let mut targets = Vec::with_capacity(3);
+        targets.push(PrefetchArtwork::hero(
+            &wadlock_core::artwork::profile_hero_path(&self.paths, &id),
+        ));
+        if let Some(background) = background {
+            targets.push(PrefetchArtwork::banner(&background, 0.0));
+            if include_page_backdrop {
+                targets.push(PrefetchArtwork::background_banner(&background));
+            }
+        }
+        let mut changed = false;
+        if urgent {
+            for target in targets.into_iter().rev() {
+                changed |= self.enqueue_prefetch_target(target, true);
+            }
+        } else {
+            for target in targets {
+                changed |= self.enqueue_prefetch_target(target, false);
+            }
+        }
+        if urgent && changed {
+            // Hover prefetch is queued while painting; wake `logic()` so the
+            // low-priority worker starts before the click arrives.
+            self.ctx.request_repaint();
+        }
+    }
+
+    /// Add a target once, or move an already queued target to the front when
+    /// urgent. Returns whether the queue order/content changed.
+    fn enqueue_prefetch_target(&mut self, target: PrefetchArtwork, urgent: bool) -> bool {
+        if urgent
+            && let Some(position) = self
+                .prefetch_queue
+                .iter()
+                .position(|queued| queued == &target)
+            && let Some(queued) = self.prefetch_queue.remove(position)
+        {
+            self.prefetch_queue.push_front(queued);
+            return true;
+        }
+        if self.prefetch_attempted.insert(target.clone()) {
+            if urgent {
+                self.prefetch_queue.push_front(target);
+            } else {
+                self.prefetch_queue.push_back(target);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Queue a small set of likely detail headers once after startup: the
+    /// current/last-played profile first (including its page backdrop), then
+    /// the first few library profiles. Remaining profiles warm from hover.
+    fn start_artwork_prewarm(&mut self) {
+        let front = match &self.view {
+            View::Profile(id) => Some(id.clone()),
+            _ => self.hero_banner().map(|(_, id)| id),
+        };
+        let mut ordered: Vec<String> = Vec::new();
+        if let Some(id) = front {
+            ordered.push(id);
+        }
+        for profile in &self.state.profiles {
+            if !ordered.iter().any(|id| id == &profile.id) {
+                ordered.push(profile.id.clone());
+            }
+        }
+        for (index, id) in ordered.into_iter().take(PREFETCH_PROFILE_LIMIT).enumerate() {
+            self.queue_profile_prefetch(&id, false, index == 0);
+        }
+    }
+
+    fn artwork_prefetch_allowed(&self) -> bool {
+        !self.jobs.is_some()
+            && self.artwork_job.is_none()
+            && self.pending_artwork.is_empty()
+            && self.pending_report.is_none()
+            && self.active_games.is_empty()
+    }
+
+    fn poll_artwork_prefetch(&mut self, ctx: &egui::Context) {
+        if !self.artwork_prefetch_allowed()
+            || !self.images.prefetch_has_capacity()
+            || self.images.has_visible_pending()
+        {
+            return;
+        }
+        let mut inspected = 0usize;
+        while self.images.prefetch_has_capacity() && inspected < PREFETCH_SKIP_PER_PUMP {
+            let Some(target) = self.prefetch_queue.pop_front() else {
+                break;
+            };
+            inspected += 1;
+            self.images.prefetch(ctx, target);
+        }
+        if !self.prefetch_queue.is_empty()
+            && inspected >= PREFETCH_SKIP_PER_PUMP
+            && self.images.prefetch_has_capacity()
+        {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Keep the optional local Discord Rich Presence in sync with the current
+    /// state. Nothing starts while the setting is off (the default), and IPC
+    /// updates are only sent when the activity actually changes.
+    pub(crate) fn set_discord_presence_enabled(&mut self, enabled: bool) {
+        self.state.ui.discord_presence = enabled;
+        self.discord_activity = None;
+        if !enabled {
+            self.discord = None;
+        }
+        self.dirty();
+        self.sync_discord_presence();
+    }
+
+    fn sync_discord_presence(&mut self) {
+        if !self.discord_allowed || !self.state.ui.discord_presence {
+            self.discord = None;
+            self.discord_activity = None;
+            return;
+        }
+        if self.discord.is_none() {
+            self.discord = Some(DiscordPresence::start());
+            self.discord_activity = None;
+        }
+        let desired = self.current_discord_activity();
+        if self.discord_activity.as_ref() != Some(&desired) {
+            if let Some(presence) = &self.discord {
+                presence.set(desired.clone());
+            }
+            self.discord_activity = Some(desired);
+        }
+    }
+
+    fn current_discord_activity(&self) -> DiscordActivity {
+        if let Some(profile) = self
+            .active_games
+            .iter()
+            .rev()
+            .find_map(|game| self.state.profile(&game.profile_id))
+        {
+            let game_name = profile
+                .iwad_id
+                .as_deref()
+                .and_then(|id| self.state.iwad(id))
+                .map(|iwad| iwad.name.clone());
+            return DiscordActivity::playing(&profile.title, game_name.as_deref());
+        }
+        DiscordActivity::Browsing
+    }
+
     pub(crate) fn schedule_artwork_refresh(&mut self, profile_id: &str, announce: bool) {
         if self.state.profile(profile_id).is_none_or(|profile| {
             !profile.artwork_auto && !profile.icon_auto && !profile.background_auto
@@ -4084,9 +4329,6 @@ impl WadlockApp {
         if let Some(updated) = updated
             && let Some(current) = self.state.profile_mut(&profile_id)
         {
-            let before_icon = current.icon.clone();
-            let before_banner = current.banner.clone();
-            let before_background = current.background.clone();
             current.banner = updated.banner;
             current.icon = updated.icon;
             current.background = updated.background;
@@ -4104,12 +4346,9 @@ impl WadlockApp {
             }
             current.touch();
             updated_applied = true;
-            if before_icon != current.icon
-                || before_banner != current.banner
-                || before_background != current.background
-            {
-                self.images.refresh_profile(&profile_id);
-            }
+            // Creating a shortcut can lazily regenerate/replace artwork files
+            // in place, so always re-check this profile's cached textures.
+            self.images.refresh_profile(&profile_id);
         }
         match result {
             Ok(_) => {
@@ -5948,6 +6187,7 @@ impl WadlockApp {
                     profile.artwork_version = wadlock_core::artwork::ARTWORK_VERSION;
                     profile.touch();
                 }
+                self.images.refresh_profile(&profile_id);
                 self.toast_error(format!("Couldn't scan banner artwork: {err}"));
                 self.dirty();
                 self.save_now();
@@ -6913,6 +7153,9 @@ impl WadlockApp {
                 self.options_scope_cache = None;
                 self.pending_artwork_choice_scans.clear();
                 self.images.clear();
+                self.prefetch_queue.clear();
+                self.prefetch_attempted.clear();
+                self.prefetch_started = false;
                 self.state_revision = self.state_revision.wrapping_add(32);
                 self.sync_file_watches();
                 self.view = View::Library;
@@ -7051,7 +7294,7 @@ impl WadlockApp {
         }
     }
 
-    pub(crate) fn delete_profile_execute(&mut self, profile_id: &str) {
+    pub(crate) fn delete_profile_execute(&mut self, profile_id: &str, delete_files: bool) {
         let Some(profile) = self.state.profile(profile_id).cloned() else {
             return;
         };
@@ -7059,6 +7302,15 @@ impl WadlockApp {
             self.alert(
                 "Couldn't remove the profile's shortcut",
                 format!("{err:#}\n\nThe profile was kept so nothing is left inconsistent."),
+            );
+            return;
+        }
+        if delete_files && let Err(err) = library::delete_profile_files(&self.paths, profile_id) {
+            self.alert(
+                "Couldn't delete profile files",
+                format!(
+                    "{err:#}\n\nThe profile was kept so you can retry. Its shortcuts were already removed."
+                ),
             );
             return;
         }
@@ -7086,8 +7338,13 @@ impl WadlockApp {
                 self.save_now();
                 self.view = View::Library;
                 self.toast_info(format!(
-                    "Deleted \u{201c}{}\u{201d}. Its saves folder and artwork were kept on disk.",
-                    removed.title
+                    "Deleted \u{201c}{}\u{201d}. {}",
+                    removed.title,
+                    if delete_files {
+                        "Its profile folder and artwork were permanently deleted."
+                    } else {
+                        "Its saves folder and artwork were kept on disk."
+                    }
                 ));
             }
             Err(err) => self.toast_error(format!("{err:#}")),
@@ -7524,6 +7781,16 @@ impl WadlockApp {
                     if job.lane == JobLane::Artwork {
                         self.pending_artwork_choice_scans.clear();
                     }
+                    if job.handle.label == WADLOCK_UPDATE_JOB_LABEL {
+                        self.wadlock_update_checking = false;
+                        self.wadlock_update_error = Some(
+                            "The WADlock update check stopped unexpectedly. Try again.".to_string(),
+                        );
+                    }
+                    if job.handle.label == UPDATE_INSTALL_JOB_LABEL {
+                        self.update_install_error =
+                            Some("The WADlock update stopped unexpectedly. Try again.".to_string());
+                    }
                     self.toast_error(format!(
                         "The {} task stopped unexpectedly. Try again.",
                         job.handle.label
@@ -7534,6 +7801,204 @@ impl WadlockApp {
         self.jobs.extend(still_running);
         for apply in finished {
             apply(self);
+        }
+    }
+
+    /// The cached WADlock update, if it is still newer than this build (for
+    /// example after self-updating from a release).
+    pub(crate) fn available_wadlock_update(&self) -> Option<&WadlockUpdateInfo> {
+        self.state
+            .wadlock_update_cache
+            .latest
+            .as_ref()
+            .filter(|update| {
+                updates::is_trusted_release_url(&update.html_url)
+                    && updates::is_newer_version(&update.version, env!("CARGO_PKG_VERSION"))
+                    && self.update_installed.as_deref() != Some(update.version.as_str())
+            })
+    }
+
+    pub(crate) fn update_install_in_progress(&self) -> bool {
+        self.jobs.lane_active(JobLane::Update)
+    }
+
+    pub(crate) fn start_update_install(&mut self, ctx: &egui::Context, version: &str) {
+        if !self.can_start_job(JobLane::Update) {
+            return;
+        }
+        let Some(update) = self.available_wadlock_update().cloned() else {
+            self.toast_error(
+                "That WADlock update is no longer available. Check for updates again.",
+            );
+            return;
+        };
+        if update.version != version {
+            self.toast_error(
+                "The available WADlock update changed. Check for updates again before installing.",
+            );
+            return;
+        }
+        let install = self.install_kind.clone();
+        if install.package().is_none() {
+            self.toast_error(install.explanation());
+            return;
+        }
+        let paths = self.paths.clone();
+        self.update_install_error = None;
+        let handle = jobs::spawn_job(
+            ctx,
+            UPDATE_INSTALL_JOB_LABEL,
+            true,
+            move |progress, cancel| {
+                progress.set_stage("Downloading and verifying the update from GitHub");
+                let mut report = |done, total| progress.set(done, total);
+                let cancelled = || cancel.load(Ordering::Relaxed);
+                let result =
+                    updater::install_update(&paths, &install, &update, &mut report, &cancelled)
+                        .map_err(|err| format!("{err:#}"));
+                move |app: &mut WadlockApp| app.finish_update_install(result)
+            },
+        );
+        self.jobs.start(JobLane::Update, handle);
+    }
+
+    fn finish_update_install(&mut self, result: Result<updater::InstallOutcome, String>) {
+        match result {
+            Ok(updater::InstallOutcome::RestartRequired { version, .. }) => {
+                self.update_installed = Some(version.clone());
+                self.update_install_error = None;
+                self.toast_success(format!(
+                    "WADlock {version} is installed. Close and reopen WADlock to use it."
+                ));
+            }
+            Ok(updater::InstallOutcome::Restarting { version, .. }) => {
+                self.update_installed = Some(version.clone());
+                self.update_install_error = None;
+                self.dirty();
+                self.save_now();
+                self.toast_info(format!(
+                    "WADlock {version} will finish installing and restart now."
+                ));
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(err) => {
+                if err.contains("Download cancelled") {
+                    self.toast_info("Update download cancelled.");
+                } else {
+                    self.update_install_error = Some(err.clone());
+                    self.toast_error(format!("Couldn't install the WADlock update: {err}"));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn maybe_check_wadlock_update(&mut self, ctx: &egui::Context) {
+        if self.wadlock_update_checked && !self.wadlock_update_check_requested {
+            return;
+        }
+        if self.jobs.lane_active(JobLane::Network) {
+            return;
+        }
+        let requested = self.wadlock_update_check_requested;
+        if !requested {
+            if !self.state.ui.wadlock_update_check {
+                self.wadlock_update_checked = true;
+                return;
+            }
+            let now = util::now_unix();
+            if let Some(last) = self.state.wadlock_update_cache.last_checked
+                && now.saturating_sub(last) < RELEASE_CHECK_TTL_SECS
+            {
+                self.wadlock_update_checked = true;
+                return;
+            }
+        }
+        self.wadlock_update_check_requested = false;
+        self.wadlock_update_checked = true;
+        self.start_wadlock_update_check(ctx);
+    }
+
+    pub(crate) fn request_wadlock_update_check(&mut self, ctx: &egui::Context) {
+        if self.jobs.lane_active(JobLane::Network) {
+            self.toast_info("Another network check is already running. Try again in a moment.");
+            return;
+        }
+        self.wadlock_update_check_requested = true;
+        self.maybe_check_wadlock_update(ctx);
+    }
+
+    pub(crate) fn set_wadlock_update_auto(&mut self, enabled: bool, ctx: &egui::Context) {
+        self.state.ui.wadlock_update_check = enabled;
+        self.wadlock_update_error = None;
+        self.wadlock_update_checked = false;
+        self.wadlock_update_check_requested = false;
+        self.dirty();
+        if enabled {
+            self.maybe_check_wadlock_update(ctx);
+        }
+    }
+
+    pub(crate) fn set_wadlock_update_channel(
+        &mut self,
+        channel: UpdateChannel,
+        ctx: &egui::Context,
+    ) {
+        if self.state.ui.wadlock_update_channel == channel {
+            return;
+        }
+        self.state.ui.wadlock_update_channel = channel;
+        self.state.wadlock_update_cache = Default::default();
+        self.wadlock_update_error = None;
+        self.wadlock_update_checked = false;
+        self.wadlock_update_check_requested = true;
+        self.dirty();
+        self.maybe_check_wadlock_update(ctx);
+    }
+
+    fn start_wadlock_update_check(&mut self, ctx: &egui::Context) {
+        if !self.can_start_job(JobLane::Network) {
+            return;
+        }
+        self.wadlock_update_checking = true;
+        self.wadlock_update_error = None;
+        let channel = self.state.ui.wadlock_update_channel;
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        let handle = jobs::spawn_silent_job(
+            ctx,
+            WADLOCK_UPDATE_JOB_LABEL,
+            false,
+            move |progress, _cancel| {
+                progress.set_stage("Contacting GitHub");
+                let result = updates::fetch_wadlock_releases()
+                    .map(|releases| updates::select_update(&current, &releases, channel))
+                    .map_err(|err| format!("{err:#}"));
+                move |app: &mut WadlockApp| app.finish_wadlock_update_check(channel, result)
+            },
+        );
+        self.jobs.start(JobLane::Network, handle);
+    }
+
+    fn finish_wadlock_update_check(
+        &mut self,
+        channel: UpdateChannel,
+        result: Result<Option<WadlockUpdateInfo>, String>,
+    ) {
+        self.wadlock_update_checking = false;
+        if self.state.ui.wadlock_update_channel != channel {
+            // The user switched channels while this check was in flight; the
+            // requested check for the new channel runs next.
+            return;
+        }
+        match result {
+            Ok(latest) => {
+                self.wadlock_update_error = None;
+                self.state.wadlock_update_cache.last_checked = Some(util::now_unix());
+                self.state.wadlock_update_cache.latest = latest;
+                self.dirty();
+            }
+            Err(err) => {
+                self.wadlock_update_error = Some(err);
+            }
         }
     }
 
@@ -8036,6 +8501,7 @@ impl WadlockApp {
                     .map(|w| w.id.clone());
                 let added: Result<String, String> = if let Some(id) = existing {
                     let _ = library::regenerate_iwad_art(&mut self.state, &self.paths, &id);
+                    self.images.refresh_iwad(&id);
                     Ok(id)
                 } else {
                     library::add_iwad(
@@ -8330,6 +8796,7 @@ impl WadlockApp {
                     profile.artwork_version = version;
                     profile.touch();
                     changed = true;
+                    self.images.refresh_profile(&id);
                     self.toast_error(format!("Couldn't refresh profile artwork: {err}"));
                 }
             }
@@ -8371,6 +8838,7 @@ impl WadlockApp {
                         iwad.artwork_version = version;
                     }
                     changed = true;
+                    self.images.refresh_iwad(&id);
                     self.toast_error(format!(
                         "Couldn't refresh artwork for {}: {err}",
                         current.name
@@ -8407,7 +8875,19 @@ impl WadlockApp {
         let Some((path, seed)) = banner else {
             return;
         };
+        let target = path.as_deref().map(PrefetchArtwork::background_banner);
         let texture = self.images.background_banner(&ctx, path.as_deref(), &seed);
+        // While a brand-new page backdrop decodes for the first time, don't
+        // paint the generated placeholder behind the content: a brief blank
+        // base colour is much less distracting than a circle-emblem flash.
+        // Previously shown backdrops stay visible via the last-texture cache.
+        if let Some(target) = target.as_ref()
+            && self.images.is_pending(target)
+            && !self.images.has_texture(target)
+            && !self.images.has_last_background(&seed)
+        {
+            return;
+        }
         let rect = ui.max_rect();
         // Neutral near-transparent tint: the texture is desaturated already,
         // so this stays monochrome and almost invisible behind cards and text.
@@ -8470,7 +8950,11 @@ impl WadlockApp {
         let painter = ui.painter().with_clip_rect(panel_rect);
         let ctx = ui.ctx().clone();
         let mut url_click: Option<&'static str> = None;
+        let mut open_update_settings = false;
         let version_full = format!("v{}", env!("CARGO_PKG_VERSION"));
+        let wadlock_update = self
+            .available_wadlock_update()
+            .map(|update| update.version.clone());
 
         // Subtle sidebar edge line, like the mockup's hairline border.
         painter.line_segment(
@@ -8492,7 +8976,7 @@ impl WadlockApp {
             ctx.set_cursor_icon(CursorIcon::PointingHand);
         }
         brand_resp.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, "WADlock — open Library")
+            egui::WidgetInfo::labeled(egui::Role::Button, true, "WADlock — open Profile Library")
         });
         if brand_resp.has_focus() {
             paint_focus_ring(&painter, brand_rect.shrink(4.0), 10);
@@ -8616,7 +9100,7 @@ impl WadlockApp {
         let nav_items = [
             (
                 Icon::Library,
-                "Library",
+                "Profile Library",
                 library_selected,
                 library_badge,
                 View::Library,
@@ -8855,6 +9339,7 @@ impl WadlockApp {
                 .expect("quick launch cache populated above")
                 .entries;
             let mut quick_action: Option<(SidebarQuickAction, String)> = None;
+            let mut prefetch_hover: Option<String> = None;
             for (index, row) in rows.iter().enumerate() {
                 let id = &row.id;
                 let title = &row.title;
@@ -8872,6 +9357,9 @@ impl WadlockApp {
                     Sense::click(),
                 );
                 let hovered = resp.hovered() || resp.has_focus();
+                if hovered {
+                    prefetch_hover = Some(id.clone());
+                }
                 if resp.hovered() {
                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                 }
@@ -8958,6 +9446,9 @@ impl WadlockApp {
                 let play_hovered = play_resp
                     .as_ref()
                     .is_some_and(|r| r.hovered() || r.has_focus());
+                if play_hovered {
+                    prefetch_hover = Some(id.clone());
+                }
                 if play_resp.as_ref().is_some_and(|r| r.hovered()) {
                     ctx.set_cursor_icon(CursorIcon::PointingHand);
                 }
@@ -9009,6 +9500,9 @@ impl WadlockApp {
                     }
                 }
             }
+            if let Some(id) = prefetch_hover {
+                self.prefetch_profile_artwork(&id, true);
+            }
             if let Some((action, id)) = quick_action {
                 match action {
                     SidebarQuickAction::Play => self.play_profile(&id),
@@ -9040,7 +9534,7 @@ impl WadlockApp {
                         &painter,
                         pos(26.0, overflow_rect.center().y - origin.y),
                         Align2::LEFT_CENTER,
-                        format!("+{more} in Library"),
+                        format!("+{more} in Profile Library"),
                         theme::semibold(11.5),
                         alpha(if hovered { ACCENT_HOVER } else { ACCENT }, fade_in(255)),
                     );
@@ -9048,12 +9542,12 @@ impl WadlockApp {
                         egui::WidgetInfo::labeled(
                             egui::Role::Button,
                             true,
-                            format!("Show all {total_profiles} profiles in the Library"),
+                            format!("Show all {total_profiles} profiles in the Profile Library"),
                         )
                     });
                     let clicked = resp.clicked();
                     let _ = resp.on_hover_text(format!(
-                        "Show all {total_profiles} profiles in the Library"
+                        "Show all {total_profiles} profiles in the Profile Library"
                     ));
                     if clicked {
                         self.go(View::Library);
@@ -9064,7 +9558,7 @@ impl WadlockApp {
                         &painter,
                         pos(26.0, overflow_rect.center().y - origin.y),
                         Align2::LEFT_CENTER,
-                        format!("+{more} in Library"),
+                        format!("+{more} in Profile Library"),
                         theme::semibold(11.5),
                         alpha(ACCENT, fade_in(255)),
                     );
@@ -9284,15 +9778,60 @@ impl WadlockApp {
                     }
                 }
             }
-            sidebar_text(
-                &ctx,
-                &painter,
-                pos(38.0, height - 16.0),
-                Align2::CENTER_CENTER,
-                &version_full,
-                theme::semibold(8.0),
-                alpha(TEXT_FAINT, compact_alpha),
-            );
+            let version_font = theme::semibold(8.0);
+            if let Some(version) = &wadlock_update {
+                let version_w = sidebar_text_width(&ctx, &version_full, version_font.clone());
+                let text_center = pos(38.0, height - 16.0);
+                let hit = egui::Rect::from_center_size(
+                    text_center,
+                    vec2((version_w + 20.0).min(width - 4.0), 30.0),
+                );
+                let resp = (t < 0.5).then(|| {
+                    ui.interact(hit, Id::unique("wadlock-sidebar-update"), Sense::click())
+                });
+                let hovered = resp.as_ref().is_some_and(|r| r.hovered() || r.has_focus());
+                if resp.as_ref().is_some_and(|r| r.hovered()) {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let color = if hovered { ACCENT_HOVER } else { ACCENT };
+                painter.circle_filled(pos(38.0, height - 27.0), 2.2, alpha(color, compact_alpha));
+                sidebar_text(
+                    &ctx,
+                    &painter,
+                    text_center,
+                    Align2::CENTER_CENTER,
+                    &version_full,
+                    version_font,
+                    alpha(color, compact_alpha),
+                );
+                if let Some(resp) = resp {
+                    if resp.has_focus() {
+                        paint_focus_ring(&painter, hit, 5);
+                    }
+                    let accessible =
+                        format!("Update available: WADlock {version}. Open WADlock Settings.");
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, &accessible)
+                    });
+                    let clicked = resp.clicked();
+                    let _ = resp.on_hover_text(format!(
+                        "WADlock {version} is available — click to open WADlock Settings → Updates"
+                    ));
+                    if clicked {
+                        open_update_settings = true;
+                    }
+                }
+            } else {
+                sidebar_text(
+                    &ctx,
+                    &painter,
+                    pos(38.0, height - 16.0),
+                    Align2::CENTER_CENTER,
+                    &version_full,
+                    version_font,
+                    alpha(TEXT_FAINT, compact_alpha),
+                );
+            }
         }
         if t > 0.01 {
             let full_alpha = fade_in(255);
@@ -9353,17 +9892,73 @@ impl WadlockApp {
                 }
                 x += link_w + 12.0;
             }
-            sidebar_text(
-                &ctx,
-                &painter,
-                pos(width - 14.0, footer_y + 8.0),
-                Align2::RIGHT_CENTER,
-                version_full,
-                theme::body(8.5),
-                alpha(TEXT_FAINT, full_alpha),
-            );
+            let version_font = theme::body(8.5);
+            let version_w = sidebar_text_width(&ctx, &version_full, version_font.clone());
+            if let Some(version) = &wadlock_update {
+                let text_anchor = pos(width - 14.0, footer_y + 8.0);
+                let hit = egui::Rect::from_min_max(
+                    pos(width - 14.0 - version_w - 15.0, footer_y - 2.0),
+                    pos(width - 8.0, footer_y + 18.0),
+                );
+                let resp = (t > 0.5).then(|| {
+                    ui.interact(hit, Id::unique("wadlock-sidebar-update"), Sense::click())
+                });
+                let hovered = resp.as_ref().is_some_and(|r| r.hovered() || r.has_focus());
+                if resp.as_ref().is_some_and(|r| r.hovered()) {
+                    ctx.set_cursor_icon(CursorIcon::PointingHand);
+                }
+                let color = if hovered { ACCENT_HOVER } else { ACCENT };
+                painter.circle_filled(
+                    pos(width - 14.0 - version_w - 7.0, footer_y + 8.0),
+                    2.2,
+                    alpha(color, full_alpha),
+                );
+                sidebar_text(
+                    &ctx,
+                    &painter,
+                    text_anchor,
+                    Align2::RIGHT_CENTER,
+                    &version_full,
+                    version_font,
+                    alpha(color, full_alpha),
+                );
+                if let Some(resp) = resp {
+                    if resp.has_focus() {
+                        paint_focus_ring(&painter, hit, 5);
+                    }
+                    let accessible =
+                        format!("Update available: WADlock {version}. Open WADlock Settings.");
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, true, &accessible)
+                    });
+                    let clicked = resp.clicked();
+                    let _ = resp.on_hover_text(format!(
+                        "WADlock {version} is available — click to open WADlock Settings → Updates"
+                    ));
+                    if clicked {
+                        open_update_settings = true;
+                    }
+                }
+            } else {
+                sidebar_text(
+                    &ctx,
+                    &painter,
+                    pos(width - 14.0, footer_y + 8.0),
+                    Align2::RIGHT_CENTER,
+                    version_full,
+                    version_font,
+                    alpha(TEXT_FAINT, full_alpha),
+                );
+            }
         }
 
+        if open_update_settings {
+            self.ui.reset_scroll = false;
+            self.ui.scroll_to_updates = true;
+            self.ui.updates_attention_started = Some(Instant::now());
+            self.go(View::Settings);
+            self.ctx.request_repaint();
+        }
         if let Some(url) = url_click {
             self.open_url_or_toast(url);
         }
@@ -9389,6 +9984,11 @@ impl WadlockApp {
         let enter_pressed = ctx.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.any());
         let escape_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let mut decision: Option<bool> = None;
+        let mut delete_files = match &modal {
+            ModalState::DeleteProfile { delete_files, .. } => *delete_files,
+            _ => false,
+        };
+        let mut suppress_enter = false;
         let response = egui::Modal::new(Id::unique("wadlock-modal"))
             .frame(
                 Frame::new()
@@ -9481,19 +10081,44 @@ impl WadlockApp {
                     ModalState::DeleteProfile { title, .. } => {
                         ui.label(RichText::new("Delete profile?").font(theme::display(23.0)).color(TEXT));
                         ui.add_space(8.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "\u{201c}{title}\u{201d} will be removed from your library, along with any shortcuts it has. Its saves folder and artwork stay on disk — nothing else is deleted."
-                            ))
-                            .font(theme::body(14.0))
-                            .color(TEXT_MUTED),
+                        ui.add(
+                            Label::new(
+                                RichText::new(if delete_files {
+                                    format!(
+                                        "\u{201c}{title}\u{201d} will be removed from your library, along with any shortcuts it has. Its profile folder — saves, snapshots and runtime config — and artwork will be permanently deleted."
+                                    )
+                                } else {
+                                    format!(
+                                        "\u{201c}{title}\u{201d} will be removed from your library, along with any shortcuts it has. Its saves folder and artwork stay on disk — nothing else is deleted."
+                                    )
+                                })
+                                .font(theme::body(14.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
                         );
-                        ui.add_space(18.0);
+                        ui.add_space(12.0);
+                        let next = widgets::check_row(
+                            ui,
+                            delete_files,
+                            "Also delete its saves, snapshots, artwork and profile folder",
+                            "Permanently deletes the profile folder (saves, snapshots and config) and its WADlock artwork. Cannot be undone — shared WAD, mod, map and game IWAD files are never deleted.",
+                        );
+                        if next != delete_files {
+                            delete_files = next;
+                            suppress_enter = true;
+                        }
+                        ui.add_space(16.0);
                         modal_actions(
                             ui,
                             fresh_modal,
                             &mut decision,
-                            Btn::danger_solid("Delete profile").icon(Icon::Trash),
+                            Btn::danger_solid(if delete_files {
+                                "Delete profile and files"
+                            } else {
+                                "Delete profile"
+                            })
+                            .icon(Icon::Trash),
                             true,
                             true,
                         );
@@ -10157,22 +10782,95 @@ impl WadlockApp {
                             true,
                         );
                     }
+                    ModalState::InstallUpdate { version, package } => {
+                        ui.label(
+                            RichText::new(format!("Install WADlock {version}?"))
+                                .font(theme::display(23.0))
+                                .color(TEXT),
+                        );
+                        ui.add_space(8.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(format!(
+                                    "WADlock will download the {} package from GitHub, verify its SHA-256 digest against the published GitHub asset digest, and install it for this WADlock installation.",
+                                    package.label()
+                                ))
+                                .font(theme::body(14.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(6.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(
+                                    "Only the WADlock program files are updated. Your profiles, mods, saves, artwork, settings and library data are never touched.",
+                                )
+                                .font(theme::body(13.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(6.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(match package {
+                                    updates::UpdatePackage::AppImage
+                                    | updates::UpdatePackage::LinuxTarGz => {
+                                        "After installing, close and reopen WADlock to use the new version."
+                                    }
+                                    updates::UpdatePackage::WindowsZip
+                                    | updates::UpdatePackage::WindowsMsi => {
+                                        "WADlock will close automatically, finish the installation and restart."
+                                    }
+                                })
+                                .font(theme::body(13.0))
+                                .color(TEXT_FAINT),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(16.0);
+                        modal_actions(
+                            ui,
+                            fresh_modal,
+                            &mut decision,
+                            Btn::primary("Install update").icon(Icon::Download),
+                            true,
+                            true,
+                        );
+                    }
                 }
             });
         if decision.is_none() {
             decision = modal_keyboard_decision(
                 fresh_modal,
-                enter_pressed,
+                enter_pressed && !suppress_enter,
                 escape_pressed,
                 response.should_close(),
             );
+            if decision.is_none()
+                && let ModalState::DeleteProfile {
+                    id,
+                    title,
+                    delete_files: stored,
+                } = &modal
+                && *stored != delete_files
+            {
+                self.ui.modal = Some(ModalState::DeleteProfile {
+                    id: id.clone(),
+                    title: title.clone(),
+                    delete_files,
+                });
+            }
         }
         if let Some(confirmed) = decision {
             self.ui.modal = None;
             self.modal_last_frame = None;
             if confirmed {
                 match modal {
-                    ModalState::DeleteProfile { id, .. } => self.delete_profile_execute(&id),
+                    ModalState::DeleteProfile { id, .. } => {
+                        self.delete_profile_execute(&id, delete_files)
+                    }
                     ModalState::RemoveIwad { id, .. } => self.remove_iwad_execute(&id),
                     ModalState::RemoveFreedoomFile { id, name, path } => {
                         match self.release_downloaded_wad(&id, &path) {
@@ -10226,6 +10924,9 @@ impl WadlockApp {
                     ModalState::ForgetLibraryItem {
                         kind, name, paths, ..
                     } => self.forget_library_item(kind, &name, &paths),
+                    ModalState::InstallUpdate { version, .. } => {
+                        self.start_update_install(ctx, &version)
+                    }
                 }
             }
         }
@@ -10821,6 +11522,21 @@ impl WadlockApp {
 
 // ── eframe entry points ────────────────────────────────────────────────────
 
+/// Re-render every demo profile hero from the fixture's background and logo
+/// files with this build's current hero composition. Screenshot mode runs this
+/// before painting so capture never reuses a stale pre-rendered header from the
+/// checked-in fixture (for example an older ringed hero from a previous beta).
+fn refresh_screenshot_heroes(state: &AppState, paths: &AppPaths) {
+    for profile in &state.profiles {
+        if let Err(err) = library::refresh_profile_hero_for_profile(state, paths, &profile.id) {
+            eprintln!(
+                "WADlock: couldn't refresh screenshot hero for {}: {err:#}",
+                profile.id
+            );
+        }
+    }
+}
+
 /// Collapse runs of consecutive pointer-move events into the latest position.
 /// A 1-2 kHz mouse can leave several `WM_MOUSEMOVE` events in egui's input
 /// before one frame is painted; only the final pointer position matters for
@@ -10880,6 +11596,13 @@ impl eframe::App for WadlockApp {
         self.poll_auto_refresh();
         self.poll_artwork_job();
         self.maybe_start_artwork_job();
+        self.images.poll(ctx);
+        if !self.prefetch_started && self.startup_ui_housekeeping_delay == 0 {
+            self.prefetch_started = true;
+            self.start_artwork_prewarm();
+        }
+        self.poll_artwork_prefetch(ctx);
+        self.maybe_check_wadlock_update(ctx);
         self.expire_toasts();
         let onboarding_step = self.ui.onboarding.step;
         if self.ui.last_onboarding_step != Some(onboarding_step) {
@@ -10891,6 +11614,7 @@ impl eframe::App for WadlockApp {
         self.handle_keyboard_shortcuts(ctx);
         self.maybe_autosave_profile_draft();
         self.handle_dropped_files(ctx);
+        self.sync_discord_presence();
         let focused = ctx.input(|i| i.focused);
         if focused && !self.window_focused {
             self.window_focused = true;
@@ -10903,6 +11627,9 @@ impl eframe::App for WadlockApp {
             }
         } else {
             self.window_focused = focused;
+        }
+        if let Some(delay) = focused_repaint_delay(focused) {
+            ctx.request_repaint_after(delay);
         }
         self.poll_state_writer();
         self.flush_save();
@@ -11665,6 +12392,19 @@ mod tests {
         assert_eq!(iwad_target.file_kind(), library::RelinkFileKind::Iwad);
     }
     #[test]
+    fn focused_window_requests_continuous_repaints_only_on_windows() {
+        assert_eq!(
+            focused_repaint_delay(true),
+            if cfg!(windows) {
+                Some(FOCUSED_REPAINT_INTERVAL)
+            } else {
+                None
+            }
+        );
+        assert_eq!(focused_repaint_delay(false), None);
+    }
+
+    #[test]
     fn coalesce_pointer_moves_keeps_latest_position_and_button_order() {
         use egui::{Event, Modifiers, PointerButton, Pos2, pos2};
         let mut events = vec![
@@ -11687,5 +12427,44 @@ mod tests {
             Event::PointerButton { pressed: true, .. }
         ));
         assert_eq!(events[2], Event::PointerMoved(pos2(7.0, 8.0)));
+    }
+    #[test]
+    fn screenshot_hero_refresh_uses_current_composer() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_root(dir.path());
+        std::fs::create_dir_all(&paths.artwork_dir).unwrap();
+        let background = paths.artwork_dir.join("demo-background.png");
+        let icon = paths.artwork_dir.join("demo-icon.png");
+        let logo = wadlock_core::artwork::profile_logo_path(&paths, "p1");
+        let hero = wadlock_core::artwork::profile_hero_path(&paths, "p1");
+        image::RgbaImage::from_pixel(160, 90, image::Rgba([30, 60, 90, 255]))
+            .save(&background)
+            .unwrap();
+        image::RgbaImage::from_pixel(64, 64, image::Rgba([200, 40, 40, 255]))
+            .save(&icon)
+            .unwrap();
+        image::RgbaImage::from_pixel(32, 32, image::Rgba([46, 237, 252, 255]))
+            .save(&logo)
+            .unwrap();
+        // Stale fixture hero that must be replaced by the current composer.
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 0, 255]))
+            .save(&hero)
+            .unwrap();
+        let mut state = AppState::default();
+        state.profiles.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "p1",
+                "title": "Demo",
+                "created_at": 0,
+                "updated_at": 0,
+                "background": background,
+                "icon": icon,
+            }))
+            .unwrap(),
+        );
+        refresh_screenshot_heroes(&state, &paths);
+        let rendered = image::open(&hero).unwrap();
+        assert_eq!((rendered.width(), rendered.height()), (1440, 387));
+        assert!(wadlock_core::artwork::profile_hero_palette(&paths, "p1").is_some());
     }
 }

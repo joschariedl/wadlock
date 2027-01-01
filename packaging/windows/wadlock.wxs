@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*"
+           Name="WADlock"
+           Language="1033"
+           Version="$(var.ProductVersion)"
+           Manufacturer="WADlock"
+           UpgradeCode="624f4ca2-cad1-4fac-bf2a-202f590a1817">
+    <Package InstallerVersion="500"
+             Compressed="yes"
+             InstallScope="perUser"
+             InstallPrivileges="limited"
+             Platform="x64" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  Schedule="afterInstallValidate"
+                  DowngradeErrorMessage="A newer version of WADlock is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPCOMMENTS" Value="WADlock - a native game library and launcher for UZDoom" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/joschariedl/wadlock" />
+    <Icon Id="WadlockIco" SourceFile="$(var.SourceDir)\assets\wadlock.ico" />
+    <Property Id="ARPPRODUCTICON" Value="WadlockIco" />
+
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="ProgramsFolder" Name="Programs">
+          <Directory Id="INSTALLFOLDER" Name="WADlock">
+            <Directory Id="AssetsFolder" Name="assets" />
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="WadlockMenuFolder" Name="WADlock" />
+      </Directory>
+    </Directory>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="d38c1aa3-7532-420e-bb82-f27efd12e4fb">
+        <File Id="WadlockExe" Source="$(var.SourceDir)\wadlock.exe" />
+        <RegistryValue Root="HKCU" Key="Software\WADlock" Name="MainExecutable" Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+        <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+      </Component>
+      <Component Id="InstallManifest" Guid="89b4263f-a9f5-405f-a2a9-059690dd9b47">
+        <File Id="InstallManifestFile" Source="$(var.SourceDir)\wadlock-install.json" />
+        <RegistryValue Root="HKCU" Key="Software\WADlock" Name="InstallManifest" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Id="InstallerScript" Guid="8e2363d1-8b78-4b65-aa32-661ff7ad57c5">
+        <File Id="InstallScript" Source="$(var.SourceDir)\install.ps1" />
+        <RegistryValue Root="HKCU" Key="Software\WADlock" Name="InstallerScript" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Id="Docs" Guid="ac099964-8fad-403c-ab6c-a40704b1646e">
+        <File Id="Readme" Source="$(var.SourceDir)\README.md" />
+        <File Id="License" Source="$(var.SourceDir)\LICENSE" />
+        <RegistryValue Root="HKCU" Key="Software\WADlock" Name="Docs" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="AssetsFolder">
+      <Component Id="Assets" Guid="365acbfb-9f61-41be-9c09-b582396c5b64">
+        <File Id="SvgIcon" Source="$(var.SourceDir)\assets\wadlock.svg" />
+        <File Id="PngIcon" Source="$(var.SourceDir)\assets\wadlock.png" />
+        <File Id="IcoIcon" Source="$(var.SourceDir)\assets\wadlock.ico" />
+        <File Id="BrandingNotice" Source="$(var.SourceDir)\assets\BRANDING-NOTICE.md" />
+        <RegistryValue Root="HKCU" Key="Software\WADlock" Name="Assets" Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFolder Id="RemoveAssetsFolder" Directory="AssetsFolder" On="uninstall" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="WadlockMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="37b4c1c8-799b-4128-ac4c-bf63e870f6e3">
+        <Shortcut Id="StartMenuShortcut"
+                  Name="WADlock"
+                  Description="WADlock - a native game library and launcher for UZDoom"
+                  Target="[INSTALLFOLDER]wadlock.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="WadlockIco" />
+        <RemoveFolder Id="RemoveWadlockMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\WADlock" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <Feature Id="MainFeature" Title="WADlock" Level="1">
+      <ComponentRef Id="MainExecutable" />
+      <ComponentRef Id="InstallManifest" />
+      <ComponentRef Id="InstallerScript" />
+      <ComponentRef Id="Docs" />
+      <ComponentRef Id="Assets" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Product>
+</Wix>

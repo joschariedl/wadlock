@@ -7,8 +7,9 @@
 use std::borrow::Cow;
 
 use eframe::egui::{
-    self, Color32, CornerRadius, CursorIcon, Label, Margin, Mesh, Painter, Pos2, Rect, Response,
-    RichText, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2, vec2,
+    self, Align, Color32, CornerRadius, CursorIcon, Label, Layout, Margin, Mesh, Painter, Pos2,
+    Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, Vec2, pos2,
+    vec2,
 };
 use eframe::egui::{Image, Widget};
 
@@ -563,7 +564,7 @@ pub fn paint_logo(painter: &Painter, rect: Rect) {
     // 6 px corner radius in the 512 px artwork).
     let cell = s * (30.0 / 512.0);
     let step = s * (34.0 / 512.0);
-    let radius = CornerRadius::same((s * (6.0 / 512.0)).round().max(1.0) as u8);
+    let radius = logo_cell_corner_radius(s);
     for (row, &mask) in PIXEL_W_ROWS.iter().enumerate() {
         for col in 0..11 {
             if mask & (1 << col) == 0 {
@@ -571,13 +572,64 @@ pub fn paint_logo(painter: &Painter, rect: Rect) {
             }
             let x = rect.min.x + s * (71.0 / 512.0) + col as f32 * step;
             let y = rect.min.y + s * (105.0 / 512.0) + row as f32 * step;
-            painter.rect_filled(
-                Rect::from_min_size(pos2(x, y), vec2(cell, cell)),
-                radius,
+            let cell_rect = Rect::from_min_size(pos2(x, y), vec2(cell, cell));
+            // egui's CornerRadius is an integer in points, so rounding the
+            // SVG's 6/512 corner radius here forced 48 px sidebar cells to a
+            // 1 pt radius (nearly a circle) and smeared the pixel-W into dots.
+            // A convex polygon with fractional corner points keeps the block
+            // geometry proportional to the SVG at every logo/DPI size.
+            painter.add(Shape::convex_polygon(
+                rounded_rect_outline(cell_rect, radius),
                 ACCENT,
-            );
+                Stroke::NONE,
+            ));
         }
     }
+}
+
+fn logo_cell_corner_radius(logo_size: f32) -> f32 {
+    logo_size * (6.0 / 512.0)
+}
+
+/// Clockwise outline of a rounded rectangle with sub-pixel/fractional corner
+/// radius, suitable for `Shape::convex_polygon` (anti-aliased by egui).
+fn rounded_rect_outline(rect: Rect, radius: f32) -> Vec<Pos2> {
+    const CORNER_SEGMENTS: usize = 4;
+    let radius = radius
+        .max(0.0)
+        .min(rect.width() * 0.5)
+        .min(rect.height() * 0.5);
+    if radius <= 0.01 {
+        return vec![
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+            rect.left_top(),
+        ];
+    }
+    let corners = [
+        (
+            pos2(rect.max.x - radius, rect.min.y + radius),
+            -std::f32::consts::FRAC_PI_2,
+        ),
+        (pos2(rect.max.x - radius, rect.max.y - radius), 0.0),
+        (
+            pos2(rect.min.x + radius, rect.max.y - radius),
+            std::f32::consts::FRAC_PI_2,
+        ),
+        (
+            pos2(rect.min.x + radius, rect.min.y + radius),
+            std::f32::consts::PI,
+        ),
+    ];
+    let mut points = Vec::with_capacity(4 * (CORNER_SEGMENTS + 1));
+    for (center, start) in corners {
+        for step in 0..=CORNER_SEGMENTS {
+            let angle = start + std::f32::consts::FRAC_PI_2 * step as f32 / CORNER_SEGMENTS as f32;
+            points.push(center + vec2(angle.cos() * radius, angle.sin() * radius));
+        }
+    }
+    points
 }
 
 /// WCAG-friendly 2 px keyboard focus ring drawn just outside a control.
@@ -1232,6 +1284,88 @@ pub fn callout(ui: &mut Ui, color: Color32, icon: Icon, title: &str, body: &str)
                 );
             }
         });
+}
+
+/// App-styled checkbox row with a title and optional wrapped description.
+/// Returns the new checked state when the box or text is activated.
+pub fn check_row(ui: &mut Ui, checked: bool, title: &str, description: &str) -> bool {
+    let mut toggled = false;
+    ui.horizontal_top(|ui| {
+        let (rect, box_resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
+        box_resp
+            .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, checked, title));
+        if box_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        let hovered = box_resp.hovered();
+        let fill = if checked {
+            ACCENT
+        } else if hovered {
+            ELEVATED
+        } else {
+            INPUT
+        };
+        let stroke_color = if checked {
+            ACCENT_HOVER
+        } else if hovered {
+            BORDER_STRONG
+        } else {
+            BORDER
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(5), fill);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(5),
+            Stroke::new(1.0, stroke_color),
+            StrokeKind::Inside,
+        );
+        if box_resp.has_focus() {
+            paint_focus_ring(ui.painter(), rect, 5);
+        }
+        if checked {
+            paint_icon(
+                ui.painter(),
+                rect.shrink(3.0),
+                Icon::Check,
+                Color32::from_rgb(4, 17, 23),
+            );
+        }
+        if box_resp.clicked() {
+            toggled = true;
+        }
+        let width = (ui.available_width() - 2.0).max(120.0);
+        ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(width);
+            let title_resp = ui
+                .add(
+                    Label::new(RichText::new(title).font(theme::semibold(13.2)).color(TEXT))
+                        .wrap()
+                        .sense(Sense::click()),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand);
+            if title_resp.clicked() {
+                toggled = true;
+            }
+            if !description.is_empty() {
+                ui.add_space(2.0);
+                let desc_resp = ui
+                    .add(
+                        Label::new(
+                            RichText::new(description)
+                                .font(theme::body(12.2))
+                                .color(TEXT_MUTED),
+                        )
+                        .wrap()
+                        .sense(Sense::click()),
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                if desc_resp.clicked() {
+                    toggled = true;
+                }
+            }
+        });
+    });
+    if toggled { !checked } else { checked }
 }
 
 /// A painted switch. The caller flips its bool when the response is clicked.
@@ -2013,6 +2147,63 @@ pub fn h1(ui: &mut Ui, text: &str) -> Response {
 mod tests {
     use super::*;
 
+    #[test]
+    fn logo_cell_radius_scales_proportionally_to_the_svg() {
+        let blocks: usize = PIXEL_W_ROWS
+            .iter()
+            .map(|row| row.count_ones() as usize)
+            .sum();
+        assert_eq!(blocks, 60, "pixel W has 60 blocks in the SVG");
+
+        let sidebar = 48.0;
+        let radius = logo_cell_corner_radius(sidebar);
+        assert!((radius - sidebar * 6.0 / 512.0).abs() < 1e-6);
+        assert!(radius < 1.0, "sidebar corner radius must stay fractional");
+
+        let cell = Rect::from_min_size(pos2(100.0, 40.0), Vec2::splat(sidebar * 30.0 / 512.0));
+        let outline = rounded_rect_outline(cell, radius);
+        assert_eq!(outline.len(), 4 * 5);
+        assert!(
+            outline
+                .iter()
+                .all(|point| cell.expand(0.001).contains(*point))
+        );
+        assert!(
+            (outline.iter().map(|p| p.x).fold(f32::INFINITY, f32::min) - cell.min.x).abs() < 0.001
+        );
+        assert!(
+            (outline
+                .iter()
+                .map(|p| p.x)
+                .fold(f32::NEG_INFINITY, f32::max)
+                - cell.max.x)
+                .abs()
+                < 0.001
+        );
+        assert!(
+            (outline.iter().map(|p| p.y).fold(f32::INFINITY, f32::min) - cell.min.y).abs() < 0.001
+        );
+        assert!(
+            (outline
+                .iter()
+                .map(|p| p.y)
+                .fold(f32::NEG_INFINITY, f32::max)
+                - cell.max.y)
+                .abs()
+                < 0.001
+        );
+
+        // Convex-polygon fills expect clockwise winding (positive shoelace
+        // area in egui's y-down screen coordinates).
+        let mut area = 0.0;
+        for pair in outline.windows(2).chain(std::iter::once(
+            &[outline[outline.len() - 1], outline[0]][..],
+        )) {
+            let [a, b] = [pair[0], pair[1]];
+            area += a.x * b.y - b.x * a.y;
+        }
+        assert!(area > 0.0, "rounded cell outline must wind clockwise");
+    }
     #[test]
     fn truncate_to_width_uses_measured_font_width() {
         let ctx = egui::Context::default();

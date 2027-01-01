@@ -705,7 +705,7 @@ impl WadlockApp {
                     });
             };
             if ui.available_width() < 900.0 {
-                h1(ui, "Library");
+                h1(ui, "Profile Library");
                 ui.add_space(-2.0);
                 ui.add(
                     Label::new(
@@ -724,7 +724,7 @@ impl WadlockApp {
             } else {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        h1(ui, "Library");
+                        h1(ui, "Profile Library");
                         ui.add_space(-2.0);
                         ui.label(
                             RichText::new(&stats)
@@ -874,6 +874,9 @@ impl WadlockApp {
             )
         });
         let art_hovered = art_resp.hovered() || art_resp.has_focus();
+        if art_hovered {
+            self.prefetch_profile_artwork(&profile.id, true);
+        }
         if art_resp.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
@@ -1247,6 +1250,7 @@ impl WadlockApp {
             || star_focused;
         if hovered {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            self.prefetch_profile_artwork(&profile.id, true);
         }
 
         let painter = ui.painter_at(rect.expand(1.0));

@@ -1540,7 +1540,9 @@ impl WadlockApp {
     fn regenerate_iwad_artwork(&mut self, iwad_id: &str) {
         match library::regenerate_iwad_art(&mut self.state, &self.paths, iwad_id) {
             Ok(()) => {
+                self.images.refresh_iwad(iwad_id);
                 if let Some(iwad) = self.state.iwad(iwad_id).cloned() {
+                    let mut refreshed_profiles = Vec::new();
                     for profile in self.state.profiles.iter_mut() {
                         if profile.iwad_id.as_deref() == Some(iwad_id)
                             && (profile.artwork_auto
@@ -1548,7 +1550,11 @@ impl WadlockApp {
                                 || profile.background_auto)
                         {
                             library::refresh_auto_art(profile, &iwad, &self.paths);
+                            refreshed_profiles.push(profile.id.clone());
                         }
+                    }
+                    for profile_id in refreshed_profiles {
+                        self.images.refresh_profile(&profile_id);
                     }
                 }
                 self.dirty();

@@ -170,7 +170,7 @@ impl CompatibilityReport {
 
 /// Version of the on-disk compatibility/mod-options cache. Bump when the
 /// inspection or option-discovery format/logic changes so old caches refetch.
-pub const REPORT_CACHE_VERSION: u32 = 11;
+pub const REPORT_CACHE_VERSION: u32 = 12;
 pub const MAX_LUMP_OVERLAPS: usize = 300;
 
 /// One lump name contained in multiple enabled mods; the last mod in load
@@ -186,10 +186,23 @@ pub struct LumpOverlap {
 /// Collect lump names shared by two or more enabled, inspected mods. Owners
 /// are ordered by load position (later wins). Returns the first `limit`
 /// overlaps plus the total overlap count.
-pub fn loadout_lump_overlaps(checked: &[CheckedMod], limit: usize) -> (Vec<LumpOverlap>, usize) {
+/// Whether a checked profile entry is map content rather than a visible
+/// loadout mod: all `Profile::map_files` entries (manual maps and
+/// playlist-managed mapsets), map-only files, or playlist-managed entries.
+fn is_profile_map_content(profile: &Profile, checked: &CheckedMod) -> bool {
+    profile.all_mod_at(checked.index).is_some_and(|entry| {
+        entry.map_only || entry.playlist_managed || checked.index >= profile.mods.len()
+    })
+}
+
+fn collect_lump_overlaps(
+    checked: &[CheckedMod],
+    limit: usize,
+    include: impl Fn(&CheckedMod) -> bool,
+) -> (Vec<LumpOverlap>, usize) {
     let mut enabled: Vec<&CheckedMod> = checked
         .iter()
-        .filter(|m| m.enabled && !m.missing && m.info.is_some())
+        .filter(|m| m.enabled && !m.missing && m.info.is_some() && include(m))
         .collect();
     enabled.sort_by_key(|m| m.index);
     let mut map: HashMap<String, Vec<(usize, String)>> = HashMap::new();
@@ -239,6 +252,23 @@ pub fn loadout_lump_overlaps(checked: &[CheckedMod], limit: usize) -> (Vec<LumpO
     let total = overlaps.len();
     overlaps.truncate(limit);
     (overlaps, total)
+}
+
+/// Collect lump overlaps for a profile's visible loadout mods. Profile map
+/// files and playlist-managed mapsets are excluded so the Lump winners
+/// inspector does not show expected map resources as loadout conflicts.
+pub fn loadout_lump_overlaps_for_profile(
+    profile: &Profile,
+    checked: &[CheckedMod],
+    limit: usize,
+) -> (Vec<LumpOverlap>, usize) {
+    collect_lump_overlaps(checked, limit, |m| !is_profile_map_content(profile, m))
+}
+
+/// Collect lump names shared by two or more enabled, inspected checked files
+/// regardless of profile map-content status (used by focused core tests).
+pub fn loadout_lump_overlaps(checked: &[CheckedMod], limit: usize) -> (Vec<LumpOverlap>, usize) {
+    collect_lump_overlaps(checked, limit, |_| true)
 }
 
 /// Persisted result of one background profile scan (compatibility report +
@@ -897,11 +927,7 @@ pub fn check_profile(
     // intentionally selected content, not competing gameplay mods. Their
     // shared lump names should not raise a heavy-resource-overlap warning or
     // flip the profile status to "Check loadout".
-    let is_map_content = |m: &CheckedMod| {
-        profile.all_mod_at(m.index).is_some_and(|entry| {
-            entry.map_only || entry.playlist_managed || m.index >= profile.mods.len()
-        })
-    };
+    let is_map_content = |m: &CheckedMod| is_profile_map_content(profile, m);
     let candidates: Vec<&CheckedMod> = enabled
         .iter()
         .copied()
@@ -1367,6 +1393,90 @@ mod tests {
                 .all(|o| !o.owners.iter().any(|(_, name)| name == "Disabled"))
         );
         assert_eq!(loadout_lump_overlaps(&checked, 1).0.len(), 1);
+    }
+
+    #[test]
+    fn lump_overlaps_ignore_profile_map_files_and_playlists() {
+        let profile: Profile = serde_json::from_value(serde_json::json!({
+            "id": "p1",
+            "title": "Playlist profile",
+            "created_at": 0,
+            "updated_at": 0,
+            "mods": [{"path": "/tmp/mod.pk3"}],
+            "map_files": [{
+                "path": "/tmp/playlist.wad",
+                "map_only": true,
+                "playlist_managed": true,
+            }],
+        }))
+        .unwrap();
+        let mod_entry = CheckedMod {
+            index: 0,
+            path: PathBuf::from("/tmp/mod.pk3"),
+            name: "Mod".into(),
+            enabled: true,
+            missing: false,
+            info: Some(Arc::new(ModInfo {
+                kind: ModKind::Archive,
+                lumps: vec!["MAPINFO".into(), "SHARED".into()],
+                ..Default::default()
+            })),
+            sha256: None,
+        };
+        let playlist_entry = CheckedMod {
+            index: 1,
+            path: PathBuf::from("/tmp/playlist.wad"),
+            name: "Playlist Map".into(),
+            enabled: true,
+            missing: false,
+            info: Some(Arc::new(ModInfo {
+                kind: ModKind::Wad,
+                lumps: vec!["MAPINFO".into(), "SHARED".into()],
+                ..Default::default()
+            })),
+            sha256: None,
+        };
+        let checked = vec![mod_entry.clone(), playlist_entry.clone()];
+        let (overlaps, total) = loadout_lump_overlaps_for_profile(&profile, &checked, 10);
+        assert_eq!(total, 0);
+        assert!(overlaps.is_empty());
+
+        // Visible loadout mods still report overlaps; the map file remains
+        // outside the inspector at its all_mods index after the second mod.
+        let mut with_second_mod = profile.clone();
+        with_second_mod
+            .mods
+            .push(serde_json::from_value(serde_json::json!({"path": "/tmp/second.pk3"})).unwrap());
+        let checked_with_second = vec![
+            mod_entry,
+            CheckedMod {
+                index: 1,
+                path: PathBuf::from("/tmp/second.pk3"),
+                name: "Second".into(),
+                enabled: true,
+                missing: false,
+                info: Some(Arc::new(ModInfo {
+                    kind: ModKind::Archive,
+                    lumps: vec!["SHARED".into()],
+                    ..Default::default()
+                })),
+                sha256: None,
+            },
+            CheckedMod {
+                index: 2,
+                ..playlist_entry
+            },
+        ];
+        let (overlaps, total) =
+            loadout_lump_overlaps_for_profile(&with_second_mod, &checked_with_second, 10);
+        assert_eq!(total, 1);
+        assert_eq!(overlaps[0].winner_name, "Second");
+        assert!(
+            overlaps[0]
+                .owners
+                .iter()
+                .all(|(_, name)| name == "Mod" || name == "Second")
+        );
     }
 
     #[test]

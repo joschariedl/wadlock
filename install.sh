@@ -225,7 +225,7 @@ desktop_exec_quote() {
 
 if [ "$UNINSTALL" -eq 1 ]; then
     removed=0
-    for target in "$BIN_DIR/$BIN_NAME" "$DESKTOP_DEST" "$ICON_SVG_DEST" "$ICON_PNG_DEST" "$NOTICE_DEST"; do
+    for target in "$BIN_DIR/$BIN_NAME" "$BIN_DIR/wadlock-install.json" "$DESKTOP_DEST" "$ICON_SVG_DEST" "$ICON_PNG_DEST" "$NOTICE_DEST"; do
         if [ -e "$target" ] || [ -L "$target" ]; then
             rm -f -- "$target"
             info "Removed $target"
@@ -266,7 +266,9 @@ if ! command -v install >/dev/null 2>&1; then
     die "The 'install' command (GNU coreutils) is required."
 fi
 
+INSTALL_KIND=""
 if is_source_tree; then
+    INSTALL_KIND="linux_source"
     BINARY_SRC="$SCRIPT_DIR/target/release/wadlock"
     if [ "$NO_BUILD" -eq 1 ]; then
         [ -x "$BINARY_SRC" ] || die "--no-build was given but $BINARY_SRC doesn't exist. Run ./install.sh without --no-build first."
@@ -283,6 +285,7 @@ if is_source_tree; then
         [ -x "$BINARY_SRC" ] || die "The build finished but $BINARY_SRC wasn't produced."
     fi
 elif is_release_bundle; then
+    INSTALL_KIND="linux_tarball"
     BINARY_SRC="$SCRIPT_DIR/$BIN_NAME"
     info "Using the bundled prebuilt wadlock binary in $SCRIPT_DIR."
 else
@@ -387,6 +390,27 @@ EOF
     mv -f -- "$DESKTOP_TMP" "$DESKTOP_DEST"
     refresh_caches
 fi
+
+# Install manifest next to the binary: lets WADlock recognize how it was
+# installed (release tarball vs source build) for its safe in-app updater.
+json_escape() {
+    local value="$1"
+    value="${value//\\/\\\\}"
+    value="${value//\"/\\\"}"
+    value="${value//$'\n'/\\n}"
+    value="${value//$'\r'/\\r}"
+    value="${value//$'\t'/\\t}"
+    printf '%s' "$value"
+}
+MANIFEST_DEST="$BIN_DIR_ABS/wadlock-install.json"
+MANIFEST_TMP="$BIN_DIR_ABS/.wadlock-install.json.tmp.$$"
+if ! printf '{\n  "schema": 1,\n  "kind": "%s",\n  "version": "%s"\n}\n' \
+    "$INSTALL_KIND" "$(json_escape "$DETECTED_VERSION")" >"$MANIFEST_TMP"; then
+    rm -f -- "$MANIFEST_TMP"
+    die "Couldn't write the install manifest $MANIFEST_DEST"
+fi
+chmod 0644 "$MANIFEST_TMP"
+mv -f -- "$MANIFEST_TMP" "$MANIFEST_DEST"
 
 # ── Summary ─────────────────────────────────────────────────────────────────
 

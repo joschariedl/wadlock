@@ -42,7 +42,7 @@ impl WadlockApp {
                         if ui
                             .add(Btn::ghost("Skip setup").small().height(30.0))
                             .on_hover_text(
-                                "Go straight to the Library. Engine and game IWADs can be added later.",
+                                "Go straight to the Profile Library. Engine and game IWADs can be added later.",
                             )
                             .clicked()
                         {
@@ -1127,7 +1127,7 @@ impl WadlockApp {
                 if ui
                     .add(Btn::ghost("I'll add a game later").height(38.0))
                     .on_hover_text(
-                        "Skip to the Library. You can add a game IWAD later in Engine & IWADs.",
+                        "Skip to the Profile Library. You can add a game IWAD later in Engine & IWADs.",
                     )
                     .clicked()
                 {

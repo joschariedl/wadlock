@@ -2,7 +2,7 @@
 
 **WADlock** is a native desktop library, mod manager and launcher for [UZDoom](https://github.com/UZDoom/UZDoom) on Linux and Windows. Each **profile** bundles an engine, a game IWAD, load-ordered mods, settings, key bindings, saves and artwork — so you can launch any Doom setup with one click from a library window or a desktop shortcut.
 
-![WADlock Library showing the Album Spotlight for Project Brutality, all eight profile cards, the Quick Launch sidebar and links to the website and GitHub](docs/images/wadlock-library.png)
+![WADlock Profile Library showing the Album Spotlight for Project Brutality, all eight profile cards, the Quick Launch sidebar and links to the website and GitHub](docs/images/wadlock-library.png)
 
 WADlock is written in Rust with `egui`/`eframe` as a single native app — no Electron, no web view, no account and no telemetry. The repository, Cargo packages, CLI command and support folders stay lowercase `wadlock`; **WADlock** is the application name.
 
@@ -17,18 +17,20 @@ WADlock is written in Rust with `egui`/`eframe` as a single native app — no El
 - **Mod options and key bindings** — automatically picks up custom options and key actions declared by mods like Project Brutality or Ashes 2063, including conditional `IfGame`/`IfOption` menu branches and mod menu reset/copy actions. Rebind keyboard, mouse and controller with live conflict notices, undo, and key labels that match your system keyboard layout.
 - **Every UZDoom option, explained** — edit all 539 bundled options with plain-language labels, complete descriptions and baselines, layering **Global defaults**, profile overrides and in-game changes, with reset buttons that say exactly what they reset.
 - **Compatibility checks before launch** — background checks for missing files, mixed map families, mismatched IWADs and overlapping lumps, plus load-order suggestions. Startup sync, artwork refresh, scanning, image decoding and launch preparation run in independent background job lanes, so downloads and scans never freeze the window or block unrelated actions.
-- **Automatic artwork** — generates a clean 8:5 banner, icon, separate 16:9 background artwork and a dedicated wide profile hero from your enabled mods and IWAD: the hero composes the extracted logo on a palette-lit panel with the chosen background panorama, a dominant-colour spectrum drawn from the background and a small palette strip. Banner artwork drives cards and the spotlight artwork frame, while background artwork drives the faded profile header, Library spotlight backdrop and page backgrounds independently; both list extracted one-click options and accept custom images.
+- **Automatic artwork** — generates a clean 8:5 banner, icon, separate 16:9 background artwork and a dedicated wide profile hero from your enabled mods and IWAD: the hero composes the extracted logo on a palette-lit panel with the chosen background panorama, a dominant-colour spectrum drawn from the background and a small palette strip. Banner artwork drives cards and the spotlight artwork frame, while background artwork drives the faded profile header, Profile Library spotlight backdrop and page backgrounds independently; both list extracted one-click options and accept custom images.
 - **Saves, snapshots and backups** — browse current save files with timestamps and delete individual saves; ZIP save backups; up to 8 automatic snapshots per profile with snapshot history, per-snapshot restore/delete and single-file restore; portable profile bundles (settings, keymaps, launch options, tags, shortcut preference and the ordered loadout list of game IWAD + mods); a separate backup/restore for Global defaults; and a full-library export/import ZIP with profiles, settings, saves, snapshots and artwork (excluding the actual WAD, mod and engine files).
+- **Optional Discord Rich Presence** — off by default. Enable it in **WADlock Settings → Integrations** to show your current WADlock profile and game in the Discord desktop app while WADlock is running, with a **Get WADlock Launcher** link button. Uses Discord's local app connection only — no account link, no web requests, and no background process when WADlock is closed.
+- **Verified WADlock updates** — **WADlock Settings → Updates** shows the current version and install type, lets you choose the **Stable** (final releases only) or **Beta** (also beta and release-candidate builds) channel, controls **Check for WADlock updates automatically** (on by default; results are reused for six hours and **Check now** always works), shows a cleaned-up release-notes preview and the sidebar version marker turns cyan when a newer release is available (clicking it jumps straight to the Updates card with a brief highlight). **Install update** downloads the exact package for how WADlock was installed — Linux AppImage, Linux tarball, Windows MSI or Windows zip — verifies it against GitHub's published SHA-256 digest, and updates only the WADlock program files; profiles, mods, saves, artwork, settings, game IWADs and engines are never touched. AppImage and tarball updates replace WADlock in place and ask you to reopen it; Windows zip and MSI updates close WADlock, finish through a small helper (Windows Installer for the MSI) and restart automatically. Source builds and unrecognized installs open the release page instead, and no update is ever installed without confirmation.
 - **Diagnostics for beta testing** — copy or save a sanitized report with app version, platform, engine/path status, library counts, recent profiles and the WADlock log tail (home folder shown as `~`).
 - **Shortcuts and launch tools** — Linux `.desktop` entries or Windows Start Menu `.lnk` shortcuts with generated icons (plus an optional Desktop shortcut on Windows), a preview of the exact UZDoom launch command, crash-safe playtime tracking (unfinished sessions are recovered on the next startup) and a responsive UI that fits down to 1060×680. On Windows, release builds run as GUI binaries with no console window, and failed shortcut launches show a native message box instead of failing silently.
-- **Keyboard and accessibility** — shortcuts for `Ctrl+F` Library search, `Ctrl+N` New profile, `Ctrl+1…6` main views, `Esc` back and `Ctrl+Enter` launch; full keyboard focus rings, Enter/Space activation, modal focus trapping with safe Cancel/OK initial focus, accessible names on icon-only actions, and readable truncated labels at the minimum window size. Profile title, description and tags save automatically after a short pause.
+- **Keyboard and accessibility** — shortcuts for `Ctrl+F` Profile Library search, `Ctrl+N` New profile, `Ctrl+1…6` main views, `Esc` back and `Ctrl+Enter` launch; full keyboard focus rings, Enter/Space activation, modal focus trapping with safe Cancel/OK initial focus, accessible names on icon-only actions, and readable truncated labels at the minimum window size. Profile title, description and tags save automatically after a short pause.
 
 ## How it works
 
 1. **Set up an engine** — let WADlock install UZDoom, or point it at an existing install.
 2. **Add game data** — install Freedoom or import IWADs you own. Mods stay in place; WADlock only registers their paths.
 3. **Create a profile** — choose an IWAD, add and order mods, adjust options and key bindings, pick artwork, and optionally add a desktop shortcut.
-4. **Play** — launch from the Library or a desktop shortcut.
+4. **Play** — launch from the Profile Library or a desktop shortcut.
 
 WADlock starts UZDoom directly with an argument vector like this:
 
@@ -41,36 +43,51 @@ Options you edit in WADlock are written as launch-time `+cvar value` pairs, and 
 
 ## Install
 
-WADlock is available as **prebuilt release packages** (a Linux tarball and a Windows zip) and as **source builds**. Development happens on `dev`; the protected `main` branch holds released source, and `release` is the staging branch. The maintainer adds the full release changelog in `docs/releases/<tag>.md`, then prepares a release from **Actions → Release** on `dev` with a confirm value and a descriptive title: the workflow validates branches/version/title/changelog, runs formatting, Clippy and tests on Linux and Windows, builds both packages and website screenshots, fast-forwards `release`, and creates a **draft** GitHub release. The draft is then reviewed, merged to `main` via PR and published. There is no MSI and no tag-push trigger.
+WADlock is available as **prebuilt release packages** (Linux tarball and AppImage; Windows zip and per-user MSI installer) and as **source builds**. Development happens on `dev`; the protected `main` branch holds released source, and `release` is the staging branch. The maintainer adds the full release changelog in `docs/releases/<tag>.md`, then prepares a release from **Actions → Release** on `dev` with a confirm value and a descriptive title: the workflow validates branches/version/title/changelog, runs formatting, Clippy and tests on Linux and Windows, builds all four packages and website screenshots, fast-forwards `release`, and creates a **draft** GitHub release. The draft is then reviewed, merged to `main` via PR and published. There is no tag-push trigger.
 
 ### Download a release (beta)
 
-The latest release is **`0.1.0-beta.8` — an early beta that will have bugs**. There is no final or stable release yet; the GitHub Release is marked as a prerelease with this warning.
+The latest release is **`0.1.0-beta.10` — an early beta that will have bugs**. There is no final or stable release yet; the GitHub Release is marked as a prerelease with this warning.
 
 Download the release packages (and their `.sha256` checksum files) from the repository's [GitHub Releases page](../../releases):
 
-- `wadlock-0.1.0-beta.8-linux-x86_64.tar.gz`
-- `wadlock-0.1.0-beta.8-windows-x86_64.zip`
+- `wadlock-0.1.0-beta.10-linux-x86_64.AppImage`
+- `wadlock-0.1.0-beta.10-linux-x86_64.tar.gz`
+- `wadlock-0.1.0-beta.10-windows-x86_64.msi`
+- `wadlock-0.1.0-beta.10-windows-x86_64.zip`
 
-Each package contains the prebuilt binary, the installer script, icons, branding notice, README and LICENSE. The installers work entirely offline — they never download anything.
+Each package contains the prebuilt binary, icons, branding notice, README and LICENSE (plus the installer script in tarball/zip/MSI packages). The installers work entirely offline — they never download anything.
 
-**Linux:**
+**Linux (AppImage):**
 
 ```bash
-tar -xzf wadlock-0.1.0-beta.8-linux-x86_64.tar.gz
-cd wadlock-0.1.0-beta.8-linux-x86_64
+chmod +x wadlock-0.1.0-beta.10-linux-x86_64.AppImage
+./wadlock-0.1.0-beta.10-linux-x86_64.AppImage
+```
+
+**Linux (tarball):**
+
+```bash
+tar -xzf wadlock-0.1.0-beta.10-linux-x86_64.tar.gz
+cd wadlock-0.1.0-beta.10-linux-x86_64
 ./install.sh
 ```
 
-**Windows (PowerShell):**
+**Windows (MSI):**
+
+Run `wadlock-0.1.0-beta.10-windows-x86_64.msi` — per-user install, no administrator prompt.
+
+**Windows (PowerShell zip):**
 
 ```powershell
-Expand-Archive .\wadlock-0.1.0-beta.8-windows-x86_64.zip -DestinationPath .
-cd .\wadlock-0.1.0-beta.8-windows-x86_64
+Expand-Archive .\wadlock-0.1.0-beta.10-windows-x86_64.zip -DestinationPath .
+cd .\wadlock-0.1.0-beta.10-windows-x86_64
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-The Linux installer creates a `.desktop` application entry and hicolor icons. The Windows installer copies `wadlock.exe` and assets to `%LOCALAPPDATA%\Programs\WADlock` and creates a Start Menu shortcut using the bundled `.ico`.
+The Linux installer creates a `.desktop` application entry and hicolor icons. The Windows installer copies `wadlock.exe` and assets to `%LOCALAPPDATA%\Programs\WADlock` and creates a Start Menu shortcut using the bundled `.ico`. Installers also write `wadlock-install.json` next to the binary (removed by uninstall) recording how WADlock was installed, so the in-app updater knows which package to fetch. The AppImage is a single executable file you can run directly after `chmod +x`, and the per-user Windows MSI installs into `%LOCALAPPDATA%\Programs\WADlock` without an administrator prompt.
+
+WADlock can update installed copies itself from **WADlock Settings → Updates**: AppImage and Linux tarball installs replace the program file in place; Windows zip and MSI installs close WADlock, swap the files or run Windows Installer, and restart automatically. Every update is downloaded from the exact GitHub release asset URL, verified against GitHub's published SHA-256 digest, and never touches your library, profiles, saves, artwork or settings. Source-build installs and unrecognized locations show an **Open release page** button instead of self-installing.
 
 ### Build and install from source
 
@@ -103,8 +120,8 @@ The default per-user installs need no root or administrator rights.
 
 Default install locations:
 
-- **Linux:** `~/.local/bin/wadlock`, the **WADlock** app launcher in `~/.local/share/applications/wadlock.desktop`, hicolor icons, and the branding notice in `~/.local/share/doc/wadlock/`.
-- **Windows:** `wadlock.exe`, assets and README/LICENSE in `%LOCALAPPDATA%\Programs\WADlock`, plus a **WADlock** Start Menu shortcut in `%APPDATA%\Microsoft\Windows\Start Menu\Programs\WADlock\WADlock.lnk`. Your library data in `%LOCALAPPDATA%\wadlock` is never touched by the installer or uninstaller.
+- **Linux:** `~/.local/bin/wadlock` (plus `wadlock-install.json` next to it), the **WADlock** app launcher in `~/.local/share/applications/wadlock.desktop`, hicolor icons, and the branding notice in `~/.local/share/doc/wadlock/`.
+- **Windows:** `wadlock.exe`, `wadlock-install.json`, assets and README/LICENSE in `%LOCALAPPDATA%\Programs\WADlock`, plus a **WADlock** Start Menu shortcut in `%APPDATA%\Microsoft\Windows\Start Menu\Programs\WADlock\WADlock.lnk`. Your library data in `%LOCALAPPDATA%\wadlock` is never touched by the installer or uninstaller.
 
 Useful installer options:
 
@@ -136,7 +153,7 @@ wadlock --version          Print version
 wadlock --help             Show help
 ```
 
-On first run, the setup wizard can install an engine, choose your monitor, install Freedoom and create your first profile. Afterwards, manage engines and game IWADs under **Engine & IWADs**, register reusable mods in **Mod Library**, and create profiles from **Library → New profile**. Options live in **UZDoom Options** or a profile's **All options** tab; controls live in a profile's **Keymap** tab or **UZDoom Options → Key bindings**. Choose which monitor UZDoom opens on under **WADlock Settings → Display**; on Linux, **WADlock Settings → Compatibility** also offers the Wayland window fix and a **UZDoom SDL video backend** selector (Auto / Wayland / X11 / XWayland).
+On first run, the setup wizard can install an engine, choose your monitor, install Freedoom and create your first profile. Afterwards, manage engines and game IWADs under **Engine & IWADs**, register reusable mods in **Mod Library**, and create profiles from **Profile Library → New profile**. Options live in **UZDoom Options** or a profile's **All options** tab; controls live in a profile's **Keymap** tab or **UZDoom Options → Key bindings**. Choose which monitor UZDoom opens on under **WADlock Settings → Display**; **WADlock Settings → Updates** manages WADlock's own update channel and automatic update check; **WADlock Settings → Integrations** has the opt-in **Discord Rich Presence** toggle; on Linux, **WADlock Settings → Compatibility** also offers the Wayland window fix and a **UZDoom SDL video backend** selector (Auto / Wayland / X11 / XWayland).
 
 ### Where WADlock keeps files
 
@@ -166,11 +183,11 @@ cargo test --workspace
 
 Release builds use thin LTO, one codegen unit and stripped symbols. `wadlock-core` contains the GUI-free library (state, options catalog, WAD/PK3 inspection, artwork, compatibility, launch planning, downloads and desktop entries); `wadlock-app` is the eframe/egui front end.
 
-**Branching and release model:** `main` is the protected released branch; `dev` is where development happens (pushing to `dev` runs no CI); `release` is an unprotected staging branch. When the next version is ready, bump `Cargo.toml` on `dev`, add the full release changelog in `docs/releases/<tag>.md`, and manually run **Release** (`.github/workflows/release.yml`) from `dev` with `confirm = publish` and a descriptive `title`. CI validates that `main` and `release` are ancestors of `dev`, that `v<version>` is unused, and that the descriptive title and non-empty `docs/releases/<tag>.md` changelog are present; it runs Linux + Windows checks/tests, builds the Linux tarball and Windows zip (plus `.sha256` sidecars), captures the 12 website screenshots, fast-forwards `release` to the tested commit, and creates a **draft** GitHub release titled `v<version> – <title>` with the packages and notes (beta disclaimer, required `docs/releases/<tag>.md` changelog, packaging instructions, and generated notes; tags containing `-` are marked prerelease). Review and merge `release` into `main` via a protected PR, then publish the draft release (creating the tag) and fast-forward `dev` and `release` to the new `main` before the next cycle. The `screenshots-folder` job still updates `screenshots/` and `docs/images/wadlock-library.png` on `main` (or opens an `automated/screenshots-<tag>` PR if protection blocks a direct push).
+**Branching and release model:** `main` is the protected released branch; `dev` is where development happens (pushing to `dev` runs no CI); `release` is an unprotected staging branch. When the next version is ready, bump `Cargo.toml` on `dev`, add the full release changelog in `docs/releases/<tag>.md`, and manually run **Release** (`.github/workflows/release.yml`) from `dev` with `confirm = publish` and a descriptive `title`. CI validates that `main` and `release` are ancestors of `dev`, that `v<version>` is unused, and that the descriptive title and non-empty `docs/releases/<tag>.md` changelog are present; it runs Linux + Windows checks/tests, builds the Linux tarball and AppImage and the Windows zip and MSI (plus `.sha256` sidecars), captures the 12 website screenshots, fast-forwards `release` to the tested commit, and creates a **draft** GitHub release titled `v<version> – <title>` with the packages and notes (beta disclaimer, required `docs/releases/<tag>.md` changelog, packaging instructions, and generated notes; tags containing `-` are marked prerelease). Review and merge `release` into `main` via a protected PR, then publish the draft release (creating the tag) and fast-forward `dev` and `release` to the new `main` before the next cycle. The `screenshots-folder` job still updates `screenshots/` and `docs/images/wadlock-library.png` on `main` (or opens an `automated/screenshots-<tag>` PR if protection blocks a direct push).
 
 ### Windows
 
-The same workspace builds and passes the full test suite on Windows. The Windows installer is `install.ps1` (for a source checkout or a release zip; no MSI). For a source build from a checkout with Rust 1.95+ (MSVC toolchain):
+The same workspace builds and passes the full test suite on Windows. The Windows installers are `install.ps1` (source checkout or release zip) and the per-user Windows MSI installer. For a source build from a checkout with Rust 1.95+ (MSVC toolchain):
 
 ```powershell
 cargo build --release --locked

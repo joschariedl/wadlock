@@ -20,6 +20,7 @@ use crate::app::{
     DetailTab, LoadoutAction, ModalState, RelinkTarget, ReportState, View, WadlockApp,
     page_scroll_opts,
 };
+use crate::images::PrefetchArtwork;
 use crate::options::{panel_card, row_divider, setting_row};
 use crate::theme::{self, *};
 use crate::widgets::{
@@ -142,10 +143,53 @@ impl WadlockApp {
         } else {
             avail
         };
+        let hero_target = dedicated.then(|| PrefetchArtwork::hero(&hero_path));
+        let wide_bg_target = wide_hero
+            .then_some(fallback_bg)
+            .flatten()
+            .map(|path| PrefetchArtwork::banner(path, 0.0));
+        let fallback_target = (!dedicated)
+            .then_some(fallback_bg)
+            .flatten()
+            .map(|path| PrefetchArtwork::banner(path, 1.0));
+        // The header is two textures on wide windows (hero panel + colour
+        // background extension). Reveal them together: while either is still
+        // loading for the first time, keep one coherent placeholder instead of
+        // flashing a half-composed header and then filling the rest in later.
+        let hero_loading = hero_target.as_ref().is_some_and(|target| {
+            !self.images.has_texture(target) && self.images.is_pending(target)
+        });
+        let wide_bg_loading = wide_bg_target.as_ref().is_some_and(|target| {
+            !self.images.has_texture(target) && self.images.is_pending(target)
+        });
+        let fallback_loading = fallback_target.as_ref().is_some_and(|target| {
+            !self.images.has_texture(target) && self.images.is_pending(target)
+        });
+        let hold_placeholder = if dedicated {
+            hero_loading || (wide_hero && wide_bg_loading)
+        } else {
+            fallback_loading
+        };
 
         let (banner_rect, _) = ui.allocate_exact_size(vec2(avail, height), Sense::hover());
-        if let Some(hero_tex) = &hero_tex {
-            if wide_hero {
+        if hold_placeholder {
+            // Hold a calm dark skeleton while the first header pair decodes;
+            // swapping the whole header in together avoids flashing the
+            // circle-emblem placeholder or a half-composed hero/background.
+            ui.painter()
+                .rect_filled(banner_rect, CornerRadius::same(18), CARD);
+            ui.painter().rect_stroke(
+                banner_rect,
+                CornerRadius::same(18),
+                Stroke::new(1.0, BORDER),
+                StrokeKind::Inside,
+            );
+        } else if let Some(hero_tex) = &hero_tex {
+            let wide_extension_ready = wide_hero
+                && wide_bg_target
+                    .as_ref()
+                    .is_some_and(|target| self.images.has_texture(target));
+            if wide_extension_ready {
                 if let Some(bg_tex) = &wide_bg_tex {
                     let bg_res = bg_tex.resolution_vec2();
                     let uv_h = if bg_res.y > 0.0 {
@@ -164,8 +208,6 @@ impl WadlockApp {
                         .corner_radius(18)
                         .tint(Color32::from_rgb(64, 58, 62))
                         .paint_at(ui, banner_rect);
-                } else {
-                    paint_cover(ui, banner_rect, hero_tex, 18);
                 }
                 // Keep the full-height logo panel at its current size and fade
                 // its right edge into the centered full-width backdrop.
@@ -233,7 +275,7 @@ impl WadlockApp {
             child.set_clip_rect(banner_rect);
             if child
                 .add(
-                    Btn::new("Library")
+                    Btn::new("Profile Library")
                         .icon(Icon::ArrowLeft)
                         .small()
                         .height(31.0),
@@ -536,6 +578,7 @@ impl WadlockApp {
             self.ui.modal = Some(ModalState::DeleteProfile {
                 id: profile.id.clone(),
                 title: profile.title.clone(),
+                delete_files: false,
             });
         }
         if play_clicked {
@@ -764,7 +807,7 @@ impl WadlockApp {
             }
             ui.add_space(2.0);
             ui.label(
-                RichText::new("Used by Library search and tag filters; up to 16 tags.")
+                RichText::new("Used by Profile Library search and tag filters; up to 16 tags.")
                     .font(theme::body(11.5))
                     .color(TEXT_FAINT),
             );
@@ -1481,7 +1524,7 @@ impl WadlockApp {
             ui.add(
                 Label::new(
                     RichText::new(
-                        "When two enabled mods contain the same lump name, the mod later in the load order wins. This inspector lists shared lumps and which mod overrides the others; the game IWAD is always the base layer.",
+                        "When two enabled mods contain the same lump name, the mod later in the load order wins. This inspector lists shared lumps and which mod overrides the others; the game IWAD is always the base layer, and profile map playlists/map files are excluded.",
                     )
                     .font(theme::body(12.5))
                     .color(TEXT_FAINT),
@@ -1958,7 +2001,7 @@ impl WadlockApp {
                 ui.add(
                     Label::new(
                         RichText::new(
-                            "Deletes this profile and any launcher shortcuts it created from WADlock. Its saves folder and artwork stay on disk, and files in the loadout are never touched.",
+                            "Deletes this profile and any launcher shortcuts it created from WADlock. By default its saves folder and artwork stay on disk; the confirmation dialog also lets you permanently delete them. Files in the loadout are never touched.",
                         )
                         .font(theme::body(12.5))
                         .color(TEXT_FAINT),
@@ -1981,6 +2024,7 @@ impl WadlockApp {
             self.ui.modal = Some(ModalState::DeleteProfile {
                 id: profile.id.clone(),
                 title: profile.title.clone(),
+                delete_files: false,
             });
         }
     }
@@ -2220,7 +2264,7 @@ impl WadlockApp {
                 ui,
                 "Save-game backup",
                 "ZIP  ·  saved and restored in this tab",
-                "This profile's saves folder only. Restore validates the ZIP, takes a snapshot of current saves first and replaces only saves after confirmation; up to 8 automatic snapshots are kept. Settings, key bindings, game IWADs, mods and artwork aren't included.",
+                "This profile's saves folder only. Restore validates the ZIP, takes a snapshot of current saves first and replaces only saves after confirmation; up to 8 automatic snapshots are kept (created before loadout changes and before a save backup or snapshot is restored). Settings, key bindings, game IWADs, mods and artwork aren't included.",
             );
             ui.add_space(8.0);
             row_divider(ui);
@@ -2400,12 +2444,15 @@ impl WadlockApp {
                         snapshot.file_count,
                         util::human_size(snapshot.size)
                     ),
-                    None => "No automatic snapshots yet.".to_string(),
+                    None => "No automatic snapshots yet — they are created before loadout changes and before a save backup or snapshot is restored.".to_string(),
                 };
-                ui.label(
-                    RichText::new(snapshot_line)
-                        .font(theme::body(12.0))
-                        .color(TEXT_FAINT),
+                ui.add(
+                    Label::new(
+                        RichText::new(snapshot_line)
+                            .font(theme::body(12.0))
+                            .color(TEXT_FAINT),
+                    )
+                    .wrap(),
                 );
                 if !snapshots.is_empty() {
                     ui.add_space(6.0);
@@ -2557,13 +2604,18 @@ impl WadlockApp {
                     );
                 }
                 ui.add_space(4.0);
-                ui.label(
-                    RichText::new(format!(
-                        "Automatic save-game snapshots: {} (WADlock Settings → Storage & logs · keeps up to 8).",
-                        if auto_snapshots { "On" } else { "Off" }
-                    ))
-                    .font(theme::body(11.8))
-                    .color(if auto_snapshots { SUCCESS } else { TEXT_FAINT }),
+                let snapshots_status = if auto_snapshots {
+                    "Automatic save-game snapshots: On — keeps up to 8 automatic ZIP snapshots per profile: before loadout changes, and before a save backup or snapshot is restored. Every restore takes a safety snapshot first. (WADlock Settings → Storage & logs)".to_string()
+                } else {
+                    "Automatic save-game snapshots: Off — manual backups still work, and every restore takes a safety snapshot first. (WADlock Settings → Storage & logs)".to_string()
+                };
+                ui.add(
+                    Label::new(
+                        RichText::new(snapshots_status)
+                            .font(theme::body(11.8))
+                            .color(if auto_snapshots { SUCCESS } else { TEXT_FAINT }),
+                    )
+                    .wrap(),
                 );
                 ui.add_space(6.0);
                 ui.add(
@@ -3699,7 +3751,7 @@ impl WadlockApp {
             if artwork_check_row(
                 ui,
                 profile.icon_bg_profile_card,
-                "Render Library profile card icon with background",
+                "Render Profile Library card icon with background",
             ) {
                 actions.icon_bg_profile_card = Some(!profile.icon_bg_profile_card);
             }

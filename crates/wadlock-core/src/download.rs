@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::paths::AppPaths;
@@ -45,7 +45,7 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-fn fetch_text(url: &str, accept: Option<&str>) -> Result<String> {
+pub(crate) fn fetch_text(url: &str, accept: Option<&str>) -> Result<String> {
     // Metadata requests must fail fast; only file downloads get the long timeout.
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
@@ -108,7 +108,7 @@ pub struct UzdoomRelease {
     pub assets: Vec<ReleaseAsset>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseAsset {
     pub name: String,
     pub browser_download_url: String,
@@ -403,6 +403,23 @@ fn stream_download(
     result
 }
 
+pub(crate) fn download_verified(
+    url: &str,
+    expected_sha256: &str,
+    part: &Path,
+    max_bytes: u64,
+    what: &str,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+    cancel: &dyn Fn() -> bool,
+) -> Result<u64> {
+    let (sha256, size) = stream_download(url, part, max_bytes, progress, cancel)?;
+    if let Err(err) = verify_sha256(&sha256, expected_sha256, what) {
+        let _ = fs::remove_file(part);
+        return Err(err);
+    }
+    Ok(size)
+}
+
 fn verify_sha256(actual: &str, expected: &str, what: &str) -> Result<()> {
     if actual.eq_ignore_ascii_case(expected.trim()) {
         return Ok(());
@@ -423,7 +440,7 @@ fn finalize_verified(part: &Path, dest: &Path) -> Result<()> {
     Ok(())
 }
 
-fn set_executable(path: &Path) -> Result<()> {
+pub(crate) fn set_executable(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -591,7 +608,7 @@ fn is_safe_windows_component(part: &str) -> bool {
 /// whether the entry is a directory. Rejects drive/UNC paths, traversal,
 /// absolute paths, colons, Windows-reserved device names and trailing
 /// dots/spaces.
-fn safe_windows_archive_path(name: &str) -> Option<(PathBuf, bool)> {
+pub(crate) fn safe_windows_archive_path(name: &str) -> Option<(PathBuf, bool)> {
     if name.is_empty()
         || name.starts_with('/')
         || name.starts_with('\\')

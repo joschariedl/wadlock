@@ -1362,6 +1362,7 @@ pub fn duplicate_profile(
         .clone();
     let new_id = new_id();
     let now = now_unix();
+    ensure_profile_dir(paths, &new_id)?;
     let copy_art = |src: &Option<PathBuf>, suffix: &str| -> Option<PathBuf> {
         let src = src.as_ref()?;
         if !src.is_file() {
@@ -1463,6 +1464,7 @@ pub fn create_profile(
     };
 
     let id = new_id();
+    ensure_profile_dir(paths, &id)?;
     let now = now_unix();
     let mut profile = Profile {
         id,
@@ -2933,6 +2935,52 @@ pub fn delete_profile(state: &mut AppState, profile_id: &str) -> Result<Profile>
     state
         .remove_profile(profile_id)
         .context("Profile not found")
+}
+
+/// Permanently delete a profile's WADlock-owned folder (`profiles/<id>/`:
+/// saves, snapshots, runtime config, sandbox home) and its generated/custom
+/// artwork files (`artwork/profile-<id>-*`). Shared WAD/mod/game IWAD files
+/// and no other profile's data are touched.
+pub fn delete_profile_files(paths: &AppPaths, profile_id: &str) -> Result<()> {
+    if !crate::util::valid_id(profile_id) {
+        bail!("Invalid profile id.");
+    }
+    remove_path(&paths.profile_dir(profile_id))?;
+
+    let prefix = format!("profile-{profile_id}-");
+    if paths.artwork_dir.is_dir() {
+        for entry in fs::read_dir(&paths.artwork_dir)
+            .with_context(|| format!("Couldn't read {}", paths.artwork_dir.display()))?
+        {
+            let entry = entry?;
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(&prefix))
+            {
+                remove_path(&entry.path())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn remove_path(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            let result = if meta.is_dir() && !meta.file_type().is_symlink() {
+                fs::remove_dir_all(path)
+            } else {
+                fs::remove_file(path)
+            };
+            result.with_context(|| format!("Couldn't delete {}", path.display()))?;
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(err).with_context(|| format!("Couldn't inspect {}", path.display()));
+        }
+    }
+    Ok(())
 }
 
 /// Ensure the profile has an existing icon file on disk, generating art if
