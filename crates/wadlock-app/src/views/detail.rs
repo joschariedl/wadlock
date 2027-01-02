@@ -991,7 +991,7 @@ impl WadlockApp {
         let mut row_action: Option<LoadoutAction> = None;
         let mut relink_mod: Option<PathBuf> = None;
         let library_candidates = library::library_candidates_for_profile(&self.state, profile);
-        card_frame().show(ui, |ui| {
+        let card = card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Load order").font(theme::display(21.0)).color(TEXT));
@@ -1472,6 +1472,13 @@ impl WadlockApp {
                 );
             }
         });
+        if crate::screenshots::scroll_anchor()
+            == Some(crate::screenshots::ScrollAnchor::LoadOrderCard)
+        {
+            let mut target = card.response.rect;
+            target.min.y -= 12.0;
+            ui.scroll_to_rect(target, Some(Align::TOP));
+        }
 
         if let Some(action) = row_action {
             self.apply_loadout_action(&profile.id, action);
