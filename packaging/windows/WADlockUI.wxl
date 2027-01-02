@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WixLocalization Culture="en-us" Codepage="1252" xmlns="http://schemas.microsoft.com/wix/2006/localization">
+    <String Id="WixUIBack" Overridable="yes">&amp;Back</String>
+    <String Id="WixUINext" Overridable="yes">&amp;Next</String>
+    <String Id="WixUICancel" Overridable="yes">Cancel</String>
+    <String Id="WixUIFinish" Overridable="yes">&amp;Finish</String>
+    <String Id="WixUIPrint" Overridable="yes">&amp;Print license</String>
+
+    <String Id="WelcomeEulaDlg_Title" Overridable="yes">WADlock Setup</String>
+    <String Id="WelcomeEulaDlgTitle" Overridable="yes">{\WixUI_Font_Title}Install WADlock</String>
+    <String Id="WelcomeEulaDlgLicenseAcceptedCheckBox" Overridable="yes">I &amp;accept the MIT License</String>
+    <String Id="WelcomeEulaDlgInstall" Overridable="yes">&amp;Install</String>
+    <String Id="WelcomeEulaDlgUpdate" Overridable="yes">&amp;Update</String>
+
+    <String Id="ExitDialog_Title" Overridable="yes">WADlock Setup</String>
+    <String Id="ExitDialogTitle" Overridable="yes">{\WixUI_Font_Bigger}WADlock Setup complete</String>
+    <String Id="ExitDialogDescription" Overridable="yes">Click Finish to close Setup.</String>
+
+    <String Id="MaintenanceWelcomeDlg_Title" Overridable="yes">WADlock Setup</String>
+    <String Id="MaintenanceWelcomeDlgTitle" Overridable="yes">{\WixUI_Font_Bigger}Welcome to WADlock Setup</String>
+    <String Id="MaintenanceWelcomeDlgDescription" Overridable="yes">Update, repair or remove WADlock on this PC. Your profiles, saves, mods and settings stay in your user folders and are never changed.</String>
+
+    <String Id="MaintenanceTypeDlg_Title" Overridable="yes">WADlock Setup</String>
+    <String Id="MaintenanceTypeDlgTitle" Overridable="yes">{\WixUI_Font_Title}Update, repair or remove WADlock</String>
+    <String Id="MaintenanceTypeDlgDescription" Overridable="yes">Choose what you want to do. Only WADlock program files are changed.</String>
+    <String Id="MaintenanceTypeDlgChangeDisabledText" Overridable="yes">This WADlock installation has no optional features to change.</String>
+    <String Id="MaintenanceTypeDlgRepairText" Overridable="yes">Restore missing or changed WADlock program files.</String>
+    <String Id="MaintenanceTypeDlgRemoveText" Overridable="yes">Remove WADlock from this account. Your profiles, saves, mods and settings are kept.</String>
+
+    <String Id="ProgressDlg_Title" Overridable="yes">WADlock Setup</String>
+    <String Id="ProgressDlgTitleInstalling" Overridable="yes">{\WixUI_Font_Title}Installing WADlock</String>
+    <String Id="ProgressDlgTextInstalling" Overridable="yes">Please wait while Setup installs WADlock for your Windows account.</String>
+    <String Id="ProgressDlgTitleUpdating" Overridable="yes">{\WixUI_Font_Title}Updating WADlock</String>
+    <String Id="ProgressDlgTextUpdating" Overridable="yes">Please wait while Setup updates WADlock. Your library data is not changed.</String>
+    <String Id="ProgressDlgTitleRepairing" Overridable="yes">{\WixUI_Font_Title}Repairing WADlock</String>
+    <String Id="ProgressDlgTextRepairing" Overridable="yes">Please wait while Setup repairs WADlock.</String>
+    <String Id="ProgressDlgTitleRemoving" Overridable="yes">{\WixUI_Font_Title}Removing WADlock</String>
+    <String Id="ProgressDlgTextRemoving" Overridable="yes">Please wait while Setup removes WADlock. Your library data is kept.</String>
+    <String Id="ProgressDlgTitleChanging" Overridable="yes">{\WixUI_Font_Title}Changing WADlock</String>
+    <String Id="ProgressDlgTextChanging" Overridable="yes">Please wait while Setup changes WADlock.</String>
+</WixLocalization>
