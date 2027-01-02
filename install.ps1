@@ -11,13 +11,14 @@ a release zip. Installs per-user by default:
   - a Start Menu shortcut under Programs\WADlock
 
 Your WADlock library, profiles, saves, artwork and settings are never touched
-by this script.
+by this script unless you uninstall with -DeleteData.
 #>
 [CmdletBinding()]
 param(
     [switch]$NoBuild,
     [switch]$NoShortcut,
     [switch]$Uninstall,
+    [switch]$DeleteData,
     [string]$Prefix = "",
     [Alias("h")]
     [switch]$Help
@@ -64,6 +65,11 @@ Other:
   -Uninstall            Remove the installed files and Start Menu shortcut
                         (your library, profiles, saves, artwork and the
                         %LOCALAPPDATA%\wadlock data folder are left untouched)
+  -DeleteData           With -Uninstall, also permanently delete all WADlock
+                        data on this PC: profiles, saves, settings, artwork,
+                        downloads, caches and profile shortcuts. Mod, map and
+                        game files you added from elsewhere are not deleted.
+                        This cannot be undone.
   -Help                 Show this help
 
 Requirements:
@@ -75,6 +81,7 @@ Examples:
   .\install.ps1 -NoBuild
   .\install.ps1 -Prefix C:\Tools\WADlock
   .\install.ps1 -Uninstall
+  .\install.ps1 -Uninstall -DeleteData
 '@ | Write-Host
 }
 
@@ -129,7 +136,52 @@ $ShortcutPath = Join-Path $StartMenuDir "WADlock.lnk"
 
 # ── Uninstall ───────────────────────────────────────────────────────────────
 
+if ($DeleteData -and -not $Uninstall) {
+    Fail "-DeleteData can only be used together with -Uninstall."
+}
+
 if ($Uninstall) {
+    if ($DeleteData) {
+        $DeletedWithCli = $false
+        $InstalledExe = Join-Path $InstallDir $BinName
+        if (Test-Path -LiteralPath $InstalledExe -PathType Leaf) {
+            try {
+                $DeleteProcess = Start-Process -FilePath $InstalledExe -ArgumentList "--delete-all-data" -Wait -PassThru
+                if ($DeleteProcess.ExitCode -eq 0) {
+                    $DeletedWithCli = $true
+                }
+            } catch {
+                $DeletedWithCli = $false
+            }
+        }
+        if (-not $DeletedWithCli) {
+            $DataRoots = @()
+            if ($env:WADLOCK_HOME) {
+                $DataRoots = @(
+                    (Join-Path $env:WADLOCK_HOME "config"),
+                    (Join-Path $env:WADLOCK_HOME "data"),
+                    (Join-Path $env:WADLOCK_HOME "cache")
+                )
+            } else {
+                $DataRoots = @(
+                    (Join-Path $AppData "wadlock"),
+                    (Join-Path $LocalAppData "wadlock")
+                )
+            }
+            foreach ($root in $DataRoots) {
+                if (Test-Path -LiteralPath $root) {
+                    Remove-Item -LiteralPath $root -Recurse -Force
+                    Write-Info "Deleted WADlock data $root"
+                }
+            }
+            if (Test-Path -LiteralPath $StartMenuDir -PathType Container) {
+                Get-ChildItem -LiteralPath $StartMenuDir -Filter *.lnk -File -ErrorAction SilentlyContinue |
+                    ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force }
+            }
+        }
+        Write-Info "Deleted all WADlock data. Mod, map and game files you added from elsewhere were left untouched."
+    }
+
     $targets = @(
         (Join-Path $InstallDir $BinName),
         (Join-Path $InstallDir $ManifestName),
@@ -160,7 +212,11 @@ if ($Uninstall) {
     if ($removed -eq 0) {
         Write-Info "No WADlock installation was found in $InstallDir or the Start Menu folder."
     } else {
-        Write-Info "Uninstalled WADlock. Your library and game data were left untouched."
+        Write-Info "Uninstalled WADlock."
+    }
+    if (-not $DeleteData) {
+        Write-Info "Your library and game data were left untouched."
+        Write-Info "To also delete all WADlock data on this PC, run: .\install.ps1 -Uninstall -DeleteData"
     }
     exit 0
 }

@@ -354,9 +354,23 @@ jobs:
           if ($p.ExitCode -notin 0, 3010) { throw "MSI install failed with exit code $($p.ExitCode)" }
           if (-not (Test-Path -LiteralPath (Join-Path $install "wadlock.exe"))) { throw "MSI did not install wadlock.exe" }
           if (-not (Test-Path -LiteralPath (Join-Path $install "wadlock-install.json"))) { throw "MSI did not install wadlock-install.json" }
+          $dataConfig = Join-Path $env:APPDATA "wadlock"
+          $dataLocal = Join-Path $env:LOCALAPPDATA "wadlock"
+          New-Item -ItemType Directory -Force -Path $dataConfig, $dataLocal | Out-Null
+          $keepMarker = Join-Path $dataConfig "msi-smoke-keep.txt"
+          $deleteMarker = Join-Path $dataLocal "msi-smoke-delete.txt"
+          Set-Content -LiteralPath $keepMarker -Value "keep"
+          Set-Content -LiteralPath $deleteMarker -Value "delete"
           $un = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart" -Wait -PassThru
           if ($un.ExitCode -notin 0, 3010) { throw "MSI uninstall failed with exit code $($un.ExitCode)" }
           if (Test-Path -LiteralPath (Join-Path $install "wadlock.exe")) { throw "MSI uninstall left wadlock.exe behind" }
+          if (-not (Test-Path -LiteralPath $deleteMarker)) { throw "Default MSI uninstall deleted WADlock data without the opt-in checkbox/property" }
+          $p = Start-Process msiexec.exe -ArgumentList "/i `"$msi`" /qn /norestart" -Wait -PassThru
+          if ($p.ExitCode -notin 0, 3010) { throw "MSI reinstall failed with exit code $($p.ExitCode)" }
+          $un = Start-Process msiexec.exe -ArgumentList "/x `"$msi`" /qn /norestart DELETEALLDATA=1" -Wait -PassThru
+          if ($un.ExitCode -notin 0, 3010) { throw "MSI delete-data uninstall failed with exit code $($un.ExitCode)" }
+          if (Test-Path -LiteralPath $keepMarker) { throw "MSI delete-data uninstall kept %APPDATA%\wadlock data" }
+          if (Test-Path -LiteralPath $deleteMarker) { throw "MSI delete-data uninstall kept %LOCALAPPDATA%\wadlock data" }
 
       - name: Smoke-test Windows installer
         shell: pwsh

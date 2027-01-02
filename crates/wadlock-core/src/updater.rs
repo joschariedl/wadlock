@@ -114,10 +114,10 @@ impl DetectedInstall {
     pub fn explanation(&self) -> &'static str {
         match self {
             Self::AppImage { .. } => {
-                "WADlock can verify and replace its own AppImage file, then asks you to reopen WADlock."
+                "WADlock can verify and replace its own AppImage file, close automatically and restart into the new version."
             }
             Self::LinuxTarball { .. } => {
-                "WADlock can verify the release tarball and replace its installed binary in place."
+                "WADlock can verify the release tarball, replace its installed binary, close automatically and restart into the new version."
             }
             Self::WindowsZip { .. } => {
                 "WADlock can verify the release zip; it closes, swaps the installed files and restarts automatically."
@@ -151,13 +151,14 @@ impl DetectedInstall {
 /// Result of a successful update install.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallOutcome {
-    /// AppImage/Linux tarball: installed in place; close and reopen WADlock.
+    /// AppImage/Linux tarball: installed in place, but the automatic restart
+    /// helper couldn't be started; ask the user to reopen WADlock manually.
     RestartRequired {
         version: String,
         package: UpdatePackage,
     },
-    /// Windows zip/MSI: helper spawned; WADlock must close so the helper can
-    /// finish and restart the updated app.
+    /// The update is ready: WADlock should close now and the update helper
+    /// will finish and/or relaunch the updated app.
     Restarting {
         version: String,
         package: UpdatePackage,
@@ -822,6 +823,48 @@ pub fn wait_for_process_exit(pid: u32, timeout: Duration) -> Result<()> {
     Ok(())
 }
 
+/// Hidden helper entry point used after a Linux AppImage or tarball update:
+/// wait for the old WADlock process to exit, then relaunch the updated app.
+/// The helper itself is the newly installed binary (or new AppImage), so it
+/// always runs the new version.
+pub fn restart_after_update_helper(parent_pid: u32) -> Result<()> {
+    wait_for_process_exit(parent_pid, HELPER_WAIT_TIMEOUT)?;
+    // Give the old AppImage runtime a moment to release its mount/exit.
+    thread::sleep(Duration::from_millis(150));
+    let target = if let Some(appimage) = std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        appimage
+    } else {
+        std::env::current_exe().context("Couldn't locate the updated WADlock executable.")?
+    };
+    relaunch(&target)
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_linux_restart_helper(target: &Path, parent_pid: u32) -> Result<()> {
+    if !target.is_file() {
+        bail!("Can't restart WADlock: {} wasn't found.", target.display());
+    }
+    Command::new(target)
+        .arg("--wait-and-relaunch")
+        .arg(parent_pid.to_string())
+        .env_remove("APPIMAGE")
+        .env_remove("APPDIR")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("Couldn't start the updated WADlock at {}", target.display()))?;
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn spawn_linux_restart_helper(_target: &Path, _parent_pid: u32) -> Result<()> {
+    bail!("Linux restart helpers are only supported on Linux.");
+}
+
 fn relaunch(exe: &Path) -> Result<()> {
     if !exe.is_file() {
         bail!("Can't restart WADlock: {} wasn't found.", exe.display());
@@ -831,6 +874,8 @@ fn relaunch(exe: &Path) -> Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    #[cfg(target_os = "linux")]
+    command.env_remove("APPIMAGE");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -1074,7 +1119,13 @@ pub fn install_update(
                     let _ = fs::remove_file(&temp);
                     return Err(err);
                 }
-                Ok(InstallOutcome::RestartRequired { version, package })
+                match spawn_linux_restart_helper(path, std::process::id()) {
+                    Ok(()) => Ok(InstallOutcome::Restarting { version, package }),
+                    Err(err) => {
+                        eprintln!("WADlock: couldn't start automatic restart: {err:#}");
+                        Ok(InstallOutcome::RestartRequired { version, package })
+                    }
+                }
             }
             UpdatePackage::LinuxTarGz => {
                 let DetectedInstall::LinuxTarball { binary } = install else {
@@ -1097,7 +1148,13 @@ pub fn install_update(
                 let staging = work.join("staging");
                 let staged = extract_linux_tar_update(&archive, &version, &staging)?;
                 install_linux_tarball_from_staged(&staged, binary, &version)?;
-                Ok(InstallOutcome::RestartRequired { version, package })
+                match spawn_linux_restart_helper(binary, std::process::id()) {
+                    Ok(()) => Ok(InstallOutcome::Restarting { version, package }),
+                    Err(err) => {
+                        eprintln!("WADlock: couldn't start automatic restart: {err:#}");
+                        Ok(InstallOutcome::RestartRequired { version, package })
+                    }
+                }
             }
             UpdatePackage::WindowsZip => {
                 let DetectedInstall::WindowsZip { binary } = install else {

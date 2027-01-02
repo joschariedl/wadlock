@@ -20,6 +20,7 @@ PREFIX=""
 NO_BUILD=0
 NO_DESKTOP=0
 UNINSTALL=0
+DELETE_DATA=0
 ICON_INPUT=""
 
 info() { printf '==> %s\n' "$*"; }
@@ -58,6 +59,11 @@ Other:
   --uninstall             Remove the installed binary, launcher, icons and
                           notice (your library, profiles, saves and artwork are
                           left untouched)
+  --delete-data           With --uninstall, also permanently delete all
+                          WADlock data on this PC: profiles, saves, settings,
+                          artwork, downloads, caches and profile shortcuts.
+                          Mod, map and game files added from elsewhere stay
+                          untouched. This cannot be undone.
   -h, --help              Show this help
 
 Environment:
@@ -68,6 +74,7 @@ Examples:
   ./install.sh --no-build
   ./install.sh --prefix "$HOME/.local"
   ./install.sh --uninstall
+  ./install.sh --uninstall --delete-data
 EOF
 }
 
@@ -79,6 +86,10 @@ while [ $# -gt 0 ]; do
             ;;
         --uninstall)
             UNINSTALL=1
+            shift
+            ;;
+        --delete-data)
+            DELETE_DATA=1
             shift
             ;;
         --no-build)
@@ -138,6 +149,10 @@ if [ -n "$SCRIPT_SOURCE" ] && [ -f "$SCRIPT_SOURCE" ]; then
 else
     SCRIPT_SOURCE=""
     SCRIPT_DIR=""
+fi
+
+if [ "$DELETE_DATA" -eq 1 ] && [ "$UNINSTALL" -eq 0 ]; then
+    die "--delete-data can only be used together with --uninstall."
 fi
 
 # ── Install locations ───────────────────────────────────────────────────────
@@ -224,6 +239,49 @@ desktop_exec_quote() {
 # ── Uninstall ───────────────────────────────────────────────────────────────
 
 if [ "$UNINSTALL" -eq 1 ]; then
+    if [ "$DELETE_DATA" -eq 0 ] && [ -t 0 ]; then
+        printf 'Also delete all WADlock data on this PC? (profiles, saves, settings, artwork, downloads, caches and profile shortcuts; mod/map/game files added elsewhere stay untouched) [y/N] '
+        answer=""
+        read -r answer || true
+        case "$answer" in
+            y | Y | yes | YES) DELETE_DATA=1 ;;
+        esac
+    fi
+
+    delete_data_fallback() {
+        local roots=()
+        if [ -n "${WADLOCK_HOME:-}" ]; then
+            roots=("$WADLOCK_HOME/config" "$WADLOCK_HOME/data" "$WADLOCK_HOME/cache")
+        else
+            local cfg_base="${XDG_CONFIG_HOME:-$HOME/.config}"
+            local data_base="${XDG_DATA_HOME:-$HOME/.local/share}"
+            local cache_base="${XDG_CACHE_HOME:-$HOME/.cache}"
+            roots=("$cfg_base/wadlock" "$data_base/wadlock" "$cache_base/wadlock")
+            for shortcut in "$APPS_DIR"/wadlock-*.desktop; do
+                [ -e "$shortcut" ] || [ -L "$shortcut" ] || continue
+                rm -f -- "$shortcut" || warn "Couldn't remove profile shortcut $shortcut"
+            done
+        fi
+        for root in "${roots[@]}"; do
+            if [ -e "$root" ] || [ -L "$root" ]; then
+                rm -rf -- "$root" || die "Couldn't delete WADlock data at $root"
+                info "Deleted WADlock data $root"
+            fi
+        done
+    }
+
+    deleted_data=0
+    if [ "$DELETE_DATA" -eq 1 ]; then
+        cli_deleted=0
+        if [ -x "$BIN_DIR/$BIN_NAME" ] && "$BIN_DIR/$BIN_NAME" --delete-all-data >/dev/null 2>&1; then
+            cli_deleted=1
+        fi
+        if [ "$cli_deleted" -eq 0 ]; then
+            delete_data_fallback
+        fi
+        deleted_data=1
+    fi
+
     removed=0
     for target in "$BIN_DIR/$BIN_NAME" "$BIN_DIR/wadlock-install.json" "$DESKTOP_DEST" "$ICON_SVG_DEST" "$ICON_PNG_DEST" "$NOTICE_DEST"; do
         if [ -e "$target" ] || [ -L "$target" ]; then
@@ -236,7 +294,12 @@ if [ "$UNINSTALL" -eq 1 ]; then
         info "No WADlock installation was found in $BIN_DIR or $APPS_DIR."
     else
         refresh_caches
+    fi
+    if [ "$deleted_data" -eq 1 ]; then
+        info "Deleted all WADlock data. Mod, map and game files you added from elsewhere were left untouched."
+    else
         info "Uninstalled WADlock. Your library and game data were left untouched."
+        info "To also delete all WADlock data on this PC, run: $0 --uninstall --delete-data"
     fi
     exit 0
 fi

@@ -58,6 +58,7 @@ fn main() -> ExitCode {
     let mut screenshot_scene: Option<&'static screenshots::ScreenshotScene> = None;
     let mut show_version = false;
     let mut show_help = false;
+    let mut delete_all_data = false;
     let mut i = 0;
     while i < args.len() {
         let arg = &args[i];
@@ -118,6 +119,7 @@ fn main() -> ExitCode {
         match arg.as_str() {
             "--version" | "-V" => show_version = true,
             "--help" | "-h" => show_help = true,
+            "--delete-all-data" => delete_all_data = true,
             other => {
                 eprintln!("WADlock: unknown argument '{other}'. Try `wadlock --help`.");
                 return ExitCode::from(2);
@@ -145,6 +147,10 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+
+    if delete_all_data {
+        return delete_all_wadlock_data_cli(&paths);
+    }
 
     if let Some(id) = launch_id {
         return ExitCode::from(headless_launch(&paths, &id));
@@ -209,6 +215,9 @@ enum UpdateHelperCommand {
         target_dir: PathBuf,
         parent_pid: u32,
     },
+    WaitAndRelaunch {
+        parent_pid: u32,
+    },
 }
 
 fn parse_update_helper_args(args: &[OsString]) -> Result<Option<UpdateHelperCommand>, String> {
@@ -246,7 +255,47 @@ fn parse_update_helper_args(args: &[OsString]) -> Result<Option<UpdateHelperComm
                 parent_pid: parse_pid(&args[3])?,
             }))
         }
+        "--wait-and-relaunch" => {
+            if args.len() != 2 {
+                return Err("The restart helper needs one parent pid argument.".into());
+            }
+            Ok(Some(UpdateHelperCommand::WaitAndRelaunch {
+                parent_pid: parse_pid(&args[1])?,
+            }))
+        }
         _ => Ok(None),
+    }
+}
+
+/// Hidden headless entry point used by uninstallers after the user opts in to
+/// deleting all WADlock data. Never acquires the GUI lock or opens a window.
+fn delete_all_wadlock_data_cli(paths: &AppPaths) -> ExitCode {
+    let profiles = state::load_state(paths)
+        .map(|loaded| loaded.state.profiles)
+        .unwrap_or_default();
+    match wadlock_core::cleanup::delete_all_data(paths, &profiles) {
+        Ok(summary) => {
+            println!(
+                "Deleted all WADlock data ({} data folder{}, {} profile shortcut{}).",
+                summary.removed_roots.len(),
+                if summary.removed_roots.len() == 1 {
+                    ""
+                } else {
+                    "s"
+                },
+                summary.removed_shortcuts,
+                if summary.removed_shortcuts == 1 {
+                    ""
+                } else {
+                    "s"
+                },
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("WADlock couldn't delete all data: {err:#}");
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -268,12 +317,15 @@ fn try_run_update_helper(args: &[OsString]) -> Option<ExitCode> {
                     target_dir,
                     parent_pid,
                 } => updater::run_msi_update_helper(&msi, &target_dir, parent_pid),
+                UpdateHelperCommand::WaitAndRelaunch { parent_pid } => {
+                    updater::restart_after_update_helper(parent_pid)
+                }
             };
             Some(match result {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(err) => {
                     let body = format!(
-                        "WADlock couldn't finish installing the update:\n\n{err:#}\n\nDownload the latest release from https://github.com/joschariedl/wadlock/releases and install it manually. Your library, profiles, saves and settings were not touched."
+                        "WADlock couldn't finish installing or restarting after the update:\n\n{err:#}\n\nStart WADlock again from your app launcher, or download the latest release from https://github.com/joschariedl/wadlock/releases and install it manually. Your library, profiles, saves and settings were not touched."
                     );
                     util::notify_failure("WADlock update failed", &body);
                     eprintln!("WADlock update failed: {err:#}");
@@ -604,6 +656,7 @@ Usage:
   wadlock --profile <ID>     Open the library focused on one profile
   wadlock --launch <ID>      Launch a profile without opening a window
   wadlock --screenshot <S>   Open a documentation screenshot scene (for automation)
+  wadlock --delete-all-data  Permanently delete all WADlock data on this PC
   wadlock --version          Print the version
   wadlock --help             Show this help
 
@@ -680,6 +733,15 @@ mod tests {
                 parent_pid: 77,
             })
         );
+        let relaunch: Vec<OsString> = ["--wait-and-relaunch", "99"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        assert_eq!(
+            parse_update_helper_args(&relaunch).unwrap(),
+            Some(UpdateHelperCommand::WaitAndRelaunch { parent_pid: 99 })
+        );
+        assert!(parse_update_helper_args(&[OsString::from("--wait-and-relaunch")]).is_err());
         assert!(parse_update_helper_args(&[OsString::from("--apply-update-zip")]).is_err());
         let bad_pid: Vec<OsString> = [
             "--apply-update-msi",

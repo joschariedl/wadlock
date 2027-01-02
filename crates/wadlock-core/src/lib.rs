@@ -7,6 +7,7 @@
 pub mod artwork;
 pub mod backup;
 pub mod catalog;
+pub mod cleanup;
 pub mod compat;
 pub mod desktop;
 pub mod diagnostics;

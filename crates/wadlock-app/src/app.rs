@@ -430,6 +430,9 @@ pub enum ModalState {
         name: String,
         path: PathBuf,
     },
+    DeleteAllData {
+        confirmed: bool,
+    },
     Alert {
         title: String,
         body: String,
@@ -1570,6 +1573,8 @@ pub struct WadlockApp {
     window_focused: bool,
     dirty: bool,
     dirty_at: Instant,
+    suppress_save_on_exit: bool,
+    close_after_alert: bool,
     modal_last_frame: Option<u64>,
     /// Frames to wait before running deferred UI-thread startup housekeeping
     /// (watcher sync and sidebar text prewarm) after the first paint.
@@ -1755,6 +1760,8 @@ impl WadlockApp {
             window_focused: cc.egui_ctx.input(|i| i.focused),
             dirty: false,
             dirty_at: Instant::now(),
+            suppress_save_on_exit: false,
+            close_after_alert: false,
             modal_last_frame: None,
             startup_ui_housekeeping_delay: 0,
         };
@@ -2994,6 +3001,9 @@ impl WadlockApp {
     fn finish_on_exit(&mut self) {
         self.discord = None;
         self.discord_activity = None;
+        if self.suppress_save_on_exit {
+            return;
+        }
         self.commit_draft_if_dirty();
         if self.dirty {
             self.save_now();
@@ -7349,6 +7359,61 @@ impl WadlockApp {
         }
     }
 
+    pub(crate) fn start_delete_all_data(&mut self, ctx: &egui::Context) {
+        if !self.can_start_job(JobLane::Library) {
+            return;
+        }
+        if !self.active_games.is_empty() {
+            self.toast_error("Close your running game before deleting all WADlock data.");
+            self.ui.modal = Some(ModalState::DeleteAllData { confirmed: true });
+            return;
+        }
+        // Wait for any in-flight state write before deleting the config folder,
+        // and stop all future autosaves while the app closes.
+        let _ = self.state_writer.wait_idle();
+        self.state_save_queued = false;
+        self.dirty = false;
+        self.suppress_save_on_exit = true;
+        let paths = self.paths.clone();
+        let profiles = self.state.profiles.clone();
+        let handle = jobs::spawn_job(
+            ctx,
+            "Deleting all WADlock data",
+            false,
+            move |_progress, _cancel| {
+                let result = wadlock_core::cleanup::delete_all_data(&paths, &profiles)
+                    .map_err(|err| format!("{err:#}"));
+                move |app: &mut WadlockApp| app.finish_delete_all_data(result)
+            },
+        );
+        self.jobs.start(JobLane::Library, handle);
+    }
+
+    fn finish_delete_all_data(
+        &mut self,
+        result: Result<wadlock_core::cleanup::DataDeletionSummary, String>,
+    ) {
+        self.suppress_save_on_exit = true;
+        self.dirty = false;
+        self.close_after_alert = true;
+        match result {
+            Ok(_) => {
+                self.ui.modal = Some(ModalState::Alert {
+                    title: "WADlock data deleted".to_string(),
+                    body: "All WADlock data was permanently deleted from this PC. WADlock will close now — start it again to set up a fresh library.".to_string(),
+                });
+            }
+            Err(err) => {
+                self.ui.modal = Some(ModalState::Alert {
+                    title: "Couldn't delete all WADlock data".to_string(),
+                    body: format!(
+                        "{err}\n\nWADlock will close now. Check the folders under WADlock Settings → Storage & logs if anything remains."
+                    ),
+                });
+            }
+        }
+    }
+
     pub(crate) fn delete_profile_execute(&mut self, profile_id: &str, delete_files: bool) {
         let Some(profile) = self.state.profile(profile_id).cloned() else {
             return;
@@ -7926,14 +7991,21 @@ impl WadlockApp {
                     "WADlock {version} is installed. Close and reopen WADlock to use it."
                 ));
             }
-            Ok(updater::InstallOutcome::Restarting { version, .. }) => {
+            Ok(updater::InstallOutcome::Restarting { version, package }) => {
                 self.update_installed = Some(version.clone());
                 self.update_install_error = None;
                 self.dirty();
                 self.save_now();
-                self.toast_info(format!(
-                    "WADlock {version} will finish installing and restart now."
-                ));
+                self.toast_info(match package {
+                    wadlock_core::updates::UpdatePackage::AppImage
+                    | wadlock_core::updates::UpdatePackage::LinuxTarGz => {
+                        format!("WADlock {version} is installed. Restarting now.")
+                    }
+                    wadlock_core::updates::UpdatePackage::WindowsZip
+                    | wadlock_core::updates::UpdatePackage::WindowsMsi => {
+                        format!("WADlock {version} will finish installing and restart now.")
+                    }
+                });
                 self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Err(err) => {
@@ -10043,6 +10115,10 @@ impl WadlockApp {
             ModalState::DeleteProfile { delete_files, .. } => *delete_files,
             _ => false,
         };
+        let mut delete_all_confirmed = match &modal {
+            ModalState::DeleteAllData { confirmed } => *confirmed,
+            _ => false,
+        };
         let mut suppress_enter = false;
         let response = egui::Modal::new(Id::unique("wadlock-modal"))
             .frame(
@@ -10177,6 +10253,67 @@ impl WadlockApp {
                             true,
                             true,
                         );
+                    }
+                    ModalState::DeleteAllData { .. } => {
+                        ui.label(
+                            RichText::new("Delete all WADlock data?")
+                                .font(theme::display(23.0))
+                                .color(TEXT),
+                        );
+                        ui.add_space(8.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(
+                                    "This permanently deletes everything WADlock stores on this PC: settings, profiles, save games and snapshots, artwork, logs, caches, downloaded engines and game IWADs, and WADlock profile shortcuts.",
+                                )
+                                .font(theme::body(14.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(6.0);
+                        ui.add(
+                            Label::new(
+                                RichText::new(
+                                    "Mod, map and game files you added from elsewhere are never deleted. This cannot be undone.",
+                                )
+                                .font(theme::body(13.0))
+                                .color(TEXT_MUTED),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(12.0);
+                        let next = widgets::check_row(
+                            ui,
+                            delete_all_confirmed,
+                            "Also delete all WADlock data on this PC",
+                            "I understand this permanently deletes WADlock's profiles, saves, settings, artwork, downloads and caches, and can't be undone.",
+                        );
+                        if next != delete_all_confirmed {
+                            delete_all_confirmed = next;
+                            suppress_enter = true;
+                        }
+                        ui.add_space(16.0);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add_enabled(
+                                    delete_all_confirmed,
+                                    Btn::danger_solid("Delete all data").icon(Icon::Trash),
+                                )
+                                .clicked()
+                            {
+                                decision = Some(true);
+                            }
+                            if ui.add(Btn::new("Cancel")).clicked() {
+                                decision = Some(false);
+                            }
+                            if fresh_modal {
+                                if !delete_all_confirmed {
+                                    suppress_enter = true;
+                                }
+                                ui.ctx().request_repaint();
+                            }
+                        });
                     }
                     ModalState::RemoveIwad { name, .. } => {
                         ui.label(RichText::new("Remove game IWAD?").font(theme::display(23.0)).color(TEXT));
@@ -10872,7 +11009,7 @@ impl WadlockApp {
                                 RichText::new(match package {
                                     updates::UpdatePackage::AppImage
                                     | updates::UpdatePackage::LinuxTarGz => {
-                                        "After installing, close and reopen WADlock to use the new version."
+                                        "WADlock will close automatically, restart, and reopen the new version."
                                     }
                                     updates::UpdatePackage::WindowsZip
                                     | updates::UpdatePackage::WindowsMsi => {
@@ -10897,6 +11034,9 @@ impl WadlockApp {
                 }
             });
         if decision.is_none() {
+            if matches!(modal, ModalState::DeleteAllData { .. }) && !delete_all_confirmed {
+                suppress_enter = true;
+            }
             decision = modal_keyboard_decision(
                 fresh_modal,
                 enter_pressed && !suppress_enter,
@@ -10915,6 +11055,14 @@ impl WadlockApp {
                     id: id.clone(),
                     title: title.clone(),
                     delete_files,
+                });
+            }
+            if decision.is_none()
+                && let ModalState::DeleteAllData { confirmed: stored } = &modal
+                && *stored != delete_all_confirmed
+            {
+                self.ui.modal = Some(ModalState::DeleteAllData {
+                    confirmed: delete_all_confirmed,
                 });
             }
         }
@@ -10938,6 +11086,12 @@ impl WadlockApp {
                         }
                     }
                     ModalState::Alert { .. } => {}
+                    ModalState::DeleteAllData { confirmed: true } => {
+                        self.start_delete_all_data(ctx)
+                    }
+                    ModalState::DeleteAllData { confirmed: false } => {
+                        self.ui.modal = Some(ModalState::DeleteAllData { confirmed: false });
+                    }
                     ModalState::RestoreSettings { backup, path } => {
                         self.restore_settings_execute(*backup, path)
                     }
@@ -10982,6 +11136,10 @@ impl WadlockApp {
                     ModalState::InstallUpdate { version, .. } => {
                         self.start_update_install(ctx, &version)
                     }
+                }
+                if self.close_after_alert {
+                    self.close_after_alert = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
         }

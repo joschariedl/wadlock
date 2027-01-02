@@ -18,14 +18,22 @@
 
     <String Id="MaintenanceWelcomeDlg_Title" Overridable="yes">WADlock Setup</String>
     <String Id="MaintenanceWelcomeDlgTitle" Overridable="yes">{\WixUI_Font_Bigger}Welcome to WADlock Setup</String>
-    <String Id="MaintenanceWelcomeDlgDescription" Overridable="yes">Update, repair or remove WADlock on this PC. Your profiles, saves, mods and settings stay in your user folders and are never changed.</String>
+    <String Id="MaintenanceWelcomeDlgDescription" Overridable="yes">Update, repair or remove WADlock on this PC. Your profiles, saves, mods and settings stay in your user folders unless you choose to delete them when removing WADlock.</String>
 
     <String Id="MaintenanceTypeDlg_Title" Overridable="yes">WADlock Setup</String>
     <String Id="MaintenanceTypeDlgTitle" Overridable="yes">{\WixUI_Font_Title}Update, repair or remove WADlock</String>
-    <String Id="MaintenanceTypeDlgDescription" Overridable="yes">Choose what you want to do. Only WADlock program files are changed.</String>
+    <String Id="MaintenanceTypeDlgDescription" Overridable="yes">Choose what you want to do. Only WADlock program files are changed unless you choose to delete your data when removing.</String>
     <String Id="MaintenanceTypeDlgChangeDisabledText" Overridable="yes">This WADlock installation has no optional features to change.</String>
     <String Id="MaintenanceTypeDlgRepairText" Overridable="yes">Restore missing or changed WADlock program files.</String>
-    <String Id="MaintenanceTypeDlgRemoveText" Overridable="yes">Remove WADlock from this account. Your profiles, saves, mods and settings are kept.</String>
+    <String Id="MaintenanceTypeDlgRemoveText" Overridable="yes">Remove WADlock from this account. On the next step you can choose whether to keep or delete your WADlock data.</String>
+
+    <String Id="DeleteDataDlg_Title" Overridable="yes">WADlock Setup</String>
+    <String Id="DeleteDataDlgBannerBitmap" Overridable="yes">WixUI_Bmp_Banner</String>
+    <String Id="DeleteDataDlgTitle" Overridable="yes">{\WixUI_Font_Title}Remove WADlock</String>
+    <String Id="DeleteDataDlgDescription" Overridable="yes">Choose whether Setup should also delete your WADlock data. WADlock program files will be removed either way.</String>
+    <String Id="DeleteDataDlgCheckBox" Overridable="yes">Also delete all WADlock data on this PC</String>
+    <String Id="DeleteDataDlgDataText" Overridable="yes">Permanently deletes profiles, saves, settings, artwork, logs, caches, downloaded engines and game IWADs, and WADlock profile shortcuts. Mod, map and game files you added from elsewhere are not deleted. Leave this unchecked to keep your data. This cannot be undone.</String>
+    <String Id="DeleteDataDlgNext" Overridable="yes">&amp;Next</String>
 
     <String Id="ProgressDlg_Title" Overridable="yes">WADlock Setup</String>
     <String Id="ProgressDlgTitleInstalling" Overridable="yes">{\WixUI_Font_Title}Installing WADlock</String>
@@ -35,7 +43,7 @@
     <String Id="ProgressDlgTitleRepairing" Overridable="yes">{\WixUI_Font_Title}Repairing WADlock</String>
     <String Id="ProgressDlgTextRepairing" Overridable="yes">Please wait while Setup repairs WADlock.</String>
     <String Id="ProgressDlgTitleRemoving" Overridable="yes">{\WixUI_Font_Title}Removing WADlock</String>
-    <String Id="ProgressDlgTextRemoving" Overridable="yes">Please wait while Setup removes WADlock. Your library data is kept.</String>
+    <String Id="ProgressDlgTextRemoving" Overridable="yes">Please wait while Setup removes WADlock and any data you chose to delete.</String>
     <String Id="ProgressDlgTitleChanging" Overridable="yes">{\WixUI_Font_Title}Changing WADlock</String>
     <String Id="ProgressDlgTextChanging" Overridable="yes">Please wait while Setup changes WADlock.</String>
 </WixLocalization>

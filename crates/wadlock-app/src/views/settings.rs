@@ -177,7 +177,7 @@ impl WadlockApp {
                         (
                             SUCCESS,
                             format!(
-                                "WADlock {installed} is installed — close and reopen WADlock to use it."
+                                "WADlock {installed} is installed — reopen WADlock to use it."
                             ),
                         )
                     } else if let Some(update) = &update {
@@ -774,6 +774,7 @@ impl WadlockApp {
         let mut auto_saves_changed = false;
         let auto_refresh = self.state.auto_refresh_library;
         let mut new_auto_refresh = auto_refresh;
+        let mut delete_all_data_clicked = false;
         card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(
@@ -888,7 +889,41 @@ impl WadlockApp {
             {
                 open_target = Some(paths.logs_dir.clone());
             }
+            row_divider(ui);
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("DELETE ALL WADLOCK DATA")
+                    .font(theme::semibold(10.5))
+                    .color(DANGER),
+            );
+            ui.add_space(2.0);
+            ui.add(
+                Label::new(
+                    RichText::new(
+                        "Permanently deletes WADlock's settings, profiles, save games and snapshots, artwork, logs, caches, downloaded engines and game IWADs, and WADlock profile shortcuts. Mod, map and game files you added from elsewhere stay untouched.",
+                    )
+                    .font(theme::body(12.5))
+                    .color(TEXT_MUTED),
+                )
+                .wrap(),
+            );
+            ui.add_space(8.0);
+            if ui
+                .add(
+                    Btn::danger("Delete all WADlock data\u{2026}")
+                        .small()
+                        .height(30.0)
+                        .icon(Icon::Trash),
+                )
+                .on_hover_text("Permanently delete all WADlock profiles, saves, settings, downloads, caches and profile shortcuts")
+                .clicked()
+            {
+                delete_all_data_clicked = true;
+            }
         });
+        if delete_all_data_clicked {
+            self.ui.modal = Some(ModalState::DeleteAllData { confirmed: false });
+        }
         if let Some(target) = open_target {
             let _ = std::fs::create_dir_all(&target);
             self.open_path_or_toast(&target);
