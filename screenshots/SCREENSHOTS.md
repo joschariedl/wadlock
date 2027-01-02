@@ -220,38 +220,39 @@ Example data is a real library with Doom IWADs, Freedoom, Project Brutality and 
 
 ---
 
-## 07-map-library.png — Map Library (playlists)
+## 07-map-library.png — Map Library (expanded playlist + Map Pack)
 
 **Suggested caption:** Build ordered map playlists and apply them to any profile.
-**Suggested alt text:** WADlock Map Library showing two compact playlist cards (Afterglow Sampler and Ashes 2063 Tour) with map-count pills, descriptions, edit pencils and overflow menus, plus the Map packs heading card and collapsed Map Pack header.
+**Suggested alt text:** WADlock Map Library showing an expanded Afterglow Sampler playlist with six numbered map rows, a collapsed Ashes Campaign Map Pack, an expanded Classic Maps Map Pack with two map file cards (Doom 2 Reloaded and Plutonia Redux), map-count and pack pills, chevrons, edit pencils and overflow menus.
 
 **Functions represented**
 
 - **Header**
-  - **Map Library** title and stats (“3 map files · 49 map slots · 2 playlists”).
+  - **Map Library** title and stats (“5 map files · 66 map slots · 2 map packs · 1 playlist”).
   - **Search maps** field and **+ Add maps…**.
 - **Map playlists card**
   - Explanation: ordered map campaigns for a profile; applying a playlist loads its map files in order and starts on the first map; use the overflow menu to relink missing files or remove a playlist.
   - **+ New playlist** button; creating a playlist expands the inline editor below it.
-  - Each compact **playlist card** shows its name, map-count pill (e.g. `6 MAPS`), description, pencil **Edit** action and `…` overflow menu with **Relink missing…** and **Remove playlist…**.
-  - **Edit** expands the card in place with the name/description fields, ordered map rows (drag handle, slot pill, file name, move/remove controls) and source/slot add controls, committed with **Apply**.
-- **Map packs heading and collapsed Map Pack**
-  - **Map packs** heading card explains folder grouping; the header shows the pack name (`mods`), **Map pack** / file / map pills, folder path and size, rename pencil, overflow menu and chevron.
+  - Each **playlist card** shows its name, map-count pill (e.g. `6 MAPS`), description, chevron **Expand / Collapse** action, pencil **Edit** action and `…` overflow menu with **Relink missing…** and **Remove playlist…**.
+  - The expanded **Afterglow Sampler** card shows a read-only **MAPS IN THIS PLAYLIST (6)** list with numbered entries, `MAP10`–`MAP15` slot pills and filenames; **Edit** still opens the full editor with name/description fields, drag reorder and add controls.
+- **Map packs heading and Map Packs**
+  - **Map packs** heading card explains folder grouping; each pack header shows its name (`Ashes Campaign`, `Classic Maps`), **Map pack** / file / map pills, folder path and size, rename pencil, overflow menu and chevron.
+  - **Ashes Campaign** is collapsed (3 files · 48 maps). **Classic Maps** is expanded (2 files · 17 maps) and shows two map file cards: **Doom 2 Reloaded** (8 maps, MAP01–MAP08) and **Plutonia Redux** (9 maps, MAP01–MAP09), with **PK3**, **DOOM 2 / FINAL DOOM**, map slots, path and per-file actions.
 
-**Suggested callouts:** ① New playlist · ② Compact playlist card + map count · ③ Edit / overflow actions · ④ Map packs heading · ⑤ Collapsed Map Pack header.
+**Suggested callouts:** ① New playlist · ② Expanded playlist rows (slot + file) · ③ Expand/collapse + Edit + overflow actions · ④ Collapsed Map Pack header · ⑤ Expanded Map Pack file cards.
 
 ---
 
 ## 08-map-library-files.png — Map Library (Map Pack expanded)
 
 **Suggested caption:** Every map pack's slots and game family, detected automatically.
-**Suggested alt text:** WADlock Map Library with the Map Pack expanded beneath compact playlist cards, showing three map file cards with PK3 and DOOM 2 / FINAL DOOM pills, map counts, usage, map slot lists, paths and per-file edit, refresh, forget and open actions.
+**Suggested alt text:** WADlock Map Library with the Ashes Campaign Map Pack expanded beneath a compact playlist card, showing three map file cards with PK3 and DOOM 2 / FINAL DOOM pills, map counts, usage, map slot lists, paths and per-file edit, refresh, forget and open actions, plus the collapsed Classic Maps pack below.
 
 **Functions represented**
 
 - **Top of Map Library**
-  - Compact playlist cards and the **Map packs** heading card remain visible above the pack.
-  - Expanded **Map Pack** header with pack name, **Map pack** / file / map pills, folder path and size, rename pencil, `…` overflow menu and downward chevron.
+  - Compact **Afterglow Sampler** playlist card and the **Map packs** heading card remain visible above the packs.
+  - Expanded **Ashes Campaign** Map Pack header with **Map pack** / file / map pills, folder path and size, rename pencil, `…` overflow menu and downward chevron; the collapsed **Classic Maps** pack header sits below the file cards.
 - **Map file cards** inside the expanded pack
   - File name plus **PK3** (or WAD/PK7) and game-family pills (e.g. **DOOM 2 / FINAL DOOM**).
   - Summary line: number of maps, file size, profile usage and playlist usage (“15 maps · 1.68 KB · In 1 profile · In 1 playlist”).

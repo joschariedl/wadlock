@@ -55,6 +55,8 @@ pub enum Icon {
     Grip,
     Edit,
     More,
+    ChevronDown,
+    ChevronRight,
     GitHub,
     Globe,
 }
@@ -357,6 +359,12 @@ pub fn paint_icon(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 painter.circle_filled(p(0.37, y), 0.06 * s, color);
                 painter.circle_filled(p(0.63, y), 0.06 * s, color);
             }
+        }
+        Icon::ChevronDown => {
+            path(&[(0.25, 0.38), (0.5, 0.65), (0.75, 0.38)], false);
+        }
+        Icon::ChevronRight => {
+            path(&[(0.38, 0.25), (0.65, 0.5), (0.38, 0.75)], false);
         }
         Icon::Edit => {
             // Pencil at 45 degrees.
