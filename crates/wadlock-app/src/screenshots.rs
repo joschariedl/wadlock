@@ -34,6 +34,10 @@ pub(crate) struct ScreenshotScene {
     pub options_scroll_y: Option<f32>,
     /// Expand every Map Pack in the Map Library so file cards are visible.
     pub expand_map_packs: bool,
+    /// Display name of one Map Pack to expand in the Map Library.
+    pub expand_map_pack: Option<&'static str>,
+    /// Display name or id of one Map playlist to expand as a read-only map list.
+    pub expand_map_playlist: Option<&'static str>,
     /// Display name of one Mod Pack to expand in the Mod Library.
     pub expand_mod_pack: Option<&'static str>,
 }
@@ -51,6 +55,8 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
+        expand_map_pack: None,
+        expand_map_playlist: None,
         expand_mod_pack: None,
     },
     ScreenshotScene {
@@ -64,6 +70,8 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
+        expand_map_pack: None,
+        expand_map_playlist: None,
         expand_mod_pack: None,
     },
     ScreenshotScene {
@@ -77,6 +85,8 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: Some(ScrollAnchor::LoadOrderCard),
         options_scroll_y: None,
         expand_map_packs: false,
+        expand_map_pack: None,
+        expand_map_playlist: None,
         expand_mod_pack: None,
     },
     ScreenshotScene {
@@ -90,6 +100,8 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
+        expand_map_pack: None,
+        expand_map_playlist: None,
         expand_mod_pack: None,
     },
     ScreenshotScene {
@@ -103,6 +115,8 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
+        expand_map_pack: None,
+        expand_map_playlist: None,
         expand_mod_pack: None,
     },
     ScreenshotScene {
@@ -116,6 +130,8 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
+        expand_map_pack: None,
+        expand_map_playlist: None,
         expand_mod_pack: Some("Ashes Collection"),
     },
     ScreenshotScene {
@@ -129,6 +145,8 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
+        expand_map_pack: Some("Classic Maps"),
+        expand_map_playlist: Some("Afterglow Sampler"),
         expand_mod_pack: None,
     },
     ScreenshotScene {
@@ -141,7 +159,9 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_y: None,
         scroll_anchor: None,
         options_scroll_y: None,
-        expand_map_packs: true,
+        expand_map_packs: false,
+        expand_map_pack: Some("Ashes Campaign"),
+        expand_map_playlist: None,
         expand_mod_pack: None,
     },
     ScreenshotScene {
@@ -155,6 +175,8 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: None,
         options_scroll_y: Some(0.0),
         expand_map_packs: false,
+        expand_map_pack: None,
+        expand_map_playlist: None,
         expand_mod_pack: None,
     },
     ScreenshotScene {
@@ -168,6 +190,8 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: None,
         options_scroll_y: Some(0.0),
         expand_map_packs: false,
+        expand_map_pack: None,
+        expand_map_playlist: None,
         expand_mod_pack: None,
     },
     ScreenshotScene {
@@ -181,6 +205,8 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
+        expand_map_pack: None,
+        expand_map_playlist: None,
         expand_mod_pack: None,
     },
     ScreenshotScene {
@@ -194,6 +220,8 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
+        expand_map_pack: None,
+        expand_map_playlist: None,
         expand_mod_pack: None,
     },
 ];
@@ -257,5 +285,13 @@ mod tests {
     fn mod_library_scene_expands_a_sample_mod_pack() {
         let scene = find("06-mod-library").unwrap();
         assert_eq!(scene.expand_mod_pack, Some("Ashes Collection"));
+    }
+
+    #[test]
+    fn map_library_scene_expands_a_sample_playlist_and_pack() {
+        let scene = find("07-map-library").unwrap();
+        assert_eq!(scene.expand_map_playlist, Some("Afterglow Sampler"));
+        assert_eq!(scene.expand_map_pack, Some("Classic Maps"));
+        assert!(!scene.expand_map_packs);
     }
 }

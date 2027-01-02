@@ -1270,33 +1270,6 @@
           "map": "MAP15"
         }
       ]
-    },
-    {
-      "id": "demo-2063-tour",
-      "name": "Ashes 2063 Tour",
-      "description": "The first maps of Ashes 2063, in play order.",
-      "entries": [
-        {
-          "path": "@ROOT@/data/mods/Ashes2063Enriched2_23.pk3",
-          "map": "MAP00"
-        },
-        {
-          "path": "@ROOT@/data/mods/Ashes2063Enriched2_23.pk3",
-          "map": "MAP01"
-        },
-        {
-          "path": "@ROOT@/data/mods/Ashes2063Enriched2_23.pk3",
-          "map": "MAP02"
-        },
-        {
-          "path": "@ROOT@/data/mods/Ashes2063Enriched2_23.pk3",
-          "map": "MAP03"
-        },
-        {
-          "path": "@ROOT@/data/mods/Ashes2063Enriched2_23.pk3",
-          "map": "MAP04"
-        }
-      ]
     }
   ],
   "layered_configs_migrated": true,
@@ -1608,6 +1581,55 @@
       "maps": [],
       "map_family": "unknown",
       "map_scan_version": 2
+    },
+    {
+      "path": "@ROOT@/data/mods/Classic Maps/Doom2_Reloaded.pk3",
+      "enabled": true,
+      "kind": "archive",
+      "title": "Doom 2 Reloaded",
+      "sha256": "",
+      "size": 0,
+      "file_mtime": 0,
+      "file_ctime": 0,
+      "note": "",
+      "maps": [
+        "MAP01",
+        "MAP02",
+        "MAP03",
+        "MAP04",
+        "MAP05",
+        "MAP06",
+        "MAP07",
+        "MAP08"
+      ],
+      "map_family": "doom2",
+      "map_only": true,
+      "map_scan_version": 2
+    },
+    {
+      "path": "@ROOT@/data/mods/Classic Maps/Plutonia_Redux.pk3",
+      "enabled": true,
+      "kind": "archive",
+      "title": "Plutonia Redux",
+      "sha256": "",
+      "size": 0,
+      "file_mtime": 0,
+      "file_ctime": 0,
+      "note": "",
+      "maps": [
+        "MAP01",
+        "MAP02",
+        "MAP03",
+        "MAP04",
+        "MAP05",
+        "MAP06",
+        "MAP07",
+        "MAP08",
+        "MAP09"
+      ],
+      "map_family": "doom2",
+      "map_only": true,
+      "map_scan_version": 2
     }
   ],
   "ui": {
@@ -1621,6 +1643,12 @@
     {
       "path": "@ROOT@/data/mods",
       "name": "Core Mods"
+    }
+  ],
+  "map_pack_names": [
+    {
+      "path": "@ROOT@/data/mods",
+      "name": "Ashes Campaign"
     }
   ]
 }

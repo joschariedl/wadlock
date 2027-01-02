@@ -2195,13 +2195,27 @@ impl WadlockApp {
             return;
         }
 
+        let expanded = self.ui.expanded_map_playlists.contains(&playlist.id);
+        let mut toggle = false;
         let mut edit = false;
         let mut relink = false;
         let mut delete = false;
         let mut missing_entries = 0usize;
         let mut missing_paths: Vec<(PathBuf, Vec<String>)> = Vec::new();
+        let mut playlist_rows: Vec<(String, bool)> = Vec::with_capacity(playlist.entries.len());
         for entry in &playlist.entries {
-            if self.file_check(&entry.path).present() && map_names.contains_key(&entry.path) {
+            let entry_missing =
+                !(self.file_check(&entry.path).present() && map_names.contains_key(&entry.path));
+            let name = map_names.get(&entry.path).cloned().unwrap_or_else(|| {
+                entry
+                    .path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("file")
+                    .to_string()
+            });
+            playlist_rows.push((name, entry_missing));
+            if !entry_missing {
                 continue;
             }
             missing_entries += 1;
@@ -2257,7 +2271,7 @@ impl WadlockApp {
                             ACCENT_HOVER,
                         );
                         ui.add_space(4.0);
-                        let action_w = 78.0;
+                        let action_w = 108.0;
                         let text_w = (ui.available_width() - action_w).max(140.0);
                         let pill_font = theme::semibold(11.0);
                         let pill_w = |text: &str| {
@@ -2339,6 +2353,31 @@ impl WadlockApp {
                             },
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let chevron = if expanded {
+                                Icon::ChevronDown
+                            } else {
+                                Icon::ChevronRight
+                            };
+                            if ui
+                                .add(
+                                    IconBtn::ghost(chevron)
+                                        .size(30.0)
+                                        .icon_scale(0.45)
+                                        .label(if expanded {
+                                            "Collapse playlist"
+                                        } else {
+                                            "Expand playlist"
+                                        }),
+                                )
+                                .on_hover_text(if expanded {
+                                    "Hide the maps in this playlist"
+                                } else {
+                                    "Show the maps in this playlist"
+                                })
+                                .clicked()
+                            {
+                                toggle = true;
+                            }
                             let popup_id = egui::Id::unique("map-playlist-actions")
                                 .with(playlist.id.as_str());
                             widgets::overflow_menu(
@@ -2401,7 +2440,71 @@ impl WadlockApp {
                         });
                     },
                 );
+                if expanded {
+                    ui.add_space(6.0);
+                    row_divider(ui);
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "MAPS IN THIS PLAYLIST ({})",
+                            playlist.entries.len()
+                        ))
+                        .font(theme::semibold(10.5))
+                        .color(TEXT_FAINT),
+                    );
+                    ui.add_space(4.0);
+                    for (index, (entry, (name, entry_missing))) in playlist
+                        .entries
+                        .iter()
+                        .zip(playlist_rows.iter())
+                        .enumerate()
+                    {
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width(), 24.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                ui.label(
+                                    RichText::new(format!("{}.", index + 1))
+                                        .font(theme::mono(12.0))
+                                        .color(TEXT_FAINT),
+                                );
+                                pill(ui, &entry.map, HIGHLIGHT, alpha(ACCENT, 26));
+                                let label = ui
+                                    .add(
+                                        Label::new(
+                                            RichText::new(name)
+                                                .font(theme::body(13.0))
+                                                .color(if *entry_missing { DANGER } else { TEXT }),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(if *entry_missing {
+                                        format!(
+                                            "{}
+Missing from disk or no longer in the Map Library",
+                                            entry.path.display()
+                                        )
+                                    } else {
+                                        entry.path.display().to_string()
+                                    });
+                                let _ = label;
+                                if *entry_missing {
+                                    pill(ui, "Missing", DANGER, alpha(DANGER, 26));
+                                }
+                            },
+                        );
+                    }
+                    ui.add_space(2.0);
+                }
             });
+        if toggle {
+            if expanded {
+                self.ui.expanded_map_playlists.remove(&playlist.id);
+            } else {
+                self.ui.expanded_map_playlists.insert(playlist.id.clone());
+            }
+        }
         if edit {
             self.ui.map_playlist_edit = Some(MapPlaylistDraft {
                 id: Some(playlist.id.clone()),

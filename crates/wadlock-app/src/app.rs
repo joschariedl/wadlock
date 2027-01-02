@@ -693,6 +693,8 @@ pub struct UiState {
     pub map_library_auto_scan_attempted: bool,
     /// Inline playlist create/edit form.
     pub map_playlist_edit: Option<MapPlaylistDraft>,
+    /// Map playlist ids currently expanded as read-only map lists.
+    pub expanded_map_playlists: std::collections::HashSet<String>,
     /// Inline Map Pack rename form in the Map Library.
     pub map_pack_edit: Option<MapPackEditDraft>,
     /// Selected Map Pack folder, or `None` when adding from a single map file.
@@ -751,6 +753,7 @@ impl Default for UiState {
             expanded_map_packs: std::collections::HashSet::new(),
             map_library_auto_scan_attempted: false,
             map_playlist_edit: None,
+            expanded_map_playlists: std::collections::HashSet::new(),
             map_pack_edit: None,
             map_playlist_add_pack: None,
             map_playlist_add_path: None,
@@ -1898,6 +1901,36 @@ impl WadlockApp {
                 {
                     self.ui.expanded_map_packs.insert(parent.to_path_buf());
                 }
+            }
+        }
+        if let Some(target) = scene.expand_map_pack {
+            self.ui.expanded_map_packs.clear();
+            for entry in &self.state.mod_library {
+                if entry.maps.is_empty() {
+                    continue;
+                }
+                let Some(parent) = entry.path.parent() else {
+                    continue;
+                };
+                let name = self
+                    .state
+                    .map_pack_names
+                    .iter()
+                    .find(|pack| pack.path == parent)
+                    .map(|pack| pack.name.as_str())
+                    .or_else(|| parent.file_name().and_then(|name| name.to_str()))
+                    .unwrap_or("");
+                if name == target {
+                    self.ui.expanded_map_packs.insert(parent.to_path_buf());
+                }
+            }
+        }
+        if let Some(target) = scene.expand_map_playlist {
+            self.ui.expanded_map_playlists.clear();
+            if let Some(playlist) = self.state.map_playlists.iter().find(|playlist| {
+                playlist.id == target || playlist.name.eq_ignore_ascii_case(target)
+            }) {
+                self.ui.expanded_map_playlists.insert(playlist.id.clone());
             }
         }
         if let Some(target) = scene.expand_mod_pack {

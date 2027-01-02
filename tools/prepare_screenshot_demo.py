@@ -138,6 +138,12 @@ def synthetic_pk3(path: Path) -> None:
         maps = [f"MAP{i:02d}" for i in range(1, 15)]
     elif name == "lightmodepatch.pk3":
         extras = ["mapinfo.txt"]
+    elif name == "Doom2_Reloaded.pk3":
+        maps = [f"MAP{i:02d}" for i in range(1, 9)]
+        extras = ["readme.txt"]
+    elif name == "Plutonia_Redux.pk3":
+        maps = [f"MAP{i:02d}" for i in range(1, 10)]
+        extras = ["readme.txt"]
     else:
         extras = ["readme.txt"]
     path.parent.mkdir(parents=True, exist_ok=True)
