@@ -56,3 +56,6 @@ windows-sys = { workspace = true, features = [
   "Win32_UI_Input",
   "Win32_UI_Input_KeyboardAndMouse",
 ] }
+
+[build-dependencies]
+winres = "0.1.12"

@@ -95,7 +95,7 @@ jobs:
           echo "Preparing ${tag}: ${title_suffix}"
 
   linux:
-    name: Linux tarball
+    name: Linux
     needs: prepare
     runs-on: ubuntu-latest
     steps:
@@ -215,7 +215,7 @@ jobs:
             dist/screenshots/SCREENSHOTS.md
 
   windows:
-    name: Windows zip
+    name: Windows
     needs: prepare
     runs-on: windows-latest
     steps:
@@ -245,8 +245,10 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
-      - name: Verify Windows GUI subsystem
+      - name: Verify Windows GUI subsystem and version info
         shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           $bytes = [System.IO.File]::ReadAllBytes("target\release\wadlock.exe")
           $pe = [BitConverter]::ToInt32($bytes, 0x3C)
@@ -257,7 +259,23 @@ jobs:
           if ($subsystem -ne 2) {
             throw "wadlock.exe uses PE subsystem $subsystem (expected 2 = Windows GUI); launching it would open a console window"
           }
-          Write-Host "wadlock.exe uses the Windows GUI subsystem (no console window)."
+          $versionInfo = [System.Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path "target\release\wadlock.exe").Path)
+          $expected = @{
+            CompanyName = "Joscha Riedl"
+            ProductName = "WADlock"
+            FileDescription = "WADlock - game library and launcher for UZDoom"
+            OriginalFilename = "wadlock.exe"
+            LegalCopyright = "Copyright (c) 2026 WADlock contributors"
+            FileVersion = $env:VERSION
+            ProductVersion = $env:VERSION
+          }
+          foreach ($field in $expected.Keys) {
+            $actual = $versionInfo.PSObject.Properties[$field].Value
+            if ($actual -ne $expected[$field]) {
+              throw "wadlock.exe $field is '$actual' (expected '$($expected[$field])')"
+            }
+          }
+          Write-Host "wadlock.exe uses the Windows GUI subsystem and carries WADlock VERSIONINFO metadata."
 
       - name: Install WiX Toolset 3.14
         shell: pwsh
