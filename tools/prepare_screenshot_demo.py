@@ -145,7 +145,8 @@ def synthetic_pk3(path: Path) -> None:
         for map_name in maps:
             archive.writestr(f"maps/{map_name}.wad", b"")
         for extra in extras:
-            archive.writestr(extra, b"demo\n")
+            # Include the filename so placeholder mods have distinct hashes.
+            archive.writestr(extra, f"demo: {name}\n".encode())
 
 
 def update_metadata(state: dict, root: Path) -> None:

@@ -191,14 +191,17 @@ Example data is a real library with Doom IWADs, Freedoom, Project Brutality and 
 ## 06-mod-library.png — Mod Library
 
 **Suggested caption:** Mods stay where they are — WADlock only remembers them.
-**Suggested alt text:** WADlock Mod Library listing registered PK3 and modern mod files with sizes, truncated SHA-256 hashes, profile usage, paths and edit, forget, rehash and open-folder actions.
+**Suggested alt text:** WADlock Mod Library showing folder-based Mod Packs — an expanded Ashes Collection pack with its mod rows, collapsed Core Mods, HUD & UI and Gameplay Tweaks packs, an individual sample mod, and each row's size, truncated SHA-256 hash, usage note, path and edit, forget, rehash and open-folder actions.
 
 **Functions represented**
 
 - **Header**
-  - **Mod Library** title and stats (“6 mods · 6 in profiles · 1.22 GB”).
+  - **Mod Library** title and stats (“15 mods · 3 in profiles · 5.92 KB · 4 mod packs”).
   - **Search mods** field.
   - **+ Add mods…** to register files without assigning them to a profile; **Refresh changed** appears when files on disk have changed.
+- **Mod packs**
+  - Folder-based groups with custom pack names (for example **Core Mods**) and a **Mod pack** pill, mod count, size, path, rename pencil, `…` menu and chevron to expand/collapse.
+  - The sample fixture expands **Ashes Collection** to show its mod rows while keeping the other packs collapsed, plus one **Individual mods** row.
 - **Mod rows** (one per shared mod file)
   - Kind badge (**PK3** / WAD / PK7 / DEH…), filename, size, SHA-256 hash prefix.
   - **Used by N profile(s)** with profile names, so you can see where a mod is active.

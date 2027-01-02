@@ -34,6 +34,8 @@ pub(crate) struct ScreenshotScene {
     pub options_scroll_y: Option<f32>,
     /// Expand every Map Pack in the Map Library so file cards are visible.
     pub expand_map_packs: bool,
+    /// Display name of one Mod Pack to expand in the Mod Library.
+    pub expand_mod_pack: Option<&'static str>,
 }
 
 /// The twelve website screenshot scenes, in filename order.
@@ -49,6 +51,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
+        expand_mod_pack: None,
     },
     ScreenshotScene {
         name: "02-profile-overview",
@@ -61,6 +64,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
+        expand_mod_pack: None,
     },
     ScreenshotScene {
         name: "03-profile-load-order",
@@ -73,6 +77,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: Some(ScrollAnchor::LoadOrderCard),
         options_scroll_y: None,
         expand_map_packs: false,
+        expand_mod_pack: None,
     },
     ScreenshotScene {
         name: "04-profile-artwork",
@@ -85,6 +90,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
+        expand_mod_pack: None,
     },
     ScreenshotScene {
         name: "05-profile-keymap",
@@ -97,6 +103,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
+        expand_mod_pack: None,
     },
     ScreenshotScene {
         name: "06-mod-library",
@@ -109,6 +116,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
+        expand_mod_pack: Some("Ashes Collection"),
     },
     ScreenshotScene {
         name: "07-map-library",
@@ -121,6 +129,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
+        expand_mod_pack: None,
     },
     ScreenshotScene {
         name: "08-map-library-files",
@@ -133,6 +142,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: true,
+        expand_mod_pack: None,
     },
     ScreenshotScene {
         name: "09-options-video",
@@ -145,6 +155,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: None,
         options_scroll_y: Some(0.0),
         expand_map_packs: false,
+        expand_mod_pack: None,
     },
     ScreenshotScene {
         name: "10-mod-options",
@@ -157,6 +168,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: None,
         options_scroll_y: Some(0.0),
         expand_map_packs: false,
+        expand_mod_pack: None,
     },
     ScreenshotScene {
         name: "11-settings",
@@ -169,6 +181,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
+        expand_mod_pack: None,
     },
     ScreenshotScene {
         name: "12-engine-iwads",
@@ -181,6 +194,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
+        expand_mod_pack: None,
     },
 ];
 
@@ -237,5 +251,11 @@ mod tests {
         let scene = find("03-profile-load-order").unwrap();
         assert_eq!(scene.scroll_anchor, Some(ScrollAnchor::LoadOrderCard));
         assert_eq!(scene.scroll_y, None);
+    }
+
+    #[test]
+    fn mod_library_scene_expands_a_sample_mod_pack() {
+        let scene = find("06-mod-library").unwrap();
+        assert_eq!(scene.expand_mod_pack, Some("Ashes Collection"));
     }
 }

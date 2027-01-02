@@ -1900,6 +1900,28 @@ impl WadlockApp {
                 }
             }
         }
+        if let Some(target) = scene.expand_mod_pack {
+            self.ui.expanded_mod_packs.clear();
+            for entry in &self.state.mod_library {
+                if entry.map_only {
+                    continue;
+                }
+                let Some(parent) = entry.path.parent() else {
+                    continue;
+                };
+                let name = self
+                    .state
+                    .mod_pack_names
+                    .iter()
+                    .find(|pack| pack.path == parent)
+                    .map(|pack| pack.name.as_str())
+                    .or_else(|| parent.file_name().and_then(|name| name.to_str()))
+                    .unwrap_or("");
+                if name == target {
+                    self.ui.expanded_mod_packs.insert(parent.to_path_buf());
+                }
+            }
+        }
         let profile_id_for = |profiles: &[Profile], value: &str| -> Option<String> {
             profiles
                 .iter()
