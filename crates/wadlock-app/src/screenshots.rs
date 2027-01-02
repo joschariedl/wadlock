@@ -4,6 +4,13 @@
 
 use std::cell::Cell;
 
+/// A UI element a screenshot scene should scroll into view, so captures stay
+/// correct when the surrounding layout or content height changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScrollAnchor {
+    LoadOrderCard,
+}
+
 /// One documented screenshot scene.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ScreenshotScene {
@@ -21,6 +28,8 @@ pub(crate) struct ScreenshotScene {
     pub scope: Option<&'static str>,
     /// Page scroll offset in logical pixels.
     pub scroll_y: Option<f32>,
+    /// Named card/section to scroll into view instead of a fixed pixel offset.
+    pub scroll_anchor: Option<ScrollAnchor>,
     /// Independent options-content scroll offset in logical pixels.
     pub options_scroll_y: Option<f32>,
     /// Expand every Map Pack in the Map Library so file cards are visible.
@@ -37,6 +46,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         category: None,
         scope: None,
         scroll_y: None,
+        scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
     },
@@ -48,6 +58,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         category: None,
         scope: None,
         scroll_y: Some(0.0),
+        scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
     },
@@ -58,7 +69,8 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         tab: Some("loadout"),
         category: None,
         scope: None,
-        scroll_y: Some(800.0),
+        scroll_y: None,
+        scroll_anchor: Some(ScrollAnchor::LoadOrderCard),
         options_scroll_y: None,
         expand_map_packs: false,
     },
@@ -70,6 +82,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         category: None,
         scope: None,
         scroll_y: Some(0.0),
+        scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
     },
@@ -81,6 +94,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         category: None,
         scope: None,
         scroll_y: Some(0.0),
+        scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
     },
@@ -92,6 +106,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         category: None,
         scope: None,
         scroll_y: None,
+        scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
     },
@@ -103,6 +118,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         category: None,
         scope: None,
         scroll_y: None,
+        scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
     },
@@ -114,6 +130,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         category: None,
         scope: None,
         scroll_y: None,
+        scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: true,
     },
@@ -125,6 +142,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         category: Some("video"),
         scope: Some("global"),
         scroll_y: None,
+        scroll_anchor: None,
         options_scroll_y: Some(0.0),
         expand_map_packs: false,
     },
@@ -136,6 +154,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         category: Some("mods"),
         scope: Some("Project Brutality"),
         scroll_y: None,
+        scroll_anchor: None,
         options_scroll_y: Some(0.0),
         expand_map_packs: false,
     },
@@ -147,6 +166,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         category: None,
         scope: None,
         scroll_y: None,
+        scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
     },
@@ -158,6 +178,7 @@ pub(crate) const SCENES: &[ScreenshotScene] = &[
         category: None,
         scope: None,
         scroll_y: None,
+        scroll_anchor: None,
         options_scroll_y: None,
         expand_map_packs: false,
     },
@@ -177,6 +198,10 @@ pub(crate) fn activate(scene: Option<&'static ScreenshotScene>) {
 
 pub(crate) fn page_scroll_y() -> Option<f32> {
     ACTIVE_SCENE.with(|slot| slot.get().and_then(|scene| scene.scroll_y))
+}
+
+pub(crate) fn scroll_anchor() -> Option<ScrollAnchor> {
+    ACTIVE_SCENE.with(|slot| slot.get().and_then(|scene| scene.scroll_anchor))
 }
 
 pub(crate) fn options_scroll_y() -> Option<f32> {
@@ -205,5 +230,12 @@ mod tests {
         assert!(find("10-mod-options").is_some());
         assert!(find("missing").is_none());
         assert!(scene_names().contains("12-engine-iwads"));
+    }
+
+    #[test]
+    fn profile_load_order_scene_uses_a_scroll_anchor_not_a_stale_offset() {
+        let scene = find("03-profile-load-order").unwrap();
+        assert_eq!(scene.scroll_anchor, Some(ScrollAnchor::LoadOrderCard));
+        assert_eq!(scene.scroll_y, None);
     }
 }
