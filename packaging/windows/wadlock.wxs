@@ -4,7 +4,7 @@
            Name="WADlock"
            Language="1033"
            Version="$(var.ProductVersion)"
-           Manufacturer="WADlock"
+           Manufacturer="Joscha Riedl"
            UpgradeCode="624f4ca2-cad1-4fac-bf2a-202f590a1817">
     <Package InstallerVersion="500"
              Compressed="yes"
@@ -16,11 +16,21 @@
                   DowngradeErrorMessage="A newer version of WADlock is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <Property Id="ARPNOMODIFY" Value="1" />
     <Property Id="ARPCOMMENTS" Value="WADlock - a native game library and launcher for UZDoom" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/joschariedl/wadlock" />
     <Icon Id="WadlockIco" SourceFile="$(var.SourceDir)\assets\wadlock.ico" />
     <Property Id="ARPPRODUCTICON" Value="WadlockIco" />
+    <Property Id="ARPCONTACT" Value="Joscha Riedl" />
+
+    <!-- Native WixUI_Minimal wizard, branded with WADlock bitmaps and wording. -->
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.PackagingDir)\license.rtf" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.PackagingDir)\banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.PackagingDir)\dialog.bmp" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALTEXT" Value="Updates and uninstalling never touch your profiles, saves, mods, artwork or settings." />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch WADlock" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WixShellExecTarget" Value="[#WadlockExe]" />
+    <CustomAction Id="LaunchApplication" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes" />
 
     <Directory Id="TARGETDIR" Name="SourceDir">
       <Directory Id="LocalAppDataFolder">
@@ -89,5 +99,10 @@
       <ComponentRef Id="Assets" />
       <ComponentRef Id="StartMenuShortcut" />
     </Feature>
+
+    <UI>
+      <UIRef Id="WixUI_Minimal" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApplication">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed</Publish>
+    </UI>
   </Product>
 </Wix>

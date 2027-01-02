@@ -311,9 +311,10 @@ jobs:
           $productVersion = ($version -split '-')[0]
           if ($productVersion -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid product version derived from $version" }
           $stagePath = (Resolve-Path $stage).Path
-          & candle.exe -nologo -arch x64 "-dProductVersion=$productVersion" "-dSourceDir=$stagePath" -out dist\wadlock.wixobj packaging\windows\wadlock.wxs
+          $packagingPath = (Resolve-Path "packaging\windows").Path
+          & candle.exe -nologo -arch x64 -ext WixUIExtension -ext WixUtilExtension "-dProductVersion=$productVersion" "-dSourceDir=$stagePath" "-dPackagingDir=$packagingPath" -out dist\wadlock.wixobj packaging\windows\wadlock.wxs
           if ($LASTEXITCODE -ne 0) { throw "candle.exe failed with exit code $LASTEXITCODE" }
-          & light.exe -nologo -sice:ICE61 -sice:ICE91 -out "dist\$name.msi" dist\wadlock.wixobj
+          & light.exe -nologo -ext WixUIExtension -ext WixUtilExtension -cultures:en-us -loc packaging\windows\WADlockUI.wxl -sice:ICE61 -sice:ICE91 -out "dist\$name.msi" dist\wadlock.wixobj
           if ($LASTEXITCODE -ne 0) { throw "light.exe failed with exit code $LASTEXITCODE" }
           $msi = "dist\$name.msi"
           if (-not (Test-Path $msi)) { throw "MSI was not produced: $msi" }

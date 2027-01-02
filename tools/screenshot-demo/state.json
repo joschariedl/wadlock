@@ -1440,6 +1440,174 @@
       ],
       "map_family": "doom2",
       "map_scan_version": 1
+    },
+    {
+      "path": "@ROOT@/data/mods/Ashes Collection/Ashes2063_HD_Textures.pk3",
+      "enabled": true,
+      "kind": "archive",
+      "title": "Ashes 2063 HD Textures",
+      "sha256": "",
+      "size": 0,
+      "file_mtime": 0,
+      "file_ctime": 0,
+      "note": "Upscaled textures and clean UI art",
+      "maps": [],
+      "map_family": "unknown",
+      "map_scan_version": 2
+    },
+    {
+      "path": "@ROOT@/data/mods/Ashes Collection/Ashes2063_MusicPack.pk3",
+      "enabled": true,
+      "kind": "archive",
+      "title": "Ashes 2063 Music Pack",
+      "sha256": "",
+      "size": 0,
+      "file_mtime": 0,
+      "file_ctime": 0,
+      "note": "Extended soundtrack",
+      "maps": [],
+      "map_family": "unknown",
+      "map_scan_version": 2
+    },
+    {
+      "path": "@ROOT@/data/mods/Ashes Collection/Ashes2063_WeaponPack.pk3",
+      "enabled": true,
+      "kind": "archive",
+      "title": "Ashes 2063 Weapon Pack",
+      "sha256": "",
+      "size": 0,
+      "file_mtime": 0,
+      "file_ctime": 0,
+      "note": "Extra weapon sprites and effects",
+      "maps": [],
+      "map_family": "unknown",
+      "map_scan_version": 2
+    },
+    {
+      "path": "@ROOT@/data/mods/BrutalDoom_Weapons.pk3",
+      "enabled": true,
+      "kind": "archive",
+      "title": "Brutal Doom Weapons",
+      "sha256": "",
+      "size": 0,
+      "file_mtime": 0,
+      "file_ctime": 0,
+      "note": "Heavier weapon feel and effects",
+      "maps": [],
+      "map_family": "unknown",
+      "map_scan_version": 2
+    },
+    {
+      "path": "@ROOT@/data/mods/Doom_Sound_Revamp.pk3",
+      "enabled": true,
+      "kind": "archive",
+      "title": "Doom Sound Revamp",
+      "sha256": "",
+      "size": 0,
+      "file_mtime": 0,
+      "file_ctime": 0,
+      "note": "Remastered weapon and monster sounds",
+      "maps": [],
+      "map_family": "unknown",
+      "map_scan_version": 2
+    },
+    {
+      "path": "@ROOT@/data/mods/Gameplay Tweaks/FasterDoors.pk3",
+      "enabled": true,
+      "kind": "archive",
+      "title": "Faster Doors",
+      "sha256": "",
+      "size": 0,
+      "file_mtime": 0,
+      "file_ctime": 0,
+      "note": "Doors open twice as fast",
+      "maps": [],
+      "map_family": "unknown",
+      "map_scan_version": 2
+    },
+    {
+      "path": "@ROOT@/data/mods/Gameplay Tweaks/NoMonsterInfighting.pk3",
+      "enabled": true,
+      "kind": "archive",
+      "title": "No Monster Infighting",
+      "sha256": "",
+      "size": 0,
+      "file_mtime": 0,
+      "file_ctime": 0,
+      "note": "Monsters ignore each other",
+      "maps": [],
+      "map_family": "unknown",
+      "map_scan_version": 2
+    },
+    {
+      "path": "@ROOT@/data/mods/Gameplay Tweaks/PistolStartMode.pk3",
+      "enabled": true,
+      "kind": "archive",
+      "title": "Pistol Start Mode",
+      "sha256": "",
+      "size": 0,
+      "file_mtime": 0,
+      "file_ctime": 0,
+      "note": "Start every map with the pistol",
+      "maps": [],
+      "map_family": "unknown",
+      "map_scan_version": 2
+    },
+    {
+      "path": "@ROOT@/data/mods/HUD & UI/CleanHUD.pk3",
+      "enabled": true,
+      "kind": "archive",
+      "title": "Clean HUD",
+      "sha256": "",
+      "size": 0,
+      "file_mtime": 0,
+      "file_ctime": 0,
+      "note": "Minimal status bar layout",
+      "maps": [],
+      "map_family": "unknown",
+      "map_scan_version": 2
+    },
+    {
+      "path": "@ROOT@/data/mods/HUD & UI/CrispFonts.pk3",
+      "enabled": true,
+      "kind": "archive",
+      "title": "Crisp Fonts",
+      "sha256": "",
+      "size": 0,
+      "file_mtime": 0,
+      "file_ctime": 0,
+      "note": "Sharper menu and HUD lettering",
+      "maps": [],
+      "map_family": "unknown",
+      "map_scan_version": 2
+    },
+    {
+      "path": "@ROOT@/data/mods/HUD & UI/MinimalCrosshair.pk3",
+      "enabled": true,
+      "kind": "archive",
+      "title": "Minimal Crosshair",
+      "sha256": "",
+      "size": 0,
+      "file_mtime": 0,
+      "file_ctime": 0,
+      "note": "Small centered crosshair",
+      "maps": [],
+      "map_family": "unknown",
+      "map_scan_version": 2
+    },
+    {
+      "path": "@ROOT@/data/mods/Standalone/SuperShotgunSound.pk3",
+      "enabled": true,
+      "kind": "archive",
+      "title": "Super Shotgun Sound",
+      "sha256": "",
+      "size": 0,
+      "file_mtime": 0,
+      "file_ctime": 0,
+      "note": "Punchier super shotgun blast",
+      "maps": [],
+      "map_family": "unknown",
+      "map_scan_version": 2
     }
   ],
   "ui": {
@@ -1448,5 +1616,11 @@
     "card_width": 314.0
   },
   "created_at": 1797582967,
-  "updated_at": 1798480103
+  "updated_at": 1798480103,
+  "mod_pack_names": [
+    {
+      "path": "@ROOT@/data/mods",
+      "name": "Core Mods"
+    }
+  ]
 }
